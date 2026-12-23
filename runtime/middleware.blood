@@ -1,0 +1,55 @@
+namespace plasma
+
+/// Per-request state. A handler chooses the state type and the scopes that
+/// share it. with_form parses the input only when a scope opts in.
+pub struct Context<T> {
+    pub request: Request,
+    pub state: T,
+    pub form: FormData = FormData {},
+}
+
+pub fn Context.new<T>(request: Request, move state: T) -> Context<T> {
+    Context { request: request.clone(), state: move state }
+}
+
+/// Returning a response from before skips the inner scopes and this hook's
+/// after. Completed outer scopes still see and may change the response.
+pub trait Middleware<T> {
+    fn before(hook: Self, mut ctx: Context<T>) -> Option<Response>
+    fn after(hook: Self, mut ctx: Context<T>, mut res: Response)
+}
+
+/// Blood callbacks stay in the calling scope. The framework calls the action
+/// once and unwinds successful scopes in reverse order.
+pub fn Context.through<T, M: Middleware<T>>(
+    mut ctx: Context<T>,
+    hook: M,
+    next: |mut Context<T>| -> Response from {},
+) -> Response {
+    if Middleware.before(hook, mut ctx) is .Some(res) { return res }
+    let res = next(mut ctx)
+    Middleware.after(hook, mut ctx, mut res)
+    res
+}
+
+@derive(Copy)
+pub struct FormOptions {
+    pub strict: bool = false,
+}
+
+/// Match the empty form supplied by Remix for GET, HEAD and non-form media.
+/// Use strict mode for endpoints that only accept URL-encoded submissions.
+/// Multipart uploads are outside the current buffered form implementation.
+pub fn Context.with_form<T>(
+    mut ctx: Context<T>,
+    options: FormOptions,
+    next: |mut Context<T>| -> Response from {},
+) -> Response {
+    let method = ctx.request.method
+    if method != "GET" && method != "HEAD" && !ctx.request.has_media_type(FORM_TYPE) &&
+        (options.strict || ctx.request.media_type().starts_with("multipart/")) {
+        return error(415, "Expected application/x-www-form-urlencoded")
+    }
+    ctx.form = ctx.request.form_data()
+    next(mut ctx)
+}

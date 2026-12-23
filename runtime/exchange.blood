@@ -40,6 +40,15 @@ pub fn Request.headers(req: Request, name: str) -> Vec<str> {
     req.fields.get_all(name)
 }
 
+/// Signals supplied by the browser for a direct HTTP connection. Missing
+/// headers do not authenticate a caller. A demo still needs a trusted network.
+pub fn Request.cross_site(req: Request) -> bool {
+    if req.header("sec-fetch-site") == .Some("cross-site") { return true }
+    let .Some(origin) = req.header("origin") else { return false }
+    let .Some(host) = req.header("host") else { return true }
+    !std.text.eq_ignore_ascii_case(origin, "http://$host")
+}
+
 pub fn Request.set_body(mut req: Request, bytes: [u8]) {
     req.body = bytes.to_vec()
 }
@@ -57,16 +66,8 @@ pub fn Request.query(req: Request, key: str) -> Option<str> {
     if req.query_string.len() == 0 { return .None }
     for field in req.query_string.split_views("&") {
         if field.len() == 0 { continue }
-        let eq = field.find("=") ?? field.len()
-        let k = ""
-        std.enc.push_percent_decode_form_lossy(mut k, field[0..eq])
-        if k == key {
-            let v = ""
-            if eq < field.len() {
-                std.enc.push_percent_decode_form_lossy(mut v, field[eq + 1..])
-            }
-            return .Some(v)
-        }
+        let decoded = decode_field(field)
+        if decoded.name == key { return .Some(decoded.value) }
     }
     .None
 }
@@ -103,6 +104,17 @@ pub fn bytes(move body: Vec<u8>, media: str, status: u16 = 200) -> Response {
         let _ = fields.push("Content-Type", "application/octet-stream")
     }
     Response { status, body, fields }
+}
+
+/// Empty local redirect. Use a named route when interpolating path parameters.
+pub fn redirect(location: str, status: u16 = 302) -> Response {
+    if !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308) ||
+        !location.starts_with("/") || location.starts_with("//") || location.contains("\\") {
+        return error(500, "Invalid redirect")
+    }
+    let res = Response { status, body: [], fields: http.HeaderBuf.new() }
+    if !res.set_header("Location", location) { return error(500, "Invalid redirect") }
+    res
 }
 
 pub fn text(value: str, status: u16 = 200) -> Response {

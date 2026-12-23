@@ -29,3 +29,18 @@ test "response headers validate and JSON escapes user data" {
     assert res.append_header("Set-Cookie", "a=1")
     assert res.append_header("Set-Cookie", "b=2")
 }
+
+test "direct HTTP browser writes check the supplied site and origin" {
+    let req = Request.new("POST", "/")
+    assert !req.cross_site()
+    req.set_header("Host", "Example.test:8055")
+    req.set_header("Origin", "http://example.test:8055")
+    assert !req.cross_site()
+    req.set_header("Origin", "http://example.test:8056")
+    assert req.cross_site()
+    req.set_header("Origin", "null")
+    assert req.cross_site()
+    req.set_header("Origin", "http://example.test:8055")
+    req.set_header("Sec-Fetch-Site", "cross-site")
+    assert req.cross_site()
+}

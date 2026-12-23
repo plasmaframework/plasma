@@ -26,6 +26,8 @@ pub struct Router {
     priv routes: Vec<Route> = [],
     priv assets: Vec<Asset> = [],
     priv problem: str = "",
+    priv base: str = "",
+    priv scope: str = "",
 }
 
 pub fn Router.new() -> Router { Router {} }
@@ -49,11 +51,51 @@ priv fn decode_path(path: str) -> Option<Vec<str>> {
     .Some(parts)
 }
 
+/// Register a nested route map. A child "/" uses the group's own URL.
+/// Both path and name prefixes are restored before the next sibling.
+pub fn Router.group(
+    mut router: Router,
+    prefix: str,
+    name: str,
+    register: |mut Router| -> (),
+) {
+    if router.problem.len() > 0 { return }
+    if !prefix.starts_with("/") || (prefix.len() > 1 && prefix.ends_with("/")) || name.is_empty() {
+        router.problem = "Invalid route group $prefix ($name)"
+        return
+    }
+    let base = router.base.clone()
+    let scope = router.scope.clone()
+    if prefix != "/" { router.base.push(prefix) }
+    router.scope.push("$name.")
+    register(mut router)
+    router.base = base
+    router.scope = scope
+}
+
+/// Pair the page and its native HTML form submission at one URL.
+pub fn Router.form(mut router: Router, pattern: str, name: str) {
+    if name.is_empty() {
+        router.problem = "Expected a form name"
+        return
+    }
+    router.add("GET", pattern, "$name.index")
+    router.add("POST", pattern, "$name.action")
+}
+
+priv fn nested_path(router: Router, path: str) -> str {
+    if router.base.is_empty() || !path.starts_with("/") { return path.clone() }
+    if path == "/" { return router.base.clone() }
+    "${router.base}$path"
+}
+
 /// Register a named route. This first grammar accepts literals, whole-segment
 /// :parameters and a terminal *rest. Reject unsupported syntax before listening.
-pub fn Router.add(mut router: Router, method: str, pattern: str, name: str) {
+pub fn Router.add(mut router: Router, method: str, path: str, action: str) {
     if router.problem.len() > 0 { return }
-    if !valid_method(method) || name.len() == 0 || !pattern.starts_with("/") ||
+    let pattern = nested_path(router, path)
+    let name = "${router.scope}$action"
+    if !valid_method(method) || action.len() == 0 || !pattern.starts_with("/") ||
         pattern.contains("?") || pattern.contains("#") || pattern.contains("(") ||
         pattern.contains(")") {
         router.problem = "Invalid route $method $pattern ($name)"
@@ -90,7 +132,7 @@ pub fn Router.add(mut router: Router, method: str, pattern: str, name: str) {
             parts.push(.Literal(part.to_owned()))
         }
     }
-    router.routes.push(Route { method: method.clone(), name: name.clone(), parts, rank })
+    router.routes.push(Route { method: method.clone(), name, parts, rank })
 }
 
 /// The file path comes exclusively from the trusted application manifest.
@@ -101,14 +143,14 @@ pub fn Router.asset(mut router: Router, path: str, file: str, media: str) {
         router.problem = "Invalid asset $path"
         return
     }
-    router.assets.push(Asset { path: path.clone(), file: file.clone(), media: media.clone() })
+    router.assets.push(Asset { path: nested_path(router, path), file: file.clone(), media: media.clone() })
 }
 
 pub fn Router.validate(router: Router) -> Result<(), str> {
     if router.problem.len() > 0 { .Err(router.problem.clone()) } else { .Ok(()) }
 }
 
-priv fn lookup(params: [Param], name: str) -> Option<str> {
+fn lookup(params: [Param], name: str) -> Option<str> {
     for p in params {
         if p.name == name { return .Some(p.value.clone()) }
     }
@@ -144,6 +186,12 @@ pub fn Router.href(router: Router, name: str, params: [Param]) -> Option<str> {
         return .Some(path)
     }
     .None
+}
+
+/// Generate redirects from the same route map used to match requests.
+pub fn Router.redirect(router: Router, name: str, params: [Param], status: u16 = 302) -> Response {
+    let .Some(path) = router.href(name, params) else { return error(500, "Cannot build redirect") }
+    plasma.redirect(path, status)
 }
 
 priv fn captures(route: Route, parts: Vec<str>) -> Option<Vec<Param>> {

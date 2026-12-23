@@ -80,12 +80,13 @@ Keep `data/`, `shared/` and `public/` alongside the executable’s working direc
 ## Inside Plasma
 
 - [Runtime](runtime/routes.blood) matches methods and paths, builds links and serves registered files. An application supplies a `plasma.App` layer. `Router.fetch` and [the HTTP server](runtime/transport.blood) use the same dispatcher.
+- [Forms](runtime/forms.blood) decode URL-encoded fields and keep rejected values for redisplay. Group related routes, pair a GET page with its POST action and redirect to a named route after a save. [Middleware](runtime/middleware.blood) can share typed state within one request.
 - [HTML](runtime/html.blood) escapes text and keeps trusted markup explicit. [Cirrus](cirrus/controller.blood) maps requests to [forecast](cirrus/forecast.blood) and [journal](cirrus/notes.blood) actions.
 - [CLI](cli/main.blood) creates projects, watches Blood sources, runs tests and builds standalone applications. [Plasma ’88](site/README.md) is a separate site with a Blood renderer compiled to WebAssembly.
 
 ## Current limits
 
-The router accepts literals, `:name` segments and a final `*rest`. Request and response bodies are buffered. The default request limit is 8 KiB. Live lookups and database work can delay other requests. General middleware, streaming frames, cancellation, authentication, automatic browser refresh and asset compilation are still open.
+The router accepts literals, `:name` segments and a final `*rest`. Request and response bodies are buffered. The default request limit is 8 KiB. Live lookups and database work can delay other requests. Middleware runs synchronously inside matched handlers. Global interception, multipart uploads, streaming frames, cancellation, authentication, automatic browser refresh and asset compilation are still open.
 
 The tested host is Apple silicon macOS. [Behavioural checks](CONTRIBUTING.md) cover the documented starter, package and Cirrus workflows. The broader Remix API remains a development target.
 

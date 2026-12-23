@@ -1,0 +1,162 @@
+namespace plasma
+
+priv fn submit(body: str) -> Request {
+    let req = Request.new("POST", "/")
+    req.set_header("Content-Type", "Application/X-WWW-Form-Urlencoded ; charset=UTF-8")
+    req.set_body(body)
+    req
+}
+
+test "URL-encoded input preserves duplicate names, blank values and malformed escapes" {
+    let req = submit("name=%E2%98%81&name=last&tag&tag=&tag=red+%2B%26blue&%78=%FF&=abc&&stray=%zz")
+    let form = req.form_data()
+    assert form.has("name")
+    assert !form.has("missing")
+    assert form.get("name") == .Some("☁")
+    assert form.all("name") == ["☁", "last"]
+    assert form.all("tag") == ["", "", "red +&blue"]
+    assert form.get("x") == .Some("�")
+    assert form.all("") == ["abc"]
+    assert form.get("stray") == .Some("%zz")
+    assert req.form_data().get("name") == form.get("name")
+    for method in ["GET", "HEAD"] {
+        req.method = method.clone()
+        assert req.form_data().get("name").is_none()
+    }
+}
+
+test "validation keeps the submitted value and the first message per field" {
+    let form = submit("name=+%EF%BB%BF+☁☁+&year=2027&colour=orange&tag=+++").form_data()
+    assert form.required("name", "a name", 2) == .Some("☁☁")
+    assert form.integer("year", "a year", 2027, 2027) == .Some(2027)
+    assert form.choice("colour", "a colour", ["blue", "orange"]) == .Some("orange")
+    assert form.optional("absent", "comments", 10) == .Some("")
+    assert form.optional("tag", "comments", 10) == .Some("")
+    assert form.valid()
+    assert form.required("tag", "a tag", 8).is_none()
+    form.reject("tag", "Later error")
+    assert form.issue("tag") == .Some("Enter a tag.")
+    assert form.get("tag") == .Some("   ")
+    assert form.choice("colour", "a colour", ["blue"]).is_none()
+    assert form.required("name", "a name", 1).is_none()
+    assert !form.valid()
+    assert form.invalid_fields() == ["tag", "colour", "name"]
+    assert trimmed_text("   ", 0) == .Some("")
+    assert trimmed_text("a  b", 3).is_none()
+    assert trimmed_text(" a  b ", 4) == .Some("a  b")
+}
+
+test "integer fields require decimal digits within the inclusive bounds" {
+    for value in ["", "-1", "0", "1234", "1.0", "1e2", "0x10", "%2B1", "18446744073709551616"] {
+        let form = submit("n=$value").form_data()
+        assert form.integer("n", "a number", 1, 999).is_none()
+        assert form.issue("n").is_some()
+    }
+    let form = submit("n=+009+").form_data()
+    assert form.integer("n", "a number", 9, 12) == .Some(9)
+}
+
+@derive(Copy)
+priv struct Step {
+    stop: bool = false,
+}
+
+impl Middleware<str> for Step {
+    fn before(step: Self, mut ctx: Context<str>) -> Option<Response> {
+        ctx.state.push("<")
+        if step.stop { return .Some(text("Stopped", 403)) }
+        .None
+    }
+
+    fn after(_step: Self, mut ctx: Context<str>, mut res: Response) {
+        ctx.state.push(">")
+        let _ = res.set_header("X-Trace", ctx.state)
+    }
+}
+
+test "middleware short circuits, unwinds in order and isolates requests" {
+    for stop in [true, false] {
+        let ctx = Context.new(submit("q=one"), "")
+        let res = ctx.through(Step {}) { mut outer =>
+            outer.through(Step { stop }) { mut inner =>
+                inner.with_form(FormOptions { strict: true }) { mut parsed =>
+                    parsed.state.push(parsed.form.get("q") ?? "")
+                    text("Saved")
+                }
+            }
+        }
+        assert res.status == (if stop { 403 } else { 200 })
+        assert res.header("X-Trace") == .Some(if stop { "<<>" } else { "<<one>>" })
+    }
+}
+
+test "strict forms and multipart requests stop before the action" {
+    for media in ["text/plain", "multipart/form-data; boundary=x", "application/json"] {
+        let req = submit("q=one")
+        req.set_header("Content-Type", media)
+        for strict in [false, true] {
+            let ctx = Context.new(req, false)
+            let res = ctx.with_form(FormOptions { strict }) { mut parsed =>
+                parsed.state = true
+                text(parsed.form.get("q") ?? "Empty")
+            }
+            let rejected = strict || media.starts_with("multipart/")
+            assert ctx.state != rejected
+            assert res.status == (if rejected { 415 } else { 200 })
+            if !rejected { assert res.body_text() == "Empty" }
+        }
+    }
+}
+
+test "nested groups scope routes, named form actions and static assets" {
+    let router = Router.new()
+    router.group("/labels/:label", "labels") { mut labels =>
+        labels.add("GET", "/", "index")
+        labels.group("/albums", "albums") { mut albums =>
+            albums.form("/:id/edit", "edit")
+        }
+        labels.add("GET", "/info", "info")
+    }
+    router.group("/media", "media") { mut media =>
+        media.asset("/cover", "/art", "image/png")
+    }
+    router.add("GET", "/home", "home")
+    let args = [Param { name: "label", value: "LP" }, Param { name: "id", value: "a/b" }]
+    let url = "/labels/LP/albums/a%2Fb/edit"
+    assert router.validate().is_ok()
+    assert router.href("labels.index", args) == .Some("/labels/LP")
+    assert router.href("labels.info", args) == .Some("/labels/LP/info")
+    assert router.href("labels.albums.edit.index", args) == .Some(url.clone())
+    assert router.href("labels.albums.edit.action", args) == .Some(url.clone())
+    assert router.href("home", []) == .Some("/home")
+    provide { EchoRoute, std.sys.MemFs } {
+        std.sys.write_text("/art", "cover")?
+        expect_route(router, "GET", url, 200, "labels.albums.edit.index")
+        expect_route(router, "POST", url, 200, "labels.albums.edit.action")
+        expect_route(router, "PATCH", url, 405, "Method Not Allowed: PATCH", "GET, HEAD, POST")
+        expect_route(router, "GET", "/media/cover", 200, "cover")
+    }
+}
+
+test "invalid groups and redirects fail closed" {
+    for prefix in ["labels", "/end/", "/bad?", "/:id/:id", "/#"] {
+        let router = Router.new()
+        router.group(prefix, "labels") { mut labels => labels.form("/edit", "edit") }
+        assert router.validate().is_err()
+    }
+    let router = Router.new()
+    router.add("GET", "/albums/:id", "show")
+    assert router.redirect("show", []).status == 500
+    let res = router.redirect("show", [Param { name: "id", value: "blue hour" }], 303)
+    assert res.status == 303
+    assert res.header("Location") == .Some("/albums/blue%20hour")
+    assert res.header("Content-Type").is_none()
+    assert res.body.is_empty()
+    assert redirect("/").status == 302
+    assert redirect("/", 200).status == 500
+    for path in ["", "//example.org", "/\\example.org", "relative", "/\r\nInvalid: yes"] {
+        let bad = redirect(path)
+        assert bad.status == 500
+        assert bad.header("Location").is_none()
+    }
+}

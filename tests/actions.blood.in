@@ -1,0 +1,81 @@
+namespace app
+
+fn routes() -> plasma.Router {
+    let routes = plasma.Router.new()
+    routes.group("/albums", "albums") { mut albums =>
+        albums.add("GET", "/:id", "show")
+        albums.form("/:id/edit", "edit")
+    }
+    routes
+}
+
+struct Trace {}
+struct Guard {}
+
+impl plasma.Middleware<str> for Trace {
+    fn before(_self: Self, mut ctx: plasma.Context<str>) -> Option<plasma.Response> {
+        ctx.state.push("start")
+        .None
+    }
+
+    fn after(_self: Self, mut ctx: plasma.Context<str>, mut res: plasma.Response) {
+        let _ = res.set_header("X-Trace", "${ctx.state},end")
+    }
+}
+
+impl plasma.Middleware<str> for Guard {
+    fn before(_self: Self, mut ctx: plasma.Context<str>) -> Option<plasma.Response> {
+        ctx.state.push(",guard")
+        if ctx.request.query("readonly").is_some() { return .Some(plasma.text("Read only", 403)) }
+        .None
+    }
+
+    fn after(_self: Self, mut ctx: plasma.Context<str>, mut _res: plasma.Response) {
+        ctx.state.push(",done")
+    }
+}
+
+@derive(std.Json)
+struct Invalid {
+    title: str,
+    tags: Vec<str>,
+    issues: Vec<str>,
+}
+
+fn save(mut ctx: plasma.Context<str>) -> plasma.Response {
+    ctx.state.push(",save")
+    let _ = ctx.form.required("title", "Title", 12)
+    let _ = ctx.form.integer("year", "Year", 1900, 2099)
+    if !ctx.form.valid() {
+        return plasma.json(Invalid {
+            title: ctx.form.get("title") ?? "",
+            tags: ctx.form.all("tag"),
+            issues: ctx.form.invalid_fields(),
+        }, 422)
+    }
+    routes().redirect("albums.show", ctx.request.params.view_of(), 303)
+}
+
+layer Actions: plasma.App {
+    fn handle(req: plasma.Request) -> plasma.Response {
+        let context = plasma.Context.new(req, "")
+        context.through(Trace {}) { mut ctx =>
+            if ctx.request.route == "albums.edit.index" {
+                ctx.state.push(",page")
+                return plasma.text(routes().href("albums.edit.action", ctx.request.params.view_of()) ?? "")
+            }
+            ctx.through(Guard {}) { mut guarded =>
+                guarded.with_form(plasma.FormOptions {}) { mut parsed => save(mut parsed) }
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Actions } {
+        match plasma.serve(routes(), "Actions", "127.0.0.1", 0) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 }
+        }
+    }
+}

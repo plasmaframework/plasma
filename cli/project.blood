@@ -42,6 +42,7 @@ fn inputs() -> Vec<str> {
         "workspace.blood", "package.lock", ".gitattributes", ".gitignore", "LICENSE",
         "licenses/blood/LICENSE", "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
         "runtime/package.blood", "runtime/exchange.blood", "runtime/exchange_tests.blood",
+        "runtime/forms.blood", "runtime/forms_tests.blood", "runtime/middleware.blood",
         "runtime/html.blood", "runtime/html_tests.blood", "runtime/routes.blood", "runtime/routes_tests.blood",
         "runtime/server_options.blood", "runtime/server_options_tests.blood",
         "runtime/transport.blood", "runtime/transport_tests.blood",

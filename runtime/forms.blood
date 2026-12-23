@@ -1,0 +1,138 @@
+namespace plasma
+
+const FORM_TYPE: str = "application/x-www-form-urlencoded"
+
+pub fn Request.media_type(req: Request) -> str {
+    let header = req.header("Content-Type") ?? ""
+    let mime = header[0..(header.find(";") ?? header.len())].trim()
+    std.text.ascii_lower_str(mime)
+}
+
+pub fn Request.has_media_type(req: Request, expected: str) -> bool {
+    std.text.eq_ignore_ascii_case(req.media_type(), expected)
+}
+
+/// Split before decoding. Plus is a space, malformed percent escapes are
+/// retained and invalid UTF-8 is replaced as in URLSearchParams.
+fn decode_field(field: str) -> Param {
+    let eq = field.find("=") ?? field.len()
+    let name = ""
+    let value = ""
+    std.enc.push_percent_decode_form_lossy(mut name, field[0..eq])
+    if eq < field.len() {
+        std.enc.push_percent_decode_form_lossy(mut value, field[eq + 1..])
+    }
+    Param { name, value }
+}
+
+pub struct FormData {
+    priv entries: Vec<Param> = [],
+    priv issues: Vec<Param> = [],
+}
+
+/// Read only URL-encoded text fields. The request body remains available.
+pub fn Request.form_data(req: Request) -> FormData {
+    let form = FormData {}
+    if req.method == "GET" || req.method == "HEAD" || !req.has_media_type(FORM_TYPE) { return form }
+    let body = std.text.from_utf8_lossy(req.body.view_of())
+    for field in body.split_views("&") {
+        if field.len() > 0 { form.entries.push(decode_field(field)) }
+    }
+    form
+}
+
+pub fn FormData.get(form: FormData, name: str) -> Option<str> {
+    lookup(form.entries.view_of(), name)
+}
+
+pub fn FormData.all(form: FormData, name: str) -> Vec<str> {
+    let values: Vec<str> = []
+    for entry in form.entries {
+        if entry.name == name { values.push(entry.value.clone()) }
+    }
+    values
+}
+
+pub fn FormData.has(form: FormData, name: str) -> bool {
+    form.get(name).is_some()
+}
+
+/// Attach one message per field. Leave the submitted values untouched for
+/// redisplay in an invalid form.
+pub fn FormData.reject(mut form: FormData, name: str, message: str) {
+    if form.issue(name).is_none() {
+        form.issues.push(Param { name: name.clone(), value: message.clone() })
+    }
+}
+
+pub fn FormData.issue(form: FormData, name: str) -> Option<str> {
+    lookup(form.issues.view_of(), name)
+}
+
+pub fn FormData.valid(form: FormData) -> bool { form.issues.is_empty() }
+
+pub fn FormData.invalid_fields(form: FormData) -> Vec<str> {
+    let names: Vec<str> = []
+    for issue in form.issues { names.push(issue.name.clone()) }
+    names
+}
+
+/// Match JavaScript String.trim. Count Unicode scalars after trimming.
+pub fn trimmed_text(raw: str, limit: u64) -> Option<str> {
+    let text = ""
+    let count: u64 = 0
+    let end: u64 = 0
+    for c in raw.chars() {
+        let space = c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
+        if space && count == 0 { continue }
+        text.push_char(std.text.Char(c))
+        count += 1
+        if !space {
+            if count > limit { return .None }
+            end = text.len()
+        }
+    }
+    .Some(text[0..end].clone())
+}
+
+pub fn FormData.optional(mut form: FormData, name: str, label: str, limit: u64) -> Option<str> {
+    let raw = form.get(name) ?? ""
+    let .Some(value) = trimmed_text(raw, limit) else {
+        form.reject(name, "Keep $label to $limit characters or fewer.")
+        return .None
+    }
+    .Some(value)
+}
+
+pub fn FormData.required(mut form: FormData, name: str, label: str, limit: u64) -> Option<str> {
+    let value = form.optional(name, label, limit)?
+    if value.is_empty() {
+        form.reject(name, "Enter $label.")
+        return .None
+    }
+    .Some(value)
+}
+
+/// Whole decimal digits only. Reject signs, fractions, exponents and overflow.
+pub fn FormData.integer(mut form: FormData, name: str, label: str, low: u64, high: u64) -> Option<u64> {
+    let raw = form.get(name) ?? ""
+    let text = trimmed_text(raw, raw.len()) ?? ""
+    let digits = !text.is_empty()
+    for c in text.chars() {
+        if c < '0' || c > '9' { digits = false; break }
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(text)
+    if digits && parsed is .Some(n) && n >= low && n <= high { return .Some(n) }
+    form.reject(name, "Enter $label as a whole number from $low to $high.")
+    .None
+}
+
+pub fn FormData.choice(mut form: FormData, name: str, label: str, options: [str]) -> Option<str> {
+    if form.get(name) is .Some(value) {
+        for option in options {
+            if value == option { return .Some(value.clone()) }
+        }
+    }
+    form.reject(name, "Choose $label.")
+    .None
+}

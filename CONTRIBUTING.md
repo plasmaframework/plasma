@@ -52,11 +52,12 @@ Install Node 24 with npm for these optional comparisons. Keep the dependencies i
 
 ```sh
 npm ci --prefix framework/parity --include=dev --ignore-scripts
+python -B tests/actions.py
 python -B tests/packages.py --remix
 python -B tests/weather.py --remix
 ```
 
-The package comparison exercises Fetch and the Remix SQLite adapter. The Cirrus comparison checks eleven requests, including invalid inputs. It compares JSON, the main element, the exact remaining HTML differences, static assets and journal behaviour. Pass `--reference PATH` to `tests/weather.py` to add a full-document comparison with an independently supplied native Cirrus executable.
+The action comparison runs 18 requests through Remix 3.5.0 and a generated Plasma app over HTTP. It compares named routes, redirects, repeated form fields, validation failures and the order of middleware calls. The package comparison exercises Fetch and the Remix SQLite adapter. The Cirrus comparison checks eleven requests, including invalid inputs. It compares JSON, the main element, the exact remaining HTML differences, static assets and journal behaviour. Pass `--reference PATH` to `tests/weather.py` to add a full-document comparison with an independently supplied native Cirrus executable.
 
 A passing example establishes only the paths it exercises. Record remaining differences when adding a comparison. Never import a development reference from the runtime, generated project or website.
 
