@@ -2,7 +2,7 @@ Package {
     name: "cirrus"
     entry: "cirrus.main"
     deps: [
-        Dep { name: "plasma", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+        Dep { name: "plasma", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "plasma.client", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "plasma.sqlite", caps: [.Clock, .Fs, .Stdio] }
     ]
