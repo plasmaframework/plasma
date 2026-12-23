@@ -8,6 +8,9 @@ Plasma · Blood 0.0.19
   plasma new DIR --weather --lesson N    Start at weather lesson 1 to 7
   plasma lesson N                        Apply the next lesson from the app directory
   plasma dev [--port PORT]               Run locally on 127.0.0.1:8055 by default
+  plasma skills list                     List the bundled agent skills
+  plasma skills show NAME                Read one skill without creating a project
+  plasma skills install                  Add missing skills to an existing app
   plasma test                            Run the app and framework tests
   plasma build                           Build the standalone server under bin/
 """
@@ -40,6 +43,11 @@ fn invoke(args: Vec<str>) -> Result<u8, str>
         return .Ok(0)
     }
     if prepare(args)? is .Some(code) { return .Ok(code) }
+    if args[0] == "skills" {
+        let output = skill_command(args)?
+        std.sys.Stdio.write_out(output) catch { e => return .Err("$e") }
+        return .Ok(0)
+    }
     if args[0] == "new" && args.len() >= 2 && !args[1].starts_with("-") {
         let plan = new_starter(args)?
         let lesson = plan.lesson
@@ -47,7 +55,7 @@ fn invoke(args: Vec<str>) -> Result<u8, str>
         let what = if lesson == 0 { "Plasma" } else { "Cirrus · lesson $lesson of 7" }
         std.sys.Stdio.eprintln(WARNING)
         let guide = if lesson == 0 { "" } else { "Read README.md or open /tutorial on the running server.\n" }
-        std.sys.Stdio.write_out("$what created in ${args[1]}\nOpen that directory and run plasma dev.\n$guide") catch { e => return .Err("$e") }
+        std.sys.Stdio.write_out("$what created in ${args[1]}\nOpen that directory and run plasma dev.\nAgent instructions in AGENTS.md and .agents/skills/.\n$guide") catch { e => return .Err("$e") }
         return .Ok(0)
     }
     if args[0] == "lesson" && args.len() == 2 {

@@ -1,0 +1,60 @@
+namespace plasmac
+
+/// The catalogue drives CLI discovery, the embedded files and the project copy.
+fn skills() -> Vec<(str, str)> {
+    [
+        ("plasma-start", "Choose a starter, run tests and build a native app"),
+        ("plasma-routes", "Add named routes, HTML, JSON, forms and middleware"),
+        ("plasma-data", "Use HTTP and SQLite with isolated tests"),
+    ]
+}
+
+fn skill_path(name: str) -> str { ".agents/skills/$name/SKILL.md" }
+
+fn guidance(mut files: Vec<File>, instructions: bool) -> Result<(), str> needs { std.sys.Fs } {
+    if instructions { include(mut files, "AGENTS.md", "tutorial/AGENTS.md.in")? }
+    for (name, _) in skills() {
+        let path = skill_path(name)
+        include(mut files, path, path)?
+    }
+    .Ok(())
+}
+
+fn install_skills() -> Result<str, str> needs { std.sys.Fs } {
+    let _ = load_project()?
+    // apply_files checks each immediate parent and uses create-new for missing
+    // files. Check the shared ancestors before traversing an existing tree.
+    for path in [".agents", ".agents/skills"] {
+        if std.sys.Fs.exists(path) ?? true {
+            let info = std.sys.Fs.stat(path) catch { e => return .Err("$e") }
+            if info.kind != .Dir { return .Err("Expected a directory for $path") }
+        }
+    }
+    let keep = std.sys.Fs.exists("AGENTS.md") catch { e => return .Err("$e") }
+    if keep {
+        let info = std.sys.Fs.stat("AGENTS.md") catch { e => return .Err("$e") }
+        if info.kind != .File { return .Err("Expected a regular AGENTS.md file") }
+    }
+    let files: Vec<File> = []
+    guidance(mut files, !keep)?
+    apply_files([], files)?
+    let status = if keep { "Kept the existing AGENTS.md." } else { "Added AGENTS.md." }
+    .Ok("Plasma skills ready in .agents/skills/. $status\n")
+}
+
+fn skill_command(args: Vec<str>) -> Result<str, str> needs { std.sys.Fs } {
+    if args == ["skills"] || args == ["skills", "list"] {
+        let list = ""
+        for (name, purpose) in skills() { list.push("$name  $purpose\n") }
+        list.push("\nUse plasma skills show NAME to read a skill. New projects include these files.\n")
+        return .Ok(list)
+    }
+    if args.len() == 3 && args[1] == "show" {
+        for (name, _) in skills() {
+            if name == args[2] { return text_input(skill_path(name)) }
+        }
+        return .Err("Unknown skill. Run plasma skills list.")
+    }
+    if args == ["skills", "install"] { return install_skills() }
+    .Err("Usage · plasma skills [list | show NAME | install]")
+}

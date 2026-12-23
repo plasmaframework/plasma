@@ -132,11 +132,30 @@ test "generic starters keep notices separate from application licensing" {
             let .Some(code) = old_file(files, "licenses/Plasma.txt") else { assert false; return }
             let .Some(blood) = old_file(files, "licenses/blood/LICENSE") else { assert false; return }
             assert code.data == mit && blood.data == vendor
+            let .Some(agents) = old_file(files, "AGENTS.md") else { assert false; return }
+            assert agents.data == std.sys.Fs.read("tutorial/AGENTS.md.in")?
+            for (name, _) in skills() {
+                let path = skill_path(name)
+                let .Some(skill) = old_file(files, path) else { assert false; return }
+                assert skill.data == std.sys.Fs.read(path)?
+            }
             assert old_file(files, ".gitattributes").is_some() && old_file(files, ".gitignore").is_some()
             assert old_file(files, "licenses/blood/THIRD-PARTY-NOTICES.md").is_some()
             assert old_file(files, "licenses/blood/UNICODE-LICENSE.txt").is_some()
             assert old_file(files, "LICENSE").is_none()
             assert old_file(files, "data/README.md").is_none()
         }
+    }
+}
+
+test "skill discovery needs no project and only reads named bundled inputs" {
+    provide { std.sys.MemFs } {
+        assert skill_command(["skills"]) == skill_command(["skills", "list"])
+        assert skill_command(["skills", "install"]).is_err()
+        assert skill_command(["skills", "show", "AGENTS.md"]).is_err()
+        assert skill_command(["skills", "show", "../project"]).is_err()
+        assert skill_command(["skills", "show"]).is_err()
+        assert skill_command(["skills", "install", "elsewhere"]).is_err()
+        assert !std.sys.Fs.exists(".agents")?
     }
 }

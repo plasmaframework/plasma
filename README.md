@@ -77,6 +77,14 @@ Keep `data/`, `shared/` and `public/` alongside the executable’s working direc
 
 **Anyone who can reach Cirrus can read and edit the journal.** The demo has no sign-in. See the [weather data and attribution](data/README.md) and [Open-Meteo usage terms](https://open-meteo.com/en/terms) before enabling live requests.
 
+## Agent-ready projects
+
+Every `plasma new` project includes a short [AGENTS.md](tutorial/AGENTS.md.in) and three project-local Agent Skills. Read [plasma-start](.agents/skills/plasma-start/SKILL.md) to get going, [plasma-routes](.agents/skills/plasma-routes/SKILL.md) for handlers and forms, or [plasma-data](.agents/skills/plasma-data/SKILL.md) for HTTP and SQLite.
+
+Run `plasma skills list` or `plasma skills show plasma-start` anywhere. Inside an older project, `plasma skills install` adds missing guidance. It keeps an existing `AGENTS.md` and stops on a conflicting skill. These commands work from the bundled CLI without a package download or a global agent configuration change.
+
+Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test successful and unsupported requests, build the server and verify the live URL.
+
 ## Inside Plasma
 
 - [Runtime](runtime/routes.blood) matches methods and paths, builds links and serves registered files. An application supplies a `plasma.App` layer. `Router.fetch` and [the HTTP server](runtime/transport.blood) use the same dispatcher.

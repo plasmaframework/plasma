@@ -30,10 +30,11 @@ python -m playwright install chromium firefox webkit
 python -B tests/dev.py
 python -B tests/packages.py
 python -B tests/installed.py
+python -B tests/skills.py
 python -B tests/weather.py
 ```
 
-These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches all three Plasma packages from a temporary local Git repository and builds Cirrus as an external consumer. This checks the capability grants that Blood enforces across package boundaries. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
+These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches all three Plasma packages from a temporary local Git repository and builds Cirrus as an external consumer. This checks the capability grants that Blood enforces across package boundaries. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
 
 To test a separate build on mobile and desktop in all three engines, use the same terminal.
 

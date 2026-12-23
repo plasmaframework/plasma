@@ -38,7 +38,7 @@ fn load_project() -> Result<Project, str> needs { std.sys.Fs } {
 
 /// A closed input list keeps build caches, local databases and examples out of the CLI.
 fn inputs() -> Vec<str> {
-    [
+    let files = [
         "workspace.blood", "package.lock", ".gitattributes", ".gitignore", "LICENSE",
         "licenses/blood/LICENSE", "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
         "runtime/package.blood", "runtime/exchange.blood", "runtime/exchange_tests.blood",
@@ -58,8 +58,10 @@ fn inputs() -> Vec<str> {
         "shared/place.html", "shared/shell.html", "public/weather.js", "public/weather.css", "public/harbour.webp",
         "tutorial/first.blood.in", "tutorial/forecast.blood.in", "tutorial/model.blood.in",
         "tutorial/cards.blood.in", "tutorial/history.blood.in", "tutorial/hello.blood.in",
-        "tutorial/weather.md", "tutorial/hello.md", "bin/tutorial.html",
+        "tutorial/weather.md", "tutorial/hello.md", "tutorial/AGENTS.md.in", "bin/tutorial.html",
     ]
+    for (name, _) in skills() { files.push(skill_path(name)) }
+    files
 }
 
 struct File {
@@ -169,6 +171,7 @@ fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
             include(mut files, path, path)?
         }
     }
+    guidance(mut files, true)?
     manifests(mut files, plan)?
     let lock = text_input("package.lock")?
     if !plan.sqlite {

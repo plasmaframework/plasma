@@ -6,6 +6,8 @@ Run `plasma dev` and visit the address it prints. Change the greeting in `app/ma
 
 Run `plasma test`, then `plasma build` and `./bin/app`. Alternatively, use Blood 0.0.19 directly with `blood test` and `blood run app.main`. The first build needs access to the pinned Blood packages or a warm Blood package cache.
 
+Working with a coding agent? Start with [AGENTS.md](AGENTS.md). The bundled skills cover project setup, routes, forms, HTTP and SQLite. Run `plasma skills list` to see them.
+
 The default address is `127.0.0.1:8055`. The port spells `BOSS` in a sufficiently generous typeface. Set `HOST` or `PORT` to change the address. For one development session, try `plasma dev --port 8056`.
 
 For an app that fetches data, use `plasma new example --client` and look at `client/client_tests.blood`. For local persistence, use `plasma new example --sqlite` and look at `sqlite/database_tests.blood`. Combine both flags to include both packages. Each project has its own sources and lockfile.

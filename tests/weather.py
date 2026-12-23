@@ -307,6 +307,13 @@ def lesson_example(cli, app, stage):
 def package_check(files, stage):
     """The first four lessons omit exactly the SQLite pin. Check every other byte."""
     assert 'LICENSE' not in files
+    assert files['AGENTS.md'] == (BLOOD / 'tutorial/AGENTS.md.in').read_bytes()
+    skills = {
+        file.relative_to(BLOOD).as_posix(): file.read_bytes()
+        for file in (BLOOD / '.agents/skills').glob('*/SKILL.md')
+    }
+    assert len(skills) == 3
+    assert {key: data for key, data in files.items() if key.startswith('.agents/')} == skills
     for name in ('.gitattributes', '.gitignore'):
         assert files[name] == (BLOOD / name).read_bytes()
     assert files['licenses/Plasma.txt'] == (BLOOD / 'LICENSE').read_bytes()
