@@ -31,7 +31,11 @@ def tutorial(page):
         img.naturalWidth === +img.getAttribute('width') && img.naturalHeight === +img.getAttribute('height'))"""),
         'Missing or incorrectly sized guide illustration',
     )
-    for selector in ('nav a', 'details a'):
+    expect(page.locator('header nav a')).to_have_text(
+        ['Docs', 'Framework', 'Quick start', 'Examples']
+    )
+    expect(page.locator('header .brand')).to_have_text('PLASMA')
+    for selector in ('.reader nav a', '.reader details a'):
         expect(page.locator(selector)).to_have_count(8)
         journey.check(
             page.locator(selector).evaluate_all("""links => links.every((link,i) =>
@@ -40,12 +44,16 @@ def tutorial(page):
         )
     for width in (320, 390, 768, 1024, 1440):
         page.set_viewport_size({'width': width, 'height': 844})
+        if width <= 720:
+            expect(page.locator('header #open')).to_be_in_viewport()
+        else:
+            expect(page.locator('aside #open')).to_have_count(1)
         journey.check(
             page.evaluate('document.documentElement.scrollWidth <= innerWidth'),
             f'Tutorial overflow at {width}',
         )
-    page.locator('nav a').nth(3).click()
-    expect(page.locator('nav a[aria-current]')).to_have_text('Render the forecast')
+    page.locator('.reader nav a').nth(3).click()
+    expect(page.locator('.reader nav a[aria-current]')).to_have_text('Render the forecast')
     page.set_viewport_size({'width': 390, 'height': 844})
     page.locator('summary').click()
     page.keyboard.press('Escape')

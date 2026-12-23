@@ -2,9 +2,20 @@ namespace reader
 
 test "the offline reader builds from the shipped lesson text and inline screenshots" {
     provide { std.sys.SystemFs } {
-        let layout = std.sys.Fs.read_text("reader/layout.html")?
         let text = std.sys.Fs.read_text("weather.md")?
-        let .Ok(html) = guide(layout, text) else { assert false; return }
+        let web = std.sys.Fs.read_text("../site/web/reader.html")?
+        let .Ok(article) = lesson_page(web, text) else { assert false; return }
+        let .Ok(html) = standalone(article) else { assert false; return }
+        assert html.contains(article)
+        assert html.contains("<body class=\"section-page\">")
+        assert html.contains("<section class=\"reader\">")
+        assert html.contains("data:image/svg+xml;base64,")
+        assert html.split_views("data:font/woff;base64,").len() == 4
+        assert html.contains("download=\"licences.txt\"")
+        assert !html.contains("<link rel=\"stylesheet\"") && !html.contains("src=\"/")
+        assert !html.contains("url(assets/") && !html.contains("@@warning@@")
+        assert html.contains(std.sys.Fs.read_text("../site/web/sections.js")?)
+        assert html.contains(std.sys.Fs.read_text("../site/web/blood.css")?)
         assert html.contains("<html lang=\"en-AU\">")
         assert html.contains("Do not use in production.")
         assert html.contains("plasma.client.fetch(") && html.contains("plasma.sqlite.Database.open(")

@@ -896,7 +896,7 @@ dialog::backdrop {
   header .sound::before {
     display: none;
   }
-  nav a {
+  header nav a {
     font-size: 0.9375rem;
   }
   #home {

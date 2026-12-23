@@ -23,8 +23,21 @@ if ($('#copy')) copy($('#copy'), $('#copy span'), $('#commands'))
 
 if ($('.reader')) {
   const menu = $('.reader details')
+  // Cirrus serves one long page. Keep the return link above the fold on phones.
+  const app = $('#open[href="/"]:not([data-cirrus])')
+  if (app && location.protocol === 'file:') app.hidden = true
+  else if (app) {
+    const sidebar = app.parentElement
+    const phone = matchMedia('(max-width: 720px)')
+    function placeLink() {
+      if (phone.matches) $('header nav').before(app)
+      else sidebar.append(app)
+    }
+    phone.addEventListener('change', placeLink)
+    placeLink()
+  }
   document.addEventListener('click', (event) => {
-    if (!menu.contains(event.target)) menu.open = false
+    if (!menu.contains(event.target) || event.target.closest('a')) menu.open = false
   })
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && menu.open) {

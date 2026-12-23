@@ -16,7 +16,7 @@ Weather data by [Open-Meteo](https://open-meteo.com/), licensed under [CC BY 4.0
 
 ## Fonts
 
-The player includes two families under the SIL Open Font License 1.1. Keep the corresponding notices with their files.
+The site and the standalone Cirrus tutorial use two families under the SIL Open Font License 1.1. The tutorial embeds both licences under **Licences**. Keep the corresponding notices with the fonts.
 
 - `mono.woff` is DM Mono, copyright 2020 The DM Mono Project Authors. [Licence](site/web/assets/OFL-dm-mono.txt)
 - `space.woff` and `bold.woff` are Space Grotesk, copyright 2020 The Space Grotesk Project Authors. [Licence](site/web/assets/OFL-space-grotesk.txt)

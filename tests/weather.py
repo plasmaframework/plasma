@@ -383,6 +383,9 @@ def tutorial(cli, tmp, reference, remix):
         assert files['README.md'] == (BLOOD / 'tutorial/weather.md').read_bytes()
         assert files['public/tutorial.html'].count(b'<h2 id=') == 8
         assert files['public/tutorial.html'].count(b'data:image/jpeg;base64,') == 5
+        assert files['public/tutorial.html'].count(b'data:font/woff;base64,') == 3
+        assert (BLOOD / 'site/web/blood.css').read_bytes() in files['public/tutorial.html']
+        assert (BLOOD / 'site/web/sections.js').read_bytes() in files['public/tutorial.html']
         assert json.loads(files['plasma.json'])['lesson'] == stage
         assert {'workspace.blood', 'cirrus/package.blood', 'runtime/package.blood'} <= files.keys()
         assert ('data/forecast.json' in files) == (stage >= 2)

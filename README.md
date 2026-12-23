@@ -81,7 +81,7 @@ Keep `data/`, `shared/` and `public/` alongside the executable’s working direc
 | `WEATHER_DB` | `weather.sqlite` | Use one private file per process, outside public files. |
 | `WEATHER_OFFLINE` | Saved forecasts | Only `0` opts in to live Open-Meteo requests. Cirrus caches live results for ten minutes and falls back to saved forecasts for a minute on failure. |
 
-**Anyone who can reach Cirrus can read and edit the journal.** The demo has no sign-in. See the [weather data and attribution](data/README.md) and [Open-Meteo usage terms](https://open-meteo.com/en/terms) before enabling live requests.
+**Shared journal, no sign-in.** Use sample data. See the [weather data and attribution](data/README.md) and [Open-Meteo usage terms](https://open-meteo.com/en/terms) before enabling live requests.
 
 ## Agent-ready projects
 

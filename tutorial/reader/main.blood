@@ -55,22 +55,26 @@ fn document(layout: str, source: str, shots: Vec<Capture>, sections: u64) -> Res
     .Ok(layout.replace("@@nav@@", nav).replace("@@article@@", article))
 }
 
+fn lesson_page(web: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
+    let lessons = web.replace("@@menu@@", "Lessons").replace("@@section@@", "Weather tutorial")
+        .replace("@@link@@", "/").replace("@@action@@", "Open Cirrus ↗")
+    guide(lessons, source)
+}
+
 fn write(args: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
-    let layout = std.sys.Fs.read_text("reader/layout.html") catch { _ => return .Err("Cannot read layout") }
     if !args.is_empty() && args != ["--site"] { return .Err("Use reader.main with optional --site") }
     let source = std.sys.Fs.read_text("weather.md") catch { _ => return .Err("Cannot read weather.md") }
-    let html = guide(layout, source)?
+    let web = web_text("reader.html")?
+    let article = lesson_page(web, source)?
+    let html = standalone(article)?
     std.sys.Fs.make_dir_all("../bin") catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("../bin/tutorial.html", html) catch { e => return .Err("$e") }
     if args == ["--site"] {
         let docs = std.sys.Fs.read_text("../site/docs.md") catch { _ => return .Err("Cannot read site/docs.md") }
-        let web = std.sys.Fs.read_text("../site/web/reader.html") catch { _ => return .Err("Cannot read web reader") }
         let manual = web.replace("@@menu@@", "Contents").replace("@@section@@", "Framework docs")
             .replace("@@link@@", "https://github.com/plasmaframework/plasma").replace("@@action@@", "GitHub ↗")
-        let lessons = web.replace("@@menu@@", "Lessons").replace("@@section@@", "Weather tutorial")
-            .replace("@@link@@", "/").replace("@@action@@", "Open Cirrus ↗")
         std.sys.Fs.write_atomic("../bin/docs.html", document(manual, docs, [], 10)?) catch { e => return .Err("$e") }
-        std.sys.Fs.write_atomic("../bin/lessons.html", guide(lessons, source)?) catch { e => return .Err("$e") }
+        std.sys.Fs.write_atomic("../bin/lessons.html", article) catch { e => return .Err("$e") }
     }
     .Ok(())
 }

@@ -232,6 +232,12 @@ section#examples {
     flex-wrap: wrap;
     gap: 1.4rem;
   }
+  .section-page header #open {
+    margin-left: auto;
+    font-weight: bold;
+    font-size: 0.875rem;
+    color: var(--cyan);
+  }
   .section-page header nav {
     width: 100%;
     justify-content: space-between;
@@ -440,6 +446,16 @@ section#examples {
   }
 }
 @media print {
+  .section-page,
+  .section-page .reader article,
+  .section-page .reader article * {
+    color: black;
+    background: white;
+    text-shadow: none;
+  }
+  .reader :is(h1, h2, h3) {
+    break-after: avoid;
+  }
   .reader {
     display: block;
   }

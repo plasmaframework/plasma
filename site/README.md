@@ -31,7 +31,7 @@ PORT=8054 blood run showcase.main -- serve
 
 The site now listens on [port 8054](http://127.0.0.1:8054/). `CIRRUS_PORT` sets the **Cirrus** links at build time. They preserve the hostname you used to open the site. Omit it and rebuild to hide the links when there is no companion server. `PORT` sets the site’s own listening port at launch.
 
-For a phone review on a trusted network, start both servers with `HOST=0.0.0.0` and open the computer’s LAN address on port `8054`. Plasma and Blood are pre-alpha. Keep the journal disposable. Everyone who can reach it can change the notes.
+For a phone review on a trusted network, start both servers with `HOST=0.0.0.0` and open the computer’s LAN address on port `8054`. Use sample notes. The journal has no sign-in.
 
 ## Sharing links
 
@@ -45,9 +45,9 @@ The [agent guide](docs.md#working-with-agents) lives at `/docs/working-with-agen
 
 ## How it works
 
-The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. [Routes and chapters](host/pages.blood) turn [the online reader](web/reader.html) and the marketing sections into pages that share [one layout](web/section.html). The self-contained copy in a generated weather app uses [the offline reader](../tutorial/reader/layout.html).
+The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. The [framework guide and tutorial](web/reader.html) share [the page layout](web/section.html) with the rest of the site. The [site builder](host/pages.blood) gives each chapter a URL. The [CLI reader](../tutorial/reader/standalone.blood) embeds the same layout, styles, fonts, licences and controls in `public/tutorial.html`. Its lesson links use local headings so a single file works offline.
 
-Rebuild after changing the assets or guide. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`.
+Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`.
 
 The [worker](web/engine.js) combines the background with [the foreground animation](web/intro.js). The [player](web/page.js), typography, artwork and score are all local. See the [licences and credits](../NOTICES.md).
 

@@ -1,0 +1,64 @@
+/// Build the file served by Cirrus from the same page and assets as the website.
+/// Once built it can be opened from disk without either server.
+namespace reader
+
+const WEB: str = "../site/web"
+const REPO: str = "https://github.com/plasmaframework/plasma"
+
+fn web_text(name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let data = std.sys.Fs.read_text("$WEB/$name") catch { _ => return .Err("Cannot read $name") }
+    .Ok(move data)
+}
+
+priv fn inline_asset(name: str, media: str) -> Result<str, str> needs { std.sys.Fs } {
+    let file = std.sys.Fs.read("$WEB/$name") catch { e => return .Err("Cannot read $name ($e)") }
+    let data = std.enc.base64_str(file, .Standard)
+    .Ok("data:$media;base64,$data")
+}
+
+priv fn styles() -> Result<str, str> needs { std.sys.Fs } {
+    // Only the home page uses the animated sky.
+    let css = web_text("style.css")?.replace("url(assets/sky.png)", "none")
+    for name in ["space", "bold", "mono"] {
+        let file = "assets/$name.woff"
+        let font = inline_asset(file, "font/woff")?
+        css = css.replace("url($file)", "url($font)")
+    }
+    if css.contains("url(assets/") { return .Err("Unbundled asset in tutorial CSS") }
+    .Ok(move css)
+}
+
+priv fn licences() -> Result<str, str> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text("../LICENSE") catch { _ => return .Err("Cannot read LICENSE") }
+    for family in ["dm-mono", "space-grotesk"] {
+        text.push("\n\n")
+        text.push(web_text("assets/OFL-$family.txt")?)
+    }
+    .Ok(std.enc.base64_str(text, .Standard))
+}
+
+fn standalone(lessons: str) -> Result<str, str> needs { std.sys.Fs } {
+    let frame = web_text("section.html")?
+    let mark = inline_asset("mark.svg", "image/svg+xml")?
+    let css = styles()?
+    let theme = web_text("blood.css")?
+    let script = web_text("sections.js")?
+    let notices = licences()?
+    // The app has no marketing routes. Keep lessons in this document and
+    // point framework links at the corresponding published source guides.
+    let page = frame.replace("@@title@@", "Build Cirrus in Blood")
+        .replace("/mark.svg", mark)
+        .replace("href=\"/\"", "href=\"#article\"")
+        .replace("href=\"/docs/\"", "href=\"$REPO/blob/main/site/docs.md\"")
+        .replace("href=\"/framework/\"", "href=\"$REPO\"")
+        .replace("href=\"/start/\"", "href=\"#getting-started\"")
+        .replace("href=\"/examples/\"", "href=\"$REPO/blob/main/site/docs.md#examples\" aria-current=\"page\"")
+        .replace("href=\"/notices.txt\"", "download=\"licences.txt\" href=\"data:text/plain;base64,$notices\"")
+        .replace("      @@warning@@\n", "")
+    // Insert CSS and JavaScript last so rewriting links cannot change selectors.
+    .Ok(page
+        .replace("<link rel=\"stylesheet\" href=\"/style.css\" />", "<style>$css</style>")
+        .replace("<link rel=\"stylesheet\" href=\"/blood.css\" />", "<style>$theme</style>")
+        .replace(" src=\"/sections.js\">", ">\n$script")
+        .replace("@@content@@", lessons))
+}

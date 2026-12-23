@@ -192,7 +192,7 @@ Open the same historical day in two tabs. In the first, save **Rain after lunch*
 
 Trace the write from `cirrus/controller.blood` through `cirrus/notes.blood` into `Archive.change`. The client sends the version it read. The database compares that version in the write and returns the fresh record in the same transaction. A competing update receives HTTP 409. Deleting clears the body and preserves the last internal revision, so an old tab cannot edit a replacement note.
 
-Try saving `</textarea> & @@ids@@` and refresh. The note should still be plain text. These notes are shared by everyone who can reach this server, unlike browser favourites. There is no sign-in or access control in the demo.
+Save `</textarea> & @@ids@@` and refresh. It should display as plain text. Favourites stay in the browser. Notes live in the shared SQLite database.
 
 ## Build and run
 

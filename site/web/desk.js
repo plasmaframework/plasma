@@ -15,11 +15,10 @@ const guests = [
   arrived: i === 1 || i === 4,
   revision: 0,
 }))
-let action = { ...guests[0], arrived: true },
-  submitted = false
+let action = { ...guests[0], arrived: true }
 function select(i) {
   tabs.forEach((tab, j) => tab.setAttribute('aria-pressed', String(i === j)))
-  const { name, id, arrived, revision } = action
+  const { id, arrived, revision } = action
   const code = $('#example')
   const payload = JSON.stringify({ guest: id, arrived, revision }, null, 2)
   if (i === 0)
@@ -49,11 +48,6 @@ ${payload}
 Content-Type: <span>application/json</span>
 {"guest":<em>${id}</em>,"arrived":<em>${arrived}</em>,"revision":<em>${revision + 1}</em>}`
   code.parentElement.scrollTo(0, 0)
-  $('#hint').textContent = submitted
-    ? name +
-      (arrived ? ' checked in.' : ' returned to the expected list.') +
-      ' Local preview. No data leaves your browser.'
-    : 'Check in a guest to see the HTTP exchange. This browser example uses local data.'
 }
 const views = ['blood', 'json', 'http']
 function readView() {
@@ -94,7 +88,7 @@ for (const g of guests) {
     g.arrived = !g.arrived
     action = { ...g }
     g.revision++
-    submitted = true
+    $('#hint').textContent = g.arrived ? `${g.name} checked in.` : `Check-in undone for ${g.name}.`
     paint()
     tally()
     navigate(2)

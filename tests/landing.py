@@ -5,6 +5,8 @@ The optional reference is served only through Playwright's test route.
 """
 
 import argparse
+import base64
+import re
 from contextlib import contextmanager
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -102,6 +104,15 @@ def assets():
         *sorted((WEB / 'assets').glob('OFL-*.txt')),
     ):
         assert original.read_bytes() in notices, original
+    guide = (BLOOD / 'bin/tutorial.html').read_text()
+    licences = re.search(r'href="data:text/plain;base64,([^"]+)"', guide)
+    assert licences
+    embedded = base64.b64decode(licences[1], validate=True)
+    for original in (BLOOD / 'LICENSE', *sorted((WEB / 'assets').glob('OFL-*.txt'))):
+        assert original.read_bytes() in embedded, original
+    for name in ('space.woff', 'bold.woff', 'mono.woff'):
+        font = (WEB / 'assets' / name).read_bytes()
+        assert 'data:font/woff;base64,' + base64.b64encode(font).decode() in guide
     assert (OUT / 'assets/effect.wasm').read_bytes() == (BLOOD / 'bin/effect.wasm').read_bytes()
     for name in ('index.html', 'intro.js', 'desk.js', 'engine.js'):
         content = (OUT / name).read_text().lower()
@@ -306,6 +317,43 @@ def player(page):
     expect(page.locator('#notice')).to_be_empty()
 
 
+def compare_readers(browser, site):
+    """Compare the distributed single file to the website in the same engine."""
+    standalone = browser.new_page(offline=True, java_script_enabled=False)
+    try:
+        standalone.goto((BLOOD / 'bin/tutorial.html').as_uri())
+        inspect = """() => {
+          const selectors = ['body', 'header .brand', 'header nav a', 'header nav [aria-current]',
+              '.eyebrow', 'article h1', 'article h2', 'article p', 'article blockquote', 'article img',
+              'article pre code', 'aside .panel', 'aside nav a', '.reader details', 'footer']
+          return selectors.map(query => {
+            const el = document.querySelector(query)
+            const s = getComputedStyle(el)
+            const box = el.getBoundingClientRect()
+            return [query, s.fontFamily, s.fontSize, s.fontWeight, s.lineHeight, s.color,
+                    s.backgroundColor, s.border, s.padding, s.letterSpacing, s.display,
+                    box.left, box.width, box.height]
+          })
+        }"""
+        # The load event covers the visible fonts. A page with scripts disabled
+        # cannot run an animation-frame callback to settle document.fonts.ready.
+        for page in (site, standalone):
+            assert page.evaluate(
+                "document.fonts.check('16px Space') && document.fonts.check('16px DM')"
+            )
+        for width in (320, 390, 768, 1320):
+            for page in (site, standalone):
+                page.set_viewport_size({'width': width, 'height': 850})
+                assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+            expected = site.evaluate(inspect)
+            actual = standalone.evaluate(inspect)
+            for left, right in zip(expected, actual, strict=True):
+                assert left == right, (width, left, right)
+    finally:
+        site.set_viewport_size({'width': 360, 'height': 800})
+        standalone.close()
+
+
 def permalinks(browser, base):
     """Visit all reading routes directly, as if opened from a shared message."""
     offline = browser.new_page(
@@ -339,6 +387,8 @@ def permalinks(browser, base):
         assert offline.evaluate('document.documentElement.scrollWidth <= innerWidth'), path
         if path == 'framework/':
             framework = frame()
+        if path == 'tutorial/':
+            compare_readers(browser, offline)
         if path.startswith(('docs/', 'tutorial/')):
             assert frame() == framework, path
             current = '/docs/' if path.startswith('docs/') else '/examples/'
@@ -557,9 +607,11 @@ def journey(browser, base, reference=None):
     expect(page.locator('#explore')).to_be_focused()
     page.get_by_role('button', name='Check in · Maya Chen').click()
     expect(page.locator('#count')).to_have_text('3 / 6 checked in')
+    expect(page.locator('#hint')).to_have_text('Maya Chen checked in.')
     expect(page.locator('#example')).to_contain_text('200 OK')
     page.get_by_role('button', name='Undo · Maya Chen').click()
     expect(page.locator('#count')).to_have_text('2 / 6 checked in')
+    expect(page.locator('#hint')).to_have_text('Check-in undone for Maya Chen.')
     page.locator('.inspector button').first.click()
     expect(page.locator('#example')).to_contain_text('plasma.Router.new()')
     page.get_by_role('link', name='Get started').click()
