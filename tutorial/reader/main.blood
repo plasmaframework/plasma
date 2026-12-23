@@ -20,10 +20,14 @@ fn captures() -> Vec<Capture> {
 }
 
 fn guide(layout: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
+    document(layout, source, captures(), 8)
+}
+
+fn document(layout: str, source: str, shots: Vec<Capture>, sections: u64) -> Result<str, str> needs { std.sys.Fs } {
     // Keep placement independent of the prose. Ordinary Markdown readers
     // hide the comments. The standalone guide contains the images inline.
     let marked = source.clone()
-    for shot in captures() {
+    for shot in shots {
         let marker = "<!-- screenshot ${shot.key} -->"
         if marked.split_views(marker.clone()).len() != 2 { return .Err("Expected one marker for ${shot.key}") }
         marked = marked.replace(marker, "@@screen-${shot.key}@@")
@@ -31,7 +35,7 @@ fn guide(layout: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
     let article = md.to_html(marked)
     let nav = ""
     let headings = article.split_views("<h2 id=\"")
-    if headings.len() != 9 { return .Err("Expected the introduction and seven lessons") }
+    if headings.len() != sections + 1 { return .Err("Expected $sections sections") }
     for i in 1..headings.len() {
         let part = headings[i]
         let a = part.find("\">") ?? { return .Err("Missing heading id") }
@@ -40,7 +44,7 @@ fn guide(layout: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
         let label = part[a+2..b]
         nav.push("<a href=\"#$id\">$label</a>\n")
     }
-    for shot in captures() {
+    for shot in shots {
         let placeholder = "<p>@@screen-${shot.key}@@</p>"
         if !article.contains(placeholder) { return .Err("Expected a separate line for ${shot.key}") }
         let file = std.sys.Fs.read("screens/${shot.key}.jpg") catch { e => return .Err("$e") }
@@ -51,18 +55,29 @@ fn guide(layout: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
     .Ok(layout.replace("@@nav@@", nav).replace("@@article@@", article))
 }
 
-fn write() -> Result<(), str> needs { std.sys.Fs } {
+fn write(args: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
     let layout = std.sys.Fs.read_text("reader/layout.html") catch { _ => return .Err("Cannot read layout") }
+    if !args.is_empty() && args != ["--site"] { return .Err("Use reader.main with optional --site") }
     let source = std.sys.Fs.read_text("weather.md") catch { _ => return .Err("Cannot read weather.md") }
     let html = guide(layout, source)?
     std.sys.Fs.make_dir_all("../bin") catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("../bin/tutorial.html", html) catch { e => return .Err("$e") }
+    if args == ["--site"] {
+        let docs = std.sys.Fs.read_text("../site/docs.md") catch { _ => return .Err("Cannot read site/docs.md") }
+        let web = std.sys.Fs.read_text("../site/web/reader.html") catch { _ => return .Err("Cannot read web reader") }
+        let manual = web.replace("@@menu@@", "Contents").replace("@@section@@", "Framework docs")
+            .replace("@@link@@", "https://github.com/plasmaframework/plasma").replace("@@action@@", "GitHub ↗")
+        let lessons = web.replace("@@menu@@", "Lessons").replace("@@section@@", "Weather tutorial")
+            .replace("@@link@@", "/").replace("@@action@@", "Open Cirrus ↗")
+        std.sys.Fs.write_atomic("../bin/docs.html", document(manual, docs, [], 10)?) catch { e => return .Err("$e") }
+        std.sys.Fs.write_atomic("../bin/lessons.html", guide(lessons, source)?) catch { e => return .Err("$e") }
+    }
     .Ok(())
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
-        match write() {
+        match write(std.os.args()) {
             .Ok(_) => 0,
             .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
         }

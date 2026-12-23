@@ -31,6 +31,8 @@ Open [the greeting](http://127.0.0.1:8055/hello/Sydney), edit `app/main.blood` a
 
 The default port is **8055**, because it spells **BOSS** if you squint. This concludes the technical justification.
 
+The [framework guide](site/docs.md) includes runnable examples for routes, forms, middleware, HTTP and SQLite. [Working with agents](site/docs.md#working-with-agents) includes a first prompt.
+
 ### Build Cirrus
 
 The [seven-lesson weather tutorial](tutorial/weather.md) starts with a single route and finishes with forecasts for 20 cities, comparisons, a 7,305-day Sydney archive and a SQLite journal. Follow it from lesson one or generate the finished app.
@@ -43,6 +45,10 @@ plasma dev
 ```
 
 Open [Cirrus](http://127.0.0.1:8055/) and its [illustrated guide](http://127.0.0.1:8055/tutorial). The same guide works offline at `public/tutorial.html`. For the step-by-step version, run `plasma new lessons --weather --lesson 1` in a new directory and use `plasma lesson 2` inside `lessons` to advance. The CLI checks for conflicting edits before writing. Keep your own changes under version control.
+
+### Edit a record collection
+
+[Sleeve](https://github.com/plasmaframework/album-editor) is a separate Plasma application. Its [tutorial](https://github.com/plasmaframework/album-editor/blob/main/TUTORIAL.md) takes you through named routes, form validation, conflicting edits and a new endpoint. The UI works with or without JavaScript.
 
 ### Add HTTP or SQLite
 

@@ -81,13 +81,18 @@ async function textures() {
   logo.drawImage(mark, 0, 0)
   mark.close()
   const panels = shots.map((image, i) => {
-    const ctx = panel(image.width + 36, image.height + 100, 'SYSTEMS NIGHT', i === 2 ? pink : cyan)
+    const ctx = panel(
+      image.width + 36,
+      image.height + 100,
+      'PLASMA / BROWSER',
+      i === 2 ? pink : cyan,
+    )
     ctx.drawImage(image, 18, 82)
     image.close()
     return freeze(ctx)
   })
   panels.push(
-    code('DESK.BLOOD', cyan, [
+    code('ROUTES.BLOOD', cyan, [
       ['let router =', pink],
       ['  plasma.Router.new()', cyan],
       ['router.add(', white],
@@ -525,22 +530,21 @@ function cage(ctx, t, a) {
   ctx.restore()
 }
 
-// Same instrumental breaks as the old performance cards. All numbers
-// describe the current tutorial and its saved inputs.
+// Three beats in the life of a Plasma app, timed to Copper Spill.
 function highlights(ctx, b) {
   const cards = [
-    [12.25, 15.25, '7', 'RUNNABLE LESSONS', 'BUILD CIRRUS IN BLOOD', 0],
-    [24.75, 31.25, '20', 'CITIES', 'FORECASTS VIA PLASMA.CLIENT', 2],
-    [40.75, 47.25, '7,305', 'DAYS OF WEATHER', 'HISTORY VIA PLASMA.SQLITE', 0],
+    [12.25, 15.25, 'ROUTES', 'MATCH A REQUEST', 'GET /hello/:name', 0],
+    [24.75, 31.25, 'HTML', 'RENDER ON THE SERVER', 'plasma.html(page)', 2],
+    [40.75, 47.25, 'NATIVE', 'COMPILE YOUR APP', 'plasma build', 0],
   ]
-  for (const [start, stop, num, label, foot, colour] of cards) {
+  for (const [start, stop, title, label, foot, colour] of cards) {
     const a = gate(b, start, stop, 0.45)
     if (!a) continue
-    letters(ctx, num, 960, 274 + (1 - a) * 50, 34, 0, 0, a, colour)
-    letters(ctx, label, 960, 600, 11, 0, 0, a, 3)
+    letters(ctx, title, 960, 274 + (1 - a) * 50, 34, 0, 0, a, colour)
+    letters(ctx, label, 960, 600, 12, 0, 0, a, 3)
     ctx.save()
     ctx.globalAlpha = a
-    ctx.font = '58px DM,monospace'
+    ctx.font = '66px DM,monospace'
     ctx.textAlign = 'center'
     ctx.fillStyle = white
     ctx.fillText(foot, 960, 804)

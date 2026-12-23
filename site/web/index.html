@@ -6,14 +6,14 @@
     <meta name="theme-color" content="#060315" />
     <meta
       name="description"
-      content="Plasma is a pre-alpha web framework written in Blood. Play the real-time intro and build Cirrus with Plasma’s HTTP client and SQLite in seven lessons."
+      content="Build web apps in Blood with Plasma. Define routes, serve HTML and JSON, call APIs and use SQLite. Compile your server to a native executable."
     />
-    <link rel="icon" href="mark.svg" />
+    <link rel="icon" href="/mark.svg" />
     <title>Plasma — In Blood</title>
-    <link rel="preload" as="image" href="assets/plasma.png" />
-    <link rel="stylesheet" href="style.css" />
-    <link rel="stylesheet" href="blood.css" />
-    <script type="module" src="page.js"></script>
+    <link rel="preload" as="image" href="/assets/plasma.png" />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/blood.css" />
+    <script type="module" src="/page.js"></script>
   </head>
   <body>
     <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -33,14 +33,6 @@
           stroke="currentColor"
           stroke-width="2"
           d="M3 9V4h6m6 0h6v5m0 6v5h-6m-6 0H3v-5"
-        />
-      </symbol>
-      <symbol id="files" viewBox="0 0 24 24">
-        <path
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.6"
-          d="M9 8h11v13H9zM5 16H4V3h11v1"
         />
       </symbol>
       <symbol id="step" viewBox="0 0 16 16">
@@ -64,15 +56,14 @@
         </div>
         <div class="shade"></div>
         <header>
-          <a class="brand" href="#home">
-            <img src="mark.svg" width="40" height="36" alt="" />
+          <a class="brand" href="/">
+            <img src="/mark.svg" width="40" height="36" alt="" />
             PLASMA
           </a>
           <nav aria-label="Main">
-            <a href="tutorial.html">Tutorial</a>
-            <a href="tutorial.html" data-cirrus hidden>Cirrus</a>
-            <a href="#framework">Framework</a>
-            <a href="#start">Quick start</a>
+            <a href="/docs/">Docs</a>
+            <a href="/framework/">Framework</a>
+            <a href="/examples/">Examples</a>
             <a class="source" href="https://github.com/plasmaframework/plasma">GitHub ↗</a>
           </nav>
           <button class="sound" aria-pressed="false">
@@ -88,7 +79,7 @@
         </header>
         <div class="intro">
           <h1>
-            <img src="assets/plasma.png" width="1664" height="448" alt="Plasma" />
+            <img src="/assets/plasma.png" width="1664" height="448" alt="Plasma" />
             <i></i>
             <i></i>
             <i></i>
@@ -103,42 +94,47 @@
             </strong>
           </p>
           <div class="ctas">
-            <button class="btn primary" id="launch">
+            <a class="btn primary" id="launch" href="/intro/">
               <svg><use href="#play" /></svg>
               Play demo
-            </button>
-            <a class="btn" href="tutorial.html">
+            </a>
+            <a class="btn" href="/start/">
               <svg><use href="#terminal" /></svg>
               Get started
             </a>
           </div>
-          <div class="benefits" role="group" aria-label="Cirrus highlights">
+          <div class="benefits" role="group" aria-label="Framework highlights">
             <button class="icon" id="previous" aria-label="Previous highlight">
               <svg><use href="#step" /></svg>
             </button>
-            <button
+            <a
+              href="/guide/"
               id="explore"
               aria-haspopup="dialog"
-              aria-controls="lessons"
-              title="Explore the seven lessons"
+              aria-controls="guide"
+              title="Explore Plasma"
             >
               <span class="benefit">
-                <b>7 lessons</b>
-                to build a weather app
+                <b>Named routes</b>
+                for pages and APIs
               </span>
               <span class="benefit" hidden>
-                <b>20 cities</b>
-                with saved forecasts
+                <b>HTML first</b>
+                add JavaScript as needed
               </span>
               <span class="benefit" hidden>
-                <b>7,305 days</b>
-                of Sydney weather
+                <b>Native builds</b>
+                with one CLI command
+              </span>
+              <span class="benefit" hidden>
+                <b>Agent-ready</b>
+                skills in every project
               </span>
               <span class="explore-label">
                 <svg aria-hidden="true"><use href="#chart" /></svg>
-                Explore Cirrus · Pre-alpha
+                Explore Plasma · Pre-alpha
               </span>
-            </button>
+            </a>
             <button class="icon" id="next" aria-label="Next highlight">
               <svg><use href="#step" /></svg>
             </button>
@@ -146,133 +142,50 @@
           <span id="notice" role="status"></span>
         </div>
         <div class="deck">
-          <div class="performance">
-            <button class="icon" id="motion" aria-label="Pause animation" title="Pause animation">
-              <svg><use href="#pause" /></svg>
-            </button>
-            <span id="fps" title="WASM frames rendered per second">Warming up</span>
-            <span class="tech">Blood + Wasm</span>
-          </div>
-          <div class="palettes" role="group" aria-label="Colour palette">
-            <span>Palette</span>
-            <button aria-pressed="true" aria-label="Neon palette" title="Neon"></button>
-            <button aria-pressed="false" aria-label="Glacier palette" title="Glacier"></button>
-            <button aria-pressed="false" aria-label="Sunset palette" title="Sunset"></button>
-          </div>
+          <button class="icon" id="motion" aria-label="Pause animation" title="Pause animation">
+            <svg><use href="#pause" /></svg>
+          </button>
         </div>
       </section>
       <div class="wrap">
-        <section id="framework">
-          <div class="eyebrow">The framework</div>
-          <h2>One route. One check-in.</h2>
-          <p>
-            Check in a guest at Systems Night. Follow the request from the browser to a Plasma route
-            and see the data a Blood handler receives.
-          </p>
-          <div class="desks">
-            <div class="panel">
-              <div class="bar"><span>Check-in desk</span></div>
-              <div class="desk">
-                <div class="tally">
-                  <h3>Guest list</h3>
-                  <span id="count" aria-live="polite"></span>
-                </div>
-                <progress max="6" value="2" aria-label="Guests checked in"></progress>
-                <ul id="guests"></ul>
-              </div>
-            </div>
-            <div class="inspector">
-              <div class="tabs" role="group" aria-label="View example">
-                <button aria-pressed="true">Blood</button>
-                <button aria-pressed="false">JSON</button>
-                <button aria-pressed="false">HTTP</button>
-              </div>
-              <pre tabindex="0" aria-label="Code example"><code id="example"></code></pre>
-              <p id="hint">
-                Check in a guest to see the HTTP exchange. This browser example uses local data.
-              </p>
-            </div>
-          </div>
-        </section>
-        <section id="start">
-          <div>
-            <div class="eyebrow">Quick start</div>
-            <h2>Run Plasma locally.</h2>
-            <p>
-              Install
-              <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.19">Blood 0.0.19</a>
-              and
-              <a href="https://github.com/plasmaframework/plasma">clone Plasma</a>
-              to run Cirrus on port
-              <code>8055</code>
-              with saved forecasts and a local SQLite journal. If this site is already using that
-              port, run
-              <code>plasma dev --port 8056</code>
-              instead.
-            </p>
-            <a class="btn primary" href="tutorial.html#getting-started">Start the tutorial</a>
-          </div>
-          <div class="commands">
-            <div class="tabs">
-              <span>Terminal</span>
-              <button id="copy">
-                <svg><use href="#files" /></svg>
-                <span>Copy</span>
-              </button>
-            </div>
-            <pre
-              tabindex="0"
-            ><code id="commands">git clone https://github.com/plasmaframework/plasma.git
-cd plasma
-blood run plasmac.main -- bundle
-export PATH="$PWD/bin:$PATH"
-cd "$(mktemp -d)"
-plasma new cirrus --weather
-cd cirrus
-plasma dev</code></pre>
-          </div>
-        </section>
-        <p class="warning">
-          <strong>Pre-alpha.</strong>
-          Plasma and Blood are experimental. Blood’s ownership checker has known gaps. Its
-          cryptography and TLS are unaudited. Do not use in production.
-        </p>
+        @@framework@@
+        @@start@@
+        @@examples@@
+        @@warning@@
         <footer>
-          <a class="brand" href="#home">
-            <img src="mark.svg" width="40" height="36" alt="" />
+          <a class="brand" href="/">
+            <img src="/mark.svg" width="40" height="36" alt="" />
             PLASMA
           </a>
           <span>In Blood</span>
-          <a href="tutorial.html">Weather tutorial</a>
+          <a href="/start/">Quick start</a>
           <a href="https://blood-lang.org/">Blood ↗</a>
-          <a href="notices.txt">Licences</a>
+          <a href="/notices.txt">Licences</a>
           <a href="#home">Back to top</a>
         </footer>
       </div>
     </main>
-    <dialog id="lessons" aria-labelledby="lessons-title">
+    <dialog id="guide" aria-labelledby="guide-title">
       <form method="dialog" class="bar">
-        <h2 id="lessons-title">Build Cirrus in Blood</h2>
-        <button class="icon" aria-label="Close lessons" autofocus>
+        <h2 id="guide-title">Inside Plasma</h2>
+        <button class="icon" aria-label="Close framework guide" autofocus>
           <svg><use href="#close" /></svg>
         </button>
       </form>
-      <div class="lesson-list" tabindex="0" role="region" aria-label="Weather tutorial">
-        <p>Start with a single page. Each lesson leaves you with a working app.</p>
+      <div class="guide-list" tabindex="0" role="region" aria-label="Framework guide">
+        <p>Start with a route. Add the packages your app needs.</p>
         <ol>
-          <li><a href="tutorial.html#serve-sydney">Serve Sydney</a></li>
-          <li><a href="tutorial.html#fetch-forecasts">Fetch forecasts</a></li>
-          <li><a href="tutorial.html#render-the-forecast">Render the forecast</a></li>
-          <li><a href="tutorial.html#compare-cities">Compare cities</a></li>
-          <li><a href="tutorial.html#explore-sydney-history">Explore Sydney history</a></li>
-          <li><a href="tutorial.html#keep-a-weather-journal">Keep a weather journal</a></li>
-          <li><a href="tutorial.html#build-and-run">Build and run</a></li>
+          <li><a href="/docs/create-a-project/">Create a project</a></li>
+          <li><a href="/docs/routes-and-urls/">Match routes and build URLs</a></li>
+          <li><a href="/docs/html-and-json/">Return HTML and JSON</a></li>
+          <li><a href="/docs/forms-and-actions/">Handle form submissions</a></li>
+          <li><a href="/docs/middleware/">Run middleware</a></li>
+          <li><a href="/docs/http-client/">Call HTTP APIs</a></li>
+          <li><a href="/docs/sqlite/">Work with SQLite</a></li>
+          <li><a href="/docs/testing-and-builds/">Test and build</a></li>
+          <li><a href="/docs/working-with-agents/">Work with agents</a></li>
         </ol>
-        <p>
-          Plasma and Blood are pre-alpha. Use disposable data. Everyone who can reach the demo can
-          edit its journal.
-        </p>
-        <a class="open-cirrus" data-cirrus hidden href="tutorial.html">Open Cirrus →</a>
+        <p>Plasma and Blood are pre-alpha. Use disposable data and keep them out of production.</p>
       </div>
     </dialog>
     <dialog id="theatre" aria-label="Plasma ’88 — In Blood">
@@ -281,7 +194,7 @@ plasma dev</code></pre>
           id="movie"
           width="640"
           height="360"
-          aria-label="Plasma — In Blood. A real-time intro with flying check-in windows and seven lessons for building Cirrus."
+          aria-label="Plasma — In Blood. Match a request, render HTML on the server and compile a native web app."
         ></canvas>
       </div>
       <span id="loading" hidden>Loading Plasma ’88…</span>
@@ -319,7 +232,7 @@ plasma dev</code></pre>
       </div>
     </dialog>
     <noscript>
-      This demo needs JavaScript and WebAssembly. You can still read the tutorial and run Cirrus.
+      The intro needs JavaScript and WebAssembly. You can still read the <a href="/docs/">framework docs</a>.
     </noscript>
   </body>
 </html>

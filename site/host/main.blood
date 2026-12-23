@@ -9,16 +9,21 @@ const SCRIPT: str = "text/javascript; charset=utf-8"
 /// Public path, source, media type. The host only serves the build's own list.
 fn inventory() -> Vec<(str, str, str)> {
     let files: Vec<(str, str, str)> = [
-        ("index.html", "site/web/index.html", HTML),
-        ("tutorial.html", "bin/tutorial.html", HTML),
         ("notices.txt", "bin/notices.txt", "text/plain; charset=utf-8"),
+        ("404.html", "site/web/section.html", HTML),
+        ("llms.txt", "site/web/llms.txt", "text/plain; charset=utf-8"),
         ("page.js", "site/web/page.js", SCRIPT),
         ("style.css", "site/web/style.css", "text/css; charset=utf-8"),
         ("mark.svg", "site/web/mark.svg", "image/svg+xml"),
         ("blood.css", "site/web/blood.css", "text/css; charset=utf-8"),
         ("assets/effect.wasm", "bin/effect.wasm", "application/wasm"),
     ]
-    for js in ["engine", "intro", "desk", "connect"] {
+    for skill in ["plasma-start", "plasma-routes", "plasma-data"] {
+        let path = "skills/$skill/SKILL.md"
+        files.push((path.clone(), ".agents/$path", "text/plain; charset=utf-8"))
+    }
+    for page in pages() { files.push(page.clone()) }
+    for js in ["engine", "intro", "desk", "sections", "connect"] {
         files.push(("$js.js", "site/web/$js.js", SCRIPT))
     }
     for name in ["desk0", "desk1", "desk2"] {
@@ -36,14 +41,28 @@ fn inventory() -> Vec<(str, str, str)> {
 
 fn router() -> plasma.Router {
     let routes = plasma.Router.new()
-    routes.asset("/", "$ROOT/index.html", HTML)
-    routes.asset("/tutorial", "$ROOT/tutorial.html", HTML)
-    for (file, _, media) in inventory() { routes.asset("/$file", "$ROOT/$file", media) }
+    routes.default_handler = "missing"
+    for (file, _, media) in inventory() {
+        let target = "$ROOT/$file"
+        routes.asset("/$file", target, media)
+        if file.ends_with("index.html") {
+            let path = "/${file[0..file.len() - 10]}"
+            routes.asset(path, target, media)
+            if path != "/" { routes.asset(path[0..path.len() - 1].clone(), target, media) }
+        }
+    }
+    routes.asset("/docs.html", "$ROOT/docs/index.html", HTML)
+    routes.asset("/tutorial.html", "$ROOT/tutorial/index.html", HTML)
     routes
 }
 
-layer Site: plasma.App {
-    fn handle(_req: plasma.Request) -> plasma.Response { plasma.text("Not found", 404) }
+layer Site: plasma.App needs { std.sys.Fs } {
+    fn handle(_req: plasma.Request) -> plasma.Response {
+        match (try std.sys.Fs.read_regular_bounded_nofollow("$ROOT/404.html", 65536)) {
+            .Ok(page) => plasma.bytes(page.into_vec(), HTML, 404),
+            .Err(_) => plasma.text("Not found", 404),
+        }
+    }
 }
 
 fn compile(args: Vec<str>, cwd: str) -> Result<(), str> needs { std.sys.Process } {
@@ -64,12 +83,12 @@ fn linked_html(page: str, port: str) -> Result<str, str> {
         }
         "<meta name=\"cirrus-port\" content=\"$value\">"
     }
-    let link = "<script defer src=\"connect.js\"></script>"
+    let link = "<script defer src=\"/connect.js\"></script>"
     let html = page.replace("</head>", "$meta$link</head>")
     // A standalone guide links back to its own app. Only the copy served
     // alongside the film needs a link to the separate weather server.
-    .Ok(html.replace("class=\"brand\" href=\"#article\"", "class=\"brand\" href=\"./\"")
-        .replace("href=\"/\" id=\"open\"", "href=\"./\" id=\"open\" data-cirrus hidden"))
+    .Ok(html.replace("class=\"brand\" href=\"#article\"", "class=\"brand\" href=\"/\"")
+        .replace("href=\"/\" id=\"open\"", "href=\"/\" id=\"open\" data-cirrus hidden"))
 }
 
 /// Static hosts also need the licence text distributed with the player.
@@ -87,17 +106,18 @@ fn notices() -> Result<str, str> needs { std.sys.Fs } {
 
 fn build(port: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
     let _ = linked_html("", port)?
-    compile(["run", "reader.main"], "tutorial")?
+    compile(["run", "reader.main", "--", "--site"], "tutorial")?
     std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("bin/notices.txt", notices()?) catch { e => return .Err("$e") }
     compile(["build", "effect.frame", "--release", "--emit", "cdylib", "--target",
              "wasm32-unknown-unknown", "-o", "bin/effect.wasm"], "")?
-    std.sys.Fs.make_dir_all("$ROOT/assets") catch { e => return .Err("$e") }
     for (file, source, media) in inventory() {
         let data = std.sys.Fs.read(source) catch { e => return .Err("Cannot read $source ($e)") }
+        let parent = std.path.parent(file) ?? "."
+        std.sys.Fs.make_dir_all("$ROOT/$parent") catch { e => return .Err("$e") }
         if media == HTML {
             let page = std.text.from_utf8(data) catch { _ => return .Err("Invalid HTML in $source") }
-            std.sys.Fs.write_atomic("$ROOT/$file", linked_html(page, port)?) catch { e => return .Err("$e") }
+            std.sys.Fs.write_atomic("$ROOT/$file", render_page(file, page, port)?) catch { e => return .Err("$e") }
         } else {
             std.sys.Fs.write_atomic("$ROOT/$file", data) catch { e => return .Err("$e") }
         }

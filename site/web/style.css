@@ -131,8 +131,6 @@ nav,
 .intro,
 .ctas,
 .btn,
-.performance,
-.palettes,
 .icon,
 .eq,
 footer,
@@ -244,7 +242,7 @@ header .sound::before {
   align-self: center;
   margin-top: -3.7svh;
 }
-h1 {
+.intro h1 {
   position: relative;
   margin: 0;
   width: min(63vw, 108svh, 74rem);
@@ -370,6 +368,7 @@ h1 img {
   transform: scaleX(-1);
 }
 #explore {
+  text-align: center;
   flex: 1;
   min-width: 0;
   text-shadow:
@@ -460,16 +459,7 @@ h1 img {
   padding: 0.5rem;
 }
 .deck {
-  justify-content: space-between;
   padding: 0 var(--pad) max(env(safe-area-inset-bottom), 3.1svh);
-  font: 0.8125rem var(--mono);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  color: #e7e0ff;
-  text-shadow: 0 1px 5px #070118;
-}
-.performance {
-  gap: 1rem;
 }
 .icon {
   width: 44px;
@@ -491,45 +481,6 @@ h1 img {
 #motion svg {
   width: 16px;
   height: 16px;
-}
-#fps {
-  min-width: 6ch;
-}
-.tech {
-  border-left: 1px solid #8c7dab8f;
-  padding-left: 1rem;
-}
-.palettes {
-  gap: 2px;
-  margin-right: -6px;
-}
-.palettes span {
-  margin-right: 0.9rem;
-}
-.palettes button {
-  display: grid;
-  place-items: center;
-  width: 38px;
-  height: 44px;
-}
-.palettes button::before {
-  content: '';
-  width: 21px;
-  height: 21px;
-  background: linear-gradient(135deg, #ff2b97 50%, #61f1ff 50%);
-}
-.palettes button:nth-of-type(2)::before {
-  background: linear-gradient(135deg, #4cfaaf 50%, #3e76fe 50%);
-}
-.palettes button:last-child::before {
-  background: linear-gradient(135deg, #ffce53 50%, #fc435f 50%);
-}
-.palettes button[aria-pressed='true']::before {
-  outline: 2px solid white;
-  outline-offset: 3px;
-}
-.palettes button:hover::before {
-  scale: 1.1;
 }
 .paused #stars i,
 .paused h1 i,
@@ -785,7 +736,7 @@ dialog {
 dialog::backdrop {
   background: #000;
 }
-#lessons {
+#guide {
   width: min(36rem, 94vw);
   height: fit-content;
   max-height: 90dvh;
@@ -794,44 +745,44 @@ dialog::backdrop {
   box-shadow: 6px 6px #4927a7;
   background: #0d0920;
 }
-#lessons[open] {
+#guide[open] {
   display: flex;
   flex-direction: column;
 }
-#lessons::backdrop {
+#guide::backdrop {
   background: #030010d6;
 }
-#lessons .bar {
+#guide .bar {
   padding: 0 0.35rem 0 1rem;
 }
-#lessons h2 {
+#guide h2 {
   margin: 0;
   font: inherit;
   letter-spacing: inherit;
 }
-#lessons .bar::after {
+#guide .bar::after {
   display: none;
 }
-#lessons .bar .icon {
+#guide .bar .icon {
   margin-left: auto;
 }
-#lessons .icon:hover {
+#guide .icon:hover {
   color: #5c1959;
 }
-#lessons .icon:focus-visible {
+#guide .icon:focus-visible {
   outline: 2px solid var(--ink);
   outline-offset: -5px;
 }
-.lesson-list {
+.guide-list {
   overflow-y: auto;
   overscroll-behavior: contain;
   padding: clamp(0.85rem, 3vw, 1.5rem);
   font-size: clamp(0.85rem, 2.8vw, 1rem);
 }
-.lesson-list:focus-visible {
+.guide-list:focus-visible {
   outline-offset: -3px;
 }
-.lesson-list p {
+.guide-list p {
   color: #d9d1f4;
   line-height: 1.5;
   margin: 0;
@@ -941,10 +892,8 @@ dialog::backdrop {
   }
 }
 @media (max-width: 720px) {
-  nav a[href^='#'],
-  .tech,
-  header .sound::before,
-  .palettes span {
+  #home nav a:not(:first-child),
+  header .sound::before {
     display: none;
   }
   nav a {
@@ -953,12 +902,6 @@ dialog::backdrop {
   #home {
     --pad: 5.5vw;
     min-height: 30rem;
-  }
-  .deck {
-    font-size: 0.8125rem;
-  }
-  .performance {
-    gap: 0.7rem;
   }
   header {
     padding-top: max(env(safe-area-inset-top), 1.25rem);

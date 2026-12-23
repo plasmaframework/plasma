@@ -1,0 +1,36 @@
+<section id="framework">
+  <div class="eyebrow">The framework</div>
+  <h2>From request to response.</h2>
+  <p>
+    Plasma takes its cues from Remix 3.5. Define a route, handle the request
+    and return HTML or JSON. Test the same handler in memory, then run it over HTTP.
+  </p>
+  <p>
+    Try a POST below. Check in a guest and switch between the Blood code, the JSON payload
+    and the HTTP response. This example runs in your browser.
+  </p>
+  <div class="desks">
+    <div class="panel">
+      <div class="bar"><span>Check-in desk</span></div>
+      <div class="desk">
+        <div class="tally">
+          <h3>Guest list</h3>
+          <span id="count" aria-live="polite"></span>
+        </div>
+        <progress max="6" value="2" aria-label="Guests checked in"></progress>
+        <ul id="guests"></ul>
+      </div>
+    </div>
+    <div class="inspector">
+      <div class="tabs" role="group" aria-label="View example">
+        <button aria-pressed="true">Blood</button>
+        <button aria-pressed="false">JSON</button>
+        <button aria-pressed="false">HTTP</button>
+      </div>
+      <pre tabindex="0" aria-label="Code example"><code id="example"></code></pre>
+      <p id="hint">
+        Check in a guest to see the HTTP exchange. This browser example uses local data.
+      </p>
+    </div>
+  </div>
+</section>

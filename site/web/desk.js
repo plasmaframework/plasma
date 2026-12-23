@@ -55,7 +55,20 @@ Content-Type: <span>application/json</span>
       ' Local preview. No data leaves your browser.'
     : 'Check in a guest to see the HTTP exchange. This browser example uses local data.'
 }
-tabs.forEach((t, i) => (t.onclick = () => select(i)))
+const views = ['blood', 'json', 'http']
+function readView() {
+  const view = new URLSearchParams(location.search).get('view')
+  select(Math.max(0, views.indexOf(view)))
+}
+function navigate(index) {
+  const url = new URL(location.href)
+  url.searchParams.set('view', views[index])
+  if (url.pathname === '/') url.hash = 'framework'
+  if (url.href !== location.href) history.pushState(null, '', url)
+  select(index)
+}
+tabs.forEach((t, i) => (t.onclick = () => navigate(i)))
+window.addEventListener('popstate', readView)
 function tally() {
   const total = guests.filter((g) => g.arrived).length
   $('progress').value = total
@@ -84,9 +97,9 @@ for (const g of guests) {
     submitted = true
     paint()
     tally()
-    select(2)
+    navigate(2)
   }
   paint()
 }
 tally()
-select(0)
+readView()

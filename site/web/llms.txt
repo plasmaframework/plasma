@@ -1,0 +1,21 @@
+# Plasma
+
+> A pre-alpha web framework in Blood, inspired by Remix 3.5. Use Blood 0.0.19. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript.
+
+## First project
+
+Build the CLI with `blood run plasmac.main -- bundle` from the [source checkout](https://github.com/plasmaframework/plasma). Add its bin directory to PATH. Run `plasma new hello` in a separate directory and open the generated hello project. Read AGENTS.md and plasma.json. Use `plasma test`, `plasma build` and `plasma dev`. The default address is http://127.0.0.1:8055/. Use disposable data.
+
+## Agent Skills
+
+- [plasma-start](/skills/plasma-start/SKILL.md) covers setup, local development, builds and the weather tutorial.
+- [plasma-routes](/skills/plasma-routes/SKILL.md) covers handlers, HTML, JSON, form actions, middleware and tests.
+- [plasma-data](/skills/plasma-data/SKILL.md) covers fake HTTP responses, bound SQL values and transactions.
+
+## Guides
+
+- [Working with agents](/docs/working-with-agents/)
+- [Framework guide](/docs/)
+- [Full guide in Markdown](https://raw.githubusercontent.com/plasmaframework/plasma/main/site/docs.md)
+- [Step-by-step tutorial](/tutorial/)
+- [Record collection editor](https://github.com/plasmaframework/album-editor/blob/main/TUTORIAL.md)

@@ -1,6 +1,6 @@
 # Plasma ’88 — In Blood
 
-The landing page plays the 30-second Plasma intro in real time. The chrome lettering, neon palettes, flying windows and **Copper Spill** score are back. The new title reads **Plasma — In Blood**. Red drops follow the beat, and the cards introduce the Cirrus weather tutorial.
+The site introduces the Plasma web framework. The 30-second **Plasma — In Blood** intro follows a route through server-rendered HTML to a native build, with chrome lettering, red drops, flying windows and the original **Copper Spill** score.
 
 ## Play the intro
 
@@ -15,8 +15,8 @@ Open the printed address. By default it’s [127.0.0.1 on port 8055](http://127.
 
 - Select **Sound** or press `m` in the player to toggle the music.
 - Use the play button or space bar to pause and resume. Drag the timeline to seek. Press Escape to leave the player.
-- The home screen has a separate motion control and three palettes. A reduced-motion preference pauses the background on arrival.
-- **Get started** opens the illustrated tutorial. The check-in desk below the intro is an interactive browser example. Its guest list resets on reload.
+- The home screen has a separate motion control. A reduced-motion preference pauses the background on arrival.
+- **Get started** opens the quick start. **Docs** opens the [framework guide](docs.md). The check-in desk below the intro is an interactive browser example. Its guest list resets on reload.
 
 Playback needs WebAssembly SIMD, a worker and offscreen canvas support. Use HTTP so the browser can load the worker and renderer. The weather app and the CLI work without a WebAssembly linker.
 
@@ -26,16 +26,28 @@ Start [Cirrus](../README.md#get-started) on its default port. In a second termin
 
 ```sh
 CIRRUS_PORT=8055 blood run showcase.main -- build
-PORT=8053 blood run showcase.main -- serve
+PORT=8054 blood run showcase.main -- serve
 ```
 
-The site now listens on [port 8053](http://127.0.0.1:8053/). `CIRRUS_PORT` sets the **Cirrus** links at build time. They preserve the hostname you used to open the site. Omit it and rebuild to hide the links when there is no companion server. `PORT` sets the site’s own listening port at launch.
+The site now listens on [port 8054](http://127.0.0.1:8054/). `CIRRUS_PORT` sets the **Cirrus** links at build time. They preserve the hostname you used to open the site. Omit it and rebuild to hide the links when there is no companion server. `PORT` sets the site’s own listening port at launch.
 
-For a phone review on a trusted network, start both servers with `HOST=0.0.0.0` and open the computer’s LAN address on port `8053`. Plasma and Blood are pre-alpha. Keep the journal disposable. Everyone who can reach it can change the notes.
+For a phone review on a trusted network, start both servers with `HOST=0.0.0.0` and open the computer’s LAN address on port `8054`. Plasma and Blood are pre-alpha. Keep the journal disposable. Everyone who can reach it can change the notes.
+
+## Sharing links
+
+Every page has its own address. Paste `/start/`, `/framework/`, `/examples/`, `/docs/forms-and-actions/` or `/tutorial/fetch-forecasts/` after the hostname. The full guides at `/docs/` and `/tutorial/` also support links to headings. Each reading page works without JavaScript.
+
+The check-in desk uses `/framework/?view=json` or `?view=http` for the selected pane. Its sample guest list is local to the page. To share a scene, pause the intro and copy the address, for example `/intro/?t=13&paused=1`.
+
+## Agent-ready apps
+
+The [agent guide](docs.md#working-with-agents) lives at `/docs/working-with-agents/`. The site serves `/llms.txt` and plain Markdown at `/skills/plasma-start/SKILL.md`, `/skills/plasma-routes/SKILL.md` and `/skills/plasma-data/SKILL.md`. These are the same app-development skills embedded in `bin/plasma`. Rebuild the site and CLI after editing a skill.
 
 ## How it works
 
-The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. Rebuild after changing the assets or guide.
+The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. [Routes and chapters](host/pages.blood) turn [the online reader](web/reader.html) and the marketing sections into pages that share [one layout](web/section.html). The self-contained copy in a generated weather app uses [the offline reader](../tutorial/reader/layout.html).
+
+Rebuild after changing the assets or guide. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`.
 
 The [worker](web/engine.js) combines the background with [the foreground animation](web/intro.js). The [player](web/page.js), typography, artwork and score are all local. See the [licences and credits](../NOTICES.md).
 
@@ -43,9 +55,20 @@ At startup the worker times a small sample of the background. If it consistently
 
 ## Static hosting
 
-For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer and the illustrated guide. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. No application server or database is needed. The local companion links stay hidden.
+For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide and the illustrated tutorial. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. No application server or database is needed. The local companion links stay hidden.
 
 Use a clean directory for deployments. The local Blood host serves only registered paths. A general static host may serve everything it finds in the upload.
+
+### Cloudflare
+
+The [Cloudflare configuration](cloudflare.config.ts) uses directory URLs and serves `404.html` with status 404 for unknown pages. After a standalone build, check the upload locally with [Cloudflare’s CLI](https://developers.cloudflare.com/cf/) from the checkout root.
+
+```sh
+cd site
+cf deploy out --dry-run
+```
+
+The dry run writes the static package to `site/.cloudflare/output/`. It leaves live traffic untouched. The upload only needs the contents of `out/`. Check a direct visit to `/docs/working-with-agents/` and confirm that a missing chapter returns the error page. Keep the example databases and local binaries out of the upload.
 
 ## Check the site
 
@@ -54,8 +77,9 @@ With the [browser test dependencies](../CONTRIBUTING.md#integration-tests) insta
 ```sh
 blood run showcase.main -- build
 blood build showcase.main -o bin/showcase
+python3 -B tests/docs.py
 python3 -B tests/landing.py
 python3 -B tests/landing.py --static
 ```
 
-The [browser test](../tests/landing.py) checks the staged assets, backdrop, drop positions, repeatable seeking, audio, focus, navigation and narrow screens in Chromium, Firefox and WebKit. It also exercises the fallback for slower devices. With `CIRRUS_PORT` unset at build time, `--static` checks that every file matches on a plain HTTP host and replays the browser tests there. The optional `--reference-wasm PATH` compares six scenes with a previous renderer that supports the original frame interface.
+Build the CLI as described in [the local checks](../CONTRIBUTING.md#local-checks) before running `tests/docs.py`. It runs the five guide examples in fresh projects. The [browser test](../tests/landing.py) checks the staged assets, backdrop, drop positions, repeatable seeking, audio, focus, navigation and narrow screens in Chromium, Firefox and WebKit. It also exercises the fallback for slower devices. With `CIRRUS_PORT` unset at build time, `--static` checks that every file matches on a plain HTTP host and replays the browser tests there. The optional `--reference-wasm PATH` compares six scenes with a previous renderer that supports the original frame interface.

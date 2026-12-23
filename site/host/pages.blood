@@ -1,0 +1,137 @@
+/// Every address has a complete index document on disk. The same list
+/// drives the local host and the static build. Only the player needs JS.
+namespace showcase
+
+fn sections() -> Vec<(str, str)> {
+    [("framework", "Framework"), ("start", "Quick start"), ("examples", "Examples")]
+}
+
+fn topics(book: str) -> Vec<str> {
+    if book == "docs" {
+        return [
+            "create-a-project", "routes-and-urls", "html-and-json", "forms-and-actions",
+            "middleware", "http-client", "sqlite", "testing-and-builds",
+            "working-with-agents", "examples",
+        ]
+    }
+    [
+        "getting-started", "serve-sydney", "fetch-forecasts", "render-the-forecast",
+        "compare-cities", "explore-sydney-history", "keep-a-weather-journal", "build-and-run",
+    ]
+}
+
+fn pages() -> Vec<(str, str, str)> {
+    let result: Vec<(str, str, str)> = []
+    for path in ["", "intro/", "guide/"] {
+        result.push(("${path}index.html", "site/web/index.html", HTML))
+    }
+    for (slug, _) in sections() {
+        result.push(("$slug/index.html", "site/web/section.html", HTML))
+    }
+    for book in ["docs", "tutorial"] {
+        let path = if book == "docs" { "bin/docs.html" } else { "bin/lessons.html" }
+        result.push(("$book/index.html", path.clone(), HTML))
+        for topic in topics(book) {
+            result.push(("$book/$topic/index.html", path.clone(), HTML))
+        }
+    }
+    result
+}
+
+priv fn fragment(name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let path = "site/web/$name.html"
+    let block = std.sys.Fs.read_text(path) catch { _ => return .Err("Cannot read $path") }
+    .Ok(block)
+}
+
+/// Apply the same page frame to sections, guides and individual chapters.
+priv fn frame(layout: str, active: str, notice: bool, title: str, move content: str) -> Result<str, str> needs { std.sys.Fs } {
+    let fields = plasma.HtmlFields.new()
+    fields.text("title", title)
+    fields.trusted("content", content)
+    let warning = if notice { fragment("warning")? } else { "" }
+    fields.trusted("warning", move warning)
+    let link = "href=\"/$active/\""
+    fields.render(layout.replace(link, "$link aria-current=\"page\""))
+}
+
+priv fn marketing(file: str, layout: str) -> Result<str, str> needs { std.sys.Fs } {
+    let fields = plasma.HtmlFields.new()
+    for (slug, title) in sections() {
+        let block = fragment(slug)?
+        if file == "$slug/index.html" {
+            let body = block.replace("<h2>", "<h1>").replace("</h2>", "</h1>")
+            return frame(layout, slug, true, title, move body)
+        }
+        if file == "index.html" || file == "intro/index.html" || file == "guide/index.html" {
+            fields.trusted(slug, move block)
+        }
+    }
+    fields.trusted("warning", fragment("warning")?)
+    fields.render(layout)
+}
+
+/// Keep the full guide for reading in one sitting and for legacy fragments.
+/// A topic URL renders just that chapter, including a link to its neighbour.
+fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
+    let list = topics(book)
+    let page = source.replace("href=\"../tutorial/weather.md\"", "href=\"/tutorial/\"")
+        .replace("href=\"../NOTICES.md\"", "href=\"/notices.txt\"")
+        .replace("href=\"../.agents/skills/", "href=\"/skills/")
+        .replace("href=\"web/llms.txt\"", "href=\"/llms.txt\"")
+    let wanted = ""
+    let next = ""
+    for i in 0..list.len() {
+        let id = list[i]
+        let url = "/$book/$id/"
+        if !page.contains("<h2 id=\"$id\">") { return .Err("Missing heading $book/$id") }
+        page = page.replace("href=\"#$id\"", "href=\"$url\"")
+        if file == "$book/$id/index.html" {
+            wanted = id.clone()
+            if i + 1 < list.len() { next = list[i + 1].clone() }
+            page = page.replace("href=\"$url\"", "href=\"$url\" aria-current=\"page\"")
+        }
+    }
+    let section = if book == "docs" { "Framework docs" } else { "Weather tutorial" }
+    if file == "$book/index.html" {
+        let title = if book == "docs" { section.clone() } else { "Build Cirrus in Blood" }
+        return .Ok((title, page))
+    }
+    if wanted.is_empty() { return .Err("Unknown topic $file") }
+    let opening = "<article id=\"article\" tabindex=\"-1\">"
+    let marker = "<h2 id=\"$wanted\">"
+    let top = page.find(opening) ?? { return .Err("Missing article") }
+    let start = page.find(marker) ?? { return .Err("Missing $wanted") }
+    let title_end = page.find_from("</h2>", start) ?? { return .Err("Unclosed heading") }
+    let end = page.find_from("</article>", title_end) ?? { return .Err("Unclosed article") }
+    let stop = page.find_from("<h2 id=", title_end) ?? end
+    let title = page[start + marker.len()..title_end].clone()
+    let result = page[0..top + opening.len()].clone().replace("<div class=\"eyebrow\">$section</div>",
+        "<a class=\"eyebrow\" href=\"/$book/\">$section</a>")
+    result.push("<h1 id=\"$wanted\">$title</h1>")
+    result.push(page[title_end + 5..std.num.min(stop, end)])
+    if !next.is_empty() {
+        let link = "<a href=\"/$book/$next/\">"
+        let at = page.find(link) ?? { return .Err("Missing next topic $next") }
+        let until = page.find_from("</a>", at) ?? { return .Err("Unclosed topic link") }
+        let label = page[at + link.len()..until]
+        result.push("<p class=\"next\">$link$label →</a></p>")
+    }
+    result.push(page[end..])
+    .Ok(("$title · $section", result))
+}
+
+fn render_page(file: str, source: str, port: str) -> Result<str, str> needs { std.sys.Fs } {
+    if file == "404.html" {
+        return frame(source, "", false, "Page not found", fragment("missing")?)
+    }
+    for book in ["docs", "tutorial"] {
+        if !file.starts_with("$book/") { continue }
+        let (title, body) = chapter(book, file, source)?
+        let active = if book == "docs" { "docs" } else { "examples" }
+        // The full books already carry the pre-alpha notice in their introduction.
+        let page = frame(fragment("section")?, active, file != "$book/index.html", title, move body)?
+        return linked_html(page, port)
+    }
+    linked_html(marketing(file, source)?, port)
+}

@@ -22,13 +22,51 @@ OUT = BLOOD / 'site/out'
 ENGINES = ('chromium', 'firefox', 'webkit')
 
 
+DOCS = (
+    'create-a-project',
+    'routes-and-urls',
+    'html-and-json',
+    'forms-and-actions',
+    'middleware',
+    'http-client',
+    'sqlite',
+    'testing-and-builds',
+    'working-with-agents',
+    'examples',
+)
+LESSONS = (
+    'getting-started',
+    'serve-sydney',
+    'fetch-forecasts',
+    'render-the-forecast',
+    'compare-cities',
+    'explore-sydney-history',
+    'keep-a-weather-journal',
+    'build-and-run',
+)
+PAGES = (
+    '',
+    'start/',
+    'framework/',
+    'examples/',
+    'guide/',
+    'intro/',
+    'docs/',
+    'tutorial/',
+    *(f'docs/{slug}/' for slug in DOCS),
+    *(f'tutorial/{slug}/' for slug in LESSONS),
+)
+
+
 def assets():
     copied = (
         'mark.svg',
+        'llms.txt',
         'blood.css',
         'engine.js',
         'intro.js',
         'desk.js',
+        'sections.js',
         'connect.js',
         'assets/desk0.png',
         'assets/desk1.png',
@@ -44,7 +82,13 @@ def assets():
         'assets/OFL-dm-mono.txt',
         'assets/OFL-space-grotesk.txt',
     )
-    expected = {*copied, 'index.html', 'tutorial.html', 'notices.txt', 'assets/effect.wasm'}
+    expected = {*copied, 'notices.txt', 'assets/effect.wasm', '404.html'}
+    for name in ('plasma-start', 'plasma-routes', 'plasma-data'):
+        path = f'skills/{name}/SKILL.md'
+        expected.add(path)
+        assert (OUT / path).read_bytes() == (BLOOD / '.agents' / path).read_bytes()
+        assert f'(/{path})' in (OUT / 'llms.txt').read_text()
+    expected.update(f'{path}index.html' for path in PAGES)
     actual = {f.relative_to(OUT).as_posix() for f in OUT.rglob('*') if f.is_file()}
     assert actual == expected, actual ^ expected
     assert not any(f.is_symlink() for f in OUT.rglob('*'))
@@ -63,13 +107,20 @@ def assets():
         content = (OUT / name).read_text().lower()
         for stale in ('cargo ', 'rust', '3.64x', '140,334', 'desk.rs', 'plasma.wasm'):
             assert stale not in content, (stale, name)
-    assert "'IN BLOOD'" in (OUT / 'intro.js').read_text()
+    film = (OUT / 'intro.js').read_text()
+    for title in ("'IN BLOOD'", "'ROUTES'", "'HTML'", "'NATIVE'", "'plasma build'"):
+        assert title in film
+    for term in ('cirrus', 'weather', 'forecast', 'cities', '7,305', 'lessons'):
+        assert term not in film.lower()
+        assert (
+            term not in (OUT / 'index.html').read_text().split('<section id="examples">')[0].lower()
+        )
 
 
 @contextmanager
 def static_site():
     """Exercise only the deployment directory, with no help from the Blood host."""
-    for document in ('index.html', 'tutorial.html'):
+    for document in (f'{route}index.html' for route in PAGES):
         assert 'name="cirrus-port"' not in (OUT / document).read_text(), (
             'Rebuild without CIRRUS_PORT'
         )
@@ -152,7 +203,10 @@ FRAMES = """async compareReference => {
       if (m) worker.postMessage(m);
     });
     await send();
-    await send({type:'warmup'});
+    for (let i=0;i<2;i++) {
+      const reply=await send({type:'warmup'});
+      if (reply.type!=='warm') throw Error('Warmup did not finish');
+    }
     return {send,worker};
   }
   const {worker,send}=await start('engine.js');
@@ -213,15 +267,14 @@ FRAMES = """async compareReference => {
 
 def player(page):
     expect(page.locator('#home')).to_have_class('paused')
+    expect(page.locator('#fps, .tech, .palettes')).to_have_count(0)
+    expect(page.locator('#motion')).to_have_attribute('aria-label', 'Resume animation')
     page.locator('#motion').click()
-    page.wait_for_function("document.querySelector('#fps').textContent.includes('FPS')")
+    page.wait_for_function('window.homeFrames > 4')
+    expect(page.locator('#motion')).to_have_attribute('aria-label', 'Pause animation')
     page.locator('#motion').click()
-    expect(page.locator('#fps')).to_have_text('Paused')
-    for index in (1, 2, 0):
-        palette = page.locator('.palettes button').nth(index)
-        palette.click()
-        expect(palette).to_have_attribute('aria-pressed', 'true')
-        expect(page.locator('.palettes [aria-pressed=true]')).to_have_count(1)
+    expect(page.locator('#home')).to_have_class('paused')
+    expect(page.locator('#motion')).to_have_attribute('aria-label', 'Resume animation')
     page.locator('#launch').click()
     page.wait_for_function('document.querySelector("#seek").valueAsNumber > .5')
     page.locator('#toggle').click()
@@ -241,6 +294,8 @@ def player(page):
             seconds,
         )
         expect(page.locator('#elapsed')).to_have_text(expected)
+        assert urlsplit(page.url).path == '/intro/'
+        assert urlsplit(page.url).query == f't={seconds}&paused=1'
     page.locator('#toggle').click()
     expect(page.locator('#toggle')).to_have_attribute('aria-label', 'Replay demo')
     page.locator('#toggle').click()
@@ -251,6 +306,140 @@ def player(page):
     expect(page.locator('#notice')).to_be_empty()
 
 
+def permalinks(browser, base):
+    """Visit all reading routes directly, as if opened from a shared message."""
+    offline = browser.new_page(
+        base_url=base,
+        viewport={'width': 360, 'height': 800},
+        java_script_enabled=False,
+    )
+
+    def frame():
+        return offline.evaluate("""() => {
+          const styles = ['body', 'header .brand', 'header nav', 'main .eyebrow', 'main h1', 'main p', 'footer']
+          return styles.map(selector => {
+            const node = document.querySelector(selector)
+            const style = getComputedStyle(node)
+            return [style.font, style.color, style.backgroundColor, style.letterSpacing]
+          })
+        }""")
+
+    # Capture the shared styles on the first visit. Firefox can report a 304
+    # for a redundant second navigation to a cached document.
+    framework = None
+    for path in PAGES:
+        if path in ('guide/', 'intro/'):
+            continue
+        reply = offline.goto('/' + path)
+        assert reply.status == 200 and urlsplit(reply.url).path == '/' + path, (
+            path,
+            reply.status,
+            reply.url,
+        )
+        assert offline.evaluate('document.documentElement.scrollWidth <= innerWidth'), path
+        if path == 'framework/':
+            framework = frame()
+        if path.startswith(('docs/', 'tutorial/')):
+            assert frame() == framework, path
+            current = '/docs/' if path.startswith('docs/') else '/examples/'
+            expect(offline.locator('header nav a[aria-current]')).to_have_attribute('href', current)
+            expect(offline.locator('header .brand')).to_have_attribute('href', '/')
+            expect(offline.locator('article h1')).to_be_in_viewport()
+            assert 'Do not use in production' in offline.locator('main').inner_text()
+        if path.count('/') == 2:
+            slug = path.split('/')[1]
+            expect(offline.locator('article h1')).to_have_attribute('id', slug)
+            assert offline.locator('article h1').inner_text() in offline.title()
+            expect(offline.locator('details a[aria-current="page"]')).to_have_attribute(
+                'href', '/' + path
+            )
+        elif path in ('start/', 'framework/', 'examples/'):
+            expect(offline.locator('main h1')).to_be_in_viewport()
+    offline.goto('/404.html')
+    expect(offline.locator('main h1')).to_have_text('Page not found.')
+    expect(offline.get_by_role('link', name='Read the docs')).to_have_attribute('href', '/docs/')
+    for path in ('/docs/does-not-exist/', '/tutorial/does-not-exist/'):
+        assert offline.goto(path).status == 404
+    offline.close()
+
+    page = browser.new_page(
+        base_url=base, viewport={'width': 390, 'height': 844}, reduced_motion='reduce'
+    )
+    errors = []
+    page.on('pageerror', lambda error: errors.append(str(error)))
+    page.set_default_timeout(8000)
+    page.goto('/intro/?t=13&paused=1')
+    expect(page.locator('#theatre')).to_be_visible()
+    expect(page.locator('#loading')).not_to_be_visible()
+    expect(page.locator('#elapsed')).to_have_text('0:13')
+    expect(page.locator('#toggle')).to_have_attribute('aria-label', 'Play demo')
+    page.reload()
+    expect(page.locator('#elapsed')).to_have_text('0:13')
+    page.keyboard.press('Escape')
+    page.wait_for_url(base + '/')
+    page.locator('#explore').click()
+    page.wait_for_url('**/guide/')
+    page.go_back()
+    expect(page.locator('#guide')).not_to_be_visible()
+    page.go_forward()
+    expect(page.locator('#guide')).to_be_visible()
+    page.reload()
+    expect(page.locator('#guide')).to_be_visible()
+    page.locator('#guide a[href="/docs/forms-and-actions/"]').click()
+    page.wait_for_url('**/docs/forms-and-actions/')
+    page.reload()
+    expect(page.locator('article h1')).to_have_text('Forms and actions')
+    page.locator('summary').click()
+    page.keyboard.press('Escape')
+    expect(page.locator('details')).not_to_have_attribute('open', '')
+    page.locator('summary').click()
+    page.locator('details a[href="/docs/middleware/"]').click()
+    page.wait_for_url('**/docs/middleware/')
+    expect(page.locator('article h1')).to_have_text('Middleware')
+    page.go_back()
+    expect(page.locator('article h1')).to_have_text('Forms and actions')
+    page.go_forward()
+    expect(page.locator('article h1')).to_have_text('Middleware')
+    page.goto('/framework/?view=json')
+    expect(page.locator('.inspector button[aria-pressed=true]')).to_have_text('JSON')
+    page.locator('.inspector button').last.click()
+    page.wait_for_url('**/framework/?view=http')
+    page.reload()
+    expect(page.locator('#example')).to_contain_text('200 OK')
+    page.go_back()
+    expect(page.locator('.inspector button[aria-pressed=true]')).to_have_text('JSON')
+    page.goto('/#start')
+    expect(page.locator('#start')).to_be_in_viewport()
+    page.goto('/start/')
+    page.get_by_role('link', name='Agent-ready projects').click()
+    expect(page.locator('article h1')).to_have_text('Working with agents')
+    assert urlsplit(page.url).path == '/docs/working-with-agents/'
+    for name in ('plasma-start', 'plasma-routes', 'plasma-data'):
+        link = page.locator('article').get_by_role('link', name=name, exact=True)
+        expect(link).to_have_attribute('href', f'/skills/{name}/SKILL.md')
+    expect(page.locator('article a[href="/llms.txt"]')).to_have_count(1)
+    prompts = page.locator('article pre:has(code.language-prompt)')
+    expect(prompts).to_have_count(2)
+    page.evaluate("""Object.defineProperty(navigator, 'clipboard', {
+      value: {writeText: async text => window.promptText = text}, configurable: true
+    }) && true""")
+    for index, example in enumerate(('plasma new stockroom --sqlite', 'GET /health')):
+        block = prompts.nth(index)
+        code = block.locator('code')
+        assert example in code.inner_text()
+        assert code.evaluate('el => el.scrollWidth <= el.clientWidth')
+        button = block.get_by_role('button', name='Copy', exact=True)
+        button.click()
+        expect(block.get_by_role('button')).to_have_text('Copied')
+        assert page.evaluate('window.promptText') == code.text_content()
+    page.goto('/docs/#html-and-json')
+    expect(page.locator(':target')).to_have_text('HTML and JSON')
+    page.goto('/tutorial/#compare-cities')
+    expect(page.locator(':target')).to_have_text('Compare cities')
+    assert not errors, errors
+    page.close()
+
+
 def journey(browser, base, reference=None):
     page = browser.new_page(base_url=base, reduced_motion='reduce')
     page.set_default_timeout(15000)
@@ -258,6 +447,12 @@ def journey(browser, base, reference=None):
     page.on('pageerror', lambda exc: errors.append(str(exc)))
     page.on('request', lambda req: requests.append(req.url))
     page.add_init_script("""{
+      window.homeFrames = 0
+      const paint = CanvasRenderingContext2D.prototype.putImageData
+      CanvasRenderingContext2D.prototype.putImageData = function(...args) {
+        if (this.canvas.id === 'sky') window.homeFrames++
+        return paint.apply(this,args)
+      }
       const decode = AudioContext.prototype.decodeAudioData
       AudioContext.prototype.decodeAudioData = async function(...args) {
         const result = await decode.apply(this,args)
@@ -302,29 +497,36 @@ def journey(browser, base, reference=None):
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
         for control in (
             '#launch',
-            '.ctas a',
+            '.ctas a[href="/start/"]',
             'nav a:first-child',
             'header button',
             '#motion',
-            '.palettes',
+            '#explore',
         ):
             expect(page.locator(control)).to_be_in_viewport()
+        companion = page.locator('#examples [data-cirrus]')
+        assert companion.is_visible() == bool(port)
         if port:
-            expect(page.locator('nav [data-cirrus]')).to_be_in_viewport()
-            assert urlsplit(page.locator('nav [data-cirrus]').get_attribute('href')).port == int(
-                port
-            )
+            assert urlsplit(companion.get_attribute('href')).port == int(port)
     repo = 'https://github.com/plasmaframework/plasma'
     expect(page.get_by_role('link', name='GitHub', exact=False)).to_have_attribute('href', repo)
     expect(page.get_by_role('link', name='clone Plasma')).to_have_attribute('href', repo)
-    expect(page.get_by_role('link', name='Licences')).to_have_attribute('href', 'notices.txt')
+    expect(page.get_by_role('link', name='Licences')).to_have_attribute('href', '/notices.txt')
     commands = page.locator('#commands').inner_text().splitlines()
     assert commands[:3] == [
         f'git clone {repo}.git',
         'cd plasma',
         'blood run plasmac.main -- bundle',
     ]
-    assert 'plasma new cirrus --weather' in commands
+    assert commands[-4:] == ['plasma new hello', 'cd hello', 'plasma test', 'plasma dev']
+    assert '--weather' not in ' '.join(commands)
+    expect(page.locator('#examples a[href="/tutorial/"]:visible').first).to_be_visible()
+    expect(
+        page.locator('#examples a[href="https://github.com/plasmaframework/cirrus"]')
+    ).to_be_visible()
+    sleeve = 'https://github.com/plasmaframework/album-editor'
+    for link in (sleeve, sleeve + '/blob/main/TUTORIAL.md'):
+        expect(page.locator(f'#examples a[href="{link}"]')).to_be_visible()
     page.evaluate("""Object.defineProperty(navigator, 'clipboard', {
       value: {writeText: async text => window.copied = text}, configurable: true
     }) && true""")
@@ -332,6 +534,8 @@ def journey(browser, base, reference=None):
     expect(page.locator('#copy span')).to_have_text('Copied')
     assert page.evaluate('window.copied').splitlines() == commands
     page.locator('#home').scroll_into_view_if_needed()
+    page.wait_for_function('window.homeFrames > 0')
+    assert not any(url.endswith('/intro.js') for url in requests)
     info = page.evaluate(FRAMES, reference is not None)
     if reference is None:
         assert info['worst'] == 0 and info['mean'] == 0, info
@@ -339,11 +543,16 @@ def journey(browser, base, reference=None):
         assert info['worst'] <= 5 and info['mean'] < 0.01, info
     player(page)
     page.locator('#next').click()
-    expect(page.locator('.benefit:visible')).to_contain_text('20 cities')
+    expect(page.locator('.benefit:visible')).to_contain_text('HTML first')
     page.locator('#previous').click()
+    expect(page.locator('.benefit:visible')).to_contain_text('Named routes')
+    page.locator('#previous').click()
+    expect(page.locator('.benefit:visible')).to_contain_text('Agent-ready')
+    page.locator('#next').click()
     page.locator('#explore').click()
-    expect(page.locator('.lesson-list li')).to_have_count(7)
-    links = page.locator('.lesson-list li a').evaluate_all('links=>links.map(a=>a.hash)')
+    expect(page.locator('.guide-list li')).to_have_count(9)
+    links = page.locator('.guide-list li a').evaluate_all('links=>links.map(a=>a.pathname)')
+    assert urlsplit(page.url).path == '/guide/'
     page.keyboard.press('Escape')
     expect(page.locator('#explore')).to_be_focused()
     page.get_by_role('button', name='Check in · Maya Chen').click()
@@ -354,10 +563,34 @@ def journey(browser, base, reference=None):
     page.locator('.inspector button').first.click()
     expect(page.locator('#example')).to_contain_text('plasma.Router.new()')
     page.get_by_role('link', name='Get started').click()
+    expect(page.locator('#start')).to_be_in_viewport()
+    assert urlsplit(page.url).path == '/start/'
+    page.get_by_role('link', name='Read the docs').click()
+    expect(page.locator('article h1')).to_have_text('Plasma for Blood')
+    expect(page.locator('article h2')).to_have_count(10)
+    assert links == [f'/docs/{slug}/' for slug in DOCS[:9]]
+    assert page.locator('article h2').evaluate_all('els=>els.map(el=>el.id)') == list(DOCS)
+    expect(page.locator('#open')).to_have_attribute('href', repo)
+    expect(page.locator('article pre code')).to_have_count(11)
+    expect(page.locator('article code.language-prompt')).to_have_count(2)
+    for width in (320, 390, 720, 1024, 1440):
+        page.set_viewport_size({'width': width, 'height': 840})
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth'), width
+    page.locator('nav a[href="/docs/forms-and-actions/"]').click()
+    expect(page.locator('article h1')).to_have_text('Forms and actions')
+    expect(page.locator('aside nav a[aria-current="page"]')).to_have_text('Forms and actions')
+    assert urlsplit(page.url).path == '/docs/forms-and-actions/'
+    page.go_back()
+    expect(page.locator('article h1')).to_have_text('Plasma for Blood')
+    page.locator('article a[href="/tutorial/"]').click()
+    expect(page.locator('article h1')).to_have_text('Build Cirrus in Blood')
     expect(page.locator('article h2')).to_have_count(8)
-    assert links == page.locator('article h2').evaluate_all('els=>els.slice(1).map(el=>"#"+el.id)')
+    assert page.locator('article h2').evaluate_all('els=>els.map(el=>el.id)') == list(LESSONS)
+    assert page.locator('aside nav a').evaluate_all('links=>links.map(a=>a.pathname)') == [
+        f'/tutorial/{slug}/' for slug in LESSONS
+    ]
     assert page.locator('#open').is_visible() == bool(port)
-    page.locator('.brand').click()
+    page.locator('header .brand').click()
     expect(page.locator('#launch')).to_be_visible()
     assert not errors, errors
     # WebKit reports same-origin blob URLs when the worker decodes the textures.
@@ -365,6 +598,7 @@ def journey(browser, base, reference=None):
     outside = [url for url in requests if not url.startswith(local)]
     assert not outside, outside
     page.close()
+    permalinks(browser, base)
     return info
 
 

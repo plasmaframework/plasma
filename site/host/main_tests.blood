@@ -9,21 +9,32 @@ test "the film only serves named presentation assets" {
         for i in 0..entries.len() {
             let (file, source, media) = entries[i]
             assert !file.starts_with("/") && !file.contains("..")
-            assert source.starts_with("site/web/") || source.starts_with("bin/")
+            if file.starts_with("skills/") {
+                assert source == ".agents/$file" && file.ends_with("/SKILL.md")
+                assert media == "text/plain; charset=utf-8"
+            } else {
+                assert source.starts_with("site/web/") || source.starts_with("bin/")
+            }
             assert !source.contains("..")
             for j in 0..i { assert entries[j].0 != file }
             if file.ends_with(".wasm") { assert source == "bin/effect.wasm" }
+            let parent = std.path.parent(file) ?? "."
+            std.sys.Fs.make_dir_all("$ROOT/$parent")?
             std.sys.write_text("$ROOT/$file", source)?
             let asset = r.fetch(plasma.Request.new("GET", "/$file"))
             assert asset.status == 200 && asset.body_text() == source
             assert asset.header("Content-Type") == .Some(media.clone())
         }
         assert r.fetch(plasma.Request.new("GET", "/")).body_text() == "site/web/index.html"
-        assert r.fetch(plasma.Request.new("GET", "/tutorial")).body_text() == "bin/tutorial.html"
+        assert r.fetch(plasma.Request.new("GET", "/docs")).body_text() == "bin/docs.html"
+        assert r.fetch(plasma.Request.new("GET", "/tutorial")).body_text() == "bin/lessons.html"
         assert r.fetch(plasma.Request.new("GET", "/notices.txt")).body_text() == "bin/notices.txt"
         assert r.fetch(plasma.Request.new("POST", "/")).status == 405
+        let missing = r.fetch(plasma.Request.new("GET", "/docs/unknown/"))
+        assert missing.status == 404 && missing.body_text() == "site/web/section.html"
+        assert missing.header("Content-Type") == .Some(HTML)
         std.sys.write_text("$ROOT/private.txt", "not part of the site")?
-        for file in ["/private.txt", "/package.lock", "/assets/plasma.wasm", "/weather.sqlite"] {
+        for file in ["/private.txt", "/package.lock", "/.agents/skills/plasma-start/SKILL.md", "/assets/plasma.wasm", "/weather.sqlite"] {
             assert r.fetch(plasma.Request.new("GET", file)).status == 404
         }
     }
@@ -36,8 +47,34 @@ test "links to a second app require a valid port and retain the current hostname
     }
     let .Ok(standalone) = linked_html(source, "") else { assert false; return }
     assert !standalone.contains("cirrus-port") && standalone.contains("data-cirrus hidden")
-    assert standalone.contains("class=\"brand\" href=\"./\"")
+    assert standalone.contains("class=\"brand\" href=\"/\"")
     let .Ok(connected) = linked_html(source, "8052") else { assert false; return }
     assert connected.contains("<meta name=\"cirrus-port\" content=\"8052\">")
     assert !connected.contains("localhost") && !connected.contains("127.0.0.1")
+}
+
+test "clean paths load real pages without a fallback to the home page" {
+    provide { std.sys.MemFs, Site } {
+        let r = router()
+        for (file, _, _) in pages() {
+            let parent = std.path.parent(file) ?? "."
+            std.sys.Fs.make_dir_all("$ROOT/$parent")?
+            std.sys.write_text("$ROOT/$file", file)?
+            let clean = "/${file[0..file.len() - 10]}"
+            let reply = r.fetch(plasma.Request.new("GET", "$clean?q=ignored"))
+            assert reply.status == 200 && reply.body_text() == file
+            if clean != "/" {
+                let short = clean[0..clean.len() - 1].clone()
+                assert r.fetch(plasma.Request.new("GET", short)).body_text() == file
+            }
+        }
+        let missing = r.fetch(plasma.Request.new("GET", "/docs/missing/"))
+        assert missing.status == 404 && missing.body_text() == "Not found"
+        std.sys.write_text("$ROOT/404.html", "Page not found.")?
+        let fallback = r.fetch(plasma.Request.new("GET", "/tutorial/wrong/"))
+        assert fallback.status == 404 && fallback.body_text() == "Page not found."
+        assert fallback.header("Content-Type") == .Some(HTML)
+        assert r.fetch(plasma.Request.new("GET", "/docs.html")).body_text() == "docs/index.html"
+        assert r.fetch(plasma.Request.new("GET", "/tutorial.html")).body_text() == "tutorial/index.html"
+    }
 }

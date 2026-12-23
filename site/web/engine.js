@@ -1,9 +1,15 @@
 // Same messages as the original player. Keep Wasm memory inside this worker.
-importScripts('intro.js')
-
 let offset = 0,
   capacity = 0,
-  film
+  film,
+  warmup
+
+// A visit to the home page needs only the backdrop. Load the foreground
+// on demand so quick navigation cannot interrupt a top-level import.
+async function loadFilm() {
+  importScripts('intro.js')
+  return prepareIntro()
+}
 const backdropWidth = 128,
   backdropHeight = 72,
   skyPixels = 45_000
@@ -52,7 +58,7 @@ onmessage = async ({ data: m }) => {
   try {
     const { wasm, small } = await engine
     if (m.type === 'warmup') {
-      film ??= await prepareIntro()
+      film = await (warmup ??= loadFilm())
       postMessage({ type: 'warm' })
       return
     }

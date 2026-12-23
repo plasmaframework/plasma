@@ -31,10 +31,11 @@ python -B tests/dev.py
 python -B tests/packages.py
 python -B tests/installed.py
 python -B tests/skills.py
+python -B tests/docs.py
 python -B tests/weather.py
 ```
 
-These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches all three Plasma packages from a temporary local Git repository and builds Cirrus as an external consumer. This checks the capability grants that Blood enforces across package boundaries. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
+These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches all three Plasma packages from a temporary local Git repository and builds Cirrus as an external consumer. This checks the capability grants that Blood enforces across package boundaries. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The docs check runs five Blood examples from the framework guide. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
 
 To test a separate build on mobile and desktop in all three engines, use the same terminal.
 
@@ -58,7 +59,7 @@ python -B tests/packages.py --remix
 python -B tests/weather.py --remix
 ```
 
-The action comparison runs 18 requests through Remix 3.5.0 and a generated Plasma app over HTTP. It compares named routes, redirects, repeated form fields, validation failures and the order of middleware calls. The package comparison exercises Fetch and the Remix SQLite adapter. The Cirrus comparison checks eleven requests, including invalid inputs. It compares JSON, the main element, the exact remaining HTML differences, static assets and journal behaviour. Pass `--reference PATH` to `tests/weather.py` to add a full-document comparison with an independently supplied native Cirrus executable.
+The action comparison runs 24 requests through Remix 3.5.0 and a generated Plasma app over HTTP. It compares named routes, redirects, custom unmatched responses, repeated form fields, validation failures and the order of middleware calls. In the malformed `/%ZZ` case, both in-memory routers can use the default handler. Blood’s HTTP parser rejects the request with 400 before dispatch. The other 23 requests match. The package comparison exercises Fetch and the Remix SQLite adapter. The Cirrus comparison checks eleven requests, including invalid inputs. It compares JSON, the main element, the exact remaining HTML differences, static assets and journal behaviour. Pass `--reference PATH` to `tests/weather.py` to add a full-document comparison with an independently supplied native Cirrus executable.
 
 A passing example establishes only the paths it exercises. Record remaining differences when adding a comparison. Never import a development reference from the runtime, generated project or website.
 

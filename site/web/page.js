@@ -1,4 +1,4 @@
-import './desk.js'
+import './sections.js'
 
 const $ = (s) => document.querySelector(s)
 const all = (s) => [...document.querySelectorAll(s)]
@@ -48,7 +48,6 @@ let ready = false,
 let epoch = 0,
   dirty = true,
   mode = 0,
-  palette = 0,
   recycle,
   worker,
   playing = false,
@@ -57,8 +56,6 @@ let ambient = 0,
   position = 0,
   lastTick = performance.now(),
   lastFrame = -100,
-  lastFps = 0,
-  frames = 0,
   timer = 0
 let pixels = [211000, 111744],
   costs = [0, 0],
@@ -66,16 +63,16 @@ let pixels = [211000, 111744],
   skyAspect = 1
 const pointer = [0, 0, 0],
   aim = [0, 0, 0]
-const lessons = $('#lessons')
+const guide = $('#guide')
 const explore = $('#explore')
 // WebKit can leave focus on the document after a pointer-opened dialog.
 for (const [dialog, opener] of [
   [theatre, launch],
-  [lessons, explore],
+  [guide, explore],
 ]) {
   dialog.addEventListener('close', () => opener.focus({ preventScroll: true }))
 }
-const active = () => !document.hidden && !lessons.open && (mode || visible)
+const active = () => !document.hidden && !guide.open && (mode || visible)
 const running = () => active() && (mode ? warm && playing && !scrubbing : !paused)
 const label = (b, text) => {
   b.setAttribute('aria-label', text)
@@ -90,8 +87,7 @@ function setPaused(value) {
   paused = value
   home.classList.toggle('paused', value)
   playIcon(motion, !paused, (paused ? 'Resume' : 'Pause') + ' animation')
-  $('#fps').textContent = paused ? 'Paused' : 'Live'
-  resetStats()
+  resetClock()
   schedule()
 }
 motion.onclick = () => setPaused(!paused)
@@ -117,19 +113,18 @@ strip.onpointerleave = () => {
 }
 $('#previous').onclick = () => changeHighlight(-1)
 $('#next').onclick = () => changeHighlight(1)
-explore.onclick = () => {
-  lessons.showModal()
-  lessons.querySelector('.lesson-list').scrollTop = 0
+function openGuide() {
+  guide.showModal()
+  guide.querySelector('.guide-list').scrollTop = 0
   syncAudio()
 }
-lessons.onclose = () => {
-  resetStats()
+guide.onclose = () => {
+  resetClock()
   syncAudio()
   schedule()
 }
-function resetStats() {
-  frames = 0
-  lastFps = lastTick = performance.now()
+function resetClock() {
+  lastTick = performance.now()
 }
 function schedule() {
   if (!active() || failed || !ready || busy || timer) return
@@ -162,13 +157,13 @@ new IntersectionObserver(([entry]) => {
   visible = entry.isIntersecting
   home.classList.toggle('still', !visible)
   if (!mode) {
-    resetStats()
+    resetClock()
     schedule()
     syncAudio()
   }
 }).observe(home)
 document.addEventListener('visibilitychange', () => {
-  resetStats()
+  resetClock()
   schedule()
   syncAudio()
 })
@@ -192,15 +187,6 @@ for (const event of ['pointerup', 'pointerleave', 'pointercancel'])
   home.addEventListener(event, () => {
     aim[2] = 0
   })
-const palettes = all('.palettes button')
-palettes.forEach(
-  (b, i) =>
-    (b.onclick = () => {
-      palette = i
-      palettes.forEach((other, j) => pressed(other, i === j))
-      redraw()
-    }),
-)
 function adjustQuality(ms) {
   // Average over several frames to avoid a resize on each expensive shot.
   costs[mode] += ms
@@ -228,6 +214,7 @@ function tick(now) {
       position = Math.min(30, position + delta)
       if (position === 30) {
         playing = false
+        savePosition()
         dirty = true
         showControls()
         syncAudio()
@@ -252,7 +239,7 @@ function tick(now) {
     dirty = false
     lastFrame = now
     worker.postMessage(
-      { w, h, time, mode, theme: palette, pointer, epoch, recycle },
+      { w, h, time, mode, theme: 0, pointer, epoch, recycle },
       recycle ? [recycle] : [],
     )
     recycle = null
@@ -264,13 +251,13 @@ function unavailable(message) {
   failed = true
   worker?.terminate()
   if (mode) theatre.close()
-  motion.disabled = launch.disabled = true
-  palettes.forEach((b) => (b.disabled = true))
-  $('#fps').textContent = 'Still'
+  motion.disabled = true
+  launch.setAttribute('aria-disabled', 'true')
+  launch.removeAttribute('href')
   $('#notice').textContent = 'The live demo needs WebAssembly and web workers.'
 }
 try {
-  worker = new Worker('engine.js')
+  worker = new Worker('/engine.js')
   worker.onerror = (e) => unavailable(e.message)
   worker.onmessage = ({ data: d }) => {
     if (d.type === 'error') return unavailable(d.message)
@@ -283,7 +270,7 @@ try {
       busy = false
       warm = true
       $('#loading').hidden = true
-      resetStats()
+      resetClock()
       syncAudio()
       schedule()
       return
@@ -296,18 +283,7 @@ try {
         ctx.canvas.height = d.h
       }
       ctx.putImageData(new ImageData(d.pixels, d.w, d.h), 0, 0)
-      if (running()) {
-        adjustQuality(d.ms)
-        if (!mode) {
-          const now = performance.now()
-          frames++
-          if (now - lastFps >= 1000) {
-            $('#fps').textContent = Math.round((1000 * frames) / (now - lastFps)) + ' FPS'
-            frames = 0
-            lastFps = now
-          }
-        }
-      }
+      if (running()) adjustQuality(d.ms)
     }
     recycle = d.pixels.buffer
     schedule()
@@ -317,7 +293,7 @@ try {
 }
 setPaused(paused)
 
-// Decode the original Rust score only on request. Audio and graphics follow
+// Decode the original score only on request. Audio and graphics follow
 // the same timeline, including seeking, background tabs and the end hold.
 let sound = false,
   context,
@@ -351,7 +327,7 @@ async function toggleAudio() {
   try {
     context ??= new AudioContext()
     await context.resume()
-    loading ??= fetch('assets/copper-spill.mp3')
+    loading ??= fetch('/assets/copper-spill.mp3')
       .then((r) => r.arrayBuffer())
       .then((b) => context.decodeAudioData(b))
     track = await loading
@@ -379,21 +355,24 @@ function transport() {
 function togglePlay() {
   if (position >= 30) position = 0
   playing = !playing
+  savePosition()
   lastTick = performance.now()
   transport()
   syncAudio()
   redraw()
   showControls()
 }
-launch.onclick = () => {
+function openIntro() {
   mode = 1
-  position = 0
-  playing = true
+  const params = new URLSearchParams(location.search)
+  const time = Number(params.get('t'))
+  position = Number.isFinite(time) ? Math.min(30, Math.max(0, time)) : 0
+  playing = position < 30 && !params.has('paused')
   scrubbing = false
   $('#loading').hidden = warm
   targets[1].clearRect(0, 0, targets[1].canvas.width, targets[1].canvas.height)
   theatre.showModal()
-  resetStats()
+  resetClock()
   transport()
   syncAudio()
   redraw()
@@ -404,7 +383,7 @@ theatre.onclose = () => {
   mode = 0
   playing = false
   scrubbing = false
-  resetStats()
+  resetClock()
   syncAudio()
   redraw()
 }
@@ -425,6 +404,7 @@ seek.onchange = () => {
   scrubbing = false
   lastTick = performance.now()
   if (position === 30) playing = false
+  savePosition()
   syncAudio()
   transport()
   redraw()
@@ -456,18 +436,45 @@ function showControls() {
 }
 theatre.onpointermove = theatre.onpointerdown = theatre.onfocusin = showControls
 
-$('#copy').onclick = async () => {
-  const button = $('#copy span')
-  try {
-    await navigator.clipboard.writeText($('#commands').textContent)
-    button.textContent = 'Copied'
-  } catch {
-    const range = document.createRange()
-    range.selectNodeContents($('#commands'))
-    const selection = window.getSelection()
-    selection.removeAllRanges()
-    selection.addRange(range)
-    button.textContent = 'Selected'
-  }
-  setTimeout(() => (button.textContent = 'Copy'), 1800)
+// Path and query are sufficient to reconstruct a fresh tab. Ordinary links
+// still support opening a new tab and copying the current destination.
+function savePosition() {
+  if (!theatre.open) return
+  const url = new URL('/intro/', location.origin)
+  if (position > 0) url.searchParams.set('t', String(Math.round(position * 100) / 100))
+  if (!playing) url.searchParams.set('paused', '1')
+  history.replaceState(history.state, '', url)
 }
+
+function currentPage() {
+  return location.pathname.replace(/\/(?:index\.html)?$/, '') || '/'
+}
+
+function showRoute() {
+  const path = currentPage()
+  if (theatre.open && path !== '/intro') theatre.close()
+  if (guide.open && path !== '/guide') guide.close()
+  if (path === '/intro' && !theatre.open && !failed) openIntro()
+  if (path === '/guide' && !guide.open) openGuide()
+}
+
+for (const [link, dialog, path] of [
+  [launch, theatre, '/intro'],
+  [explore, guide, '/guide'],
+]) {
+  link.addEventListener('click', (event) => {
+    if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
+      return
+    event.preventDefault()
+    if (!link.hasAttribute('href')) return
+    history.pushState({ fromHome: true }, '', link.href)
+    showRoute()
+  })
+  dialog.addEventListener('close', () => {
+    if (currentPage() !== path || dialog.open) return
+    if (history.state?.fromHome) history.back()
+    else history.replaceState(null, '', '/')
+  })
+}
+window.addEventListener('popstate', showRoute)
+showRoute()
