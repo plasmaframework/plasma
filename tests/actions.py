@@ -30,21 +30,42 @@ def replay(origin, row):
             'output': output,
         }
         expected = {key: row[key] for key in actual}
-        assert actual == expected, (row, actual)
+        if row['path'] == '/%ZZ':
+            # Fetch accepts this URL. Blood's wire parser stops it before dispatch.
+            assert expected == {
+                'status': 404,
+                'location': None,
+                'trace': None,
+                'allow': None,
+                'output': 'Missing /%ZZ',
+            }
+            assert actual == {
+                'status': 400,
+                'location': None,
+                'trace': None,
+                'allow': None,
+                'output': 'Bad Request\n',
+            }
+        else:
+            assert actual == expected, (row, actual)
 
 
 def compare(tmp):
     rows = json.loads(subprocess.check_output(['node', 'framework/parity/actions.mjs'], cwd=ROOT))
-    assert len(rows) == 18
+    assert len(rows) == 24 and sum(row['fallback'] for row in rows) == 6
+    assert sum(row['path'] == '/%ZZ' for row in rows) == 1
     cli = ROOT / 'bin/plasma'
     app = tmp / 'forms'
     subprocess.run([cli, 'new', app.name], cwd=tmp, check=True)
     shutil.copyfile(ROOT / 'tests/actions.blood.in', app / 'app/main.blood')
     subprocess.run([cli, 'build'], cwd=app, check=True, timeout=600)
-    with serve(app, app / 'bin/app', name='Actions', clean_path=True) as origin:
-        for row in rows:
-            replay(origin, row)
-    print(f'Matched {len(rows)} Remix 3.5.0 form, routing and middleware cases over HTTP.')
+    for fallback in (False, True):
+        flags = ('--fallback',) if fallback else ()
+        with serve(app, app / 'bin/app', name='Actions', clean_path=True, args=flags) as origin:
+            for row in rows:
+                if row['fallback'] == fallback:
+                    replay(origin, row)
+    print('Matched 23 Remix 3.5.0 requests and verified the malformed URL transport difference.')
 
 
 if __name__ == '__main__':

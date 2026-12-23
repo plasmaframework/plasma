@@ -112,3 +112,27 @@ test "rejected synthetic requests never reach the handler" {
         assert router.fetch(req).status == 400
     }
 }
+
+test "a default action handles misses after routes and assets without masking a 405" {
+    provide { EchoRoute, std.sys.MemFs } {
+        let router = Router.new()
+        router.add("GET", "/items/:id", "change")
+        router.asset("/note", "note.txt", "text/plain")
+        std.sys.write_text("note.txt", "Static")?
+        expect_route(router, "GET", "/absent", 404, "Not Found: /absent")
+        router.default_handler = "unmatched"
+        expect_route(router, "GET", "/absent?query=1", 200, "unmatched")
+        expect_route(router, "HEAD", "/absent", 200, "unmatched")
+        expect_route(router, "POST", "/absent", 200, "unmatched")
+        expect_route(router, "GET", "/items/%ZZ", 200, "unmatched")
+        expect_route(router, "GET", "/items/2", 200, "id=2")
+        expect_route(router, "POST", "/items/2", 405, "Method Not Allowed: POST", "GET, HEAD")
+        expect_route(router, "GET", "/note", 200, "Static")
+        expect_route(router, "POST", "/note", 405, "Method Not Allowed: POST", "GET, HEAD")
+        assert router.href("unmatched", []).is_none()
+        router.default_handler = "change"
+        let req = Request.new("GET", "/other")
+        req.params = [Param { name: "id", value: "prior" }]
+        assert router.fetch(req).body_text() == "id=<missing>"
+    }
+}

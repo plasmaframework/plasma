@@ -23,6 +23,8 @@ priv struct Asset {
 
 pub struct Router {
     pub max_body: u64 = 8192,
+    /// Optional action name for unmatched requests. An empty name uses Plasma’s 404.
+    pub default_handler: str = "",
     priv routes: Vec<Route> = [],
     priv assets: Vec<Asset> = [],
     priv problem: str = "",
@@ -240,11 +242,20 @@ priv fn static_response(asset: Asset, req: Request) -> Response needs { std.sys.
     }
 }
 
+/// A default action has no captures or URL of its own. Like Remix’s defaultHandler
+/// it only sees misses. A method mismatch is still a 405 with an Allow header.
+priv fn unmatched(router: Router, move req: Request) -> Response needs { App } {
+    if router.default_handler.is_empty() { return missing(req.path) }
+    req.route = router.default_handler.clone()
+    req.params = []
+    App.handle(req)
+}
+
 priv fn route_response(router: Router, move req: Request, wire: bool) -> Response needs { App, std.sys.Fs } {
     if router.problem.len() > 0 { return error(500, "Invalid router configuration") }
     if req.invalid { return error(400, "Invalid request") }
     if req.body.len() > router.max_body { return error(413, "Body too large") }
-    let .Some(parts) = decode_path(req.path) else { return missing(req.path) }
+    let .Some(parts) = decode_path(req.path) else { return unmatched(router, move req) }
     let best = ""
     let fallback = false
     let allowed: Vec<str> = []
@@ -277,7 +288,7 @@ priv fn route_response(router: Router, move req: Request, wire: bool) -> Respons
             return res
         }
     }
-    missing(req.path)
+    unmatched(router, move req)
 }
 
 priv fn dispatch(router: Router, move req: Request, wire: bool) -> Response needs { App, std.sys.Fs } {

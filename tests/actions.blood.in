@@ -58,6 +58,8 @@ fn save(mut ctx: plasma.Context<str>) -> plasma.Response {
 
 layer Actions: plasma.App {
     fn handle(req: plasma.Request) -> plasma.Response {
+        if req.route == "present" { return plasma.text("Present") }
+        if req.route == "missing" { return plasma.text("Missing ${req.path}", 404) }
         let context = plasma.Context.new(req, "")
         context.through(Trace {}) { mut ctx =>
             if ctx.request.route == "albums.edit.index" {
@@ -73,7 +75,12 @@ layer Actions: plasma.App {
 
 pub fn main() -> u8 {
     provide { std.sys.Host, Actions } {
-        match plasma.serve(routes(), "Actions", "127.0.0.1", 0) {
+        let router = routes()
+        if std.os.args() == ["--fallback"] {
+            router.add("GET", "/present", "present")
+            router.default_handler = "missing"
+        }
+        match plasma.serve(router, "Actions", "127.0.0.1", 0) {
             .Ok(_) => 0,
             .Err(e) => { std.sys.Stdio.eprintln(e); 1 }
         }

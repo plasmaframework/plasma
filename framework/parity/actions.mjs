@@ -95,12 +95,26 @@ const cases = [
   ['GET', '/albums/1/other'],
 ]
 
+const custom = createRouter({
+  defaultHandler: ({ url }) => new Response('Missing ' + url.pathname, { status: 404 }),
+})
+custom.map(get('/present'), () => new Response('Present'))
+const unmatched = [
+  ['GET', '/present'],
+  ['HEAD', '/present'],
+  ['POST', '/present'],
+  ['GET', '/elsewhere?x=1'],
+  ['POST', '/elsewhere'],
+  ['GET', '/%ZZ'],
+]
 const results = []
-for (const [method, path, body, type = encoded] of cases) {
+for (const [method, path, body, type = encoded] of [...cases, ...unmatched]) {
   const headers = body === undefined ? {} : { 'Content-Type': type }
   const req = new Request('https://example.test' + path, { method, body, headers })
-  const res = await router.fetch(req)
+  const fallback = results.length >= cases.length
+  const res = await (fallback ? custom : router).fetch(req)
   results.push({
+    fallback,
     method,
     path,
     body,
@@ -116,7 +130,10 @@ for (const [method, path, body, type = encoded] of cases) {
 }
 assert.deepEqual(
   results.map((r) => r.status),
-  [200, 200, 200, 303, 403, 422, 422, 303, 422, 422, 422, 422, 422, 422, 303, 303, 405, 404],
+  [
+    200, 200, 200, 303, 403, 422, 422, 303, 422, 422, 422, 422, 422, 422, 303, 303, 405, 404, 200,
+    200, 405, 404, 404, 404,
+  ],
 )
 assert.equal(results[3].trace, 'start,guard,save,done,end')
 assert.equal(results[4].trace, 'start,guard,end')
