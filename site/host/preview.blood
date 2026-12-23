@@ -1,0 +1,52 @@
+/// A shared URL describes the page even when the reader cannot run scripts.
+namespace showcase
+
+const ORIGIN: str = "https://plasmaweb.dev"
+const PREVIEW_IMAGE: str = "assets/og-image.png"
+
+priv fn description(path: str) -> Result<str, str> {
+    let summary = match path {
+        "/" => "Build web apps in Blood with Plasma. Define routes, serve HTML and JSON, call APIs and use SQLite. Compile your server to a native executable.",
+        "/intro/" => "Watch the Plasma ’88 intro, from the first route to a native build.",
+        "/guide/" => "Explore Plasma’s routes, form actions, middleware, HTTP client and SQLite packages.",
+        "/framework/" => "Follow a request through Plasma. Try the check-in desk and inspect the HTML, JSON and HTTP responses.",
+        "/start/" => "Build the Plasma CLI, create a Blood project and run your first route on port 8055.",
+        "/examples/" => "Build Cirrus, a weather journal, or Sleeve, a record collection editor. Both examples include the source and a tutorial.",
+        "/docs/" => "Learn how to build a Plasma app in Blood, from your first handler to a tested native server.",
+        "/docs/create-a-project/" => "Create a Plasma project, run the development server and find the files that define your app.",
+        "/docs/routes-and-urls/" => "Match a request, read route parameters and build URLs from named routes in Blood.",
+        "/docs/html-and-json/" => "Render HTML templates with escaped values and return JSON from Plasma handlers.",
+        "/docs/forms-and-actions/" => "Handle form submissions in Blood, validate fields and send a redirect after a successful POST.",
+        "/docs/middleware/" => "Run code before and after a Plasma handler, pass state and stop a request early.",
+        "/docs/http-client/" => "Fetch an API response, handle transport errors and test your app with a fake HTTP client.",
+        "/docs/sqlite/" => "Open a SQLite database, bind SQL parameters and commit or roll back a transaction in Blood.",
+        "/docs/testing-and-builds/" => "Test handlers in memory and compile a native Plasma executable.",
+        "/docs/working-with-agents/" => "Start a Plasma app with a coding agent. Find the bundled skills for routes, forms, HTTP and SQLite.",
+        "/docs/examples/" => "Study the Blood code behind a weather journal and an album editor.",
+        "/tutorial/" => "Build a weather app in seven lessons with Plasma, Blood, live forecasts and a SQLite journal.",
+        "/tutorial/getting-started/" => "Set up the Plasma CLI and run the finished Cirrus app before starting the lessons.",
+        "/tutorial/serve-sydney/" => "Create a single route in Blood, serve a page for Sydney and test it in memory.",
+        "/tutorial/fetch-forecasts/" => "Use Plasma’s HTTP client to fetch forecast data for Cirrus.",
+        "/tutorial/render-the-forecast/" => "Turn a forecast into a weather page with a Blood handler and an HTML template.",
+        "/tutorial/compare-cities/" => "Add city comparisons to Cirrus and share the selected places in the URL.",
+        "/tutorial/explore-sydney-history/" => "Import 20 years of Sydney observations into SQLite and filter the archive by date.",
+        "/tutorial/keep-a-weather-journal/" => "Save journal notes in SQLite and handle two people editing the same entry.",
+        "/tutorial/build-and-run/" => "Test Cirrus, build its native executable and run a separate copy with its own database.",
+        _ => return .Err("Missing link description for $path"),
+    }
+    .Ok(summary)
+}
+
+fn preview(file: str, title: str) -> Result<str, str> needs { std.sys.Fs } {
+    if file == "404.html" { return .Ok("<meta name=\"robots\" content=\"noindex\" />") }
+    if !file.ends_with("index.html") { return .Err("Expected a page, got $file") }
+    let path = page_path(file)
+    let fields = plasma.HtmlFields.new()
+    fields.text("url", "$ORIGIN$path")
+    fields.text("title", title)
+    fields.text("description", description(path)?)
+    fields.text("image", "$ORIGIN/$PREVIEW_IMAGE")
+    fields.text("alt", "The Plasma wordmark above a neon grid and the line “A full-stack web framework in Blood”.")
+    fields.text("type", if path.starts_with("/docs/") || path.starts_with("/tutorial/") { "article" } else { "website" })
+    fields.render(fragment("preview")?.trim().replace("\n", "\n    "))
+}

@@ -7,8 +7,10 @@ The optional reference is served only through Playwright's test route.
 import argparse
 import base64
 import re
+import struct
 from contextlib import contextmanager
 from functools import partial
+from html.parser import HTMLParser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -60,6 +62,58 @@ PAGES = (
 )
 
 
+class Preview(HTMLParser):
+    """Read the document head without executing any client code."""
+
+    def __init__(self, html):
+        super().__init__()
+        self.meta = {}
+        self.canonical = []
+        self.feed(html.split('</head>', 1)[0])
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == 'link' and fields.get('rel') == 'canonical':
+            self.canonical.append(fields['href'])
+        if tag == 'meta':
+            key = fields.get('property', '') or fields.get('name', '')
+            if key.startswith(('og:', 'twitter:')) or key in ('description', 'robots'):
+                assert key not in self.meta, key
+                assert ('property' if key.startswith('og:') else 'name') in fields, key
+                self.meta[key] = fields['content']
+
+
+def previews():
+    origin = 'https://plasmaweb.dev/'
+    titles, descriptions = set(), set()
+    for path in PAGES:
+        preview = Preview((OUT / path / 'index.html').read_text())
+        meta = preview.meta
+        assert preview.canonical == [origin + path], path
+        assert meta['og:url'] == origin + path
+        assert meta['og:site_name'] == 'Plasma' and meta['og:locale'] == 'en_AU'
+        assert meta['og:type'] in ('website', 'article')
+        assert meta['twitter:card'] == 'summary_large_image'
+        for field in ('title', 'description', 'image', 'image:alt'):
+            assert meta[f'og:{field}'] == meta[f'twitter:{field}']
+            assert meta[f'og:{field}'].strip() and '@@' not in meta[f'og:{field}']
+        assert meta['description'] == meta['og:description']
+        assert len(meta['og:title']) <= 70 and len(meta['description']) <= 200
+        assert meta['og:image'] == origin + 'assets/og-image.png'
+        assert meta['og:image:type'] == 'image/png'
+        assert (meta['og:image:width'], meta['og:image:height']) == ('1200', '630')
+        titles.add(meta['og:title'])
+        descriptions.add(meta['description'])
+    assert len(titles) == len(descriptions) == len(PAGES)
+    png = (OUT / 'assets/og-image.png').read_bytes()
+    assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png) < 5_000_000
+    assert struct.unpack('>II', png[16:24]) == (1200, 630)
+    for file in (OUT / '404.html', BLOOD / 'bin/tutorial.html'):
+        preview = Preview(file.read_text())
+        assert not preview.canonical
+        assert not any(key.startswith(('og:', 'twitter:')) for key in preview.meta)
+
+
 def assets():
     copied = (
         'mark.svg',
@@ -75,6 +129,7 @@ def assets():
         'assets/desk2.png',
         'style.css',
         'page.js',
+        'assets/og-image.png',
         'assets/plasma.png',
         'assets/sky.png',
         'assets/mono.woff',
@@ -666,6 +721,7 @@ if __name__ == '__main__':
     mode.add_argument('--binary', type=Path, default=BLOOD / 'bin/showcase')
     mode.add_argument('--static', action='store_true', help='Serve the standalone site directly')
     args = parser.parse_args()
+    previews()
     assets()
     host = (
         static_site()

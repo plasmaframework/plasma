@@ -47,6 +47,7 @@ fn standalone(lessons: str) -> Result<str, str> needs { std.sys.Fs } {
     // The app has no marketing routes. Keep lessons in this document and
     // point framework links at the corresponding published source guides.
     let page = frame.replace("@@title@@", "Build Cirrus in Blood")
+        .replace("    @@preview@@\n", "")
         .replace("/mark.svg", mark)
         .replace("href=\"/\"", "href=\"#article\"")
         .replace("href=\"/docs/\"", "href=\"$REPO/blob/main/site/docs.md\"")

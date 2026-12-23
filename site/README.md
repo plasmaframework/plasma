@@ -37,6 +37,8 @@ For a phone review on a trusted network, start both servers with `HOST=0.0.0.0` 
 
 Every page has its own address. Paste `/start/`, `/framework/`, `/examples/`, `/docs/forms-and-actions/` or `/tutorial/fetch-forecasts/` after the hostname. The full guides at `/docs/` and `/tutorial/` also support links to headings. Each reading page works without JavaScript.
 
+Shared links include [Open Graph](https://ogp.me/) metadata and an X large image card. The [site builder](host/preview.blood) renders each page’s title, description and canonical URL into the HTML. The [1200 × 630 preview](web/assets/og-image.png) uses the homepage artwork. Add a description when you add a public page. The offline tutorial and 404 page have no social card.
+
 The check-in desk uses `/framework/?view=json` or `?view=http` for the selected pane. Its sample guest list is local to the page. To share a scene, pause the intro and copy the address, for example `/intro/?t=13&paused=1`.
 
 ## Agent-ready apps

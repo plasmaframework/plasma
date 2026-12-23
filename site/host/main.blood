@@ -15,6 +15,7 @@ fn inventory() -> Vec<(str, str, str)> {
         ("page.js", "site/web/page.js", SCRIPT),
         ("style.css", "site/web/style.css", "text/css; charset=utf-8"),
         ("mark.svg", "site/web/mark.svg", "image/svg+xml"),
+        (PREVIEW_IMAGE, "site/web/$PREVIEW_IMAGE", "image/png"),
         ("blood.css", "site/web/blood.css", "text/css; charset=utf-8"),
         ("assets/effect.wasm", "bin/effect.wasm", "application/wasm"),
     ]
@@ -46,7 +47,7 @@ fn router() -> plasma.Router {
         let target = "$ROOT/$file"
         routes.asset("/$file", target, media)
         if file.ends_with("index.html") {
-            let path = "/${file[0..file.len() - 10]}"
+            let path = page_path(file)
             routes.asset(path, target, media)
             if path != "/" { routes.asset(path[0..path.len() - 1].clone(), target, media) }
         }

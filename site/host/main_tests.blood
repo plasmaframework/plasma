@@ -78,3 +78,18 @@ test "clean paths load real pages without a fallback to the home page" {
         assert r.fetch(plasma.Request.new("GET", "/tutorial.html")).body_text() == "tutorial/index.html"
     }
 }
+
+test "previews use canonical paths and escaped HTML without inventing missing pages" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("site/web")?
+        let template = "@@type@@ @@url@@ @@title@@ @@description@@ @@image@@ @@alt@@"
+        std.sys.write_text("site/web/preview.html", template)?
+        let .Ok(meta) = preview("docs/forms-and-actions/index.html", "A & B <forms>")
+            else { assert false; return }
+        assert meta.starts_with("article https://plasmaweb.dev/docs/forms-and-actions/ A &amp; B &lt;forms&gt;")
+        assert meta.contains("https://plasmaweb.dev/assets/og-image.png")
+        assert preview("docs/unknown/index.html", "Missing").is_err()
+        assert preview("app.js", "Script").is_err()
+        assert preview("404.html", "Not found") == .Ok("<meta name=\"robots\" content=\"noindex\" />")
+    }
+}

@@ -38,16 +38,22 @@ fn pages() -> Vec<(str, str, str)> {
     result
 }
 
-priv fn fragment(name: str) -> Result<str, str> needs { std.sys.Fs } {
+fn page_path(file: str) -> str {
+    let end = file.len() - "index.html".len()
+    "/${file[0..end]}"
+}
+
+fn fragment(name: str) -> Result<str, str> needs { std.sys.Fs } {
     let path = "site/web/$name.html"
     let block = std.sys.Fs.read_text(path) catch { _ => return .Err("Cannot read $path") }
     .Ok(block)
 }
 
 /// Apply the same page frame to sections, guides and individual chapters.
-priv fn frame(layout: str, active: str, notice: bool, title: str, move content: str) -> Result<str, str> needs { std.sys.Fs } {
+priv fn frame(file: str, layout: str, active: str, notice: bool, title: str, move content: str) -> Result<str, str> needs { std.sys.Fs } {
     let fields = plasma.HtmlFields.new()
     fields.text("title", title)
+    fields.trusted("preview", preview(file, "$title · Plasma")?)
     fields.trusted("content", content)
     let warning = if notice { fragment("warning")? } else { "" }
     fields.trusted("warning", move warning)
@@ -61,12 +67,19 @@ priv fn marketing(file: str, layout: str) -> Result<str, str> needs { std.sys.Fs
         let block = fragment(slug)?
         if file == "$slug/index.html" {
             let body = block.replace("<h2>", "<h1>").replace("</h2>", "</h1>")
-            return frame(layout, slug, true, title, move body)
+            return frame(file, layout, slug, true, title, move body)
         }
         if file == "index.html" || file == "intro/index.html" || file == "guide/index.html" {
             fields.trusted(slug, move block)
         }
     }
+    let title = match file {
+        "intro/index.html" => "Plasma ’88 — In Blood",
+        "guide/index.html" => "Inside Plasma",
+        _ => "Plasma — In Blood",
+    }
+    fields.text("title", title)
+    fields.trusted("preview", preview(file, title)?)
     fields.trusted("warning", fragment("warning")?)
     fields.render(layout)
 }
@@ -123,14 +136,14 @@ fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
 
 fn render_page(file: str, source: str, port: str) -> Result<str, str> needs { std.sys.Fs } {
     if file == "404.html" {
-        return frame(source, "", false, "Page not found", fragment("missing")?)
+        return frame(file, source, "", false, "Page not found", fragment("missing")?)
     }
     for book in ["docs", "tutorial"] {
         if !file.starts_with("$book/") { continue }
         let (title, body) = chapter(book, file, source)?
         let active = if book == "docs" { "docs" } else { "examples" }
         // The full books already carry the pre-alpha notice in their introduction.
-        let page = frame(fragment("section")?, active, file != "$book/index.html", title, move body)?
+        let page = frame(file, fragment("section")?, active, file != "$book/index.html", title, move body)?
         return linked_html(page, port)
     }
     linked_html(marketing(file, source)?, port)
