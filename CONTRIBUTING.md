@@ -1,0 +1,67 @@
+# Working on Plasma
+
+Start with [Blood 0.0.19](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
+
+## Local checks
+
+Run the smallest test that demonstrates the change. Include a failure case. For shared behaviour, compare the in-memory handler with a real HTTP request and check what a user sees in a generated app.
+
+```sh
+blood check
+blood lint runtime/ client/ sqlite/ cirrus/ cli/ site/host/ site/effect/
+blood test
+(cd tutorial && blood check && blood lint reader/ && blood test)
+blood run plasmac.main -- bundle
+```
+
+The tutorial reader has its own workspace and lockfile. In a fresh checkout, each workspace needs a successful `blood check` before `blood check --frozen` can verify the accepted state. After fetching packages once, use `blood pkg fetch --offline` in each workspace to verify the cached dependencies. Set `BLOOD_NO_VERDICT_CACHE=1` for an uncached test run.
+
+The CLI embeds an explicit [file list](cli/project.blood). Add new starter files there and check the generated project. Rebuild `bin/plasma` after changing a template, package, tutorial or asset. Check both a new app and an in-place lesson upgrade.
+
+## Integration tests
+
+The test drivers use Python 3.12 or later, SQLite and POSIX process groups. Browser checks use Playwright. A tested combination is Python 3.14 and Playwright 1.66.0 on Apple silicon macOS.
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python -m pip install 'playwright==1.66.0'
+python -m playwright install chromium firefox webkit
+python -B tests/dev.py
+python -B tests/packages.py
+python -B tests/weather.py
+```
+
+These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
+
+To test a separate build on mobile and desktop in all three engines, use the same terminal.
+
+```sh
+export PATH="$PWD/bin:$PATH"
+work=$(mktemp -d)
+(cd "$work" && plasma new cirrus --weather && cd cirrus && plasma build)
+python -B tests/browser.py --app "$work/cirrus" --binary "$work/cirrus/bin/weather"
+```
+
+Use `--engine chromium` for a focused browser run. The [site checks](site/README.md#check-the-site) cover the intro and the static reader. The site build requires `wasm-ld`.
+
+## Compare with Remix
+
+Install Node 24 with npm for these optional comparisons. Keep the dependencies in [framework/parity](framework/parity/package.json). The reference imports Remix 3.5.0 and pins the matching UI package to 0.16.0. It uses the same saved forecasts and page templates as Cirrus. It has its own request handling, queries and data model.
+
+```sh
+npm ci --prefix framework/parity --include=dev --ignore-scripts
+python -B tests/packages.py --remix
+python -B tests/weather.py --remix
+```
+
+The package comparison exercises Fetch and the Remix SQLite adapter. The Cirrus comparison checks eleven requests, including invalid inputs. It compares JSON, the main element, the exact remaining HTML differences, static assets and journal behaviour. Pass `--reference PATH` to `tests/weather.py` to add a full-document comparison with an independently supplied native Cirrus executable.
+
+A passing example establishes only the paths it exercises. Record remaining differences when adding a comparison. Never import a development reference from the runtime, generated project or website.
+
+## Before submitting
+
+- Keep private data, local configuration, build products and dependency directories out of the patch.
+- Use the saved weather inputs for tests. Keep the [attribution](data/README.md) with the data.
+- Check the [notices](NOTICES.md) when adding dependencies or assets.
+- Include the relevant test commands, results and any untested platforms in the change description.

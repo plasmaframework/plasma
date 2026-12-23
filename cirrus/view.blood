@@ -1,0 +1,394 @@
+namespace cirrus.cards
+
+// Borrow from the model shared with /api/weather. A bad upstream response
+// should produce an ordinary rendering error, never an out-of-bounds trap.
+priv fn field(value: std.json.Value, key: str) -> Result<view std.json.Value, str> from { value } {
+    let .Some(item) = value.get_view(key) else { return .Err("Missing field ${key}") }
+    .Ok(item)
+}
+
+priv fn item_at(value: std.json.Value, i: u64) -> Result<view std.json.Value, str> from { value } {
+    let .Some(item) = value.at_view(i) else { return .Err("Missing value at ${i}") }
+    .Ok(item)
+}
+
+priv fn text(value: std.json.Value, key: str) -> Result<view str, str> from { value } {
+    let .Some(s) = field(value, key)?.as_str_view() else { return .Err("Expected text for ${key}") }
+    .Ok(s)
+}
+
+priv fn text_at(values: std.json.Value, i: u64) -> Result<view str, str> from { values } {
+    let .Some(s) = item_at(values, i)?.as_str_view() else { return .Err("Expected text at ${i}") }
+    .Ok(s)
+}
+
+priv fn number(value: std.json.Value, key: str) -> Result<f64, str> {
+    let .Some(n) = field(value, key)?.as_f64() else { return .Err("Expected a number for ${key}") }
+    .Ok(n)
+}
+
+priv fn number_at(values: std.json.Value, i: u64) -> Result<f64, str> {
+    let .Some(n) = item_at(values, i)?.as_f64() else { return .Err("Expected a number at ${i}") }
+    .Ok(n)
+}
+
+priv fn decimal(n: f64) -> str {
+    if n == 0.0 { return "0" }
+    let out: str = ""
+    out.push_f64_shortest_compact(n)
+    out
+}
+
+priv fn rounded_text(n: f64) -> str {
+    "${rounded(n)}"
+}
+
+// Match Math.round including negative half degrees.
+priv fn rounded(n: f64) -> i64 {
+    (n + 0.5).floor().to_i64()
+}
+
+priv struct Symbol {
+    key: str,
+    label: str
+}
+
+priv fn condition(code: f64, day: bool) -> Symbol {
+    if code == 0.0 {
+        if day { return Symbol { key: "sun", label: "Sunny" } }
+        return Symbol { key: "moon", label: "Clear" }
+    }
+    if code <= 2.0 {
+        return Symbol {
+            key: if day { "part" } else { "night" },
+            label: if code == 1.0 { "Mostly clear" } else { "Partly cloudy" }
+        }
+    }
+    if code == 3.0 { return Symbol { key: "cloud", label: "Overcast" } }
+    if code <= 48.0 { return Symbol { key: "cloud", label: "Fog" } }
+    if code <= 57.0 { return Symbol { key: "rain", label: "Drizzle" } }
+    if (code >= 71.0 && code <= 77.0) || code == 85.0 || code == 86.0 {
+        return Symbol { key: "snow", label: "Snow" }
+    }
+    if code >= 95.0 { return Symbol { key: "storm", label: "Thunderstorms" } }
+    Symbol { key: "rain", label: if code >= 80.0 { "Showers" } else { "Rain" } }
+}
+
+priv fn icon(symbol: Symbol) -> str {
+    "<svg class=\"weather\" role=\"img\" aria-label=\"${symbol.label}\"><use href=\"#${symbol.key}\"/></svg>"
+}
+
+priv fn date_of(iso: str) -> Result<std.time.Date, str> {
+    try { .Ok(std.time.parse_date(iso)?) } catch { std.Malformed { .. } => .Err("Invalid forecast date") }
+}
+
+priv fn minutes(iso: str) -> Result<i64, str> {
+    if !cirrus.forecast_time(iso) { return .Err("Invalid forecast time") }
+    let hour = (iso.byte(11) - '0').to_i64() * 10 + (iso.byte(12) - '0').to_i64()
+    let minute = (iso.byte(14) - '0').to_i64() * 10 + (iso.byte(15) - '0').to_i64()
+    .Ok(hour * 60 + minute)
+}
+
+priv fn clock(iso: str, precise: bool) -> Result<str, str> {
+    let h = minutes(iso)? / 60
+    let suffix = if h < 12 { "am" } else { "pm" }
+    let time: view str = if precise { iso[13..16] } else { "" }
+    .Ok("${(h + 11) % 12 + 1}${time} ${suffix}")
+}
+
+priv fn week(daily: std.json.Value) -> Result<str, str> {
+    let days = field(daily, "time")?
+    let lows = field(daily, "temperature_2m_min")?
+    let highs = field(daily, "temperature_2m_max")?
+    let codes = field(daily, "weather_code")?
+    let rain = field(daily, "precipitation_probability_max")?
+    if !days.is_array() || days.len() < 7 { return .Err("Incomplete forecast week") }
+    let min = number_at(lows, 0)?
+    let max = number_at(highs, 0)?
+    for i in 1..days.len() {
+        min = min.min(number_at(lows, i)?)
+        max = max.max(number_at(highs, i)?)
+    }
+    let span = (max - min).max(1.0)
+    let out = std.text.with_capacity(2000)
+    for i in 0..days.len() {
+        let date = date_of(text_at(days, i)?)?
+        let label = if i == 0 { "Today" } else { std.time.weekday_short(std.time.weekday(date)) }
+        let symbol = condition(number_at(codes, i)?, true)
+        let chance = decimal(number_at(rain, i)?)
+        let low = number_at(lows, i)?
+        let high = number_at(highs, i)?
+        let x = rounded((low - min) / span * 100.0)
+        let width = rounded((high - low) / span * 100.0)
+        out.push("<div class=\"day\"><b>${label}</b>${icon(symbol)}<small>${chance}%</small>")
+        out.push("<span>${rounded(low)}°</span><i style=\"--x:${x}%;--w:${width}%\"></i><b>${rounded(high)}°</b></div>")
+    }
+    .Ok(out)
+}
+
+priv struct Hours {
+    html: str,
+    slot: str,
+    tip: str
+}
+
+// The current local hour and 24 subsequent timestamps are required. The
+// extra timestamp gives the end of a walk starting at the last displayed hour.
+priv fn start_hour(times: std.json.Value, now: str) -> Result<u64, str> {
+    if !times.is_array() || times.len() <= 24 { return .Err("Missing forecast hours") }
+    let _ = minutes(now)?
+    for i in 0..times.len() - 24 {
+        let t = text_at(times, i)?
+        if t.len == 16 && t.byte(13) == ':' && t[0..13] == now[0..13] { return .Ok(i) }
+    }
+    .Err("Missing current hour")
+}
+
+priv fn hourly(current: std.json.Value, series: std.json.Value, symbol: Symbol) -> Result<Hours, str> {
+    let times = field(series, "time")?
+    let temperatures = field(series, "temperature_2m")?
+    let chances = field(series, "precipitation_probability")?
+    let sun = field(series, "is_day")?
+    let wind = field(series, "wind_speed_10m")?
+    let codes = field(series, "weather_code")?
+    let now = start_hour(times, text(current, "time")?)?
+    let out = std.text.with_capacity(5000)
+    let best = now
+    let score: f64 = 0.0
+    for i in now..now + 24 {
+        let temp = number_at(temperatures, i)?
+        let rain = number_at(chances, i)?
+        let day = number_at(sun, i)? != 0.0
+        let value = rain + 0.6 * number_at(wind, i)? + 2.0 * (temp - 22.0).abs()
+        if i > now && day && (best == now || value < score) {
+            best = i
+            score = value
+        }
+        let label = if i == now { "Now" } else { clock(text_at(times, i)?, false)? }
+        let graphic = if i == now { icon(symbol) } else { icon(condition(number_at(codes, i)?, day)) }
+        let degrees = rounded(if i == now { number(current, "temperature_2m")? } else { temp })
+        out.push("<div class=\"hour\"><span>${label}</span>${graphic}<b>${degrees}°</b><small>${decimal(rain)}%</small></div>")
+    }
+    if best == now {
+        return .Ok(Hours { html: out, slot: "No daylight", tip: "Check again later." })
+    }
+    let date = if best >= 24 { "Tomorrow" } else { "Today" }
+    let start = clock(text_at(times, best)?, false)?
+    let end = clock(text_at(times, best + 1)?, false)?
+    let degrees = rounded(number_at(temperatures, best)?)
+    let chance = decimal(number_at(chances, best)?)
+    let speed = rounded(number_at(wind, best)?)
+    .Ok(Hours {
+        html: out,
+        slot: "${date} · ${start} – ${end}",
+        tip: "${degrees}° · ${chance}% chance of rain · ${speed} km/h wind"
+    })
+}
+
+priv fn sun_position(now: str, rise: str, set: str) -> Result<str, str> {
+    let dawn = minutes(rise)?
+    let length = minutes(set)? - dawn
+    let elapsed = minutes(now)? - dawn
+    if length <= 0 || elapsed < 0 || elapsed > length { return .Ok("") }
+    let fraction = elapsed.to_f64() / length.to_f64()
+    let x = rounded(100.0 * fraction)
+    let y = rounded(90.0 - 327.0 * fraction * (1.0 - fraction))
+    .Ok("<i style=\"left:${x}%;top:${y}%\"></i>")
+}
+
+priv fn card(template: str, place: std.json.Value, city: std.json.Value) -> Result<str, str> {
+    let forecast = field(place, "forecast")?
+    let current = field(forecast, "current")?
+    let daily = field(forecast, "daily")?
+    let now = text(current, "time")?
+    let local = clock(now, true)?
+    let today = date_of(now[0..10])?
+    let weekday = std.time.weekday_long(std.time.weekday(today))
+    let month = std.time.month_long(today.month)
+    let symbol = condition(number(current, "weather_code")?, number(current, "is_day")? != 0.0)
+    let hours = hourly(current, field(forecast, "hourly")?, symbol)?
+    let rise = text_at(field(daily, "sunrise")?, 0)?
+    let set = text_at(field(daily, "sunset")?, 0)?
+    let source = match text(place, "source")? {
+        "live" => "Open-Meteo forecast",
+        "snapshot" => "Saved forecast",
+        _ => "Live data unavailable · saved forecast"
+    }
+    let fields = plasma.HtmlFields.new()
+    fields.text("id", text(city, "id")?)
+    fields.text("name", text(city, "name")?)
+    fields.text("stamp", "${weekday} ${today.day.to_u64()} ${month} · ${local}")
+    fields.text("temp", rounded_text(number(current, "temperature_2m")?))
+    fields.trusted("icon", icon(symbol))
+    fields.text("condition", symbol.label)
+    fields.text("high", rounded_text(number_at(field(daily, "temperature_2m_max")?, 0)?))
+    fields.text("low", rounded_text(number_at(field(daily, "temperature_2m_min")?, 0)?))
+    fields.text("feels", rounded_text(number(current, "apparent_temperature")?))
+    fields.text("humidity", decimal(number(current, "relative_humidity_2m")?))
+    fields.text("wind", rounded_text(number(current, "wind_speed_10m")?))
+    fields.text("slot", hours.slot)
+    fields.text("tip", hours.tip)
+    fields.trusted("hours", move hours.html)
+    fields.trusted("days", week(daily)?)
+    fields.text("rise", clock(rise, true)?)
+    fields.text("set", clock(set, true)?)
+    fields.trusted("orb", sun_position(now, rise, set)?)
+    let stamp = "${now[0..10]} ${now[11..16]}"
+    fields.text("source", "${source} · ${stamp}")
+    fields.render(template)
+}
+
+priv fn lookup_city(cities: std.json.Value, id: str) -> Result<view std.json.Value, str> from { cities } {
+    for i in 0..cities.len() {
+        let city = item_at(cities, i)?
+        if text(city, "id")? == id { return .Ok(city) }
+    }
+    .Err("Place missing from the city catalogue")
+}
+
+priv fn choices(cities: std.json.Value) -> Result<str, str> {
+    let out = std.text.with_capacity(cities.len() * 400)
+    for i in 0..cities.len() {
+        let city = item_at(cities, i)?
+        let id = plasma.escape_html(text(city, "id")?)
+        let name = plasma.escape_html(text(city, "name")?)
+        let area = plasma.escape_html(text(city, "region")?)
+        let label = "${name}<small>${area}</small>"
+        out.push("<div class=\"choice\" data-city=\"${id}\"><label><input type=\"checkbox\" value=\"${id}\"><span>${label}</span></label>")
+        out.push("<a href=\"/?places=${id}\">${label}</a><button class=\"round star\" data-save=\"${id}\" aria-label=\"Save ${name}\"")
+        out.push(" aria-pressed=\"false\"><svg class=\"icon\"><use href=\"#heart\"/></svg></button></div>")
+    }
+    .Ok(out)
+}
+
+priv fn summary(totals: std.json.Value) -> Result<str, str> {
+    let out = std.text.with_capacity(240)
+    for row in [
+        ("Days", "count", ""),
+        ("Lowest", "low", "°"),
+        ("Highest", "high", "°"),
+        ("Average high", "avgHigh", "°"),
+        ("Rain", "rain", " mm"),
+        ("Days ≥ 1 mm", "wet", "")
+    ] {
+        let value = decimal(number(totals, row.1)?)
+        out.push("<div>${row.0}<b>${value}${row.2}</b></div>")
+    }
+    .Ok(out)
+}
+
+// Each tutorial stage uses the same template. Omit controls for lessons
+// that haven't registered their data or routes yet.
+priv struct Block {
+    start: str,
+    end: str,
+    replacement: str = ""
+}
+
+priv fn replace_block(shell: str, block: Block) -> Result<str, str> {
+    let Block { start, end, replacement } = block
+    let left = shell.find(start) ?? shell.len
+    if left == shell.len { return .Err("Missing template section ${start}") }
+    let right = shell.find_from(end, left + start.len) ?? shell.len
+    if right == shell.len { return .Err("Unclosed template section ${start}") }
+    let out = std.text.with_capacity(shell.len)
+    out.push(shell[0..left])
+    out.push(replacement)
+    out.push(shell[right + end.len..shell.len])
+    .Ok(out)
+}
+
+priv fn page(template: str, move fields: plasma.HtmlFields, model: std.json.Value) -> Result<str, str> {
+    let .Some(totals) = model.get_view("history") else {
+        let shell = replace_block(template, Block { start: "<section id=\"history\"", end: "</section>" })?
+        return fields.render(shell.replace("<a href=\"#history\">History</a>", ""))
+    }
+    let record = field(model, "record")?
+    let low = decimal(number(record, "low")?)
+    let high = decimal(number(record, "high")?)
+    let rain = decimal(number(record, "rain")?)
+    fields.text("from", text(model, "from")?)
+    fields.text("to", text(model, "to")?)
+    fields.text("day", text(model, "day")?)
+    fields.text("count", decimal(number(totals, "count")?))
+    fields.trusted("summary", summary(totals)?)
+    fields.text("reading", "${low}° – ${high}° · ${rain} mm rain")
+    let .Some(value) = record.get_view("version") else {
+        let shell = replace_block(template, Block { start: "<form id=\"note\"", end: "</form>" })?
+        let without_editor = replace_block(shell, Block {
+            start: "<label for=\"day\">", end: "value=\"@@day@@\">", replacement: "<p>@@day@@</p>"
+        })?
+        return fields.render(without_editor)
+    }
+    let .Some(version) = value.as_u64() else { return .Err("Invalid record version") }
+    fields.text("version", "${version}")
+    fields.text("body", text(record, "body")?)
+    fields.text("disabled", if version == 0 { "disabled" } else { "" })
+    fields.render(template)
+}
+
+priv fn render_page(shell: str, template: str, model: std.json.Value) -> Result<str, str> {
+    let cities = field(model, "cities")?
+    let places = field(model, "places")?
+    if !cities.is_array() || !places.is_array() || places.len() == 0 || places.len() > 4 {
+        return .Err("Expected one to four places and a city catalogue")
+    }
+    let multiple = places.len() > 1
+    let ids: str = ""
+    let cards = std.text.with_capacity(places.len() * 9000)
+    let first = text(item_at(places, 0)?, "id")?
+    for i in 0..places.len() {
+        let place = item_at(places, i)?
+        let id = text(place, "id")?
+        let city = lookup_city(cities, id)?
+        if i > 0 { ids.push(",") }
+        ids.push(id)
+        cards.push(card(template, place, city)?)
+    }
+    let warning = if model.get_view("error") is .Some(message) && message.as_str_view() is .Some(s) {
+        "<p role=\"alert\">${plasma.escape_html(s)}</p>"
+    } else { "" }
+    let fields = plasma.HtmlFields.new()
+    fields.text("ids", ids)
+    fields.text("single", "/?places=${first}")
+    fields.text("current", if multiple { "false" } else { "page" })
+    fields.text("comparing", if multiple { "page" } else { "false" })
+    fields.text("mode", if multiple { "multi" } else { "single" })
+    fields.trusted("warning", move warning)
+    fields.trusted("cards", move cards)
+    fields.trusted("cities", choices(cities)?)
+    page(shell, move fields, model)
+}
+
+/// Load once when starting the server. During development reload both
+/// templates together so every card in a response uses the same revision.
+pub struct Templates {
+    priv shell: str,
+    priv place: str
+}
+
+priv fn load_template(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.read_text(path)?) } catch {
+        std.Malformed { .. } => .Err("Invalid UTF-8 in ${path}"),
+        std.sys.IoError { .. } => .Err("Could not read ${path}")
+    }
+}
+
+pub fn Templates.load() -> Result<Templates, str> needs { std.sys.Fs } {
+    .Ok(Templates {
+        shell: load_template("shared/shell.html")?,
+        place: load_template("shared/place.html")?
+    })
+}
+
+/// Render the same model returned by /api/weather directly into the first response.
+pub fn Templates.render(templates: Templates, model: std.json.Value) -> Result<str, str> {
+    let content = render_page(templates.shell, templates.place, model)?
+    let out = std.text.with_capacity(content.len + 300)
+    out.push("<!DOCTYPE html><html lang=\"en-AU\"><head><meta charset=\"utf-8\">")
+    out.push("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")
+    out.push("<title>Cirrus · Weather</title><link rel=\"stylesheet\" href=\"/weather.css\"></head><body>")
+    out.push(content)
+    out.push("<script type=\"module\" src=\"/weather.js\"></script></body></html>")
+    .Ok(plasma.render_document(move out))
+}

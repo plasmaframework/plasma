@@ -1,0 +1,36 @@
+<article data-id="@@id@@">
+  <div class="hero">
+    <div class="city"><h1>@@name@@</h1><button class="round star" data-save="@@id@@" aria-label="Save @@name@@" aria-pressed="false"><svg class="icon"><use href="#heart"/></svg></button></div>
+    <div class="stamp">@@stamp@@</div>
+    <div class="conditions">
+      <strong>@@temp@@°</strong>
+      <div class="details"><div>@@icon@@ @@condition@@</div><span>H @@high@@° &nbsp; L @@low@@°</span></div>
+    </div>
+    <div class="facts"><span>Feels like <b>@@feels@@°</b></span><span>Humidity <b>@@humidity@@%</b></span><span>Wind <b>@@wind@@ km/h</b></span></div>
+    <div class="slot">Best outside · @@slot@@<a href="/?places=@@id@@">Full forecast for @@name@@ →</a></div>
+  </div>
+  <section class="glass hourly">
+    <div class="row"><h2><svg class="icon"><use href="#clock"/></svg>Hourly forecast</h2>
+    <div class="arrows"><button aria-label="Earlier hours" data-dir="-1"><svg class="icon"><use href="#prev"/></svg></button><button aria-label="Later hours" data-dir="1"><svg class="icon"><use href="#next"/></svg></button></div></div>
+    <div class="hours" tabindex="0" aria-label="24-hour forecast">@@hours@@</div>
+  </section>
+  <div class="panels">
+    <section class="glass week">
+      <h2><svg class="icon"><use href="#calendar"/></svg>7-day forecast</h2>
+      @@days@@
+    </section>
+    <div class="side">
+      <section class="glass outing">
+        <h2><svg class="icon"><use href="#walk"/></svg>Best time outside</h2>
+        <strong>@@slot@@</strong><p>@@tip@@</p>
+        <details><summary>How we choose</summary><p>The next 24 hours, scored for daylight, lower rain chance, light wind and temperatures close to 22°C. Check local warnings before heading out.</p></details>
+      </section>
+      <section class="glass daylight">
+        <h2>Daylight</h2>
+        <div class="sunpath"><svg viewBox="0 0 300 60" preserveAspectRatio="none"><path d="M0 54Q150 -44 300 54"/><path d="M0 54H300"/></svg>@@orb@@</div>
+        <div class="row"><span>Sunrise <b>@@rise@@</b></span><span>Sunset <b>@@set@@</b></span></div>
+      </section>
+    </div>
+  </div>
+  <small class="source">@@source@@</small>
+</article>

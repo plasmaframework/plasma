@@ -1,0 +1,183 @@
+namespace plasma.sqlite
+
+@derive(std.Show)
+priv struct UnexpectedError { message: str }
+
+priv fn expect<T: ?Discard>(move result: Result<T, str>) -> T fails { UnexpectedError } {
+    match move result {
+        .Ok(value) => move value
+        .Err(message) => fail UnexpectedError { message }
+    }
+}
+
+test "bound storage classes survive close including binary bytes, quotes and SQL null" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        let text = "Sydney's notes ☁"
+        let results = db.one("SELECT ? AS t, ? AS b, ? AS i, ? AS f, ? AS n",
+            [.Text(text.clone()), .Blob([0, 255, 39]), .Int(0), .Real(-3.75), .Null])
+        Database.close(move db)
+        let row = expect(results)?.get()?
+        assert row.columns == ["t", "b", "i", "f", "n"]
+        assert row.get("t").get()?.as_str() == .Some(text)
+        assert row.get("i").get()?.as_i64() == .Some(0)
+        assert row.get("f").get()?.as_f64() == .Some(-3.75)
+        assert row.get("n").get()? is .Null
+        assert row.get("unknown").is_none()
+        let .Blob(bytes) = row.values[1] else { assert false; return }
+        assert bytes == [0, 255, 39]
+    }
+}
+
+test "bound writes, affected rows, RETURNING and lookup cardinality" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        assert expect(db.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, detail TEXT)", []))? == 0
+        let detail = "Didn't rain? ☁"
+        let add = "INSERT INTO facts VALUES(?1, ?2)"
+        assert expect(db.execute(add, [.Int(1), .Text(detail.clone())]))? == 1
+        assert expect(db.execute("CREATE INDEX detail_index ON facts(detail)", []))? == 0
+        assert expect(db.execute("UPDATE facts SET detail=NULL WHERE id=?", [.Int(9)]))? == 0
+        assert expect(db.one("SELECT * FROM facts WHERE id=?", [.Int(9)]))?.is_none()
+        let added = expect(db.one("INSERT INTO facts VALUES(2, NULL) RETURNING id,detail", []))?.get()?
+        assert added.values[0].as_i64() == .Some(2)
+        assert added.values[1] is .Null
+        assert db.one("SELECT * FROM facts", []).is_err()
+        assert db.query("SELECT ?", []).is_err()
+        assert db.query("SELECT 1", [.Int(1)]).is_err()
+        assert db.execute(add, [.Int(3)]).is_err()
+        assert db.execute("DELETE FROM facts; DELETE FROM facts", []).is_err()
+        let rows = expect(db.query("SELECT * FROM facts ORDER BY id", []))?
+        assert rows.len() == 2
+        assert rows[0].values[1].as_str() == .Some(detail)
+        assert rows[1].values[1] is .Null
+    }
+}
+
+test "connection settings and durable writes survive a file round trip" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let _ = {
+            let db = expect(Database.open_with("/notes", Options { foreign_keys: true }))?
+            defer Database.close(move db)
+            assert expect(db.one("PRAGMA foreign_keys", []))?.get()?.values[0].as_i64() == .Some(1)
+            assert expect(db.one("PRAGMA busy_timeout", []))?.get()?.values[0].as_i64() == .Some(5000)
+            expect(db.enable_wal())?
+            assert expect(db.one("PRAGMA synchronous", []))?.get()?.values[0].as_i64() == .Some(2)
+            let _ = expect(db.execute("CREATE TABLE entries(id INTEGER PRIMARY KEY)", []))?
+            assert expect(db.execute("INSERT INTO entries VALUES(?)", [.Int(7)]))? == 1
+        }
+        let db = expect(Database.open_with("/notes", Options { busy_timeout_ms: 0 }))?
+        defer Database.close(move db)
+        assert expect(db.one("PRAGMA foreign_keys", []))?.get()?.values[0].as_i64() == .Some(0)
+        assert expect(db.one("PRAGMA busy_timeout", []))?.get()?.values[0].as_i64() == .Some(0)
+        assert expect(db.one("PRAGMA journal_mode", []))?.get()?.values[0].as_str() == .Some("wal")
+        assert expect(db.one("PRAGMA synchronous", []))?.get()?.values[0].as_i64() == .Some(2)
+        assert expect(db.one("SELECT id FROM entries", []))?.get()?.values[0].as_i64() == .Some(7)
+    }
+}
+
+test "failed savepoint undoes nested writes and DDL while the outer callback continues" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE audit(id INTEGER PRIMARY KEY, marker TEXT UNIQUE)", []))?
+        let add = "INSERT INTO audit(id,marker) VALUES(?,?)"
+        let report = db.transaction() { mut tx =>
+            let _ = tx.execute(add, [.Int(1), .Text("first")])?
+            let undo: Result<(), str> = tx.transaction() { mut child =>
+                let _ = child.execute(add, [.Int(2), .Text("middle")])?
+                let _ = child.execute("CREATE TABLE transient(id INTEGER)", [])?
+                .Err("undo child")
+            }
+            assert undo is .Err("undo child")
+            let _ = tx.transaction() { mut child => child.execute(add, [.Int(3), .Text("last")]) }?
+            .Ok("committed")
+        }
+        assert expect(report)? == "committed"
+        let undo: Result<(), str> = db.transaction() { mut tx =>
+            let _ = tx.execute(add, [.Int(4), .Text("undo")])?
+            .Err("undo parent")
+        }
+        assert undo is .Err("undo parent")
+        assert !db.is_in_transaction()
+        assert db.query("SELECT id FROM transient", []).is_err()
+        let rows = expect(db.query("SELECT id,marker FROM audit ORDER BY id", []))?
+        assert rows.len() == 2
+        assert rows[0].values[0].as_i64() == .Some(1)
+        assert rows[1].values[0].as_i64() == .Some(3)
+    }
+}
+
+test "failed deferred foreign key commit rolls back and allows a new transaction" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open_with(":memory:", Options { foreign_keys: true }))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE audit(id INTEGER PRIMARY KEY)", []))?
+        let _ = expect(db.execute("CREATE TABLE children(id INTEGER REFERENCES audit(id) DEFERRABLE INITIALLY DEFERRED)", []))?
+        let _ = expect(db.execute("INSERT INTO audit VALUES(3)", []))?
+        let bad = db.transaction() { mut tx =>
+            assert tx.execute("INSERT INTO children VALUES(99)", []).is_ok()
+            .Ok("provisional")
+        }
+        assert bad.is_err()
+        assert !db.is_in_transaction()
+        let next = db.transaction() { mut tx => tx.execute("INSERT INTO children VALUES(3)", []) }
+        assert expect(next)? == 1
+        assert expect(db.one("SELECT id FROM children", []))?.get()?.values[0].as_i64() == .Some(3)
+    }
+}
+
+test "callback owns transaction control and propagated SQL failures roll back earlier writes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE entries(id INTEGER PRIMARY KEY)", []))?
+        let failed = db.transaction_immediate() { mut tx =>
+            assert tx.is_in_transaction()
+            assert tx.enable_wal().is_err()
+            let _ = tx.execute("INSERT INTO entries VALUES(7)", [])?
+            assert tx.execute(" /* skip */ CoMmIt", []).is_err()
+            assert tx.query("-- skip\nEND TRANSACTION", []).is_err()
+            assert tx.execute("; ROLLBACK", []).is_err()
+            tx.execute("INSERT INTO entries VALUES(7)", [])
+        }
+        assert failed.is_err()
+        assert !db.is_in_transaction()
+        assert expect(db.query("SELECT * FROM entries", []))?.is_empty()
+    }
+}
+
+test "automatic rollback prevents subsequent callback statements from leaking into autocommit" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE entries(id INTEGER PRIMARY KEY)", []))?
+        let failed = db.transaction() { mut tx =>
+            let _ = tx.execute("INSERT INTO entries VALUES(1)", [])?
+            assert tx.execute("INSERT OR ROLLBACK INTO entries VALUES(1)", []).is_err()
+            assert !tx.is_in_transaction()
+            assert tx.execute("INSERT INTO entries VALUES(2)", []).is_err()
+            .Ok("the SQL failure was caught")
+        }
+        assert failed.is_err()
+        assert expect(db.query("SELECT * FROM entries", []))?.is_empty()
+        assert expect(db.execute("INSERT INTO entries VALUES(3)", []))? == 1
+    }
+}
+
+test "SQL time follows the provided wall clock on each statement, including defaults" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE stamps(id INTEGER PRIMARY KEY, stamp TEXT DEFAULT CURRENT_TIMESTAMP)", []))?
+        let _ = expect(db.execute("INSERT INTO stamps(id) VALUES(1)", []))?
+        std.sys.Clock.Test.advance(std.time.seconds(86_402))
+        let _ = expect(db.execute("INSERT INTO stamps(id) VALUES(2)", []))?
+        let rows = expect(db.query("SELECT stamp, CURRENT_DATE FROM stamps ORDER BY id", []))?
+        assert rows.len() == 2
+        assert rows[0].values[0].as_str() == .Some("1970-01-01 00:00:00")
+        assert rows[1].values[0].as_str() == .Some("1970-01-02 00:00:02")
+        assert rows[0].values[1].as_str() == .Some("1970-01-02")
+    }
+}

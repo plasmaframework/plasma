@@ -1,0 +1,24 @@
+namespace plasma
+
+test "server listens locally unless configured" {
+    provide { std.sys.Env.Empty } {
+        let .Ok(s) = ServerOptions.from_env() else { assert false; return }
+        assert s.host == "127.0.0.1" && s.port == 8055
+        let .Ok(other) = ServerOptions.from_env(9001) else { assert false; return }
+        assert other.port == 9001
+    }
+    let env = std.sys.EnvMap.from([("HOST", "0.0.0.0"), ("PORT", "0")])?
+    provide { std.sys.Env.Fixed(move env) } {
+        let .Ok(s) = ServerOptions.from_env(9001) else { assert false; return }
+        assert s.host == "0.0.0.0" && s.port == 0
+    }
+}
+
+test "server rejects malformed ports instead of silently falling back" {
+    for port in ["", "-1", "invalid", "65536", "99999999999999999999999"] {
+        let env = std.sys.EnvMap.from([("PORT", port.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert ServerOptions.from_env().is_err()
+        }
+    }
+}

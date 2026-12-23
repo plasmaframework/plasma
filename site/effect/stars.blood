@@ -1,0 +1,97 @@
+/// Additive stars and cross highlights in camera space. The camera looks
+/// towards +Z and projects onto the design frame at 1920 × 1080.
+namespace effect
+
+priv fn spot(mut film: [V], d: Raster, p: V, r: f32, colour: V) {
+    let radius = r.max(0.53)
+    let b = d.bounds(p.x - radius - 1.0, p.y - radius - 1.0, p.x + radius + 1.0, p.y + radius + 1.0)
+    let c = colour.scale((r / radius).min(1.0))
+    let inv = 1.0 / sq(radius + 0.6)
+    for j in b.top..b.bottom {
+        let dy = j.to_f32() + 0.5 - p.y
+        for i in b.left..b.right {
+            let dx = i.to_f32() + 0.5 - p.x
+            let k = (1.0 - (dx * dx + dy * dy) * inv).max(0.0)
+            let id = j * d.w + i
+            film[id] = film[id].add(c.scale(k * k))
+        }
+    }
+}
+
+priv fn halo(mut film: [V], d: Raster, p: V, r: f32, colour: V) {
+    let b = d.bounds(p.x - 3.0 * r, p.y - 3.0 * r, p.x + 3.0 * r, p.y + 3.0 * r)
+    let inv = 1.0 / r
+    for j in b.top..b.bottom {
+        let yy = sq((j.to_f32() - p.y) * inv)
+        for i in b.left..b.right {
+            let xx = sq((i.to_f32() - p.x) * inv)
+            let a = 1.0 / (1.0 + xx + yy)
+            let id = j * d.w + i
+            film[id] = film[id].add(colour.scale((a * a - 0.009).max(0.0)))
+        }
+    }
+}
+
+// Sample along the major axis. Distribute a thin beam between the four
+// neighbouring pixels, or use a circular footprint for a thicker stroke.
+priv fn stroke(mut film: [V], d: Raster, a: V, b: V, r: f32, colour: V) {
+    let delta = b.sub(a)
+    let length = delta.x.abs().max(delta.y.abs())
+    if length < 0.001 || length > 5000.0 { return }
+    let count = length.ceil()
+    let inc = delta.scale(1.0 / count)
+    let energy = colour.scale(length / count)
+    for j in 0..count.to_u64() {
+        let p = a.add(inc.scale(j.to_f32() + 0.5))
+        if r > 1.3 {
+            spot(mut film, d, p, r, energy.scale(1.4 / (r + 0.5)))
+            continue
+        }
+        let x = (p.x - 0.5).floor()
+        let y = (p.y - 0.5).floor()
+        if x < 0.0 || y < 0.0 || x + 1.0 >= d.w.to_f32() || y + 1.0 >= d.h.to_f32() { continue }
+        let id = y.to_u64() * d.w + x.to_u64()
+        let fx = p.x - x - 0.5
+        let fy = p.y - y - 0.5
+        let q = energy.scale(r)
+        film[id] = film[id].add(q.scale((1.0 - fx) * (1.0 - fy)))
+        film[id + 1] = film[id + 1].add(q.scale(fx * (1.0 - fy)))
+        film[id + d.w] = film[id + d.w].add(q.scale((1.0 - fx) * fy))
+        film[id + d.w + 1] = film[id + d.w + 1].add(q.scale(fx * fy))
+    }
+}
+
+priv fn star(mut film: [V], d: Raster, origin: V, s: f32, r: f32, c: V, a: f32) {
+    if a <= 0.01 { return }
+    let axes = [v(1.0, 0.0, 0.0), v(0.0, 1.0, 0.0), v(-1.0, 0.0, 0.0), v(0.0, -1.0, 0.0)]
+    for i: u64 in 0..4 {
+        let dir = axes[i]
+        let length = if dir.x == 0.0 { r * 0.78 } else { r }
+        let tip = origin.add(dir.scale(length * s * a))
+        let core = origin.add(dir.scale(length * s * a * 0.42))
+        stroke(mut film, d, origin, tip, 1.23 * s, c.scale(a * 1.5))
+        stroke(mut film, d, origin, core, 2.7 * s, c.scale(a))
+    }
+    halo(mut film, d, origin, r * 0.41 * s, c.scale(0.38 * a))
+    spot(mut film, d, origin, r * 0.16 * s, WHITE.scale(2.61 * a))
+}
+
+fn glitter(mut film: [V], d: Raster, t: f32) {
+    let s = d.w.to_f32() / 1920.0
+    for i: u32 in 0..420 {
+        let seed = 10 + i * 17
+        let z = 0.8 + (11.0 * random(seed + 1) - t * (0.73 + random(seed + 5) * 0.4)).rem_euclid(11.0)
+        let p = v(11.0 * random(seed + 2) - 5.5, 7.4 * random(seed + 3) - 3.7, z).rz(0.078 * t)
+        let f = 1530.0 * s / p.z
+        let projected = v(s * 960.0 + p.x * f, s * 540.0 - p.y * f, p.z)
+        let b = random(seed + 4)
+        let c = mix(CYAN, WHITE, b)
+        let a = (0.17 + 0.8 * sq(sq(b))) * (0.63 + 0.37 * (i.to_f32() + t * 2.8).sin())
+        let r = (2.7 * b + 0.65) * (6.0 / z).min(1.5)
+        spot(mut film, d, projected, r * s, c.scale(a))
+        if i % 15 == 0 {
+            let q = projected.scale(1.0 / s)
+            star(mut film, d, v(q.x * s, q.y * s, 0.2), s, 13.0 + 18.0 * b, c, a)
+        }
+    }
+}

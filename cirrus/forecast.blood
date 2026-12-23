@@ -1,0 +1,197 @@
+namespace cirrus
+
+const CURRENT: str = "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,is_day"
+const HOURLY: str = "temperature_2m,precipitation_probability,weather_code,wind_speed_10m,is_day"
+const DAILY: str = "temperature_2m_max,temperature_2m_min,weather_code,precipitation_probability_max,sunrise,sunset"
+
+fn forecast_date(s: str) -> bool {
+    if s.len() != 10 { return false }
+    (try std.time.parse_date(s)).is_ok()
+}
+
+fn forecast_time(s: str) -> bool {
+    if s.len() != 16 || s.byte(10) != 'T' || s.byte(13) != ':' { return false }
+    for i in [11u64, 12u64, 14u64, 15u64] {
+        if s.byte(i) < '0' || s.byte(i) > '9' { return false }
+    }
+    forecast_date(s[0..10]) && (std.num.parse_u64(s[11..13]) ?? 24) < 24 &&
+        (std.num.parse_u64(s[14..16]) ?? 60) < 60
+}
+
+/// A forecast can be read by the view only if all of its series line up.
+fn complete_series(series: std.json.Value, hourly: bool, now: str) -> bool {
+    let .Some(times) = series.get_view("time") else { return false }
+    let n = times.len()
+    if !times.is_array() || (hourly && n < 72) || n < 7 { return false }
+    let found = false
+    for i in 0..n {
+        let .Some(t) = times.at_view(i) else { return false }
+        let .Some(iso) = t.as_str_view() else { return false }
+        if hourly {
+            if !forecast_time(iso) { return false }
+            if i + 24 < n && iso[0..13] == now[0..13] { found = true }
+        } else if !forecast_date(iso) { return false }
+    }
+    if hourly && !found { return false }
+    let columns = if hourly { HOURLY } else { DAILY }
+    for key in columns.split(",") {
+        let .Some(values) = series.get_view(key) else { return false }
+        if !values.is_array() || values.len() != n { return false }
+        for j in 0..n {
+            let .Some(v) = values.at_view(j) else { return false }
+            if key == "sunrise" || key == "sunset" {
+                if !forecast_time(v.as_str() ?? "") { return false }
+            } else if v.as_f64().is_none() { return false }
+        }
+    }
+    true
+}
+
+fn complete(f: std.json.Value) -> bool {
+    let .Some(current) = f.get_view("current") else { return false }
+    let .Some(time) = current.get_view("time") else { return false }
+    let now = time.as_str() ?? ""
+    if !forecast_time(now) { return false }
+    for k in CURRENT.split(",") {
+        let .Some(v) = current.get_view(k) else { return false }
+        if v.as_f64().is_none() { return false }
+    }
+    let .Some(hourly) = f.get_view("hourly") else { return false }
+    let .Some(daily) = f.get_view("daily") else { return false }
+    complete_series(hourly, true, now) && complete_series(daily, false, now)
+}
+
+/// Match the browser's representation for whole measurements, including signed zero.
+fn canonical(v: std.json.Value) -> std.json.Value {
+    match v {
+        .Number { .. } => {
+            if v.as_f64() is .Some(n) && n > -9007199254740992.0 && n < 9007199254740992.0 {
+                let whole = n.to_i64()
+                if whole.to_f64() == n { return std.json.Value.from_i64(whole) }
+            }
+            v.clone()
+        },
+        .List { items } => {
+            let values: buf<std.json.Value> = std.buf.new()
+            for i in 0..items.len() { values.push(canonical(items.get(i))) }
+            .List { items: values }
+        },
+        .Object { keys, values } => {
+            let out = std.json.object()
+            for i in 0..keys.len() { out.push(keys.get(i), canonical(values.get(i))) }
+            std.json.ObjectBuilder.finish(move out)
+        },
+        _ => v.clone(),
+    }
+}
+
+struct CityForecast {
+    url: str,
+    saved: std.json.Value,
+    live: Option<std.json.Value> = .None,
+    retry_at: u64 = 0,
+}
+
+struct Forecasts {
+    cities: std.json.Value,
+    index: Map<str, u64>,
+    forecasts: Vec<CityForecast>,
+    offline: bool,
+}
+
+fn Forecasts.load(offline: bool) -> Result<Forecasts, str> needs { std.sys.Fs } {
+    let catalogue = std.sys.Fs.read("data/cities.json") ?? { return .Err("Cannot read data/cities.json") }
+    let data = std.sys.Fs.read("data/forecast.json") ?? { return .Err("Cannot read data/forecast.json") }
+    let cities = std.json.Value.parse_bytes(catalogue) ?? { return .Err("Invalid city catalogue") }
+    let saved = std.json.Value.parse_bytes(data) ?? { return .Err("Invalid saved forecasts") }
+    Forecasts.from_data(cities, saved, offline)
+}
+
+fn Forecasts.from_data(cities: std.json.Value, saved: std.json.Value, offline: bool) -> Result<Forecasts, str> {
+    let index: Map<str, u64> = Map.new()
+    let forecasts: Vec<CityForecast> = []
+    for i in 0..cities.len() {
+        let .Some(city) = cities.at_view(i) else { return .Err("Expected a list of cities") }
+        let id = (city.get("id") ?? .Null).as_str() ?? ""
+        let name = (city.get("name") ?? .Null).as_str() ?? ""
+        let region_name = (city.get("region") ?? .Null).as_str() ?? ""
+        let lat = (city.get("lat") ?? .Null).as_f64() ?? 91.0
+        let lon = (city.get("lon") ?? .Null).as_f64() ?? 181.0
+        if id.is_empty() || name.is_empty() || region_name.is_empty() || index.contains(id) ||
+            lat < -90.0 || lat > 90.0 || lon < -180.0 || lon > 180.0 {
+            return .Err("Invalid city at index $i")
+        }
+        for c in id.chars() {
+            if !(c >= 97 && c <= 122 || c == 45) { return .Err("Invalid city identifier") }
+        }
+        let .Some(f) = saved.get_view(id) else { return .Err("Missing forecast for $id") }
+        if !complete(f) { return .Err("Invalid forecast for $id") }
+        let url = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&timezone=auto&current=$CURRENT&hourly=$HOURLY&daily=$DAILY&forecast_days=7"
+        index.insert(move id, i)
+        forecasts.push(CityForecast { url, saved: canonical(f) })
+    }
+    if !index.contains("sydney") { return .Err("Missing Sydney in the catalogue") }
+    .Ok(Forecasts { cities: cities.clone(), index, forecasts, offline })
+}
+
+fn Forecasts.valid(f: Forecasts, ids: Vec<str>) -> bool {
+    if ids.is_empty() || ids.len() > 4 { return false }
+    for i in 0..ids.len() {
+        if !f.index.contains(ids[i]) { return false }
+        for j in 0..i { if ids[i] == ids[j] { return false } }
+    }
+    true
+}
+
+fn live_result(reply: Result<plasma.client.Response, plasma.client.Error>) -> Option<std.json.Value> {
+    let .Ok(res) = reply else { return .None }
+    if !res.ok() { return .None }
+    let f = res.json() ?? { return .None }
+    if complete(f) { .Some(canonical(f)) } else { .None }
+}
+
+/// Only the local catalogue supplies request URLs. A batch preserves the selection order
+/// while the reactor fetches missing forecasts together. A failed refresh has its own TTL.
+fn Forecasts.places(mut f: Forecasts, ids: Vec<str>) -> std.json.Value needs { plasma.client.Client, std.sys.Clock } {
+    let lookups: Vec<u64> = []
+    let refresh: Vec<u64> = []
+    let requests: Vec<plasma.client.Request> = []
+    for id in ids {
+        // A caller with a stale selection must never pair the next city's
+        // forecast with the unknown ID. No HTTP has been attempted yet.
+        let .Some(i) = f.index.lookup(id) else { return .List { items: std.buf.new() } }
+        lookups.push(i)
+        if !f.offline && std.sys.Clock.now() >= f.forecasts[i].retry_at {
+            refresh.push(i)
+            let r = plasma.client.Request.get(f.forecasts[i].url)
+            r.timeout_ms = 4000
+            r.max_response_bytes = 256 * 1024
+            requests.push(move r)
+        }
+    }
+    if !requests.is_empty() {
+        let results = plasma.client.fetch_all(requests, 4)
+        for j in 0..refresh.len() {
+            let i = refresh[j]
+            let result = live_result(results[j])
+            let ttl: u64 = if result.is_some() { 600 } else { 60 }
+            f.forecasts[i].live = move result
+            f.forecasts[i].retry_at = std.sys.Clock.now() + ttl * 1_000_000_000
+        }
+    }
+    let items: buf<std.json.Value> = std.buf.new()
+    for j in 0..lookups.len() {
+        let i = lookups[j]
+        let entry = std.json.object()
+        entry.push("id", .Str(ids[j].clone()))
+        if f.forecasts[i].live is .Some(data) {
+            entry.push("forecast", data)
+            entry.push("source", .Str("live"))
+        } else {
+            entry.push("forecast", f.forecasts[i].saved)
+            entry.push("source", .Str(if f.offline { "snapshot" } else { "fallback" }))
+        }
+        items.push(std.json.ObjectBuilder.finish(move entry))
+    }
+    .List { items }
+}

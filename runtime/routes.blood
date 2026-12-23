@@ -1,0 +1,244 @@
+/// Method-aware routing. A literal path registered for GET must not hide a
+/// POST parameter at the same URL. Equal-rank matches keep registration order.
+namespace plasma
+
+priv enum Segment {
+    Literal(str),
+    Param(str),
+    Rest(str),
+}
+
+priv struct Route {
+    method: str,
+    name: str,
+    parts: Vec<Segment>,
+    rank: str,
+}
+
+priv struct Asset {
+    path: str,
+    file: str,
+    media: str,
+}
+
+pub struct Router {
+    pub max_body: u64 = 8192,
+    priv routes: Vec<Route> = [],
+    priv assets: Vec<Asset> = [],
+    priv problem: str = "",
+}
+
+pub fn Router.new() -> Router { Router {} }
+
+priv fn valid_method(method: str) -> bool {
+    for m in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "ANY"] {
+        if method == m { return true }
+    }
+    false
+}
+
+priv fn decode_path(path: str) -> Option<Vec<str>> {
+    if !path.starts_with("/") { return .None }
+    let parts: Vec<str> = []
+    let raw = path.split_views("/")
+    for i in 1..raw.len() {
+        let value = ""
+        if (try std.url.decode_segment(raw[i], mut value)) is .Err(_) { return .None }
+        parts.push(move value)
+    }
+    .Some(parts)
+}
+
+/// Register a named route. This first grammar accepts literals, whole-segment
+/// :parameters and a terminal *rest. Reject unsupported syntax before listening.
+pub fn Router.add(mut router: Router, method: str, pattern: str, name: str) {
+    if router.problem.len() > 0 { return }
+    if !valid_method(method) || name.len() == 0 || !pattern.starts_with("/") ||
+        pattern.contains("?") || pattern.contains("#") || pattern.contains("(") ||
+        pattern.contains(")") {
+        router.problem = "Invalid route $method $pattern ($name)"
+        return
+    }
+    let raw = pattern.split_views("/")
+    let rank = ""
+    let parts: Vec<Segment> = []
+    let keys: Vec<str> = []
+    for i in 1..raw.len() {
+        let part = raw[i]
+        if part.starts_with(":") || part.starts_with("*") {
+            let rest = part.starts_with("*")
+            let key = part[1..].clone()
+            if key.len() == 0 || key.contains("*") || key.contains(":") ||
+                (rest && i + 1 != raw.len()) || keys.contains(key) {
+                router.problem = "Invalid capture $part in $pattern"
+                return
+            }
+            keys.push(key.clone())
+            if rest {
+                rank.push("1")
+                parts.push(.Rest(key))
+            } else {
+                rank.push("2")
+                parts.push(.Param(key))
+            }
+        } else {
+            if part.contains("*") || part.contains(":") {
+                router.problem = "Unsupported pattern $pattern"
+                return
+            }
+            rank.push("3")
+            parts.push(.Literal(part.to_owned()))
+        }
+    }
+    router.routes.push(Route { method: method.clone(), name: name.clone(), parts, rank })
+}
+
+/// The file path comes exclusively from the trusted application manifest.
+/// Never build a filesystem path by concatenating text from the URL.
+pub fn Router.asset(mut router: Router, path: str, file: str, media: str) {
+    if router.problem.len() > 0 { return }
+    if !path.starts_with("/") || path.contains("?") || path.contains("#") || file.len() == 0 {
+        router.problem = "Invalid asset $path"
+        return
+    }
+    router.assets.push(Asset { path: path.clone(), file: file.clone(), media: media.clone() })
+}
+
+pub fn Router.validate(router: Router) -> Result<(), str> {
+    if router.problem.len() > 0 { .Err(router.problem.clone()) } else { .Ok(()) }
+}
+
+priv fn lookup(params: [Param], name: str) -> Option<str> {
+    for p in params {
+        if p.name == name { return .Some(p.value.clone()) }
+    }
+    .None
+}
+
+/// Reverse a named route, encoding parameter slashes as data. A rest
+/// parameter can span several segments.
+pub fn Router.href(router: Router, name: str, params: [Param]) -> Option<str> {
+    for route in router.routes {
+        if route.name != name { continue }
+        let path = ""
+        for segment in route.parts {
+            path.push("/")
+            match segment {
+                .Literal(s) => path.push(s),
+                .Param(k) => {
+                    let v = lookup(params, k)?
+                    if v == "" || v == "." || v == ".." { return .None }
+                    std.url.encode_component(mut path, v)
+                },
+                .Rest(k) => {
+                    let v = lookup(params, k)?
+                    let xs = v.split_views("/")
+                    for i in 0..xs.len() {
+                        if xs[i] == "." || xs[i] == ".." { return .None }
+                        if i > 0 { path.push("/") }
+                        std.url.encode_component(mut path, xs[i])
+                    }
+                },
+            }
+        }
+        return .Some(path)
+    }
+    .None
+}
+
+priv fn captures(route: Route, parts: Vec<str>) -> Option<Vec<Param>> {
+    if parts.len() < route.parts.len() { return .None }
+    let params: Vec<Param> = []
+    for i in 0..route.parts.len() {
+        match route.parts[i] {
+            .Literal(s) => if parts[i] != s { return .None },
+            .Param(k) => {
+                if parts[i].len() == 0 { return .None }
+                params.push(Param { name: k.clone(), value: parts[i].clone() })
+            },
+            .Rest(k) => {
+                let value = parts[i].clone()
+                for j in (i + 1)..parts.len() {
+                    value.push("/")
+                    value.push(parts[j])
+                }
+                params.push(Param { name: k.clone(), value })
+                return .Some(params)
+            },
+        }
+    }
+    if route.parts.len() == parts.len() { .Some(params) } else { .None }
+}
+
+priv fn missing(path: str) -> Response { text("Not Found: $path", 404) }
+
+priv fn denied(method: str, allowed: Vec<str>) -> Response {
+    let methods: Vec<str> = []
+    for m in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+        if allowed.contains(m) || (m == "HEAD" && allowed.contains("GET")) {
+            methods.push(m.clone())
+        }
+    }
+    let res = text("Method Not Allowed: $method", 405)
+    let _ = res.set_header("Allow", std.text.join(methods, ", "))
+    res
+}
+
+priv fn static_response(asset: Asset, req: Request) -> Response needs { std.sys.Fs } {
+    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
+    match (try std.sys.Fs.read_regular_bounded_nofollow(asset.file, 16 * 1024 * 1024)) {
+        .Ok(input) => bytes(input.into_vec(), asset.media),
+        .Err(_) => missing(req.path),
+    }
+}
+
+priv fn route_response(router: Router, move req: Request, wire: bool) -> Response needs { App, std.sys.Fs } {
+    if router.problem.len() > 0 { return error(500, "Invalid router configuration") }
+    if req.invalid { return error(400, "Invalid request") }
+    if req.body.len() > router.max_body { return error(413, "Body too large") }
+    let .Some(parts) = decode_path(req.path) else { return missing(req.path) }
+    let best = ""
+    let fallback = false
+    let allowed: Vec<str> = []
+    for route in router.routes {
+        let .Some(params) = captures(route, parts) else { continue }
+        let via_get = req.method == "HEAD" && route.method == "GET"
+        if route.method != req.method && route.method != "ANY" && !via_get {
+            if !allowed.contains(route.method) { allowed.push(route.method.clone()) }
+            continue
+        }
+        if route.rank > best || (route.rank == best && fallback && !via_get) {
+            best = route.rank.clone()
+            req.route = route.name.clone()
+            req.params = params
+            fallback = via_get
+        }
+    }
+    if best.len() > 0 {
+        let res = App.handle(req)
+        // The HTTP writer needs the original bytes to compute Content-Length.
+        // A Fetch HEAD inherited from GET exposes an empty body immediately.
+        if !wire && fallback { res.body.clear() }
+        return res
+    }
+    if allowed.len() > 0 { return denied(req.method, allowed) }
+    for asset in router.assets {
+        if req.path == asset.path {
+            let res = static_response(asset, req)
+            if !wire && req.method == "HEAD" { res.body.clear() }
+            return res
+        }
+    }
+    missing(req.path)
+}
+
+priv fn dispatch(router: Router, move req: Request, wire: bool) -> Response needs { App, std.sys.Fs } {
+    let res = route_response(router, move req, wire)
+    let _ = res.set_header("Cache-Control", "no-store")
+    res
+}
+
+/// Dispatch an independent in-memory request using the same routes as serve().
+pub fn Router.fetch(router: Router, req: Request) -> Response needs { App, std.sys.Fs } {
+    dispatch(router, req.clone(), false)
+}

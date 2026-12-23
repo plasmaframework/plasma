@@ -1,0 +1,23 @@
+namespace cirrus
+
+linear struct Weather {
+    forecasts: Forecasts,
+    templates: cirrus.cards.Templates,
+    dev: bool,
+    archive: Archive,
+}
+
+fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = std.sys.Env.var("WEATHER_DB") ?? "weather.sqlite"
+    let offline = std.sys.Env.var("WEATHER_OFFLINE") != .Some("0")
+    let dev = std.sys.Env.var("PLASMA_DEV") == .Some("1")
+    let forecasts = Forecasts.load(offline)?
+    let templates = cirrus.cards.Templates.load()?
+    let archive = open_archive(path, "data/history.csv.gz")?
+    .Ok(Weather { forecasts, templates, dev, archive: move archive })
+}
+
+fn close(move m: std.sync.Mutex<Weather>) needs { std.sys.Fs } {
+    let Weather { archive, .. } = std.sync.Mutex.into_inner<Weather>(move m)
+    Archive.close(move archive)
+}

@@ -1,0 +1,31 @@
+namespace plasma
+
+test "request query and header semantics" {
+    let req = Request.new("get", "/path?q=first%20word+%2B&q=second&%6E=one=two&empty&&bad=%zz#ignored")
+    assert req.method == "GET"
+    assert req.path == "/path"
+    assert req.query("q") == .Some("first word +")
+    assert req.query("n") == .Some("one=two")
+    assert req.query("empty") == .Some("")
+    assert req.query("bad") == .Some("%zz")
+    assert req.query("missing") is .None
+    req.set_header("X-Test", "one")
+    req.set_header("x-test", "two")
+    assert req.header("X-TEST") == .Some("two")
+    assert req.headers("x-test").len() == 1
+    req.set_body("☁")
+    assert req.body.len() == 3
+}
+
+test "response headers validate and JSON escapes user data" {
+    let res = error(409, "changed \"one\"\n")
+    assert res.status == 409
+    assert res.header("content-TYPE") == .Some("application/json")
+    assert res.body_text() == "{\"error\":\"changed \\\"one\\\"\\n\"}"
+    assert res.set_header("Location", "/next")
+    assert !res.set_header("Location", "one\r\nX-A: two")
+    assert !res.append_header("Content-Length", "1")
+    assert res.header("location") == .Some("/next")
+    assert res.append_header("Set-Cookie", "a=1")
+    assert res.append_header("Set-Cookie", "b=2")
+}

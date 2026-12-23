@@ -1,0 +1,91 @@
+namespace plasmac
+
+const HELP: str = """
+Plasma · Blood 0.0.19
+
+  plasma new DIR [--client] [--sqlite]   Create an app with optional HTTP client and SQLite
+  plasma new DIR --weather               Create the complete Cirrus app
+  plasma new DIR --weather --lesson N    Start at weather lesson 1 to 7
+  plasma lesson N                        Apply the next lesson from the app directory
+  plasma dev [--port PORT]               Run locally on 127.0.0.1:8055 by default
+  plasma test                            Run the app and framework tests
+  plasma build                           Build the standalone server under bin/
+"""
+
+fn parse_lesson(text: str) -> Result<u64, str> {
+    let n = std.num.parse_u64(text) ?? 0
+    if n < 1 || n > 7 { .Err("Choose lesson 1 to 7") } else { .Ok(n) }
+}
+
+fn new_starter(args: Vec<str>) -> Result<Starter, str> {
+    let usage = "Usage · plasma new DIR [--client] [--sqlite] or plasma new DIR --weather [--lesson N]"
+    if args.len() >= 3 && args[2] == "--weather" {
+        if args.len() == 3 { return .Ok(starter(7)) }
+        if args.len() == 5 && args[3] == "--lesson" { return .Ok(starter(parse_lesson(args[4])?)) }
+        return .Err(usage)
+    }
+    let plan = starter(0)
+    for i in 2..args.len() {
+        if args[i] == "--client" && !plan.client { plan.client = true }
+        else if args[i] == "--sqlite" && !plan.sqlite { plan.sqlite = true }
+        else { return .Err(usage) }
+    }
+    .Ok(plan)
+}
+
+fn invoke(args: Vec<str>) -> Result<u8, str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Signals } {
+    if args.is_empty() || args[0] == "--help" || args[0] == "help" {
+        std.sys.Stdio.write_out("$HELP\n\n$WARNING\n") catch { e => return .Err("$e") }
+        return .Ok(0)
+    }
+    if prepare(args)? is .Some(code) { return .Ok(code) }
+    if args[0] == "new" && args.len() >= 2 && !args[1].starts_with("-") {
+        let plan = new_starter(args)?
+        let lesson = plan.lesson
+        generate(args[1], plan)?
+        let what = if lesson == 0 { "Plasma" } else { "Cirrus · lesson $lesson of 7" }
+        std.sys.Stdio.eprintln(WARNING)
+        let guide = if lesson == 0 { "" } else { "Read README.md or open /tutorial on the running server.\n" }
+        std.sys.Stdio.write_out("$what created in ${args[1]}\nOpen that directory and run plasma dev.\n$guide") catch { e => return .Err("$e") }
+        return .Ok(0)
+    }
+    if args[0] == "lesson" && args.len() == 2 {
+        let p = load_project()?
+        let n = parse_lesson(args[1])?
+        advance(p.lesson, n)?
+        std.sys.Stdio.write_out("Cirrus · lesson $n of 7\n") catch { e => return .Err("$e") }
+        return .Ok(0)
+    }
+    if args[0] == "dev" && (args.len() == 1 || (args.len() == 3 && args[1] == "--port")) {
+        let p = load_project()?
+        let port: Option<u16> = if args.len() == 3 {
+            let n = std.num.parse_u64(args[2]) ?? 65536
+            if n > 65535 { return .Err("Invalid port") }
+            .Some(n.to_u16())
+        } else { .None }
+        return .Ok(develop(p.entry, port))
+    }
+    if args[0] == "test" && args.len() == 1 {
+        let _ = load_project()?
+        return .Ok(compiler(["test"], ""))
+    }
+    if args[0] == "build" && args.len() == 1 {
+        let p = load_project()?
+        std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
+        return .Ok(compiler(["build", p.entry.clone(), "-o", "bin/${p.binary}"], ""))
+    }
+    .Err("Unknown command or options. Run plasma --help.")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match invoke(std.os.args()) {
+            .Ok(code) => code,
+            .Err(message) => {
+                std.sys.Stdio.eprintln("plasma · $message")
+                1
+            },
+        }
+    }
+}

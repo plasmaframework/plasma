@@ -1,0 +1,61 @@
+namespace plasmac
+
+/// Package trusted inputs at build time. The CLI can then be moved to any
+/// directory without carrying this checkout or a second archive.
+fn packed_source() -> Result<str, str> needs { std.sys.Fs } {
+    let src = """
+    namespace plasmac
+
+    fn prepare(_args: Vec<str>) -> Result<Option<u8>, str> { .Ok(.None) }
+
+    fn stock(path: str) -> Result<Vec<u8>, str> {
+        let encoded = match path {
+    """
+    for name in inputs() {
+        let raw = stock(name)?
+        let data = std.compress.gzip.compress(raw)
+        let encoded = std.enc.base64_str(data, .Standard)
+        src.push("\n        \"$name\" => \"$encoded\",")
+    }
+    src.push("\n")
+    src.push("""
+            _ => return .Err("Unknown starter input"),
+        }
+        let data = std.enc.base64_decode_vec(encoded, .Standard) ?? { return .Err("Invalid starter encoding") }
+        let raw = std.compress.gzip.decompress(data, 4_194_304) ?? { return .Err("Invalid starter data") }
+        .Ok(move raw)
+    }
+    """)
+    .Ok(move src)
+}
+
+/// The source checkout can prepare a reader or build the portable CLI.
+/// Embedded projects carry the finished reader and never run these commands.
+fn prepare(args: Vec<str>) -> Result<Option<u8>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let pack = args.len() == 1 && args[0] == "bundle"
+    if !pack && !(args.len() >= 3 && args[0] == "new" && args[2] == "--weather") { return .Ok(.None) }
+    // Markdown rendering is a build-time tool with its own lock. Generated
+    // applications and the compiled CLI have no dependency on the reader.
+    let reader = compiler(["run", "reader.main"], "tutorial")
+    if reader != 0 { return .Ok(.Some(reader)) }
+    if pack { .Ok(.Some(bundle()?)) } else { .Ok(.None) }
+}
+
+fn bundle() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let source = packed_source()?
+    let dir = std.r#test.TempDir.with_prefix("plasma-build") catch { e => return .Err("$e") }
+    defer std.r#test.TempDir.close_quiet(move dir)
+    let root = dir.path()
+    std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
+    let out = std.sys.Fs.resolve("bin") catch { e => return .Err("$e") }
+    let files = std.sys.Fs.list("cli") catch { e => return .Err("$e") }
+    for file in files {
+        let name = file.name.clone()
+        if file.kind != .File || !name.ends_with(".blood") || name.ends_with("_tests.blood") ||
+            name == "stock.blood" || name == "bundle.blood" { continue }
+        let contents = std.sys.Fs.read("cli/$name") catch { e => return .Err("$e") }
+        std.sys.Fs.write("$root/$name", contents) catch { e => return .Err("$e") }
+    }
+    std.sys.write_text("$root/stock.blood", source) catch { e => return .Err("$e") }
+    .Ok(compiler(["build", "plasmac.main", "-o", "$out/plasma"], root))
+}

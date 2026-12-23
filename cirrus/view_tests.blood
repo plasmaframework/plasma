@@ -1,0 +1,112 @@
+namespace cirrus.cards
+
+test "city clocks use local civil time, including midnight and midday" {
+    assert clock("2024-02-29T00:08", true) == .Ok("12:08 am")
+    assert clock("2024-02-29T12:45", false) == .Ok("12 pm")
+    assert clock("2024-02-29T13:15", true) == .Ok("1:15 pm")
+    assert clock("2024-02-29T24:00", true) is .Err(_)
+    assert clock("2024-02-29T08:60", true) is .Err(_)
+    assert clock("短", true) is .Err(_)
+    assert date_of("2023-02-29") is .Err(_)
+}
+
+test "forecast formatting agrees with the browser" {
+    assert rounded(-1.5) == -1
+    assert rounded(22.5) == 23
+    assert decimal(-0.0) == "0"
+    assert decimal(21.0) == "21"
+    assert decimal(21.2) == "21.2"
+    assert condition(0.0, true).label == "Sunny"
+    assert condition(0.0, false).key == "moon"
+    assert condition(1.0, false).key == "night"
+    assert condition(86.0, true).label == "Snow"
+    assert condition(95.0, false).label == "Thunderstorms"
+}
+
+test "missing or malformed templates fail before a response is committed" {
+    provide { std.sys.MemFs } {
+        assert Templates.load() is .Err(_)
+        std.sys.Fs.create_dir("shared")?
+        std.sys.write_text("shared/shell.html", "<main>@@cards@@</main>")?
+        std.sys.Fs.write("shared/place.html", [255u8])?
+        assert Templates.load() is .Err(_)
+        std.sys.write_text("shared/place.html", "@@name@@")?
+        assert Templates.load() is .Ok(_)
+    }
+}
+
+test "the sun is visible between dawn and dusk and hidden at night" {
+    let rise = "2024-02-29T06:00"
+    let set = "2024-02-29T18:00"
+    assert sun_position("2024-02-29T12:00", rise, set) == .Ok("<i style=\"left:50%;top:8%\"></i>")
+    assert sun_position("2024-02-29T05:59", rise, set) == .Ok("")
+    assert sun_position("2024-02-29T19:00", rise, set) == .Ok("")
+    assert sun_position(rise, rise, rise) == .Ok("")
+}
+
+test "a truncated model returns a recoverable error" {
+    let templates = Templates { shell: "@@cards@@", place: "@@name@@" }
+    assert templates.render(.Null) is .Err(_)
+    let empty = std.json.Value.parse("{\"cities\":[],\"places\":[]}")?
+    assert templates.render(empty) is .Err(_)
+    let missing = std.json.Value.parse("{\"cities\":[{\"id\":\"sydney\"}],\"places\":[{\"id\":\"sydney\"}]}")?
+    assert templates.render(missing) == .Err("Missing field forecast")
+    let hours = std.json.Value.parse("[\"2024-02-29T12:00\"]")?
+    assert start_hour(hours, "2024-02-29T12:15") is .Err(_)
+}
+
+namespace cirrus
+
+test "the saved forecast renders in selection order before history and notes are added" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, plasma.client.Fake } {
+        let .Ok(f) = Forecasts.load(true) else { assert false; return }
+        let .Ok(templates) = cirrus.cards.Templates.load() else { assert false; return }
+        let places = f.places(["melbourne", "sydney"])
+        let model = std.json.object()
+        model.push("cities", f.cities)
+        model.push("places", places)
+        model.push("error", .Str("<warning> & @@cards@@"))
+        let .Ok(html) = templates.render(std.json.ObjectBuilder.finish(move model)) else { assert false; return }
+        assert html.find("<h1>Melbourne</h1>")? < html.find("<h1>Sydney</h1>")?
+        assert html.contains("data-places=\"melbourne,sydney\"")
+        assert html.contains("<strong>23°</strong>") && html.contains("Sunny") && html.contains("Saved forecast")
+        assert html.contains("<p role=\"alert\">&lt;warning&gt; &amp; @@cards@@</p>")
+        assert html.split("class=\"hour\"").len() == 49
+        assert html.split("class=\"day\"").len() == 15
+        assert !html.contains("id=\"history\"") && !html.contains("href=\"#history\"")
+        assert html.ends_with("</html><!-- rmx:flush document -->")
+        assert plasma.client.Stub.request_count() == 0
+    }
+}
+
+test "history gains a safely escaped editor when a revision is present" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, plasma.client.Fake } {
+        let .Ok(f) = Forecasts.load(true) else { assert false; return }
+        let .Ok(templates) = cirrus.cards.Templates.load() else { assert false; return }
+        let places = f.places(["sydney"])
+        let history = std.json.Value.parse("{\"count\":1,\"low\":21.2,\"high\":37.6,\"rain\":1.4,\"avgHigh\":37.6,\"wet\":1}")?
+        for edit in [false, true] {
+            let model = std.json.object()
+            model.push("cities", f.cities)
+            model.push("places", places)
+            model.push("history", history)
+            for key in ["from", "to", "day"] { model.push(key, .Str("2024-02-29")) }
+            let record = std.json.object()
+            for key in ["low", "high", "rain"] { record.push(key, history.get(key)?) }
+            if edit {
+                record.push("version", std.json.Value.from_u64(2))
+                record.push("body", .Str("</textarea> & @@ids@@ ☁"))
+            }
+            model.push("record", std.json.ObjectBuilder.finish(move record))
+            let .Ok(html) = templates.render(std.json.ObjectBuilder.finish(move model)) else { assert false; return }
+            assert html.contains("21.2° – 37.6° · 1.4 mm rain")
+            assert html.contains("id=\"history\"") && html.contains("href=\"#history\"")
+            assert html.contains("id=\"note\"") == edit && html.contains("id=\"day\"") == edit
+            if edit {
+                assert html.contains("data-version=\"2\"")
+                assert html.contains("&lt;/textarea&gt; &amp; @@ids@@ ☁</textarea>")
+                assert !html.contains("disabled>Delete")
+            }
+        }
+    }
+}

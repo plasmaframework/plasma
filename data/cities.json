@@ -1,0 +1,22 @@
+[
+  {"id":"sydney","name":"Sydney","region":"NSW, Australia","lat":-33.8688,"lon":151.2093},
+  {"id":"melbourne","name":"Melbourne","region":"VIC, Australia","lat":-37.8136,"lon":144.9631},
+  {"id":"brisbane","name":"Brisbane","region":"QLD, Australia","lat":-27.4698,"lon":153.0251},
+  {"id":"canberra","name":"Canberra","region":"ACT, Australia","lat":-35.2809,"lon":149.13},
+  {"id":"perth","name":"Perth","region":"WA, Australia","lat":-31.9505,"lon":115.8605},
+  {"id":"adelaide","name":"Adelaide","region":"SA, Australia","lat":-34.9285,"lon":138.6007},
+  {"id":"hobart","name":"Hobart","region":"TAS, Australia","lat":-42.8821,"lon":147.3272},
+  {"id":"darwin","name":"Darwin","region":"NT, Australia","lat":-12.4634,"lon":130.8456},
+  {"id":"newcastle","name":"Newcastle","region":"NSW, Australia","lat":-32.9283,"lon":151.7817},
+  {"id":"wollongong","name":"Wollongong","region":"NSW, Australia","lat":-34.4278,"lon":150.8931},
+  {"id":"gold-coast","name":"Gold Coast","region":"QLD, Australia","lat":-28.0167,"lon":153.4},
+  {"id":"cairns","name":"Cairns","region":"QLD, Australia","lat":-16.9186,"lon":145.7781},
+  {"id":"auckland","name":"Auckland","region":"New Zealand","lat":-36.8485,"lon":174.7633},
+  {"id":"wellington","name":"Wellington","region":"New Zealand","lat":-41.2865,"lon":174.7762},
+  {"id":"tokyo","name":"Tokyo","region":"Japan","lat":35.6762,"lon":139.6503},
+  {"id":"singapore","name":"Singapore","region":"Singapore","lat":1.3521,"lon":103.8198},
+  {"id":"london","name":"London","region":"United Kingdom","lat":51.5074,"lon":-0.1278},
+  {"id":"paris","name":"Paris","region":"France","lat":48.8566,"lon":2.3522},
+  {"id":"new-york","name":"New York","region":"NY, United States","lat":40.7128,"lon":-74.006},
+  {"id":"san-francisco","name":"San Francisco","region":"CA, United States","lat":37.7749,"lon":-122.4194}
+]

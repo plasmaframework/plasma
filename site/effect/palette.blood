@@ -1,0 +1,69 @@
+/// Interpolate the two rotating colour ramps once per frame. Each pixel
+/// samples this table for the sky, the tunnel or the liquid's reflections.
+namespace effect
+
+fn bands(t: f32, colours: [V]) -> V {
+    let p = (t + 32.0).fract() * colours.len.to_f32()
+    let i = std.num.min(p.to_u64(), colours.len - 1)
+    mix(colours[i], colours[(i + 1) % colours.len], p.fract())
+}
+
+fn lookup(t: f32, shift: f32) -> Vec<V> {
+    let iridescent = [
+        v(0.05, 0.002, 0.18), v(0.115, 0.019, 0.59), v(0.12, 0.32, 1.0),
+        CYAN, v(0.62, 1.08, 1.18), v(0.17, 0.48, 1.05), v(0.23, 0.061, 0.71),
+        v(0.5, 0.02, 0.78), PINK, v(1.16, 0.28, 0.23), GOLD,
+        v(1.1, 0.147, 0.24), v(0.73, 0.01, 0.44), v(0.31, 0.025, 0.6)
+    ]
+    let acid = [
+        v(0.023, 0.0, 0.139), v(0.25, 0.04, 0.8), v(0.80, 0.04, 0.82), PINK,
+        v(1.02, 0.58, 0.12), v(1.02, 0.94, 0.4), v(0.28, 1.0, 0.70), CYAN,
+        v(0.035, 0.321, 1.1), v(0.158, 0.044, 0.54), v(0.094, 0.02, 0.3)
+    ]
+    let k = 0.22 + 0.2 * (t * 1.21).sin()
+    let table: Vec<V> = Vec.with_capacity(512)
+    for i: u64 in 0..512 {
+        let f = i.to_f32() / 512.0 + shift
+        table.push(mix(bands(f, iridescent), bands(f + 0.18, acid), k))
+    }
+    table
+}
+
+@inline
+fn pal(table: [V], x: f32) -> V { table[((x * 512.0).to_i32() & 511).to_u64()] }
+
+@inline
+fn tint(c: V, theme: u32) -> V {
+    if theme == 1 {
+        return v(
+            c.y * 0.32 + c.x * 0.11,
+            c.x * 0.87 + c.y * 0.51 + c.z * 0.12,
+            c.y * 0.31 + c.z * 0.90
+        )
+    }
+    if theme == 2 {
+        return v(
+            c.x * 1.18 + c.z * 0.34,
+            c.y * 0.92 + c.x * 0.25,
+            c.z * 0.43 + c.x * 0.21
+        )
+    }
+    c
+}
+
+// Compress highlights before quantising to opaque RGBA.
+@inline
+fn channel(x: f32) -> u8 {
+    let high = (x - 0.78).max(0.0)
+    let y = x - high + high / (1.0 + 4.55 * high)
+    (255.0 * y + 0.5).to_u8()
+}
+
+@inline
+fn put(mut pixels: [u8], index: u64, c: V) {
+    let offset = 4 * index
+    pixels[offset] = channel(c.x)
+    pixels[offset + 1] = channel(c.y)
+    pixels[offset + 2] = channel(c.z)
+    pixels[offset + 3] = 255
+}

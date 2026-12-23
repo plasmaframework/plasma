@@ -1,0 +1,52 @@
+namespace plasma
+
+priv layer ExchangeProbe: App {
+    fn handle(req: Request) -> Response {
+        if req.route == "page" { return html("<h1>Page</h1>") }
+        let name = req.param("id") ?? ""
+        let q = req.query("q") ?? ""
+        let items = std.text.join(req.headers("X-Item"), ",")
+        let input = std.text.from_utf8_lossy(req.body.view_of())
+        text("$name/$q/$items/$input")
+    }
+}
+
+priv fn wire_request(router: Router, raw: str) -> str needs { App, std.sys.Fs } {
+    let config = http.Config { max_body: router.max_body }
+    let conn = http.Conn.open(config, 0)
+    let now = http.Now { ms: 1, date: http.date_header(std.time.Timestamp { ns: 0 }) }
+    conn.rx.push_str(raw)
+    provide { Transport(router) } {
+        http.received_handler_service(mut conn, config, now)
+    }
+    conn.tx.to_str() ?? ""
+}
+
+test "HTTP parser dechunks one body and reuses the connection without sharing request state" {
+    provide { std.sys.Fs.Empty, ExchangeProbe } {
+        let router = Router.new()
+        router.add("GET", "/", "page")
+        router.add("POST", "/save/:id", "save")
+        let out = wire_request(router,
+            "POST /save/a%2Fb?q=t%20t HTTP/1.1\r\nHost: local\r\nX-Item:  one\t\r\nx-item: two\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nab\r\n1\r\nc\r\n0\r\n\r\nHEAD / HTTP/1.1\r\nHost: local\r\n\r\nPOST /save/2 HTTP/1.1\r\nHost: local\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+        assert out.split("HTTP/1.1 200 OK").len() == 4
+        assert out.contains("\r\n\r\na/b/t t/one,two/abcHTTP/1.1")
+        assert out.contains("Content-Length: 13\r\n\r\nHTTP/1.1")
+        assert !out.contains("<h1>")
+        assert out.ends_with("\r\n\r\n2///")
+    }
+}
+
+test "oversize declarations refuse Expect before reading, chunked uploads have the same cap" {
+    provide { std.sys.Fs.Empty, ExchangeProbe } {
+        let router = Router.new()
+        router.add("POST", "/save/:id", "save")
+        router.max_body = 3
+        let large = wire_request(router, "POST /save/2 HTTP/1.1\r\nHost: local\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n")
+        assert large.starts_with("HTTP/1.1 413 ") && large.contains("Connection: close")
+        assert !large.contains("100 Continue")
+        assert large.ends_with("{\"error\":\"Body too large\"}")
+        assert wire_request(router, "POST /save/2 HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n").starts_with("HTTP/1.1 413 ")
+        assert wire_request(router, "GET http://other.invalid/ HTTP/1.1\r\nHost: local\r\n\r\n").starts_with("HTTP/1.1 400 ")
+    }
+}

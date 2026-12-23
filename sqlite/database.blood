@@ -1,0 +1,113 @@
+/// A linear SQLite connection. Bind values with ? or ?NNN, keeping SQL in
+/// application code. Both rows and errors outlive the connection.
+namespace plasma.sqlite
+
+@derive(Copy)
+pub struct Options {
+    pub foreign_keys: bool = false,
+    pub busy_timeout_ms: u32 = 5_000,
+}
+
+pub linear struct Database {
+    priv raw: bsqlite.Database,
+    priv depth: u32 = 0,
+    priv failed: bool = false,
+}
+
+pub fn Database.open(path: str) -> Result<Database, str> needs { std.sys.Fs } {
+    Database.open_with(path, Options {})
+}
+
+/// Open a private file, or a fresh in-memory database for ":memory:".
+/// Set the connection options again on each open. A WAL switch, which
+/// changes the file itself, is explicitly requested after schema checks.
+pub fn Database.open_with(path: str, options: Options) -> Result<Database, str> needs { std.sys.Fs } {
+    if path.is_empty() || path.starts_with("file:") || path.contains("\0") {
+        return .Err("Expected a SQLite file path or :memory:")
+    }
+    let raw = try {
+        if path == ":memory:" { bsqlite.Database.open_memory_rw()? }
+        else { bsqlite.Database.open_rw(path)? }
+    } catch { e => return .Err(bsqlite.error_text(e)) }
+    raw.set_busy_timeout(std.time.millis(options.busy_timeout_ms.to_i64()))
+    let keys = if options.foreign_keys { "ON" } else { "OFF" }
+    let _ = raw.exec("PRAGMA foreign_keys=$keys; PRAGMA synchronous=FULL") catch {
+        e => {
+            bsqlite.Database.close(move raw)
+            return .Err(bsqlite.error_text(e))
+        }
+    }
+    .Ok(Database { raw: move raw })
+}
+
+pub fn Database.close(move db: Database) needs { std.sys.Fs } {
+    let Database { raw, .. } = move db
+    bsqlite.Database.close(move raw)
+}
+
+pub fn Database.enable_wal(mut db: Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    if db.depth != 0 { return .Err("Cannot enable WAL inside a transaction") }
+    let .Some(mode) = db.one("PRAGMA journal_mode=WAL", [])? else { return .Err("Cannot enable WAL") }
+    if mode.values[0].as_str() != .Some("wal") { return .Err("Cannot enable WAL") }
+    .Ok(())
+}
+
+pub fn Database.is_in_transaction(db: Database) -> bool { db.raw.is_in_transaction() }
+
+priv fn ready(db: Database) -> Result<(), str> {
+    if db.failed || db.raw.is_poisoned() { return .Err("Close and reopen this SQLite connection") }
+    if db.depth > 0 && !db.raw.is_in_transaction() {
+        // A constraint with ON CONFLICT ROLLBACK may end an entire transaction.
+        // Never let later callback work silently run in autocommit mode.
+        return .Err("SQLite rolled back the transaction")
+    }
+    .Ok(())
+}
+
+// Use the driver's lexer so comments and whitespace obey the same rules as
+// preparation. Single-statement calls must not bypass transaction ownership.
+priv fn statement(mut db: Database, sql: str) -> Result<(), str> needs { std.sys.Clock } {
+    ready(db)?
+    // bsqlite otherwise freezes SQL time at its own fallback epoch. Read the
+    // supplied wall clock once per statement, shared by every row and default.
+    db.raw.set_clock_wall_ns(std.sys.Clock.wall().ns)
+    let token = bsqlite.internal.lex_at(sql, 0)
+    let word = std.text.ascii_lower_str(sql[token.off..token.off + token.len].clone())
+    match word {
+        ";" | "begin" | "end" | "commit" | "rollback" | "savepoint" | "release" =>
+            .Err("Use Database.transaction to manage transactions")
+        _ => .Ok(())
+    }
+}
+
+/// Run a single statement, returning the number of directly affected rows.
+/// SQLite retains the previous DML count across DDL and reads.
+pub fn Database.execute(mut db: Database, sql: str, params: [Value]) -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
+    statement(mut db, sql)?
+    let before = db.raw.total_changes()
+    let changed = db.raw.exec_params(sql, bindings(params)) catch { e => return .Err(bsqlite.error_text(e)) }
+    .Ok(if db.raw.total_changes() == before { 0 } else { changed })
+}
+
+/// Collect a SELECT, PRAGMA or DML RETURNING to completion before exposing
+/// any rows. A failed RETURNING statement cannot report provisional results.
+pub fn Database.query(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    statement(mut db, sql)?
+    let result = db.raw.returning_params(sql, bindings(params)) catch { e => return .Err(bsqlite.error_text(e)) }
+    let columns: Vec<str> = []
+    for column in result.columns { columns.push(column.name.clone()) }
+    let rows: Vec<Row> = Vec.with_capacity(result.len())
+    for row in result.rows {
+        let values: Vec<Value> = Vec.with_capacity(row.vals.len())
+        for cell in row.vals { values.push(decode(cell)?) }
+        rows.push(Row { columns: columns.clone(), values: move values })
+    }
+    .Ok(move rows)
+}
+
+/// No row and SQL NULL are distinct. An ambiguous lookup is an error.
+pub fn Database.one(mut db: Database, sql: str, params: [Value]) -> Result<Option<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let rows = db.query(sql, params)?
+    if rows.len() > 1 { return .Err("Expected at most one SQLite row") }
+    .Ok((try rows.pop()).ok())
+}

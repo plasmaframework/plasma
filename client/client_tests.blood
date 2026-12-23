@@ -1,0 +1,153 @@
+namespace plasma.client
+
+test "fetch returns missing pages as HTTP responses" {
+    provide { Fake } {
+        let url = "https://api.example.test/nope"
+        Stub.on(.Get, url, 404, "missing")
+        let .Ok(res) = fetch(Request.get(url)) else { assert false; return }
+        assert !res.ok() && res.status == 404 && res.text() == "missing"
+        assert Stub.request_count() == 1
+        assert Stub.open_body_count() == 0
+    }
+}
+
+test "Fetch status, text and JSON semantics keep response bytes available" {
+    for status in [200u16, 204u16, 205u16, 299u16, 300u16, 304u16, 404u16, 500u16] {
+        let res = Response { status }
+        assert res.ok() == (status < 300)
+        assert res.text() == "" && (try res.json()).is_err()
+    }
+    let json = Response { status: 200, body: [239, 187, 191, 49, 50] }
+    assert json.bytes().len() == 5 && json.text() == "12"
+    assert json.json()?.as_u64() == .Some(12)
+    assert json.decode<u64>()? == 12
+    let invalid = Response { status: 200, body: [255] }
+    assert invalid.text() == "�" && (try invalid.json()).is_err()
+}
+
+test "headers combine repeated fields and retain separate cookies" {
+    let h = Headers.new()
+    h.append("X-Test", "  \tA ")?
+    h.append("x-teST", "B")?
+    assert h.get("x-test") == .Some("A, B")
+    h.append("Set-Cookie", "x=1")?
+    h.append("set-cookie", "y=2")?
+    assert h.get_all("SET-COOKIE") == ["x=1", "y=2"]
+    h.set("X-test", "C")?
+    assert h.get_all("x-test") == ["C"]
+    assert (try h.append("bad name", "x")) is .Err(.InvalidHeader)
+    assert (try h.set("x-test", "x\r\nY: injected")) is .Err(.InvalidHeader)
+    assert h.get("x-test") == .Some("C")
+    h.remove("X-TEST")
+    assert h.get("x-test").is_none()
+}
+
+test "JSON requests, response headers, binary bodies and repeated calls survive the adapter" {
+    provide { Fake } {
+        let url = "https://api.example.test/entries?q=2"
+        let res = Response { status: 201, body: [0, 255] }
+        res.headers.append("Set-Cookie", "a=1")?
+        res.headers.append("Set-Cookie", "b=2")?
+        Stub.reply(.Post, url, res)
+        let req = Request.new(.Post, url)
+        req.headers.set("X-ID", "2")?
+        req.set_json("東京")
+        let .Ok(reply) = fetch(req) else { assert false; return }
+        assert reply.status == 201 && reply.body == [0, 255]
+        assert reply.headers.get_all("set-cookie") == ["a=1", "b=2"]
+        assert fetch(Request.get(url)) is .Err(.Transport)
+        let sent = Stub.requests()
+        assert sent.len() == 2 && sent[0].method is .Post
+        assert sent[0].headers.get("x-id") == .Some("2")
+        assert sent[0].headers.get("content-type") == .Some("application/json")
+        assert sent[0].body == .Some(std.bytes.of_str("\"東京\""))
+        assert Stub.open_body_count() == 0
+    }
+    provide { Fake } { assert Stub.request_count() == 0 }
+}
+
+test "invalid URLs and forbidden request bodies fail before submission" {
+    provide { Fake } {
+        for url in ["/relative", "ftp://example.test/", "http://user@example.test/", "https://"] {
+            assert fetch(Request.get(url)) is .Err(.InvalidUrl)
+        }
+        for method in [Method.Get, Method.Head] {
+            let req = Request.new(method, "https://example.test/")
+            req.set_text("")
+            assert fetch(req) is .Err(.InvalidBody)
+        }
+        let req = Request.get("https://example.test/")
+        req.timeout_ms = 0
+        assert fetch(req) is .Err(.Timeout)
+        assert Stub.request_count() == 0
+        assert fetch_all([], 3).is_empty()
+    }
+}
+
+test "bounded batches keep successes and errors in their original slots" {
+    provide { Fake } {
+        let url = "https://example.test/"
+        Stub.on(.Get, url, 200, "abc")
+        Stub.on(.Get, "https://example.test/end", 503, "try later")
+        Stub.timeout(.Get, "https://example.test/slow")
+        let exact = Request.get(url)
+        exact.max_response_bytes = 3
+        let excess = Request.get(url)
+        excess.max_response_bytes = 2
+        let results = fetch_all([
+            move exact, Request.get("/invalid"), move excess, Request.get("https://example.test/slow"),
+            Request.get("https://example.test/missing"), Request.get("https://example.test/end"),
+        ], 2)
+        assert results.len() == 6
+        assert results[0] is .Ok(first) && first.text() == "abc"
+        assert results[1] is .Err(.InvalidUrl)
+        assert results[2] is .Err(.TooLarge { max: 2 })
+        assert results[3] is .Err(.Timeout)
+        assert results[4] is .Err(.Transport)
+        assert results[5] is .Ok(last) && !last.ok() && last.status == 503 && last.text() == "try later"
+        assert Stub.request_count() == 5
+        assert Stub.open_body_count() == 0
+    }
+}
+
+test "HEAD and null-body statuses retain response headers without returning body data" {
+    provide { Fake } {
+        for pair in [(Method.Head, 200u16), (Method.Get, 204u16), (Method.Post, 205u16), (Method.Put, 304u16)] {
+            let url = "https://example.test/"
+            let res = Response { status: pair.1, body: [1, 2, 3] }
+            res.headers.set("X-Value", "yes")?
+            Stub.reply(pair.0, url, res)
+            let .Ok(reply) = fetch(Request.new(pair.0, url)) else { assert false; return }
+            assert reply.status == pair.1 && reply.headers.get("x-value") == .Some("yes")
+            assert reply.body.is_empty()
+        }
+    }
+}
+
+test "live client rejects cleartext without making a network request" {
+    provide { std.sys.Host, Live } {
+        assert fetch(Request.get("http://127.0.0.1/")) is .Err(.Insecure)
+    }
+}
+
+test "concurrency bounds live dials and queued time counts towards the batch deadline" {
+    // Leave a simulated listener unanswered. A two-request limit allows
+    // exactly two connections before the entire three-item batch expires.
+    provide { std.tasks.Tasks.Deterministic, std.sim.SimTapeStore, std.sim.SimClockStore,
+        std.sim.SimNetStore, std.sim.NetEnv, std.sim.SimRandom, http.LiteralLookup, std.sys.TlsRoots.Empty } {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions { backlog: 4 })?
+        defer std.sys.Net.close_quiet(move listener)
+        let port = std.sys.Net.local_port(listener)?
+        let req = Request.get("http://127.0.0.1:$port/")
+        req.timeout_ms = 80
+        let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+        provide { http.Client.Reactor(config), Adapter } {
+            let results = fetch_all([req.clone(), req.clone(), move req], 2)
+            assert results.len() == 3
+            for result in results { assert result is .Err(.Timeout) }
+            assert http.ClientReactorCtrl.dials() == 2
+            assert http.ClientReactorCtrl.active_count() == 0
+            assert http.ClientReactorCtrl.open_body_count() == 0
+        }
+    }
+}

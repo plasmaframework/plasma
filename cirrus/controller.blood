@@ -1,0 +1,18 @@
+namespace cirrus
+
+fn routes() -> plasma.Router {
+    let router = page_routes()
+    router.add("GET", "/api/notes", "record")
+    router.add("POST", "/api/notes", "write")
+    router.add("DELETE", "/api/notes", "delete")
+    router
+}
+
+fn action(mut state: Weather, req: plasma.Request)
+    -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
+    match req.route {
+        "record" | "write" | "delete" => notes(mut state.archive, req),
+        "page" | "weather" => page(mut state, req, true),
+        _ => plasma.text("Not found", 404),
+    }
+}

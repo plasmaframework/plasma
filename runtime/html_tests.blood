@@ -1,0 +1,31 @@
+namespace plasma
+
+test "text stays data in a quoted attribute and a textarea" {
+    let fields = HtmlFields.new()
+    fields.text("name", "cirrus\"&'<")
+    fields.text("body", "</textarea> & @@name@@ ☁")
+    fields.trusted("city", "<b>Sydney</b>")
+    let result = fields.render("<textarea id=\"@@name@@\">@@body@@</textarea>@@city@@")
+    assert result == .Ok("<textarea id=\"cirrus&quot;&amp;&#39;&lt;\">&lt;/textarea&gt; &amp; @@name@@ ☁</textarea><b>Sydney</b>")
+}
+
+test "bad template edits report which field needs attention" {
+    let fields = HtmlFields.new()
+    fields.text("name", "Sydney")
+    assert fields.render("@@name") == .Err("Unclosed template token")
+    assert fields.render("@@city@@") == .Err("Unknown template field city")
+    assert fields.render("<h1></h1>") == .Err("Missing template field name")
+    assert fields.render("@@name@@ · @@name@@") == .Ok("Sydney · Sydney")
+}
+
+test "empty fields, adjacent references and surrounding UTF-8" {
+    let fields = HtmlFields.new()
+    assert fields.render("☀") == .Ok("☀")
+    fields.text("one", "")
+    fields.text("two", "two")
+    assert fields.render("«@@one@@@@two@@»") == .Ok("«two»")
+}
+
+test "a complete document has one final flush marker" {
+    assert render_document("<html></html>") == "<html></html><!-- rmx:flush document -->"
+}

@@ -1,0 +1,39 @@
+namespace app
+
+fn router() -> plasma.Router {
+    let routes = plasma.Router.new()
+    routes.add("GET", "/", "home")
+    routes.add("GET", "/hello/:name", "greeting")
+    routes
+}
+
+layer Welcome: plasma.App {
+    fn handle(req: plasma.Request) -> plasma.Response {
+        let name = plasma.escape_html(req.param("name") ?? "Plasma")
+        let page = "<!DOCTYPE html><html lang=\"en-AU\"><meta charset=\"utf-8\"><title>Plasma</title><h1>Hello, $name</h1><a href=\"/hello/Sydney\">Say hello to Sydney</a></html>"
+        plasma.html(plasma.render_document(move page))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Welcome } {
+        let .Ok(options) = plasma.ServerOptions.from_env() else {
+            std.sys.Stdio.eprintln("Check HOST and PORT")
+            return 1
+        }
+        match plasma.serve(router(), "Plasma", options.host, options.port) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}
+
+test "dynamic route escapes names and rejects unknown methods" {
+    provide { std.sys.Fs.Empty, Welcome } {
+        let r = router()
+        let page = r.fetch(plasma.Request.new("GET", "/hello/%3CPlasma%3E"))
+        assert page.status == 200 && page.body_text().contains("Hello, &lt;Plasma&gt;")
+        assert r.fetch(plasma.Request.new("POST", "/")).status == 405
+        assert r.fetch(plasma.Request.new("GET", "/missing")).status == 404
+    }
+}

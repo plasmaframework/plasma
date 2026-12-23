@@ -1,0 +1,105 @@
+/// Blood implements HTTP framing and socket readiness. Plasma owns dispatch
+/// so a method-specific parameter can take precedence over a static 405.
+namespace plasma
+
+priv fn from_wire(wire: http.WireRequest, rx: [u8]) -> Request {
+    let req = Request {
+        method: http.method_name(wire.head.method),
+        path: http.path(rx, wire.head),
+        query_string: http.query_text(rx, wire.head),
+    }
+    let at = wire.head.headers.off.to_u64()
+    let end = at + wire.head.headers.len.to_u64()
+    while at < end {
+        let line = http.line_end_of(rx, at, end)
+        let colon = http.token_end(rx, at, line)
+        if colon == at || colon >= line || rx[colon] != ':' {
+            req.invalid = true
+            return req
+        }
+        let key = http.text(rx, at, colon) ?? ""
+        let begin = colon + 1
+        let stop = line
+        while begin < stop && http.is_ows(rx[begin]) { begin += 1 }
+        while stop > begin && http.is_ows(rx[stop - 1]) { stop -= 1 }
+        if (try req.fields.append_bytes(key, rx[begin..stop])) is .Err(_) {
+            req.invalid = true
+            return req
+        }
+        at = line + 2
+    }
+    let start = wire.body.off.to_u64()
+    req.set_body(rx[start..start + wire.body.len.to_u64()])
+    req
+}
+
+priv fn send(mut tx: std.bytes.Bytes, move res: Response, date: [u8], close: bool, method: http.Method) {
+    let Response { status, body, fields } = move res
+    let mode = if method is .Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+    let out = http.Response.bytes(status, move body).with_headers(move fields)
+    http.write_response(mut tx, move out, date, close, mode)
+}
+
+priv layer Transport(router: Router): http.ConnHandler needs { App, std.sys.Fs } {
+    fn check_head(head: http.RequestHead, _rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
+        // This is an origin server. Reject absolute proxy targets and large
+        // declared lengths before receiving the body or sending 100 Continue.
+        let res = if head.authority.len > 0 {
+            error(400, "Expected an origin-form request target")
+        } else if head.content_length > router.max_body {
+            error(413, "Body too large")
+        } else {
+            return true
+        }
+        let _ = res.set_header("Cache-Control", "no-store")
+        send(mut tx, move res, date, true, head.method)
+        false
+    }
+
+    fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
+        let res = dispatch(router, from_wire(req, rx), true)
+        send(mut tx, move res, date, close, req.head.method)
+    }
+}
+
+priv fn listen(router: Router, name: str, host: str, addr: u32, port: u16)
+    needs { http.ConnHandler, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Signals }
+    fails { std.sys.IoError } {
+    let listener = http.listen_on(addr, port)?
+    defer std.sys.Net.close_quiet(move listener)
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close()?
+    let config = http.Config { max_body: router.max_body, read_progress_ms: 10000 }
+    let options = http.ServeOptions { config, max_conns: 512, drain_ms: 1500 }
+    let (cycle, reactor, sockets) = http.SignalCycle.open(listener, signals, options)?
+    defer {
+        cycle.close(mut reactor)
+        reactor.close_sockets(sockets)
+    }
+    let bound = std.sys.Net.local_port(listener)?
+    std.sys.Stdio.eprintln(WARNING)
+    std.sys.Stdio.write_out("$name · http://$host:$bound\n")?
+    while !reactor.is_drained() {
+        let now = cycle.begin(mut reactor, mut sockets, signals)?
+        reactor.dispatch_handler_service_sockets(sockets, now)?
+        cycle.end(mut reactor, mut sockets, now, .Continue)
+    }
+}
+
+/// Bind an IPv4 address. Port zero asks the OS for a free port.
+pub fn serve(router: Router, name: str, host: str, port: u16) -> Result<(), str>
+    needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals } {
+    router.validate()?
+    let addr = if host == "localhost" { http.LOOPBACK } else {
+        let .Ok(ip) = (try std.sys.Ipv4Addr.parse(host)) else {
+            return .Err("Expected localhost or an IPv4 address, got $host")
+        }
+        ip.bits()
+    }
+    provide { Transport(router) } {
+        match (try listen(router, name, host, addr, port)) {
+            .Ok(_) => .Ok(()),
+            .Err(e) => .Err("Could not serve $host:$port ($e)"),
+        }
+    }
+}

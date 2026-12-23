@@ -1,0 +1,78 @@
+namespace plasmac
+
+test "dev inherits application settings and replaces only controlled fields" {
+    let settings = std.sys.EnvMap.from([
+        ("PORT", "8111"), ("HOST", "127.0.0.1"), ("PLASMA_DEV", "0"), ("CUSTOM", "a=b")
+    ])?
+    provide { std.sys.Env.Fixed(move settings) } {
+        let inherited = dev_env(.None)
+        assert inherited.contains("PORT=8111")
+        assert inherited.contains("HOST=127.0.0.1")
+        assert inherited.contains("CUSTOM=a=b")
+        assert inherited.contains("PLASMA_DEV=1")
+        assert !inherited.contains("PLASMA_DEV=0")
+        let override = dev_env(.Some(0))
+        assert override.contains("PORT=0") && !override.contains("PORT=8111")
+        assert override.len() == 4
+    }
+}
+
+test "dev detects same-length edits, file creation and deletion across app and runtime" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("app/cards")?
+        std.sys.Fs.make_dir_all("runtime")?
+        std.sys.write_text("workspace.blood", "one")?
+        std.sys.write_text("package.lock", "pinned")?
+        std.sys.write_text("app/main.blood", "AAA")?
+        std.sys.write_text("app/cards/view.blood", "view")?
+        std.sys.write_text("runtime/http.blood", "GET")?
+        let initial = dev_sources("app")?
+        assert initial.len() == 5
+        std.sys.write_text("app/main.blood", "BBB")?
+        assert initial != dev_sources("app")?
+        std.sys.write_text("app/main.blood", "AAA")?
+        assert initial == dev_sources("app")?
+        std.sys.write_text("app/cards/temp.blood", "extra")?
+        assert initial != dev_sources("app")?
+        std.sys.Fs.remove("app/cards/temp.blood")?
+        assert initial == dev_sources("app")?
+        std.sys.write_text("runtime/http.blood", "PUT")?
+        assert initial != dev_sources("app")?
+        std.sys.write_text("runtime/http.blood", "GET")?
+        std.sys.write_text("package.lock", "second")?
+        assert initial != dev_sources("app")?
+    }
+}
+
+test "dev watches client and SQLite packages when present" {
+    provide { std.sys.MemFs } {
+        for dir in ["client", "sqlite"] {
+            std.sys.Fs.make_dir_all(dir)?
+            let before = dev_sources("cirrus")?
+            std.sys.write_text("$dir/package.blood", "one")?
+            let created = dev_sources("cirrus")?
+            assert created != before
+            std.sys.write_text("$dir/package.blood", "two")?
+            assert created != dev_sources("cirrus")?
+            std.sys.Fs.remove("$dir/package.blood")?
+            assert before == dev_sources("cirrus")?
+        }
+    }
+}
+
+test "public assets, data, cache files and other apps never restart the server" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("cirrus/.blood")?
+        std.sys.Fs.make_dir_all("public")?
+        std.sys.Fs.make_dir_all("app")?
+        std.sys.write_text("cirrus/weather.blood", "initial")?
+        let initial = dev_sources("cirrus")?
+        assert initial.len() == 1
+        std.sys.write_text("cirrus/.blood/cache.blood", "ignored")?
+        std.sys.write_text("cirrus/.scratch.blood", "ignored")?
+        std.sys.write_text("cirrus/weather.sqlite", "ignored")?
+        std.sys.write_text("public/weather.js", "ignored")?
+        std.sys.write_text("app/main.blood", "ignored")?
+        assert initial == dev_sources("cirrus")?
+    }
+}

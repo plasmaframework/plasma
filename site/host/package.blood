@@ -1,0 +1,7 @@
+Package {
+    name: "showcase"
+    entry: "showcase.main"
+    deps: [
+        Dep { name: "plasma", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

@@ -1,0 +1,31 @@
+/// Freestanding WebAssembly entry. The caller owns a w × h RGBA buffer.
+/// Return bytes written or zero on invalid dimensions, clock or buffer.
+/// Time is in seconds. Mode 1 runs the 30-second demo. The landing page
+/// uses normalised pointer coordinates [-1,1], pressure [0,1] and theme 0–2.
+namespace effect
+
+@export("frame")
+pub fn frame(
+    mut pixels: [u8], w: u32, h: u32, t: f32, mode: u32,
+    x: f32, y: f32, press: f32, theme: u32
+) -> u32 {
+    if w < 100 || w > 1920 || h < 70 || h > 1200 || !t.is_finite() { return 0 }
+    let bytes = 4 * w * h
+    if pixels.len < bytes.to_u64() { return 0 }
+    let d = Raster { w: w.to_u64(), h: h.to_u64() }
+    let field = Vec.filled(d.w * d.h, 0.0f32)
+    let sky = lookup(t, t * 0.116)
+    let reflection = lookup(t, 0.13 - t * 0.123)
+    if mode == 1 {
+        let c = cue(t)
+        demo_drops(mut field.view_of_mut(), d, t, c.spread, c.size)
+        let film = Vec.filled(d.w * d.h, INK)
+        background(mut film.view_of_mut(), d, t, c, field.view_of(), sky.view_of(), reflection.view_of())
+        finish(mut pixels, mut film.view_of_mut(), d, t)
+    } else {
+        if !x.is_finite() || !y.is_finite() || !press.is_finite() { return 0 }
+        hero_drops(mut field.view_of_mut(), d, x.clamp(-1.0, 1.0), y.clamp(-1.0, 1.0), sat(press), t)
+        hero(mut pixels, d, t, theme, field.view_of(), sky.view_of(), reflection.view_of())
+    }
+    bytes
+}

@@ -1,0 +1,55 @@
+namespace cirrus
+
+// Copy just the immutable inputs. No listening port, real journal, live clock or
+// network is needed to run the complete application through Plasma's router.
+test "Cirrus fetch renders a saved note and keeps its revision across application restarts" {
+    let fixtures: Vec<(str, Vec<u8>)> = []
+    provide { std.sys.SystemFs } {
+        for name in ["data/cities.json", "data/forecast.json", "data/history.csv.gz",
+                     "shared/place.html", "shared/shell.html"] {
+            fixtures.push((name.clone(), std.sys.Fs.read(name)?))
+        }
+    }
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, plasma.client.Fake } {
+        std.sys.Fs.make_dir_all("data")?
+        std.sys.Fs.make_dir_all("shared")?
+        for (name, bytes) in fixtures { std.sys.Fs.write(name, bytes)? }
+        let router = routes()
+        let day = "2024-02-29"
+        let query = "/?places=sydney,melbourne&from=2024-02-01&to=$day&day=$day"
+        let read = plasma.Request.new("GET", "/api/notes?day=$day")
+        let write = plasma.Request.new("POST", "/api/notes")
+        write.set_body("{\"day\":\"$day\",\"version\":0,\"body\":\" Rain <today> & @@ids@@ \"}")
+        let .Ok(first) = Weather.load() else { assert false; return }
+        provide { Application(std.sync.Mutex.new<Weather>(move first)) } {
+            let page = router.fetch(plasma.Request.new("GET", query))
+            assert page.status == 200
+            assert page.body_text().contains("<h1>Melbourne</h1>")
+            assert page.body_text().contains("data-count=\"29\"")
+            assert router.fetch(write).status == 415
+            write.set_header("Content-Type", "application/json")
+            write.set_header("Sec-Fetch-Site", "cross-site")
+            assert router.fetch(write).status == 403
+            assert router.fetch(read).body_text().contains("\"version\":0")
+            write.set_header("Sec-Fetch-Site", "same-origin")
+            let saved = router.fetch(write)
+            assert saved.status == 200 && saved.body_text().contains("\"version\":1")
+            assert router.fetch(write).status == 409
+            assert router.fetch(read).body == saved.body
+        }
+
+        let .Ok(second) = Weather.load() else { assert false; return }
+        provide { Application(std.sync.Mutex.new<Weather>(move second)) } {
+            let page = router.fetch(plasma.Request.new("GET", query))
+            assert page.body_text().contains("Rain &lt;today&gt; &amp; @@ids@@")
+            assert router.fetch(write).status == 409
+            let remove = plasma.Request.new("DELETE", "/api/notes")
+            remove.set_header("Content-Type", "application/json")
+            remove.set_body("{\"day\":\"$day\",\"version\":1}")
+            assert router.fetch(remove).status == 200
+            assert router.fetch(write).body_text().contains("\"version\":2")
+            assert router.fetch(remove).status == 409
+        }
+        assert plasma.client.Stub.request_count() == 0
+    }
+}

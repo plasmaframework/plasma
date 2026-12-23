@@ -1,0 +1,8 @@
+Package {
+    name: "effect"
+    src: "."
+    entry: "effect.frame"
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["frame"] }
+}

@@ -1,0 +1,116 @@
+/// Background cues follow 64 beats of the 30-second score. The full-screen
+/// colour cycles, distorted chequerboard and polar tunnel crossfade under
+/// the foreground. The foreground objects are composed by the browser.
+namespace effect
+
+@derive(Copy)
+struct Cue {
+    zoom: f32, spiral: f32, showcase: f32, pulse: f32,
+    size: f32, spread: f32, brightness: f32
+}
+
+fn cue(t: f32) -> Cue {
+    let beat = t / BEAT
+    let intro = step(0.0, 3.4, beat)
+    let zoom = window(beat, 10.8, 16.82, 1.86)
+        + window(beat, 37.8, 42.3, 1.8) * 0.63
+        + window(beat, 53.15, 56.8, 1.82)
+    let spiral = window(beat, 27.7, 33.0, 1.7) * 0.7 + window(beat, 39.7, 55.7, 2.17)
+    let showcase = window(beat, 22.6, 31.6, 1.55)
+    let panels = window(beat, 15.4, 24.5, 1.35) + window(beat, 31.2, 40.7, 1.1)
+    let title = window(beat, 2.6, 12.0, 1.05) + step(55.0, 56.5, beat)
+    let rhythm = 0.5 + 0.5 * (beat * TAU).cos()
+    let size = (0.64 + 0.43 * intro + 0.115 * (1.4 * t).sin() + 0.035 * rhythm + 0.06 * showcase)
+        * (1.0 + zoom * 0.41)
+    let spread = (0.16 + 0.85 * intro + 0.13 * (0.95 * t).sin() - showcase * 0.29)
+        * (1.0 - 0.43 * zoom)
+    let brightness = 1.0 - 0.60 * panels - 0.32 * title - 0.41 * window(beat, 47.4, 56.0, 1.6)
+    Cue {
+        zoom: zoom, spiral: spiral, showcase: showcase, pulse: rhythm,
+        size: size, spread: spread, brightness: brightness
+    }
+}
+
+@inline
+priv fn floor_tiles(x: f32, dist: f32, t: f32, u0: f32, showcase: f32) -> V {
+    let k = 1.0 / (dist + 0.095)
+    let row = k * 2.43 + t * 3.1
+    let u = u0 * k * 2.13
+    let cell = ((row.floor().to_i32() ^ u.floor().to_i32()) & 1).to_f32()
+    let edge = ((u + 40.0).fract() - 0.5).abs().max((row.fract() - 0.5).abs())
+    let grid = step(0.456, 0.498, edge) * 0.35 * step(0.04, 0.32, dist)
+    let bright = mix(v(0.14, 0.041, 0.6), v(0.28, 0.01, 0.33), 0.5 + 0.48 * wave(x * 1.2 + t))
+    let tile = mix(v(0.026, 0.011, 0.09), bright, cell)
+    let lines = mix(CYAN, PINK, 0.5 + 0.46 * wave(t * 1.3 + x * 1.2)).scale(grid)
+    tile.scale(0.48 + 0.45 * showcase).add(lines).scale(step(0.0, 0.25, dist))
+}
+
+@inline
+priv fn copper_plasma(x: f32, y: f32, t: f32, p: f32, sky: [V]) -> V {
+    let value = plasma(x * 1.63 + 0.09 * p, y * 1.53 - 0.14 * p, t * 1.8)
+    let q = (0.51 * value + 0.62 * p + 0.17 * t) * 1.32
+    let rings = 0.83 + 0.15 * wave(33.0 * q)
+    pal(sky, q).scale(rings).add(WHITE.scale(0.24 * bell(6.0 * wave(17.0 * q))))
+}
+
+@inline
+priv fn tunnel(a: f32, b: f32, t: f32, reflection: [V]) -> V {
+    let r = (a * a + b * b + 0.0005).sqrt()
+    let depth = 1.0 / (0.35 * r + 0.17)
+    let angle = b.atan2(a)
+    let swirl = angle + 0.56 * depth - t * 0.71
+        + 0.14 * wave(2.0 * angle + depth * 1.25 - t * 1.73)
+    let z = depth * 1.98 + t * 2.56 + 0.27 * wave(swirl * 4.0 + t)
+    let q = 0.138 * wave(4.0 * swirl - 0.51 * z)
+        + 0.088 * wave(6.0 * swirl + 0.76 * z) + 0.16 * z
+    let lanes = wave(3.0 * swirl - z * 0.13)
+    let sheen = bell((lanes - 0.85) * 6.0)
+    let neon = pal(reflection, q + 0.13 * lanes)
+        .scale(0.54 + 0.23 * wave(2.0 * z) + 0.27 * lanes)
+        .add(CYAN.scale(sheen).scale(0.46))
+    neon.scale(step(0.16, 0.68, r) * (1.12 - 0.69 * step(0.97, 2.25, r))).add(INK)
+}
+
+fn background(
+    mut film: [V], d: Raster, t: f32, c: Cue, field: [f32], sky: [V], reflection: [V]
+) {
+    let inv = 2.0 / d.h.to_f32()
+    let l = light(d, t, c.pulse)
+    let cx = 0.28 * wave(t * 1.2)
+    let cy = 0.19 * wave(t * 0.88)
+    let offset = 0.23 * (0.77 * t).sin()
+    for j in 0..d.h {
+        let y = (j.to_f32() - d.h.to_f32() * 0.5) * inv
+        let line = 0.025 * (t * 3.4 + y * 9.0).sin()
+        let haze = INK.add(v(0.022, 0.007, 0.066).scale(bell(y + 0.12)))
+        for i in 0..d.w {
+            let id = j * d.w + i
+            let x = (i.to_f32() - d.w.to_f32() * 0.5) * inv
+            let density = field[id]
+            let p: f32 = if density < 0.28 && c.zoom <= 0.0 && c.spiral >= 0.95 {
+                0.0
+            } else {
+                plasma(x, y, t)
+            }
+            let f = 0.69 * p + 0.06 * wave(y * 4.2 + t) + 0.11 * x
+            let col = haze.add(pal(sky, f).scale(0.044 + 0.035 * wave(t * 1.13 + x * 1.9)))
+            let horizon = 0.48 - 0.52 * c.showcase + 0.04 * wave(2.22 * x + t * 1.9) + line
+            if y > horizon {
+                col = col.add(floor_tiles(x, y - horizon, t, x + offset + line, c.showcase))
+            }
+            if c.zoom > 0.0 {
+                col = mix(col, copper_plasma(x, y, t, p, sky), c.zoom)
+            }
+            if c.spiral > 0.0 {
+                col = mix(col, tunnel(x - cx, y - cy, t, reflection), c.spiral)
+            }
+            if density > 0.288 && i > 0 && i + 1 < d.w && j > 0 && j + 1 < d.h {
+                let surface = liquid(field, id, d.w, x, y, p, l, sky, reflection)
+                let k = step(0.293, 0.342, density) * (1.0 - c.spiral * 0.78) * (1.0 - c.zoom * 0.54)
+                col = mix(col, surface, k)
+            }
+            let vignette = (1.05 - 0.068 * x * x - 0.12 * y * y).max(0.58)
+            film[id] = col.scale(c.brightness).scale(vignette)
+        }
+    }
+}

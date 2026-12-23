@@ -1,0 +1,14 @@
+namespace cirrus
+
+fn forecast_model(mut forecasts: Forecasts, req: plasma.Request)
+    -> std.json.Value needs { std.sys.Clock, plasma.client.Client } {
+    let ids = (req.query("places") ?? "sydney").split(",")
+    let model = std.json.object()
+    if !forecasts.valid(ids) {
+        ids = ["sydney"]
+        model.push("error", .Str("Invalid place. Showing Sydney."))
+    }
+    model.push("cities", forecasts.cities)
+    model.push("places", forecasts.places(ids))
+    std.json.ObjectBuilder.finish(move model)
+}

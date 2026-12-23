@@ -1,0 +1,136 @@
+/// Owned inputs and results shared by the socket and in-memory adapters.
+namespace plasma
+
+pub struct Param {
+    pub name: str,
+    pub value: str,
+}
+
+pub struct Request {
+    pub method: str,
+    pub path: str,
+    pub query_string: str = "",
+    pub route: str = "",
+    pub params: Vec<Param> = [],
+    pub body: Vec<u8> = [],
+    priv fields: http.ClientHeaders = http.ClientHeaders.new(),
+    priv invalid: bool = false,
+}
+
+/// Construct an origin-form request. Fragments never reach the server.
+pub fn Request.new(method: str, target: str) -> Request {
+    let end = target.find("#") ?? target.len()
+    let q = std.text.find_byte_in(target, 0, end, '?')
+    Request {
+        method: method.ascii_upper_str(),
+        path: target[0..q].clone(),
+        query_string: if q < end { target[q + 1..end].clone() } else { "" },
+    }
+}
+
+pub fn Request.set_header(mut req: Request, name: str, value: str) {
+    if (try req.fields.set(name, value)) is .Err(_) { req.invalid = true }
+}
+
+pub fn Request.header(req: Request, name: str) -> Option<str> {
+    req.fields.get(name)
+}
+
+pub fn Request.headers(req: Request, name: str) -> Vec<str> {
+    req.fields.get_all(name)
+}
+
+pub fn Request.set_body(mut req: Request, bytes: [u8]) {
+    req.body = bytes.to_vec()
+}
+
+pub fn Request.param(req: Request, name: str) -> Option<str> {
+    for p in req.params {
+        if p.name == name { return .Some(p.value.clone()) }
+    }
+    .None
+}
+
+/// As in URLSearchParams.get, keep the first occurrence, decode '+' as
+/// space and preserve stray '%' characters in query fields.
+pub fn Request.query(req: Request, key: str) -> Option<str> {
+    if req.query_string.len() == 0 { return .None }
+    for field in req.query_string.split_views("&") {
+        if field.len() == 0 { continue }
+        let eq = field.find("=") ?? field.len()
+        let k = ""
+        std.enc.push_percent_decode_form_lossy(mut k, field[0..eq])
+        if k == key {
+            let v = ""
+            if eq < field.len() {
+                std.enc.push_percent_decode_form_lossy(mut v, field[eq + 1..])
+            }
+            return .Some(v)
+        }
+    }
+    .None
+}
+
+pub struct Response {
+    pub status: u16,
+    pub body: Vec<u8>,
+    priv fields: http.HeaderBuf,
+}
+
+pub fn Response.header(res: Response, name: str) -> Option<str> {
+    match res.fields.get(name) {
+        .Some(v) => .Some(v.to_owned()),
+        .None => .None,
+    }
+}
+
+pub fn Response.body_text(res: Response) -> str {
+    std.text.from_utf8_lossy(res.body.view_of())
+}
+
+/// Invalid names, multiline values and transport-controlled headers are refused.
+pub fn Response.set_header(mut res: Response, name: str, value: str) -> bool {
+    res.fields.set(name, value)
+}
+
+pub fn Response.append_header(mut res: Response, name: str, value: str) -> bool {
+    res.fields.push(name, value)
+}
+
+pub fn bytes(move body: Vec<u8>, media: str, status: u16 = 200) -> Response {
+    let fields = http.HeaderBuf.new()
+    if !fields.push("Content-Type", media) {
+        let _ = fields.push("Content-Type", "application/octet-stream")
+    }
+    Response { status, body, fields }
+}
+
+pub fn text(value: str, status: u16 = 200) -> Response {
+    let raw: [u8] = value
+    bytes(raw.to_vec(), "text/plain; charset=utf-8", status)
+}
+
+pub fn html(value: str, status: u16 = 200) -> Response {
+    let raw: [u8] = value
+    bytes(raw.to_vec(), "text/html; charset=utf-8", status)
+}
+
+pub fn json<T: std.Json>(value: T, status: u16 = 200) -> Response {
+    let encoded = std.json.encode(value)
+    let raw: [u8] = encoded
+    bytes(raw.to_vec(), "application/json", status)
+}
+
+@derive(std.Json)
+priv struct ErrorMessage {
+    error: str,
+}
+
+pub fn error(status: u16, message: str) -> Response {
+    json(ErrorMessage { error: message.clone() }, status)
+}
+
+/// A Blood layer supplies the application and its own scoped services.
+pub service App {
+    fn handle(req: Request) -> Response
+}

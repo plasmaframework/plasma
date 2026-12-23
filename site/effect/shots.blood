@@ -1,0 +1,89 @@
+/// The seven opening copper bars return for the final logo. Compose them
+/// in linear light before applying the CRT, exposure and final beat flashes.
+namespace effect
+
+priv fn bar(mut film: [V], d: Raster, s: f32, x: f32, y: f32, colour: V, alpha: f32) {
+    let left = x * s
+    let top = y * s
+    let w = 6.5 * s
+    let h = 4.0 * s
+    let r = 0.78 * s
+    let b = d.bounds(left - 1.0, top - 1.0, left + w + 1.0, top + h + 1.0)
+    for j in b.top..b.bottom {
+        let dy = ((j.to_f32() + 0.5 - top - h * 0.5).abs() - h * 0.5 + r).max(0.0)
+        for i in b.left..b.right {
+            let dx = ((i.to_f32() + 0.5 - left - w * 0.5).abs() - w * 0.5 + r).max(0.0)
+            let k = sat(r + 0.5 - (dx * dx + dy * dy).sqrt())
+            let id = j * d.w + i
+            film[id] = mix(film[id], colour, k * alpha)
+        }
+    }
+}
+
+priv fn copper(mut film: [V], d: Raster, t: f32) {
+    let beat = t / BEAT
+    let power = window(beat, 0.0, 4.3, 0.7) + window(beat, 54.8, 59.0, 1.09)
+    if power == 0.0 { return }
+    let s = d.w.to_f32() / 1920.0
+    let colours = [
+        CYAN, v(0.16, 0.33, 1.13), v(0.55, 0.06, 0.97), PINK, v(1.0, 0.24, 0.19), GOLD, CYAN
+    ]
+    for i: u64 in 0..7 {
+        let phase = i.to_f32() * 0.33 + t * 3.59
+        for j: u64 in 0..320 {
+            let x = j.to_f32() * 6.0
+            let y = 540.0 + 342.0 * (phase + x * 0.0023).sin() + 90.0 * (0.0021 * x - 1.41 * t).cos()
+            for k: u64 in 0..11 {
+                let shine = bell((k.to_f32() - 4.0) * 0.49)
+                let c = colours[i].scale(0.19 + 0.8 * shine).add(WHITE.scale(shine * 0.46))
+                bar(mut film, d, s, x, y + k.to_f32() * 3.5, c, power * 0.91)
+            }
+        }
+    }
+}
+
+// The middle of the frame dims during the three instrumental breaks.
+fn dimming(beat: f32) -> f32 {
+    window(beat, 12.25, 15.25, 0.45)
+        + window(beat, 24.75, 31.25, 0.45)
+        + window(beat, 40.75, 47.25, 0.45)
+}
+
+fn finish(mut pixels: [u8], mut film: [V], d: Raster, t: f32) {
+    glitter(mut film, d, t)
+    copper(mut film, d, t)
+    let s = d.w.to_f32() / 1920.0
+    let dim = dimming(t / BEAT)
+    let power = step(0.0, 0.61, t).min(step(30.0, 29.60, t))
+    let glitch = pulse(t, 5.61) + pulse(t, 14.96) + pulse(t, 22.48) + pulse(t, 26.22)
+    let side = 0.045 + 0.29 * glitch
+    let fade = step(0.0, 0.13, t) * step(30.0, 29.58, t)
+    let flash = pulse(t, 4.0 * BEAT) + pulse(t, 12.0 * BEAT) + pulse(t, 24.0 * BEAT)
+        + pulse(t, 40.0 * BEAT) + pulse(t, 56.0 * BEAT)
+    let warm = v(1.0, 0.83, 0.69).scale(flash * 0.12)
+    for j in 0..d.h {
+        let n = j * d.w
+        if dim > 0.0 {
+            let shade = dim * 0.78 * window(j.to_f32() / s, 45.0, 1035.0, 315.0)
+            for i in 0..d.w { film[n + i] = mix(film[n + i], INK, shade) }
+        }
+        let k = j.to_f32() / d.h.to_f32()
+        let gate = step(power + 0.02, power - 0.01, (k * 2.0 - 1.0).abs())
+        let wobble = (k * 130.0 + t * 27.0).sin() * 0.33 + 0.65 * (k * 35.0 - t * 13.0).sin()
+        let shift = (glitch * 22.0 * wobble * s).round().to_i32()
+        let tear = glitch * 0.5 * bell(24.0 * (k - (t * 1.8).fract()))
+        let beam = bell((k - 0.5) * 220.0) * (1.0 - power)
+        let scan = CYAN.scale(beam + tear)
+        for i in 0..d.w {
+            let src = std.num.clamp(i.to_i32() + shift, 2, d.w.to_i32() - 3)
+            let m = src.to_u64() + n
+            let c = film[m]
+            let fringe = v(
+                c.x + (film[m - 2].x - c.x) * side,
+                c.y,
+                c.z + (film[m + 2].z - c.z) * side
+            )
+            put(mut pixels, n + i, fringe.scale(gate).add(scan).add(warm).scale(fade))
+        }
+    }
+}

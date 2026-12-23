@@ -1,0 +1,53 @@
+namespace plasma.sqlite
+
+/// SQLite storage classes. TEXT must decode as UTF-8. Use BLOB for bytes.
+pub enum Value { Null, Int(i64), Real(f64), Text(str), Blob(Vec<u8>) }
+
+pub fn Value.as_str(value: Value) -> Option<str> {
+    match value { .Text(text) => .Some(text.clone()), _ => .None }
+}
+
+pub fn Value.as_i64(value: Value) -> Option<i64> {
+    match value { .Int(n) => .Some(n), _ => .None }
+}
+
+pub fn Value.as_f64(value: Value) -> Option<f64> {
+    match value { .Real(n) => .Some(n), _ => .None }
+}
+
+/// Ordered columns retain duplicate names. A named lookup selects the first.
+pub struct Row {
+    pub columns: Vec<str>,
+    pub values: Vec<Value>,
+}
+
+pub fn Row.get(row: Row, name: str) -> Option<view Value> from { row } {
+    for i in 0..row.columns.len() {
+        if row.columns[i] == name { return row.values.get_view(i) }
+    }
+    .None
+}
+
+priv fn bindings(values: [Value]) -> Vec<bsqlite.OwnedVal> {
+    let out: Vec<bsqlite.OwnedVal> = Vec.with_capacity(values.len)
+    for value in values {
+        out.push(match value {
+            .Null => .Null
+            .Int(n) => .Int(n)
+            .Real(n) => .Real(n)
+            .Text(text) => bsqlite.OwnedVal.text(text)
+            .Blob(bytes) => .Blob(bytes.clone())
+        })
+    }
+    out
+}
+
+priv fn decode(value: bsqlite.OwnedVal) -> Result<Value, str> {
+    .Ok(match value {
+        .Null => .Null
+        .Int(n) => .Int(n)
+        .Real(n) => .Real(n)
+        .Text(bytes) => .Text(std.text.from_utf8(bytes) catch { _ => return .Err("Invalid SQLite text") })
+        .Blob(bytes) => .Blob(bytes.clone())
+    })
+}

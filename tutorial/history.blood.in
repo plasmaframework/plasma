@@ -1,0 +1,8 @@
+namespace cirrus
+
+fn routes() -> plasma.Router { page_routes() }
+
+fn action(mut state: Weather, req: plasma.Request)
+    -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
+    page(mut state, req, false)
+}

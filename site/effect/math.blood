@@ -1,0 +1,79 @@
+/// Linear-light colour, camera coordinates and the maths shared by the two scenes.
+namespace effect
+
+@derive(Copy)
+struct V { x: f32, y: f32, z: f32 }
+
+const TAU: f32 = 6.283185307179586
+const BEAT: f32 = 0.46875 // 128 bpm
+const WHITE: V = V { x: 1.0, y: 1.0, z: 1.0 }
+const INK: V = V { x: 0.015, y: 0.006, z: 0.061 }
+const CYAN: V = V { x: 0.12, y: 1.03, z: 1.22 }
+const PINK: V = V { x: 1.16, y: 0.062, z: 0.49 }
+const GOLD: V = V { x: 1.29, y: 0.66, z: 0.077 }
+
+@inline
+fn v(x: f32, y: f32, z: f32) -> V { V { x: x, y: y, z: z } }
+
+@inline
+fn V.add(a: V, b: V) -> V { v(a.x + b.x, a.y + b.y, a.z + b.z) }
+
+@inline
+fn V.sub(a: V, b: V) -> V { v(a.x - b.x, a.y - b.y, a.z - b.z) }
+
+@inline
+fn V.scale(a: V, s: f32) -> V { v(a.x * s, a.y * s, a.z * s) }
+
+@inline
+fn V.unit(a: V) -> V { a.scale(1.0 / (sq(a.x) + sq(a.y) + sq(a.z)).sqrt()) }
+
+fn V.ry(p: V, angle: f32) -> V {
+    let (s, c) = angle.sin_cos()
+    v(c * p.x + s * p.z, p.y, c * p.z - s * p.x)
+}
+
+fn V.rz(p: V, angle: f32) -> V {
+    let (s, c) = angle.sin_cos()
+    v(c * p.x - s * p.y, s * p.x + c * p.y, p.z)
+}
+
+@inline
+fn mix(a: V, b: V, k: f32) -> V { a.add(b.sub(a).scale(k)) }
+
+@inline
+fn sq(x: f32) -> f32 { x * x }
+
+@inline
+fn sat(x: f32) -> f32 { x.clamp(0.0, 1.0) }
+
+@inline
+fn step(a: f32, b: f32, t: f32) -> f32 {
+    let s = sat((t - a) / (b - a))
+    s * s * (3.0 - 2.0 * s)
+}
+
+fn window(t: f32, a: f32, b: f32, d: f32) -> f32 {
+    step(a, a + d, t) * step(b, b - d, t)
+}
+
+@inline
+fn bell(x: f32) -> f32 { 1.0 / sq(1.0 + x * x) }
+
+fn pulse(t: f32, centre: f32) -> f32 { bell((t - centre) * 7.0) }
+
+// Deterministic star and drop positions, independent of frame rate.
+@overflow(wrap)
+fn random(seed: u32) -> f32 {
+    let a = (seed ^ (seed >> 16)) * 0x7feb352d
+    a = (a ^ (a >> 15)) * 0x846ca68b
+    (a ^ (a >> 16)).to_f32() * (1.0 / 4294967296.0)
+}
+
+// Fast sine approximation for the nested deformations in the pixel loop.
+@inline
+fn wave(p: f32) -> f32 {
+    let phase = p * (1.0 / TAU) + 24.5
+    let x = (phase - phase.floor()) * 2.0 - 1.0
+    let q = 4.0 * x * (1.0 - x.abs())
+    q * (0.775 + 0.225 * q.abs())
+}

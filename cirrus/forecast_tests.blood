@@ -1,0 +1,99 @@
+namespace cirrus
+
+test "calendar and clock labels reject malformed and truncated UTF-8 date prefixes" {
+    assert forecast_date("2024-02-29")
+    assert !forecast_date("2023-02-29")
+    assert forecast_time("2026-12-20T23:59")
+    for s in ["短", "2026-12-20T23:60", "2026-12-20T24:00", "2026-12-20T0x:1y", "2026-12-20T16:45Z"] {
+        assert !forecast_time(s)
+    }
+}
+
+test "whole measurements match browser numbers" {
+    let sample = std.json.Value.parse("{\"temperatures\":[-0.0,-1.5,2.0]}")?
+    assert canonical(sample).encode() == "{\"temperatures\":[0,-1.5,2]}"
+}
+
+test "offline choices are distinct, ordered and need no HTTP" {
+    provide { std.sys.SystemFs, std.sys.Clock.Fixed, plasma.client.Fake } {
+        let .Ok(f) = Forecasts.load(true) else { assert false; return }
+        assert f.cities.len() == 20
+        assert f.valid(["brisbane", "canberra", "sydney", "melbourne"])
+        assert !f.valid(["sydney", "sydney"])
+        assert !f.valid(["sydney", "atlantic"])
+        assert !f.valid([])
+        assert !f.valid(["sydney", "melbourne", "perth", "canberra", "brisbane"])
+        assert f.places(["unknown", "sydney"]).len() == 0
+        let p = f.places(["melbourne", "sydney"])
+        assert p.at(0)?.get("id")? == .Str("melbourne")
+        assert p.at(1)?.get("source")? == .Str("snapshot")
+        assert p.at(1)?.get("forecast")?.get("current")?.get("temperature_2m")?.as_f64() == .Some(22.5)
+        assert plasma.client.Stub.request_count() == 0
+    }
+}
+
+test "incomplete times and unknown weather measurements are rejected before rendering" {
+    provide { std.sys.SystemFs } {
+        let .Ok(f) = Forecasts.load(true) else { assert false; return }
+        let saved = f.forecasts[0].saved.encode()
+        assert complete(f.forecasts[0].saved)
+        for pair in [
+            ("2026-12-20T00:00", "短"), ("2026-12-20T16:45", "2026-12-26T23:00"),
+            ("2026-12-20T05:40", "2026-12-20T24:01"), ("22.5", "null"),
+        ] {
+            let edited = saved.replace(pair.0, pair.1)
+            assert edited != saved
+            assert !complete(std.json.Value.parse(edited)?)
+        }
+    }
+}
+
+test "a failed city refresh falls back without replacing the next city's successful result" {
+    provide { std.sys.SystemFs, std.sys.Clock.Test, plasma.client.Fake } {
+        let .Ok(f) = Forecasts.load(false) else { assert false; return }
+        let melbourne = f.forecasts[1].saved.encode()
+        plasma.client.Stub.on(.Get, f.forecasts[0].url, 200, "{}")
+        plasma.client.Stub.on(.Get, f.forecasts[1].url, 200, melbourne)
+        let p = f.places(["sydney", "melbourne"])
+        assert p.at(0)?.get("source")? == .Str("fallback")
+        assert p.at(1)?.get("source")? == .Str("live")
+        assert f.forecasts[0].retry_at == 60_000_000_000
+        assert f.forecasts[1].retry_at == 600_000_000_000
+        std.sys.Clock.Test.advance(std.time.seconds(59))
+        let _ = f.places(["melbourne", "sydney"])
+        assert plasma.client.Stub.request_count() == 2
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        let _ = f.places(["melbourne", "sydney"])
+        assert plasma.client.Stub.request_count() == 3
+        std.sys.Clock.Test.advance(std.time.seconds(540))
+        let _ = f.places(["melbourne"])
+        assert plasma.client.Stub.request_count() == 4
+        assert plasma.client.Stub.open_body_count() == 0
+    }
+}
+
+test "transport timeout, bad status and invalid JSON each keep the right city's saved forecast" {
+    provide { std.sys.SystemFs, std.sys.Clock.Test, plasma.client.Fake } {
+        let .Ok(f) = Forecasts.load(false) else { assert false; return }
+        plasma.client.Stub.timeout(.Get, f.forecasts[0].url)
+        plasma.client.Stub.on(.Get, f.forecasts[1].url, 503, f.forecasts[1].saved.encode())
+        plasma.client.Stub.on(.Get, f.forecasts[2].url, 200, "{")
+        plasma.client.Stub.on(.Get, f.forecasts[3].url, 200, f.forecasts[3].saved.encode())
+        assert f.places(["brisbane", "unknown"]).len() == 0
+        assert plasma.client.Stub.request_count() == 0
+        let places = f.places(["brisbane", "sydney", "canberra", "melbourne"])
+        let sent = plasma.client.Stub.requests()
+        assert sent.len() == 4
+        let order: Vec<u64> = [2, 0, 3, 1]
+        for i in 0..order.len() {
+            let city = order[i]
+            assert sent[i].method is .Get && sent[i].url == f.forecasts[city].url
+            assert sent[i].url.starts_with("https://api.open-meteo.com/v1/forecast?")
+            assert sent[i].timeout_ms == 4000 && sent[i].max_response_bytes == 256 * 1024
+            let source = if city == 3 { "live" } else { "fallback" }
+            assert places.at(i)?.get("source")? == .Str(source)
+            assert places.at(i)?.get("forecast")? == f.forecasts[city].saved
+        }
+        assert plasma.client.Stub.open_body_count() == 0
+    }
+}

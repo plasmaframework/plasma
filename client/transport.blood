@@ -1,0 +1,97 @@
+namespace plasma.client
+
+priv fn wire_method(method: Method) -> http.Method {
+    match method {
+        .Get => .Get, .Head => .Head, .Post => .Post, .Put => .Put, .Patch => .Patch,
+        .Delete => .Delete, .Options => .Options, .Query => .Query,
+    }
+}
+
+priv fn wire_request(req: Request) -> http.ClientRequest fails { Error } {
+    if (req.method is .Get || req.method is .Head) && req.body.is_some() {
+        fail .InvalidBody
+    }
+    if req.timeout_ms == 0 { fail .Timeout }
+    let _ = http.parse_url(req.url) catch { _ => fail .InvalidUrl }
+    let body: http.ClientBody = match req.body {
+        .None => .Empty,
+        .Some(data) => .Bytes { data: data.clone() },
+    }
+    http.ClientRequest {
+        method: wire_method(req.method),
+        url: req.url.clone(),
+        headers: req.headers.fields.clone(),
+        body,
+        timeout: http.ClientTimeout { total_ms: req.timeout_ms },
+        max_response_bytes: req.max_response_bytes,
+    }
+}
+
+priv fn received(move result: Result<http.ClientResponse, http.ClientError>) -> Result<Response, Error> {
+    match move result {
+        .Ok(res) => {
+            let http.ClientResponse { status, headers, body, method, url: _ } = move res
+            let empty = method is .Head || status == 204 || status == 205 || status == 304
+            .Ok(Response { status, headers: Headers { fields: headers }, body: if empty { [] } else { move body } })
+        },
+        .Err(.Request { kind, .. }) => .Err(match kind {
+            .InvalidUrl { .. } => .InvalidUrl,
+            .InvalidHeader { .. } => .InvalidHeader,
+            .Insecure | .Downgrade { .. } => .Insecure,
+            .Dns { .. } => .Dns,
+            .Connect { .. } => .Connect,
+            .Tls { .. } => .Tls,
+            .Timeout { .. } => .Timeout,
+            .Cancelled => .Cancelled,
+            _ => .Transport,
+        }),
+        .Err(.Response { kind, .. }) => .Err(match kind {
+            .BodyTooLarge { max, .. } => .TooLarge { max },
+            _ => .Malformed,
+        }),
+    }
+}
+
+/// Reject invalid requests individually, then submit all remaining requests
+/// in one reactor call. Indices retain each result's original position.
+priv struct Batch {
+    requests: Vec<http.ClientRequest> = [],
+    indices: Vec<u64> = [],
+    results: Vec<Result<Response, Error>> = [],
+}
+
+priv fn prepare(requests: [Request]) -> Batch {
+    let batch = Batch {}
+    for i in 0..requests.len() {
+        match (try wire_request(requests[i])) {
+            .Err(error) => batch.results.push(.Err(error)),
+            .Ok(req) => {
+                batch.indices.push(i)
+                batch.requests.push(move req)
+                batch.results.push(.Err(.Transport))
+            },
+        }
+    }
+    batch
+}
+
+priv fn execute(move batch: Batch, max_in_flight: u64) -> Vec<Result<Response, Error>> needs { http.Client } {
+    let Batch { requests, indices, results } = move batch
+    if !requests.is_empty() {
+        let responses = http.Client.execute_all(requests, max_in_flight)
+        while (try responses.pop()) is .Ok(reply) {
+            results[indices[responses.len()]] = received(move reply)
+        }
+    }
+    results
+}
+
+priv layer Adapter: Client needs { http.Client } {
+    fn send(requests: [Request], max_in_flight: u64) -> Vec<Result<Response, Error>> {
+        execute(prepare(requests), max_in_flight)
+    }
+}
+
+/// Provide with std.sys.Host. One reactor per scope reuses connections,
+/// requires HTTPS and refuses private addresses. Redirects remain responses.
+pub bundle Live = { std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, Adapter }

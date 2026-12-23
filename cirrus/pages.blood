@@ -1,0 +1,28 @@
+namespace cirrus
+
+fn page_routes() -> plasma.Router {
+    let router = plasma.Router.new()
+    router.add("GET", "/", "page")
+    router.add("GET", "/api/weather", "weather")
+    router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8")
+    router.asset("/weather.css", "public/weather.css", "text/css; charset=utf-8")
+    router.asset("/weather.js", "public/weather.js", "text/javascript; charset=utf-8")
+    router.asset("/harbour.webp", "public/harbour.webp", "image/webp")
+    router
+}
+
+fn show_page(req: plasma.Request, model: std.json.Value, templates: cirrus.cards.Templates, dev: bool)
+    -> plasma.Response needs { std.sys.Fs } {
+    if req.route == "weather" { return plasma.json(model) }
+    // Re-read both templates once per development request, even for four cities.
+    let rendered: Result<str, str> = if dev {
+        match cirrus.cards.Templates.load() {
+            .Ok(latest) => latest.render(model),
+            .Err(e) => .Err(e.clone()),
+        }
+    } else { templates.render(model) }
+    match rendered {
+        .Ok(doc) => plasma.html(doc),
+        .Err(e) => plasma.text(if dev { e.clone() } else { "Cannot render weather" }, 500),
+    }
+}

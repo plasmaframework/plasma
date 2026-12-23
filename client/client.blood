@@ -1,0 +1,117 @@
+/// Buffered, single-hop HTTP requests. Provide Live at a host root or Fake
+/// in a test. HTTP statuses (including 4xx and 5xx) are successful fetches.
+namespace plasma.client
+
+@derive(std.Eq, std.Show, Copy)
+pub enum Method { Get, Head, Post, Put, Patch, Delete, Options, Query }
+
+/// No URLs, credentials, headers or response bodies in transport errors.
+@derive(std.Eq, std.Show, Copy)
+pub enum Error {
+    InvalidUrl, InvalidHeader, InvalidBody, Insecure, Dns, Connect, Tls,
+    Timeout, Cancelled, Transport, Malformed, TooLarge { max: u64 },
+}
+
+pub struct Headers {
+    priv fields: http.ClientHeaders = http.ClientHeaders.new(),
+}
+
+pub fn Headers.new() -> Headers { Headers {} }
+
+/// Fold repeated lines for Fetch-style lookup. Use get_all for Set-Cookie.
+pub fn Headers.get(h: Headers, name: str) -> Option<str> {
+    let values = h.fields.get_all(name)
+    if values.is_empty() { return .None }
+    .Some(std.text.join(values, ", "))
+}
+
+pub fn Headers.get_all(h: Headers, name: str) -> Vec<str> { h.fields.get_all(name) }
+
+priv fn normalise(value: str) -> str {
+    std.text.trim_bytes(value) { c => c == ' ' || c == '\t' }
+}
+
+pub fn Headers.set(mut h: Headers, name: str, value: str) fails { Error } {
+    h.fields.set(name, normalise(value)) catch { _ => fail .InvalidHeader }
+}
+
+pub fn Headers.append(mut h: Headers, name: str, value: str) fails { Error } {
+    h.fields.append(name, normalise(value)) catch { _ => fail .InvalidHeader }
+}
+
+pub fn Headers.remove(mut h: Headers, name: str) { h.fields.remove(name) }
+
+pub struct Request {
+    pub method: Method,
+    pub url: str,
+    pub headers: Headers = Headers.new(),
+    pub body: Option<Vec<u8>> = .None,
+    /// Total budget starts at batch submission, including DNS and queueing.
+    pub timeout_ms: u64 = 60_000,
+    pub max_response_bytes: u64 = 8_388_608,
+}
+
+pub fn Request.new(method: Method, url: str) -> Request {
+    Request { method, url: url.clone() }
+}
+
+pub fn Request.get(url: str) -> Request { Request.new(.Get, url) }
+
+/// A supplied empty body differs from no body on GET and HEAD.
+pub fn Request.set_body(mut req: Request, data: [u8]) { req.body = .Some(data.to_vec()) }
+
+pub fn Request.set_text(mut req: Request, text: str) {
+    req.set_body(text)
+    if !req.headers.fields.contains("Content-Type") {
+        req.headers.fields.set("Content-Type", "text/plain;charset=UTF-8") ?? ()
+    }
+}
+
+pub fn Request.set_json<T: std.Json>(mut req: Request, value: T) {
+    req.set_body(std.json.encode(value))
+    req.headers.fields.set("Content-Type", "application/json") ?? ()
+}
+
+pub struct Response {
+    pub status: u16,
+    pub headers: Headers = Headers.new(),
+    pub body: Vec<u8> = [],
+}
+
+pub fn Response.ok(res: Response) -> bool { res.status >= 200 && res.status < 300 }
+
+pub fn Response.bytes(res: Response) -> [u8] { res.body.view_of() }
+
+/// A UTF-8 BOM belongs to the byte representation only.
+priv fn payload(res: Response) -> [u8] {
+    let b = res.bytes()
+    if b.len() >= 3 && b[0] == 239 && b[1] == 187 && b[2] == 191 { return b[3..] }
+    b
+}
+
+pub fn Response.text(res: Response) -> str { std.text.from_utf8_lossy(payload(res)) }
+
+pub fn Response.json(res: Response) -> std.json.Value fails { std.json.Bad } {
+    std.json.Value.parse_bytes(payload(res))?
+}
+
+pub fn Response.decode<T: std.Json>(res: Response) -> T fails { std.json.Bad } {
+    std.json.decode_bytes<T>(payload(res))?
+}
+
+/// One result per request, in submission order, including transport failures.
+pub shareable service Client {
+    fn send(requests: [Request], max_in_flight: u64) -> Vec<Result<Response, Error>>;
+}
+
+pub fn fetch_all(requests: [Request], max_in_flight: u64 = 16)
+    -> Vec<Result<Response, Error>> needs { Client } {
+    if requests.len() == 0 { return [] }
+    let limit = std.num.clamp<u64>(max_in_flight, 1, requests.len())
+    Client.send(requests, limit)
+}
+
+pub fn fetch(request: Request) -> Result<Response, Error> needs { Client } {
+    let replies = fetch_all([request.clone()], 1)
+    replies.pop() ?? .Err(.Transport)
+}

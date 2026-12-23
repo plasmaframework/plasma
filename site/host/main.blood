@@ -1,0 +1,128 @@
+/// Build and serve an explicit list of public site files.
+/// The CLI and generated weather projects never need the film or the linker.
+namespace showcase
+
+const ROOT: str = "site/out"
+const HTML: str = "text/html; charset=utf-8"
+const SCRIPT: str = "text/javascript; charset=utf-8"
+
+/// Public path, source, media type. The host only serves the build's own list.
+fn inventory() -> Vec<(str, str, str)> {
+    let files: Vec<(str, str, str)> = [
+        ("index.html", "site/web/index.html", HTML),
+        ("tutorial.html", "bin/tutorial.html", HTML),
+        ("notices.txt", "bin/notices.txt", "text/plain; charset=utf-8"),
+        ("page.js", "site/web/page.js", SCRIPT),
+        ("style.css", "site/web/style.css", "text/css; charset=utf-8"),
+        ("mark.svg", "site/web/mark.svg", "image/svg+xml"),
+        ("blood.css", "site/web/blood.css", "text/css; charset=utf-8"),
+        ("assets/effect.wasm", "bin/effect.wasm", "application/wasm"),
+    ]
+    for js in ["engine", "intro", "desk", "connect"] {
+        files.push(("$js.js", "site/web/$js.js", SCRIPT))
+    }
+    for name in ["desk0", "desk1", "desk2"] {
+        files.push(("assets/$name.png", "site/web/assets/$name.png", "image/png"))
+    }
+    for (name, media) in [
+        ("plasma.png", "image/png"), ("sky.png", "image/png"), ("copper-spill.mp3", "audio/mpeg"),
+        ("mono.woff", "font/woff"), ("space.woff", "font/woff"), ("bold.woff", "font/woff"),
+        ("OFL-dm-mono.txt", "text/plain"), ("OFL-space-grotesk.txt", "text/plain"),
+    ] {
+        files.push(("assets/$name", "site/web/assets/$name", media.clone()))
+    }
+    files
+}
+
+fn router() -> plasma.Router {
+    let routes = plasma.Router.new()
+    routes.asset("/", "$ROOT/index.html", HTML)
+    routes.asset("/tutorial", "$ROOT/tutorial.html", HTML)
+    for (file, _, media) in inventory() { routes.asset("/$file", "$ROOT/$file", media) }
+    routes
+}
+
+layer Site: plasma.App {
+    fn handle(_req: plasma.Request) -> plasma.Response { plasma.text("Not found", 404) }
+}
+
+fn compile(args: Vec<str>, cwd: str) -> Result<(), str> needs { std.sys.Process } {
+    let cmd = std.sys.command("blood")
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.stdout = .Inherit
+    cmd.stderr = .Inherit
+    let out = std.sys.Process.run_status(cmd) catch { e => return .Err("$e") }
+    if out.status is .Code(0) { .Ok(()) } else { .Err("Failed to build ${args[1]}") }
+}
+
+fn linked_html(page: str, port: str) -> Result<str, str> {
+    let meta = if port.is_empty() { "" } else {
+        let value = std.num.parse_u64(port) ?? 0
+        if value < 1 || value > 65535 || port != "$value" {
+            return .Err("Set CIRRUS_PORT to the running app’s port number or leave it unset")
+        }
+        "<meta name=\"cirrus-port\" content=\"$value\">"
+    }
+    let link = "<script defer src=\"connect.js\"></script>"
+    let html = page.replace("</head>", "$meta$link</head>")
+    // A standalone guide links back to its own app. Only the copy served
+    // alongside the film needs a link to the separate weather server.
+    .Ok(html.replace("class=\"brand\" href=\"#article\"", "class=\"brand\" href=\"./\"")
+        .replace("href=\"/\" id=\"open\"", "href=\"./\" id=\"open\" data-cirrus hidden"))
+}
+
+/// Static hosts also need the licence text distributed with the player.
+fn notices() -> Result<str, str> needs { std.sys.Fs } {
+    let text = "Plasma '88 — In Blood\n\n"
+    for path in ["NOTICES.md", "LICENSE", "licenses/blood/LICENSE",
+                 "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
+                 "site/web/assets/OFL-dm-mono.txt", "site/web/assets/OFL-space-grotesk.txt"] {
+        let bytes = std.sys.Fs.read(path) catch { e => return .Err("Cannot read $path ($e)") }
+        let content = std.text.from_utf8(bytes) catch { _ => return .Err("Invalid UTF-8 in $path") }
+        text.push("--- $path ---\n\n$content\n\n")
+    }
+    .Ok(move text)
+}
+
+fn build(port: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+    let _ = linked_html("", port)?
+    compile(["run", "reader.main"], "tutorial")?
+    std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
+    std.sys.Fs.write_atomic("bin/notices.txt", notices()?) catch { e => return .Err("$e") }
+    compile(["build", "effect.frame", "--release", "--emit", "cdylib", "--target",
+             "wasm32-unknown-unknown", "-o", "bin/effect.wasm"], "")?
+    std.sys.Fs.make_dir_all("$ROOT/assets") catch { e => return .Err("$e") }
+    for (file, source, media) in inventory() {
+        let data = std.sys.Fs.read(source) catch { e => return .Err("Cannot read $source ($e)") }
+        if media == HTML {
+            let page = std.text.from_utf8(data) catch { _ => return .Err("Invalid HTML in $source") }
+            std.sys.Fs.write_atomic("$ROOT/$file", linked_html(page, port)?) catch { e => return .Err("$e") }
+        } else {
+            std.sys.Fs.write_atomic("$ROOT/$file", data) catch { e => return .Err("$e") }
+        }
+    }
+    .Ok(())
+}
+
+fn run(args: Vec<str>) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Process,
+    std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio } {
+    if args == ["build"] { return build(std.sys.Env.var("CIRRUS_PORT") ?? "") }
+    if args != ["serve"] { return .Err("Use blood run showcase.main -- build or serve") }
+    let options = plasma.ServerOptions.from_env()?
+    for (file, _, _) in inventory() {
+        if !(std.sys.Fs.exists("$ROOT/$file") ?? false) {
+            return .Err("Missing $file. Run blood run showcase.main -- build first.")
+        }
+    }
+    provide { Site } { plasma.serve(router(), "Plasma", options.host, options.port) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match run(std.os.args()) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln("Plasma site · $e"); 1 },
+        }
+    }
+}

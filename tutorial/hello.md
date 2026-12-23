@@ -1,0 +1,13 @@
+# Your first Plasma app
+
+Plasma and Blood are early pre-alpha. The ownership checker has known gaps. Cryptography and TLS are unaudited. Do not use in production.
+
+Run `plasma dev` and visit the address it prints. Change the greeting in `app/main.blood`. The named routes share a handler between HTTP requests and the in-memory test. Keep untrusted data escaped with `plasma.escape_html`.
+
+Run `plasma test`, then `plasma build` and `./bin/app`. Alternatively, use Blood 0.0.19 directly with `blood test` and `blood run app.main`. The first build needs access to the pinned Blood packages or a warm Blood package cache.
+
+The default address is `127.0.0.1:8055`. The port spells `BOSS` in a sufficiently generous typeface. Set `HOST` or `PORT` to change the address. For one development session, try `plasma dev --port 8056`.
+
+For an app that fetches data, use `plasma new example --client` and look at `client/client_tests.blood`. For local persistence, use `plasma new example --sqlite` and look at `sqlite/database_tests.blood`. Combine both flags to include both packages. Each project has its own sources and lockfile.
+
+Plasma’s MIT licence is in `licenses/Plasma.txt`. Keep the notices in `licenses/` when redistributing the framework. Choose your own licence for code you write.

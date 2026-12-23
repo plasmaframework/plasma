@@ -1,0 +1,10 @@
+/// This source provider is replaced by the bundle command with embedded bytes.
+/// Run from the Blood workspace when working on the generator itself.
+namespace plasmac
+
+fn stock(path: str) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    match (try std.sys.Fs.read(path)) {
+        .Ok(b) => .Ok(move b),
+        .Err(e) => .Err("Missing starter input $e. Run from the Plasma Blood workspace."),
+    }
+}

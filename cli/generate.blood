@@ -1,0 +1,78 @@
+namespace plasmac
+
+fn write_new(path: str, data: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .CreateNew)?
+    std.sys.Fs.write_all(fd, data) catch { e => {
+        std.sys.Fs.close_quiet(move fd)
+        fail e
+    }}
+    std.sys.Fs.close(move fd)?
+}
+
+fn generate(dir: str, plan: Starter) -> Result<(), str> needs { std.sys.Fs } {
+    if dir.is_empty() || dir == "." || dir == ".." { return .Err("Choose a new project directory") }
+    let files = project_files(plan)?
+    // Refuse existing directories, even empty ones. Construct only paths from
+    // the trusted starter. No user argument becomes a package name or code.
+    let parent = std.path.parent(dir) ?? "."
+    if !parent.is_empty() { std.sys.Fs.make_dir_all(parent) catch { e => return .Err("$e") } }
+    std.sys.Fs.create_dir_mode(dir, 0o755) catch { e => return .Err("Cannot create new directory ($e)") }
+    for file in files {
+        let path = std.path.join(dir, file.path)
+        let folder = std.path.parent(path) ?? "."
+        std.sys.Fs.make_dir_all(folder) catch { e => return .Err("$e") }
+        write_new(path, file.data) catch { e => return .Err("$e") }
+    }
+    .Ok(())
+}
+
+fn old_file(files: Vec<File>, path: str) -> Option<view File> from { files } {
+    for i in 0..files.len() { if files[i].path == path { return files.get_view(i) } }
+    .None
+}
+
+/// Preflight the complete patch. A learner's changes outside the affected
+/// files survive, and a conflicting local edit stops the lesson before writes.
+/// Already applied files are allowed so a failed disk write can be retried.
+fn advance(current: u64, next: u64) -> Result<(), str> needs { std.sys.Fs } {
+    if current == 0 || next != current + 1 || next > 7 {
+        return .Err("Only the next weather lesson can be applied. Use new --weather --lesson N for a fresh copy.")
+    }
+    let old = project_files(starter(current))?
+    let files = project_files(starter(next))?
+    apply_files(old, files)
+}
+
+fn apply_files(old: Vec<File>, files: Vec<File>) -> Result<(), str> needs { std.sys.Fs } {
+    let changed: Vec<u64> = []
+    for i in 0..files.len() {
+        let path = files[i].path.clone()
+        let prior = old_file(old, path)
+        if prior is .Some(before) && before.data == files[i].data { continue }
+        let parent = std.path.parent(path) ?? "."
+        if !parent.is_empty() && (std.sys.Fs.exists(parent) ?? true) {
+            let info = std.sys.Fs.stat(parent) catch { e => return .Err("$e") }
+            if info.kind != .Dir { return .Err("Expected a directory for $parent") }
+        }
+        if std.sys.Fs.exists(path) ?? true {
+            let actual = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) catch { e => return .Err("$e") }
+            if actual.view_of() == files[i].data.view_of() { continue }
+            let .Some(before) = prior else { return .Err("Refusing to replace $path") }
+            if actual.view_of() != before.data.view_of() { return .Err("Save your edits to $path before continuing") }
+        } else if prior.is_some() { return .Err("Missing $path") }
+        changed.push(i)
+    }
+    // Project metadata is last, so the recorded checkpoint is only advanced
+    // after all source and asset updates have succeeded.
+    for i in changed {
+        let path = files[i].path.clone()
+        if old_file(old, path).is_some() {
+            std.sys.Fs.write_atomic(path, files[i].data) catch { e => return .Err("$e") }
+        } else {
+            let parent = std.path.parent(path) ?? "."
+            if !parent.is_empty() { std.sys.Fs.make_dir_all(parent) catch { e => return .Err("$e") } }
+            write_new(path, files[i].data) catch { e => return .Err("$e") }
+        }
+    }
+    .Ok(())
+}

@@ -1,0 +1,110 @@
+/// Compiled as the main program in a fresh generic Plasma app.
+namespace app
+
+@derive(std.Json)
+struct Item { id: i64, name: str }
+
+@derive(std.Json)
+struct Report {
+    status: u16,
+    ok: bool,
+    missing: u16,
+    missingOk: bool,
+    content: str,
+    group: str,
+    foreign_keys: i64,
+    timeout: i64,
+    report: str,
+    rows: Vec<Item>,
+    purchase: i64,
+    data: Vec<u8>,
+    price: f64,
+    isNull: bool,
+    stamp: str,
+}
+
+fn first(mut db: plasma.sqlite.Database, sql: str) -> Result<plasma.sqlite.Row, str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(row) = db.one(sql, [])? else { return .Err("Missing row") }
+    .Ok(row)
+}
+
+fn inventory() -> Result<Report, str>
+    needs { std.sys.Fs, std.sys.Clock, plasma.client.Client, plasma.client.Stub } {
+    let url = "https://inventory.example.test/items"
+    let item = Item { id: 1, name: "Kelly's ☁" }
+    let request = plasma.client.Request.new(.Post, url)
+    request.set_json(item)
+    request.headers.append("X-Group", "  central ") catch { _ => return .Err("Field") }
+    request.headers.append("x-group", "west") catch { _ => return .Err("Field") }
+    assert (try request.headers.set("X-Group", "bad\r\nheader")) is .Err(.InvalidHeader)
+    let get = plasma.client.Request.get(url)
+    get.set_text("")
+    assert plasma.client.fetch(get) is .Err(.InvalidBody)
+    let bytes = request.body ?? { return .Err("No request body") }
+    plasma.client.Stub.reply(.Post, url, plasma.client.Response { status: 201, body: bytes.clone() })
+    plasma.client.Stub.on(.Get, url, 404, "unknown")
+    let batch = plasma.client.fetch_all([move request, plasma.client.Request.get(url)], 2)
+    let .Ok(reply) = batch[0] else { return .Err("POST failed") }
+    let .Ok(missing) = batch[1] else { return .Err("GET failed") }
+    assert (try missing.json()) is .Err(_)
+    let saved = reply.decode<Item>() catch { _ => return .Err("Invalid JSON") }
+    let sent = plasma.client.Stub.requests()
+    assert sent.len() == 2 && plasma.client.Stub.open_body_count() == 0
+
+    let db = plasma.sqlite.Database.open_with(":memory:", plasma.sqlite.Options { foreign_keys: true })?
+    defer plasma.sqlite.Database.close(move db)
+    let keys = first(mut db, "PRAGMA foreign_keys")?
+    let timeout = first(mut db, "PRAGMA busy_timeout")?
+    let _ = db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT UNIQUE)", [])?
+    let _ = db.execute("CREATE TABLE purchases(id INTEGER REFERENCES items(id) DEFERRABLE INITIALLY DEFERRED)", [])?
+    let result = db.transaction() { mut tx =>
+        let _ = tx.execute("INSERT INTO items VALUES (?, ?)", [.Int(saved.id), .Text(saved.name.clone())])?
+        let undo: Result<(), str> = tx.transaction() { mut child =>
+            let _ = child.execute("INSERT INTO items VALUES (2, 'middle')", [])?
+            let _ = child.execute("CREATE TABLE transient(id INTEGER)", [])?
+            .Err("undo child")
+        }
+        if !(undo is .Err("undo child")) { return .Err("Unexpected savepoint result") }
+        let _ = tx.transaction() { mut child => child.execute("INSERT INTO items VALUES (3, 'last')", []) }?
+        .Ok("committed")
+    }?
+    let undo: Result<(), str> = db.transaction() { mut tx =>
+        let _ = tx.execute("INSERT INTO items VALUES (4, 'rolled back')", [])?
+        .Err("undo parent")
+    }
+    if !(undo is .Err("undo parent")) { return .Err("Unexpected rollback result") }
+    if db.query("SELECT id FROM transient", []).is_ok() { return .Err("DDL survived rollback") }
+    let bad = db.transaction() { mut tx => tx.execute("INSERT INTO purchases VALUES (99)", []) }
+    if bad.is_ok() { return .Err("Deferred foreign key accepted") }
+    let _ = db.transaction() { mut tx => tx.execute("INSERT INTO purchases VALUES (3)", []) }?
+    let rows: Vec<Item> = []
+    for row in db.query("SELECT id, name FROM items ORDER BY id", [])? {
+        rows.push(Item { id: row.values[0].as_i64() ?? 0, name: row.values[1].as_str() ?? "" })
+    }
+    let order = first(mut db, "SELECT id FROM purchases")?
+    let .Some(typed) = db.one("SELECT ? AS data, ? AS price, ? AS empty",
+        [.Blob([0, 255, 39]), .Real(-3.75), .Null])? else { return .Err("Missing typed values") }
+    let .Blob(blob) = typed.values[0] else { return .Err("Invalid blob") }
+    let clock = first(mut db, "SELECT CURRENT_TIMESTAMP AS stamp")?
+    .Ok(Report {
+        status: reply.status, ok: reply.ok(), missing: missing.status, missingOk: missing.ok(),
+        content: sent[0].headers.get("content-type") ?? "", group: sent[0].headers.get("x-group") ?? "",
+        foreign_keys: keys.values[0].as_i64() ?? 0, timeout: timeout.values[0].as_i64() ?? 0,
+        report: result, rows, purchase: order.values[0].as_i64() ?? 0,
+        data: blob.clone(), price: typed.values[1].as_f64() ?? 0.0, isNull: typed.values[2] is .Null,
+        stamp: clock.values[0].as_str() ?? "",
+    })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, plasma.client.Fake } {
+        match inventory() {
+            .Ok(result) => {
+                std.sys.Stdio.write_out(std.json.encode(result)) catch { _ => return 1 }
+                0
+            }
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 }
+        }
+    }
+}

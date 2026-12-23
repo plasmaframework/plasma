@@ -1,0 +1,92 @@
+namespace effect
+
+test "bad dimensions, short buffers and non-finite input leave memory untouched" {
+    let bytes = Vec.filled(100 * 70 * 4, 77u8)
+    let out = bytes.view_of_mut()
+    assert frame(mut out, 99, 70, 1.0, 0, 0.0, 0.0, 0.0, 0) == 0
+    assert frame(mut out, 100, 69, 1.0, 1, 0.0, 0.0, 0.0, 0) == 0
+    assert frame(mut out, std.u32.MAX, 1200, 1.0, 0, 0.0, 0.0, 0.0, 0) == 0
+    assert frame(mut out, 100, 71, 1.0, 0, 0.0, 0.0, 0.0, 0) == 0
+    assert frame(mut out, 100, 70, std.f32.NAN, 1, 0.0, 0.0, 0.0, 0) == 0
+    assert frame(mut out, 100, 70, 1.0, 0, std.f32.INFINITY, 0.0, 0.0, 0) == 0
+    for byte in out { assert byte == 77 }
+}
+
+test "only the frame is written, with opaque pixels, even at portrait aspect ratios" {
+    let n: u64 = 103 * 183 * 4
+    let bytes = Vec.filled(n + 5, 23u8)
+    for mode in [0u32, 1u32] {
+        assert frame(mut bytes.view_of_mut(), 103, 183, 2.0, mode, 1.0, -1.0, 1.0, 0) == n.to_u32()
+        let out = bytes.view_of()
+        for i in 0..n / 4 { assert out[4 * i + 3] == 255 }
+        for i in n..n + 5 { assert out[i] == 23 }
+    }
+}
+
+test "the landing page reacts to pressure and palette changes" {
+    let bytes = Vec.filled(160 * 90 * 4, 0u8)
+    let out = bytes.view_of_mut()
+    let centre: u64 = 4 * (45 * 160 + 80)
+    assert frame(mut out, 160, 90, 1.7, 0, 0.0, 0.0, 0.0, 0) == 57600
+    assert out[centre] == 23 && out[centre + 1] == 5 && out[centre + 2] == 73
+    assert frame(mut out, 160, 90, 1.7, 0, 0.0, 0.0, 1.0, 0) == 57600
+    assert out[centre] == 153 && out[centre + 1] == 19 && out[centre + 2] == 53
+    assert frame(mut out, 160, 90, 1.7, 0, 0.0, 0.0, 0.0, 1) == 57600
+    assert out[centre] == 4 && out[centre + 1] == 32 && out[centre + 2] == 67
+    assert frame(mut out, 160, 90, 1.7, 0, 0.0, 0.0, 0.0, 2) == 57600
+    assert out[centre] == 52 && out[centre + 1] == 11 && out[centre + 2] == 36
+
+    // (0.5, -0.4) maps to (120, 27). A firm press creates a drop here
+    // and pulls the existing, more distant drop at (144, 27) towards it.
+    let contact: u64 = 4 * (27 * 160 + 120)
+    let edge: u64 = 4 * (27 * 160 + 144)
+    assert frame(mut out, 160, 90, 1.7, 0, 0.5, -0.4, 0.008, 0) == 57600
+    assert out[contact] == 14 && out[edge] == 186
+    assert frame(mut out, 160, 90, 1.7, 0, 0.5, -0.4, 1.0, 0) == 57600
+    assert out[contact] == 112 && out[edge] == 79 && out[centre] == 23
+}
+
+// Mean RGB from the original 160 × 90 background with foreground objects
+// omitted. Allow small differences in single-precision trig near colour bands.
+test "copper bars, plasma, chequerboard, tunnel and CRT follow the score" {
+    let bytes = Vec.filled(160 * 90 * 4, 0u8)
+    let scenes: [(f32, V); 11] = [
+        (0.25, v(21.6381, 20.9595, 32.0663)),
+        (0.8125, v(62.5199, 48.7174, 86.3344)),
+        (5.61, v(124.4595, 100.0593, 155.2037)),
+        (6.35, v(55.5510, 46.9406, 78.9121)),
+        (12.0, v(24.1046, 14.9101, 48.4222)),
+        (14.125, v(46.3499, 26.1675, 56.9694)),
+        (18.75, v(88.1359, 63.2461, 91.7203)),
+        (20.5, v(47.8526, 26.1835, 55.4496)),
+        (22.48, v(62.3182, 68.5572, 117.6616)),
+        (26.22, v(96.3300, 79.0425, 114.3919)),
+        (29.825, v(9.8106, 9.9839, 16.3555))
+    ]
+    for scene in scenes {
+        let (t, expected) = scene
+        assert frame(mut bytes.view_of_mut(), 160, 90, t, 1, 0.0, 0.0, 0.0, 0) == 57600
+        let out = bytes.view_of()
+        let total = v(0.0, 0.0, 0.0)
+        for i: u64 in 0..14400 {
+            let n = i * 4
+            total = total.add(v(out[n].to_f32(), out[n + 1].to_f32(), out[n + 2].to_f32()))
+        }
+        let diff = total.scale(1.0 / 14400.0).sub(expected)
+        assert diff.x.abs() < 0.01
+        assert diff.y.abs() < 0.01
+        assert diff.z.abs() < 0.01
+    }
+}
+
+test "the demo starts and ends on opaque black" {
+    let bytes = Vec.filled(100 * 70 * 4, 123u8)
+    for t in [0.0f32, 30.0f32] {
+        assert frame(mut bytes.view_of_mut(), 100, 70, t, 1, 0.0, 0.0, 0.0, 0) == 28000
+        let out = bytes.view_of()
+        for i: u64 in 0..7000 {
+            let n = 4 * i
+            assert out[n] == 0 && out[n + 1] == 0 && out[n + 2] == 0 && out[n + 3] == 255
+        }
+    }
+}

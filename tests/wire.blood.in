@@ -1,0 +1,36 @@
+/// Private transport check inserted into a temporary client package only.
+/// The test can contact its loopback listener. Live keeps its normal policy.
+namespace plasma.client
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup } {
+        let args = std.os.args()
+        if args.len() != 1 { return 1 }
+        let port = std.num.parse_u64(args[0]) ?? 0
+        if port == 0 || port > 65535 { return 2 }
+        let base = "http://127.0.0.1:$port"
+        let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+        provide { http.Client.Reactor(config), Adapter } {
+            let slow = Request.get("$base/first")
+            slow.timeout_ms = 5000
+            let post = Request.new(.Post, "$base/second")
+            post.set_json("東京")
+            post.headers.set("X-ID", "27") ?? { return 6 }
+            let timeout = Request.get("$base/third")
+            timeout.timeout_ms = 700
+            let exact = Request.get("$base/fourth")
+            exact.max_response_bytes = 3
+            let over = Request.get("$base/fifth")
+            over.max_response_bytes = 3
+            let results = fetch_all([move slow, move post, move timeout, move exact, move over], 2)
+            if !(results[0] is .Ok(first) && first.text() == "one") { return 10 }
+            let .Ok(second) = results[1] else { return 11 }
+            if second.status != 418 || second.text() != "東京" || second.headers.get("x-probe") != .Some("A, B") { return 12 }
+            if !(results[2] is .Err(.Timeout)) { return 13 }
+            if !(results[3] is .Ok(fourth) && fourth.text() == "abc") { return 14 }
+            if !(results[4] is .Err(.TooLarge { max: 3 })) { return 15 }
+            if http.ClientReactorCtrl.open_body_count() != 0 { return 16 }
+            0
+        }
+    }
+}

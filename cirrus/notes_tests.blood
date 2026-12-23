@@ -1,0 +1,22 @@
+namespace cirrus
+
+test "weather notes use browser whitespace and count characters" {
+    assert note_text(" \n\t") == .None
+    assert note_text("﻿  🌦  in Sydney   ") == .Some("🌦  in Sydney")
+    let full = ""
+    for _ in 0..500 { full.push("🌦") }
+    assert note_text("  $full\n") == .Some(full.clone())
+    full.push("x")
+    assert note_text(full) == .None
+}
+
+test "weather revisions reject fractions, strings and out-of-range numbers" {
+    for v in ["-1", "0.2", "\"0\"", "null", "2147483647", "1e400"] {
+        let data = std.json.Value.parse("{\"day\":\"2024-02-29\",\"version\":$v,\"body\":\"Hello\"}")?
+        assert parse_edit(data, false).is_none()
+        assert parse_edit(data, true).is_none()
+    }
+    let good = std.json.Value.parse("{\"day\":\"2024-02-29\",\"version\":1.0}")?
+    assert parse_edit(good, true).is_some()
+    assert parse_edit(good, false).is_none()
+}

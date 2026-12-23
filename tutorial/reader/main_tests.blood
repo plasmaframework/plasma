@@ -1,0 +1,27 @@
+namespace reader
+
+test "the offline reader builds from the shipped lesson text and inline screenshots" {
+    provide { std.sys.SystemFs } {
+        let layout = std.sys.Fs.read_text("reader/layout.html")?
+        let text = std.sys.Fs.read_text("weather.md")?
+        let .Ok(html) = guide(layout, text) else { assert false; return }
+        assert html.contains("<html lang=\"en-AU\">")
+        assert html.contains("Do not use in production.")
+        assert html.contains("plasma.client.fetch(") && html.contains("plasma.sqlite.Database.open(")
+        assert !html.contains("http.Client") && !html.contains("bsqlite.")
+        assert html.split_views("data:image/jpeg;base64,").len() == 6
+        assert html.split_views("<h2 id=").len() == 9
+        assert html.split_views("<a href=\"#serve-sydney\">").len() == 3
+        assert html.contains("&lt;/textarea&gt; &amp; @@ids@@")
+        assert !html.contains("@@screen-") && !html.contains("@@nav@@") && !html.contains("@@article@@")
+    }
+}
+
+test "a missing screenshot position, duplicate position or lost lesson fails the build" {
+    provide { std.sys.SystemFs } {
+        let text = std.sys.Fs.read_text("weather.md")?
+        assert guide("", text.replace("<!-- screenshot hours -->", "")) is .Err(_)
+        assert guide("", text.replace("<!-- screenshot archive -->", "<!-- screenshot sydney -->")) is .Err(_)
+        assert guide("", text.replace("## Serve Sydney", "### Serve Sydney")) is .Err(_)
+    }
+}

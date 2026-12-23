@@ -1,0 +1,142 @@
+namespace plasmac
+
+test "new requires a recognised starter and a complete lesson number" {
+    assert new_starter(["new", "example"]) == .Ok(starter(0))
+    assert new_starter(["new", "example", "--weather"]) == .Ok(starter(7))
+    for n in 1..8 {
+        assert new_starter(["new", "example", "--weather", "--lesson", "$n"]) == .Ok(starter(n))
+    }
+    for input in ["0", "8", "7.5", "2a", "", "-1", "18446744073709551616"] {
+        assert parse_lesson(input) is .Err(_)
+    }
+    assert new_starter(["new", "example", "--lesson", "1"]) is .Err(_)
+    assert new_starter(["new", "example", "--weather", "--lesson"]) is .Err(_)
+    assert new_starter(["new", "example", "--weather", "--extra"]) is .Err(_)
+}
+
+test "a generic app can include either package independently or both in any order" {
+    let both = Starter { lesson: 0, client: true, sqlite: true }
+    assert new_starter(["new", "demo", "--sqlite", "--client"]) == .Ok(both)
+    assert new_starter(["new", "demo", "--client", "--sqlite"]) == .Ok(both)
+    for flag in ["--client", "--sqlite"] {
+        let plan = Starter { lesson: 0, client: flag == "--client", sqlite: flag == "--sqlite" }
+        assert new_starter(["new", "demo", flag.clone()]) == .Ok(plan)
+        assert new_starter(["new", "demo", flag.clone(), flag.clone()]) is .Err(_)
+        assert new_starter(["new", "demo", "--weather", flag.clone()]) is .Err(_)
+        assert new_starter(["new", "demo", flag.clone(), "--weather"]) is .Err(_)
+    }
+    assert new_starter(["new", "demo", "--unknown"]) is .Err(_)
+}
+
+test "project metadata only selects known entries and outputs" {
+    provide { std.sys.MemFs } {
+        assert load_project() is .Err(_)
+        for n in 0..8 {
+            std.sys.write_text("plasma.json", std.json.encode(project(n)))?
+            assert load_project() == .Ok(project(n))
+        }
+        let p = project(2)
+        p.binary = "../example"
+        std.sys.write_text("plasma.json", std.json.encode(p))?
+        assert load_project() is .Err(_)
+        std.sys.write_text("plasma.json", std.json.encode(project(8)))?
+        assert load_project() is .Err(_)
+        std.sys.write_text("plasma.json", "{")?
+        assert load_project() is .Err(_)
+        assert advance(0, 1) is .Err(_)
+        assert advance(6, 5) is .Err(_)
+        assert advance(1, 3) is .Err(_)
+        assert advance(7, 8) is .Err(_)
+    }
+}
+
+test "preflight checks every changed file before it writes, and accepts a partially applied lesson" {
+    provide { std.sys.MemFs } {
+        let previous: Vec<File> = []
+        let next: Vec<File> = []
+        add_text(mut previous, "README.md", "guide")
+        add_text(mut previous, "cirrus/main.blood", "old")
+        add_text(mut previous, "plasma.json", "1")
+        add_text(mut next, "README.md", "guide")
+        add_text(mut next, "data/input", "forecast")
+        add_text(mut next, "cirrus/main.blood", "new")
+        add_text(mut next, "plasma.json", "2")
+        std.sys.Fs.make_dir_all("cirrus")?
+        std.sys.write_text("README.md", "my notes")?
+        std.sys.write_text("plasma.json", "1")?
+        assert apply_files(previous, next) is .Err(_)
+        std.sys.write_text("cirrus/main.blood", "my edit")?
+        assert apply_files(previous, next) is .Err(_)
+        assert !std.sys.Fs.exists("data")?
+        assert std.sys.Fs.read_text("cirrus/main.blood")? == "my edit"
+        assert std.sys.Fs.read_text("plasma.json")? == "1"
+        std.sys.Fs.make_dir_all("data")?
+        std.sys.write_text("data/input", "other")?
+        std.sys.write_text("cirrus/main.blood", "old")?
+        assert apply_files(previous, next) is .Err(_)
+        std.sys.write_text("data/input", "forecast")?
+        assert apply_files(previous, next) is .Ok(_)
+        assert std.sys.Fs.read_text("README.md")? == "my notes"
+        assert std.sys.Fs.read_text("cirrus/main.blood")? == "new"
+        assert std.sys.Fs.read_text("plasma.json")? == "2"
+    }
+}
+
+test "a symlink cannot redirect a lesson write to a different file or directory" {
+    provide { std.sys.MemFs } {
+        let old: Vec<File> = []
+        let next: Vec<File> = []
+        add_text(mut old, "public/weather.js", "old")
+        add_text(mut next, "public/weather.js", "new")
+        std.sys.Fs.make_dir_all("elsewhere")?
+        std.sys.write_text("elsewhere/weather.js", "old")?
+        std.sys.Fs.symlink("elsewhere", "public")?
+        assert apply_files(old, next) is .Err(_)
+        std.sys.Fs.remove("public")?
+        std.sys.Fs.make_dir_all("public")?
+        std.sys.Fs.symlink("../elsewhere/weather.js", "public/weather.js")?
+        assert apply_files(old, next) is .Err(_)
+        assert std.sys.Fs.read_text("elsewhere/weather.js")? == "old"
+    }
+}
+
+test "the starter list covers the Blood runtime and weather sources exactly once" {
+    provide { std.sys.SystemFs } {
+        let list = inputs()
+        for i in 0..list.len() {
+            assert !list[i].contains("..") && !list[i].starts_with("/")
+            for j in 0..i { assert list[i] != list[j] }
+        }
+        for dir in ["cirrus", "runtime", "client", "sqlite"] {
+            for f in std.sys.Fs.list(dir)? {
+                if f.name.ends_with(".blood") { assert list.contains("$dir/${f.name}") }
+            }
+        }
+        let js = std.sys.Fs.read_text("public/weather.js")?
+        assert client_script(3) == .Ok("")
+        let .Ok(picker) = client_script(4) else { assert false; return }
+        let .Ok(history) = client_script(5) else { assert false; return }
+        assert history.starts_with(picker) && !picker.contains(HISTORY)
+        assert history.contains(HISTORY) && !history.contains(JOURNAL)
+        assert js.starts_with(history) && js.contains(JOURNAL)
+        assert client_script(6) == .Ok(js.clone()) && client_script(7) == .Ok(js)
+    }
+}
+
+test "generic starters keep notices separate from application licensing" {
+    provide { std.sys.SystemFs } {
+        let mit = std.sys.Fs.read("LICENSE")?
+        let vendor = std.sys.Fs.read("licenses/blood/LICENSE")?
+        for plan in [starter(0), Starter { lesson: 0, client: true, sqlite: true }] {
+            let .Ok(files) = project_files(plan) else { assert false; return }
+            let .Some(code) = old_file(files, "licenses/Plasma.txt") else { assert false; return }
+            let .Some(blood) = old_file(files, "licenses/blood/LICENSE") else { assert false; return }
+            assert code.data == mit && blood.data == vendor
+            assert old_file(files, ".gitattributes").is_some() && old_file(files, ".gitignore").is_some()
+            assert old_file(files, "licenses/blood/THIRD-PARTY-NOTICES.md").is_some()
+            assert old_file(files, "licenses/blood/UNICODE-LICENSE.txt").is_some()
+            assert old_file(files, "LICENSE").is_none()
+            assert old_file(files, "data/README.md").is_none()
+        }
+    }
+}

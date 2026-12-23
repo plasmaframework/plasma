@@ -1,0 +1,191 @@
+namespace plasmac
+
+const WARNING: str = "Plasma and Blood are early pre-alpha. The ownership checker has known gaps. Cryptography and TLS are unaudited. Do not use in production."
+
+@derive(std.Json, std.Eq)
+struct Project {
+    entry: str,
+    binary: str,
+    lesson: u64,
+}
+
+fn project(lesson: u64) -> Project {
+    if lesson == 0 { Project { entry: "app.main", binary: "app", lesson } }
+    else { Project { entry: "cirrus.main", binary: "weather", lesson } }
+}
+
+/// The generic starter can opt into either package. Cirrus introduces each
+/// dependency at the lesson that first needs it.
+@derive(std.Eq, Copy)
+struct Starter {
+    lesson: u64,
+    client: bool,
+    sqlite: bool,
+}
+
+fn starter(lesson: u64) -> Starter {
+    Starter { lesson, client: lesson >= 2, sqlite: lesson >= 5 }
+}
+
+fn load_project() -> Result<Project, str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow("plasma.json", 4096) catch {
+        _ => return .Err("Run this command in a generated Plasma project.")
+    }
+    let p = std.json.decode_bytes<Project>(bytes.view_of()) catch { _ => return .Err("Invalid plasma.json") }
+    if p.lesson > 7 || p != project(p.lesson) { return .Err("Unrecognised Plasma project") }
+    .Ok(p)
+}
+
+/// A closed input list keeps build caches, local databases and examples out of the CLI.
+fn inputs() -> Vec<str> {
+    [
+        "workspace.blood", "package.lock", ".gitattributes", ".gitignore", "LICENSE",
+        "licenses/blood/LICENSE", "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
+        "runtime/package.blood", "runtime/exchange.blood", "runtime/exchange_tests.blood",
+        "runtime/html.blood", "runtime/html_tests.blood", "runtime/routes.blood", "runtime/routes_tests.blood",
+        "runtime/server_options.blood", "runtime/server_options_tests.blood",
+        "runtime/transport.blood", "runtime/transport_tests.blood",
+        "client/package.blood", "client/client.blood", "client/transport.blood",
+        "client/fake.blood", "client/client_tests.blood",
+        "sqlite/package.blood", "sqlite/database.blood", "sqlite/value.blood",
+        "sqlite/transaction.blood", "sqlite/database_tests.blood",
+        "cirrus/package.blood", "cirrus/main.blood", "cirrus/forecast.blood", "cirrus/forecast_tests.blood",
+        "cirrus/pages.blood", "cirrus/view.blood", "cirrus/view_tests.blood", "cirrus/history.blood",
+        "cirrus/archive.blood", "cirrus/archive_tests.blood", "cirrus/state.blood", "cirrus/controller.blood",
+        "cirrus/notes.blood", "cirrus/notes_tests.blood", "cirrus/application_tests.blood",
+        "data/README.md", "data/cities.json", "data/forecast.json", "data/history.csv.gz",
+        "shared/place.html", "shared/shell.html", "public/weather.js", "public/weather.css", "public/harbour.webp",
+        "tutorial/first.blood.in", "tutorial/forecast.blood.in", "tutorial/model.blood.in",
+        "tutorial/cards.blood.in", "tutorial/history.blood.in", "tutorial/hello.blood.in",
+        "tutorial/weather.md", "tutorial/hello.md", "bin/tutorial.html",
+    ]
+}
+
+struct File {
+    path: str,
+    data: Vec<u8>,
+}
+
+fn text_input(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let data = stock(path)?
+    .Ok(std.text.from_utf8(data) catch { _ => return .Err("Invalid UTF-8 in $path") })
+}
+
+fn include(mut files: Vec<File>, path: str, input: str) -> Result<(), str> needs { std.sys.Fs } {
+    files.push(File { path: path.clone(), data: stock(input)? })
+    .Ok(())
+}
+
+fn add_text(mut files: Vec<File>, path: str, body: str) {
+    files.push(File { path: path.clone(), data: std.bytes.of_str(body) })
+}
+
+const HISTORY: str = "// Lesson five — Sydney history"
+const JOURNAL: str = "// Lesson six — weather journal"
+
+fn client_script(n: u64) -> Result<str, str> needs { std.sys.Fs } {
+    if n == 3 { return .Ok("") }
+    let js = text_input("public/weather.js")?
+    if n >= 6 { return .Ok(js) }
+    // The picker can run before there is a range form. Leave the journal
+    // handlers out until their DOM elements and server routes are available.
+    let boundary = if n == 4 { HISTORY } else { JOURNAL }
+    let end = js.find(boundary) ?? { return .Err("Cannot split weather.js at $boundary") }
+    .Ok(js[0..end].clone())
+}
+
+fn weather_files(mut files: Vec<File>, n: u64) -> Result<(), str> needs { std.sys.Fs } {
+    include(mut files, "README.md", "tutorial/weather.md")?
+    include(mut files, "public/tutorial.html", "bin/tutorial.html")?
+    if n == 1 {
+        return include(mut files, "cirrus/main.blood", "tutorial/first.blood.in")
+    }
+    for path in ["data/README.md", "data/cities.json", "data/forecast.json", "cirrus/forecast.blood", "cirrus/forecast_tests.blood", "cirrus/main.blood"] {
+        include(mut files, path, path)?
+    }
+    if n < 5 {
+        let state = if n == 2 { "tutorial/forecast.blood.in" } else { "tutorial/cards.blood.in" }
+        include(mut files, "cirrus/state.blood", state)?
+        include(mut files, "cirrus/history.blood", "tutorial/model.blood.in")?
+    }
+    if n >= 3 {
+        for path in ["cirrus/pages.blood", "cirrus/view.blood", "cirrus/view_tests.blood", "shared/place.html",
+                     "shared/shell.html", "public/harbour.webp", "public/weather.css"] {
+            include(mut files, path, path)?
+        }
+        add_text(mut files, "public/weather.js", client_script(n)?)
+    }
+    if n >= 5 {
+        for path in ["data/history.csv.gz", "cirrus/archive.blood", "cirrus/archive_tests.blood", "cirrus/history.blood", "cirrus/state.blood"] {
+            include(mut files, path, path)?
+        }
+        let controller = if n == 5 { "tutorial/history.blood.in" } else { "cirrus/controller.blood" }
+        include(mut files, "cirrus/controller.blood", controller)?
+    }
+    if n >= 6 {
+        for path in ["cirrus/notes.blood", "cirrus/notes_tests.blood"] { include(mut files, path, path)? }
+    }
+    if n == 7 { include(mut files, "cirrus/application_tests.blood", "cirrus/application_tests.blood")? }
+    .Ok(())
+}
+
+/// Derive both starters from the same capability declarations as the working
+/// app. The app depends only on Plasma packages, never directly on a driver.
+fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std.sys.Fs } {
+    let app = if plan.lesson == 0 { "app" } else { "cirrus" }
+    let source_workspace = text_input("workspace.blood")?
+    let start = source_workspace.find("members: [") ?? { return .Err("Missing workspace members") }
+    let end = source_workspace.find_from("]", start) ?? { return .Err("Invalid workspace members") }
+    let workspace = source_workspace[0..start].clone()
+    workspace.push("members: [\"runtime\", ")
+    if plan.client { workspace.push("\"client\", ") }
+    if plan.sqlite { workspace.push("\"sqlite\", ") }
+    workspace.push("\"$app\"")
+    workspace.push(source_workspace[end..])
+    add_text(mut files, "workspace.blood", workspace)
+    let source = text_input("cirrus/package.blood")?
+    let manifest = ""
+    for line in std.text.lines(source) {
+        if !plan.client && line.contains("\"plasma.client\"") { continue }
+        if !plan.sqlite && line.contains("\"plasma.sqlite\"") { continue }
+        manifest.push(line)
+        manifest.push("\n")
+    }
+    add_text(mut files, "$app/package.blood", manifest.replace("cirrus", app))
+    .Ok(())
+}
+
+fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
+    let n = plan.lesson
+    let files: Vec<File> = []
+    // A generated application chooses its own licence. Keep the notices
+    // for copied framework code and the pinned Blood packages together.
+    include(mut files, "licenses/Plasma.txt", "LICENSE")?
+    for path in inputs() {
+        if path.starts_with("runtime/") || path.starts_with("licenses/") ||
+            path == ".gitattributes" || path == ".gitignore" ||
+            (plan.client && path.starts_with("client/")) || (plan.sqlite && path.starts_with("sqlite/")) {
+            include(mut files, path, path)?
+        }
+    }
+    manifests(mut files, plan)?
+    let lock = text_input("package.lock")?
+    if !plan.sqlite {
+        // The HTTP server still needs the HTTP pin, even without a client.
+        let start = lock.find("    LockedDep {\n      name: \"bsqlite\"") ?? { return .Err("Missing bsqlite pin") }
+        let end = lock.find_from("\n    }\n", start) ?? { return .Err("Invalid package lock") }
+        let before = lock[0..start].clone()
+        before.push(lock[end + 7..])
+        lock = move before
+    }
+    if n == 0 {
+        include(mut files, "app/main.blood", "tutorial/hello.blood.in")?
+        include(mut files, "README.md", "tutorial/hello.md")?
+    } else {
+        weather_files(mut files, n)?
+    }
+    add_text(mut files, "package.lock", lock)
+    let meta = std.json.encode_pretty(project(n))
+    add_text(mut files, "plasma.json", "$meta\n")
+    .Ok(move files)
+}

@@ -1,0 +1,184 @@
+namespace cirrus
+
+pub const FIRST: str = "2006-01-01"
+pub const LAST: str = "2025-12-31"
+pub const NOTE_CONFLICT: str = "This note has changed. Reload the day before saving."
+priv const DAY_COUNT: u64 = 7_305
+
+pub fn valid_day(day: str) -> bool {
+    day >= FIRST && day <= LAST && (try std.time.parse_date(day)).is_ok()
+}
+
+priv const WEATHER_TABLE: str = """
+CREATE TABLE weather (
+    day TEXT PRIMARY KEY NOT NULL,
+    low REAL NOT NULL,
+    high REAL NOT NULL CHECK(high >= low),
+    rain REAL NOT NULL CHECK(rain >= 0)
+);
+"""
+priv const NOTES_TABLE: str = """
+CREATE TABLE notes (
+    day TEXT PRIMARY KEY NOT NULL REFERENCES weather(day),
+    body TEXT NOT NULL,
+    version INTEGER NOT NULL
+);
+"""
+
+priv const SUMMARY: str = """
+SELECT count(*) AS count, min(low) AS low, max(high) AS high,
+       round(avg(high),1) AS avgHigh, round(sum(rain),1) AS rain, sum(rain>=1) AS wet
+FROM weather WHERE day BETWEEN ? AND ?
+"""
+
+priv const RECORD: str = """
+SELECT w.day AS day, w.low AS low, w.high AS high, w.rain AS rain, coalesce(n.body,'') AS body,
+       CASE WHEN n.body<>'' THEN n.version ELSE 0 END AS version
+FROM weather w LEFT JOIN notes n ON n.day=w.day WHERE w.day=?
+"""
+
+priv const CREATE_NOTE: str = """
+INSERT INTO notes(day,body,version) VALUES(?,?,1)
+ON CONFLICT(day) DO UPDATE SET body=excluded.body,version=notes.version+1 WHERE notes.body=''
+"""
+priv const EDIT_NOTE: str = "UPDATE notes SET body=?,version=version+1 WHERE day=? AND version=? AND body<>''"
+// Keep the last revision when the user clears their note. Recreating it must
+// never give a stale editor the right to overwrite the replacement.
+priv const DELETE_NOTE: str = "UPDATE notes SET body='' WHERE day=? AND version=? AND body<>''"
+
+pub linear struct Archive { db: plasma.sqlite.Database }
+
+pub fn Archive.close(move archive: Archive) needs { std.sys.Fs } {
+    let Archive { db } = move archive
+    plasma.sqlite.Database.close(move db)
+}
+
+// Import the four unquoted columns of the supplied gzip snapshot. A malformed
+// or incomplete import aborts the same transaction that created the schema.
+priv fn seed(mut db: plasma.sqlite.Database, data_path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let source = std.sys.Fs.read_regular_bounded(data_path, 262_144) catch {
+        _ => return .Err("Cannot open $data_path")
+    }
+    let bytes = std.compress.gzip.decompress(source.view_of(), 524_288) catch {
+        _ => return .Err("Invalid compressed history")
+    }
+    let csv = std.text.from_utf8(bytes) catch { _ => return .Err("Invalid history text") }
+    let rows = std.text.lines(csv)
+    if rows.len() != DAY_COUNT + 1 || rows[0] != "day,low,high,rain" {
+        return .Err("Expected 7,305 Sydney days")
+    }
+    let start = std.time.parse_date(FIRST) catch { _ => return .Err("Invalid date range") }
+    for i in 1..rows.len() {
+        let cols = std.text.split_views(rows[i], ",")
+        let expected = std.time.format_date(std.time.add_days(start, (i - 1).to_i64()))
+        if cols.len() != 4 || cols[0] != expected { return .Err("Expected $expected in history") }
+        let low = std.num.parse_f64(cols[1]) catch { _ => return .Err("Invalid low on $expected") }
+        let high = std.num.parse_f64(cols[2]) catch { _ => return .Err("Invalid high on $expected") }
+        let rain = std.num.parse_f64(cols[3]) catch { _ => return .Err("Invalid rain on $expected") }
+        if !(-100.0 <= low && low <= high && high <= 70.0 && rain >= 0.0 && std.f64.is_finite(rain)) {
+            return .Err("Invalid observation on $expected")
+        }
+        let _ = db.execute(
+            "INSERT INTO weather VALUES(?,?,?,?)",
+            [.Text(expected), .Real(low), .Real(high), .Real(rain)],
+        )?
+    }
+    .Ok(())
+}
+
+priv fn initialise(mut db: plasma.sqlite.Database, data_path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let tables = db.query("SELECT name FROM sqlite_schema WHERE type='table'", [])?
+    if tables.is_empty() {
+        let _ = db.execute(WEATHER_TABLE, [])?
+        let _ = db.execute(NOTES_TABLE, [])?
+        let _ = db.execute("PRAGMA user_version=1", [])?
+        seed(mut db, data_path)?
+    }
+    // An existing, partial archive should never be overwritten or topped up.
+    let days = db.query("SELECT day FROM weather ORDER BY day", [])?
+    if days.len() != DAY_COUNT { return .Err("Expected 7,305 Sydney days") }
+    let start = std.time.parse_date(FIRST) catch { _ => return .Err("Invalid date range") }
+    for i in 0..DAY_COUNT {
+        let expected = std.time.format_date(std.time.add_days(start, i.to_i64()))
+        if days[i].values[0].as_str() != .Some(expected) {
+            return .Err("Weather archive contains a gap")
+        }
+    }
+    // Check the joined notes table before the first request.
+    let _ = one(mut db, RECORD, [.Text(LAST)])?
+    .Ok(())
+}
+
+priv fn configure_archive(mut db: plasma.sqlite.Database, data_path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    db.transaction_immediate() { mut tx => initialise(mut tx, data_path) }?
+    // A persistent journal-mode change is safe only after checking the schema.
+    db.enable_wal()
+}
+
+pub fn open_archive(path: str, data_path: str) -> Result<Archive, str> needs { std.sys.Fs, std.sys.Clock } {
+    if path == "" || path == ":memory:" || path.starts_with("file:") {
+        return .Err("Choose a private SQLite file for the weather archive")
+    }
+    let db = plasma.sqlite.Database.open_with(path, plasma.sqlite.Options { foreign_keys: true })?
+    if configure_archive(mut db, data_path) is .Err(message) {
+        plasma.sqlite.Database.close(move db)
+        return .Err(message.clone())
+    }
+    .Ok(Archive { db: move db })
+}
+
+priv fn one(
+    mut db: plasma.sqlite.Database,
+    sql: str,
+    params: [plasma.sqlite.Value],
+) -> Result<std.json.Value, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(row) = db.one(sql, params)? else { return .Err("Missing weather history") }
+    let obj = std.json.object()
+    for i in 0..row.columns.len() {
+        let val: std.json.Value = match row.values[i] {
+            .Int(n) => std.json.Value.from_i64(n)
+            .Real(n) => std.json.Value.from_f64(n)
+            .Text(text) => .Str(text.clone())
+            .Null | .Blob(_) => return .Err("Invalid weather data")
+        }
+        obj.push(row.columns[i], val)
+    }
+    .Ok(std.json.ObjectBuilder.finish(move obj))
+}
+
+pub fn Archive.history(
+    mut archive: Archive,
+    from: str,
+    to: str,
+    day: str,
+) -> Result<(std.json.Value, std.json.Value), str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_day(from) || !valid_day(to) || from > to { return .Err("Invalid date range") }
+    let summary = one(mut archive.db, SUMMARY, [.Text(from.clone()), .Text(to.clone())])?
+    let record = archive.read(day)?
+    .Ok((summary, record))
+}
+
+pub fn Archive.read(mut archive: Archive, day: str) -> Result<std.json.Value, str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_day(day) { return .Err("Invalid date") }
+    one(mut archive.db, RECORD, [.Text(day.clone())])
+}
+
+pub fn Archive.change(
+    mut archive: Archive,
+    day: str,
+    body: Option<str>,
+    version: i64,
+) -> Result<std.json.Value, str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_day(day) || version < 0 || body == .Some("") { return .Err("Invalid note") }
+    archive.db.transaction_immediate() { mut db =>
+        let date = plasma.sqlite.Value.Text(day.clone())
+        let rev = plasma.sqlite.Value.Int(version)
+        let changed = match body {
+            .None => db.execute(DELETE_NOTE, [date, rev])?
+            .Some(text) if version == 0 => db.execute(CREATE_NOTE, [date, .Text(text.clone())])?
+            .Some(text) => db.execute(EDIT_NOTE, [.Text(text.clone()), date, rev])?
+        }
+        if changed != 1 { return .Err(NOTE_CONFLICT) }
+        one(mut db, RECORD, [.Text(day.clone())])
+    }
+}

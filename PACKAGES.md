@@ -1,0 +1,86 @@
+# Fetch data and save it with Plasma
+
+The HTTP client and SQLite are independent Blood packages. Choose them when you create the app with the [Blood CLI](README.md#get-started).
+
+| Command | What the app can use |
+| --- | --- |
+| `plasma new hello` | Routing, HTTP serving, HTML and in-memory requests |
+| `plasma new feed --client` | The runtime plus `plasma.client` |
+| `plasma new journal --sqlite` | The runtime plus `plasma.sqlite` |
+| `plasma new inventory --client --sqlite` | All three |
+
+The CLI copies the selected packages, tests and lockfile into the project. Edit your application in `app/` and run `plasma test` from the project root. The development server also watches the package sources. You can use either package without Cirrus.
+
+> **Pre-alpha.** Plasma and Blood are experimental. Blood’s ownership checker has known gaps. Cryptography and TLS are unaudited. Use disposable data and keep this out of production.
+
+## Save a reply
+
+In a fresh `inventory` project, save this as `app/inventory_tests.blood` and run `plasma test`. The test uses an in-memory database and a fake HTTP client. It opens no sockets and writes no database file.
+
+```blood
+namespace app
+
+test "save a supplier's reply" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, plasma.client.Fake } {
+        let url = "https://supplier.example.test/item"
+        plasma.client.Stub.on(.Get, url, 200, "Kelly's umbrella")
+        let .Ok(reply) = plasma.client.fetch(plasma.client.Request.get(url)) else {
+            assert false
+            return
+        }
+        assert reply.ok()
+
+        let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
+        defer plasma.sqlite.Database.close(move db)
+        assert db.execute("CREATE TABLE items(name TEXT)", []).is_ok()
+        let saved = db.execute("INSERT INTO items VALUES (?)", [.Text(reply.text())])
+        assert saved is .Ok(1)
+        let .Ok(.Some(row)) = db.one("SELECT name FROM items", []) else { assert false; return }
+        assert row.get("name").get()?.as_str() == .Some("Kelly's umbrella")
+    }
+}
+```
+
+The apostrophe goes through as data. Bind the value to `?` and keep the SQL in your application. The [larger inventory example](tests/inventory.blood.in) decodes a JSON reply, rolls back a failed change and commits a second one.
+
+## Make an outgoing request
+
+Declare `needs { plasma.client.Client }` on the function that fetches data. At the application entry point, provide `std.sys.Host` and `plasma.client.Live`. The live client accepts public HTTPS destinations and returns redirects to the caller. See [how Cirrus chooses a client](cirrus/main.blood).
+
+1. Create a `plasma.client.Request` with `Request.get(url)` or `Request.new(.Post, url)`. Use `set_text`, `set_json` or `set_body` for a payload. GET and HEAD reject even an explicitly empty body.
+2. Use `headers.set` to replace a field or `headers.append` to add another value. Names are case insensitive. Use `get_all` when separate values matter.
+3. Call `plasma.client.fetch(request)`. An `.Err` means the request failed, for example through a timeout or size limit. An `.Ok(reply)` means you received a response. Check `reply.status` or `reply.ok()` for the HTTP outcome. A 404 is still a reply. At least somebody picked up.
+4. Read the buffered body with `bytes()`, `text()`, `json()` or `decode<T>()`. You can read it again. JSON decoding can fail independently of the HTTP status.
+
+`fetch_all(requests, max_in_flight)` returns one result per input in order, including individual errors. The default concurrency is 16. A request defaults to a 60,000 ms budget and an 8 MiB response limit. Set `timeout_ms` and `max_response_bytes` per request. [Cirrus](cirrus/forecast.blood) chooses four at a time, four seconds each and 256 KiB per city. The app decides when to cache a result or fall back to a saved forecast.
+
+For tests provide `plasma.client.Fake`. Register a method and exact URL with `Stub.on`, `Stub.reply` or `Stub.timeout`. Inspect `Stub.requests()` after the call. Unmatched requests fail locally. [Lesson two](tutorial/weather.md#fetch-forecasts) compares a 503 response with a timeout.
+
+## Work with SQLite
+
+Open a file or `:memory:` with `plasma.sqlite.Database.open`. The connection has a single owner. Arrange to close it with `defer plasma.sqlite.Database.close(move db)` immediately after opening it. The database needs `std.sys.Fs` and statements use `std.sys.Clock` for SQL time, including `CURRENT_TIMESTAMP`.
+
+Use `open_with` to pass `plasma.sqlite.Options`. The defaults are a 5,000 ms busy timeout, foreign keys off and full synchronisation. Enable foreign keys on every connection that needs them. `enable_wal()` explicitly changes a file’s journal mode. Cirrus [checks the schema first](cirrus/archive.blood).
+
+| Method | Result on success |
+| --- | --- |
+| `execute(sql, params)` | Number of rows directly changed |
+| `query(sql, params)` | All rows in order, including results of `RETURNING` |
+| `one(sql, params)` | `.None` or `.Some(row)`. Multiple rows cause an error. |
+| `transaction()` | Callback result after commit |
+| `transaction_immediate()` | Same result with the write lock acquired before the outer callback |
+
+Each call takes one statement and positional values. Use `[]` for no parameters. Bind `.Int`, `.Real`, `.Text`, `.Blob` or `.Null`. A missing row and an SQL NULL are different. `row.get(name)` finds the first column of that name. `row.values` retains all columns in order. See [lesson five](tutorial/weather.md#explore-sydney-history) for a bound query.
+
+A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to roll back. A nested callback uses a savepoint so the parent can recover from a failed change. Use the callbacks for transaction control. Direct `BEGIN`, `COMMIT` and related commands are refused. The [database tests](sqlite/database_tests.blood) cover failed commits and subsequent writes.
+
+## Comparison scope
+
+The optional [Remix comparison](framework/parity/packages.mjs) runs inside the [development tests](CONTRIBUTING.md#compare-with-remix). It uses Fetch for HTTP and the SQLite adapter in Remix 3.5.0. The generated application has no dependency on either Node or Remix.
+
+| Area | Compared | Still open |
+| --- | --- | --- |
+| HTTP | JSON POST, repeated headers, response status, invalid headers, GET with a body and invalid JSON | Streaming bodies, caller cancellation and automatic redirect handling |
+| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback and recovery after a failed commit | General table queries, schema tools, migrations and the wider driver matrix |
+
+The [loopback check](tests/wire.blood.in) exercises concurrent transfers, response order, timeouts and size limits. The [weather replay](tests/weather.py) covers all seven lessons, including upgrades and an independent deployment.

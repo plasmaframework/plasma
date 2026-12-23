@@ -1,0 +1,9 @@
+{
+  "name": "plasma-remix-comparisons",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "remix": "3.5.0",
+    "@remix-run/ui": "0.16.0"
+  }
+}

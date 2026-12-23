@@ -1,0 +1,114 @@
+namespace plasma
+
+priv layer EchoRoute: App {
+    fn handle(req: Request) -> Response {
+        if req.route == "change" {
+            let id = req.param("id") ?? "<missing>"
+            return text("id=$id")
+        }
+        if req.route == "tail" { return text(req.param("rest") ?? "<missing>") }
+        let res = text(req.route)
+        let _ = res.set_header("X-Action", req.route)
+        res
+    }
+}
+
+priv fn expect_route(router: Router, method: str, path: str, status: u16, body: str, allow: str = "")
+    needs { App, std.sys.Fs } {
+    let res = router.fetch(Request.new(method, path))
+    assert res.status == status
+    assert res.body_text() == body
+    assert (res.header("Allow") ?? "") == allow
+    assert res.header("Cache-Control") == .Some("no-store")
+}
+
+// Same overlapping routes and 11 observations as the pinned Remix 3.5.0
+// in-memory probe, including a strict one-pass decode of parameter segments.
+test "Remix overlapping routes select a method before returning 405" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/users/me", "profile")
+        router.add("POST", "/users/:id", "change")
+        expect_route(router, "POST", "/users/me", 200, "id=me")
+        expect_route(router, "GET", "/users/me", 200, "profile")
+        expect_route(router, "HEAD", "/users/me", 200, "")
+        expect_route(router, "GET", "/users/bob", 405, "Method Not Allowed: GET", "POST")
+        expect_route(router, "PUT", "/users/me", 405, "Method Not Allowed: PUT", "GET, HEAD, POST")
+        expect_route(router, "POST", "/users/a%2Fb", 200, "id=a/b")
+        expect_route(router, "POST", "/users/a%252Fb", 200, "id=a%2Fb")
+        for path in ["/users/%ZZ", "/users/%FF", "/users", "/users/ME/"] {
+            expect_route(router, "POST", path, 404, "Not Found: $path")
+        }
+    }
+}
+
+test "specificity, registration order, HEAD fallback and explicit HEAD ties" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/:a/b", "first")
+        router.add("GET", "/b/:a", "second")
+        router.add("GET", "/b/me", "self")
+        router.add("HEAD", "/b/:x", "explicit")
+        router.add("ANY", "/b/*rest", "tail")
+        router.add("POST", "/b/*rest", "later")
+        expect_route(router, "GET", "/b/b", 200, "second")
+        expect_route(router, "GET", "/b/%6De", 200, "self")
+        expect_route(router, "HEAD", "/b/b", 200, "explicit")
+        let head = router.fetch(Request.new("HEAD", "/b/me"))
+        assert head.body.len() == 0
+        assert head.header("x-action") == .Some("self")
+        expect_route(router, "REPORT", "/b/more/path", 200, "more/path")
+        expect_route(router, "POST", "/b/", 200, "")
+        expect_route(router, "POST", "/b/me/", 200, "me/")
+    }
+}
+
+test "named routes generate useful links and encode parameter slashes" {
+    let router = Router.new()
+    router.add("GET", "/tracks/:id", "show")
+    router.add("GET", "/files/*path", "files")
+    assert router.href("show", [Param { name: "id", value: "a/b ?" }]) == .Some("/tracks/a%2Fb%20%3F")
+    assert router.href("files", [Param { name: "path", value: "a/b c" }]) == .Some("/files/a/b%20c")
+    assert router.href("show", []) is .None
+    assert router.href("show", [Param { name: "id", value: ".." }]) is .None
+    assert router.href("unknown", []) is .None
+    for path in ["bare", "/:id/:id", "/*x/next", "/:", "/dir/:a.:b", "/(optional)"] {
+        let bad = Router.new()
+        bad.add("GET", path, "bad")
+        assert bad.validate() is .Err(_)
+    }
+}
+
+test "assets serve only exact public paths and read a saved edit on the next request" {
+    provide { EchoRoute, std.sys.MemFs } {
+        std.sys.write_text("/asset", "body{color:navy}")?
+        let router = Router.new()
+        router.asset("/theme.css", "/asset", "text/css")
+        let css = router.fetch(Request.new("GET", "/theme.css?v=1"))
+        assert css.body_text() == "body{color:navy}"
+        assert css.header("Content-Type") == .Some("text/css")
+        std.sys.write_text("/asset", "body{color:blue}")?
+        expect_route(router, "GET", "/theme.css", 200, "body{color:blue}")
+        expect_route(router, "HEAD", "/theme.css", 200, "")
+        expect_route(router, "POST", "/theme.css", 405, "Method Not Allowed: POST", "GET, HEAD")
+        for path in ["/asset", "/.env", "/%74heme.css", "/../theme.css", "/%2E%2E/theme.css"] {
+            assert router.fetch(Request.new("GET", path)).status == 404
+        }
+    }
+}
+
+test "rejected synthetic requests never reach the handler" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("POST", "/", "ok")
+        router.max_body = 4
+        let req = Request.new("POST", "/")
+        req.set_body("1234")
+        assert router.fetch(req).status == 200
+        req.set_body("12345")
+        assert router.fetch(req).status == 413
+        req.set_body("")
+        req.set_header("Content-Type", "text/plain\r\nInjected: abc")
+        assert router.fetch(req).status == 400
+    }
+}

@@ -1,0 +1,23 @@
+namespace plasma
+
+/// Keep the same warning with the runtime in generated applications.
+pub const WARNING: str = "Plasma and Blood are early pre-alpha. The ownership checker has known gaps. Cryptography and TLS are unaudited. Do not use in production."
+
+pub const DEFAULT_PORT: u16 = 8055
+
+pub struct ServerOptions {
+    pub host: str,
+    pub port: u16,
+}
+
+/// Localhost unless the person running the application explicitly opts into LAN access.
+pub fn ServerOptions.from_env(default_port: u16 = DEFAULT_PORT) -> Result<ServerOptions, str> needs { std.sys.Env } {
+    let host = std.sys.Env.var("HOST") ?? "127.0.0.1"
+    let port = std.sys.Env.var("PORT") ?? "$default_port"
+    let n = std.num.parse_u64(port) ?? 65536u64
+    if n > 65535 || port.is_empty() { return .Err("PORT must be a number between 0 and 65535") }
+    if host.is_empty() || host.contains("\n") || host.contains("\r") {
+        return .Err("Invalid HOST")
+    }
+    .Ok(ServerOptions { host, port: n.to_u16() })
+}

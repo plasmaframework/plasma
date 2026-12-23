@@ -1,0 +1,151 @@
+namespace cirrus
+
+test "only real Sydney archive dates are valid" {
+    for day in [FIRST, "2024-02-29", LAST] { assert valid_day(day) }
+    for day in ["2005-12-31", "2026-01-01", "2023-02-29", "2020-W05-3", "2024-2-29", "2023-04-31", "2025-12-31T00:00"] {
+        assert !valid_day(day)
+    }
+}
+
+// Generate independent test data so tests in a new project never open its real journal.
+priv fn test_csv(second_day: str) -> str fails { std.Malformed } {
+    let start = std.time.parse_date("2006-01-01")?
+    let csv = "day,low,high,rain\n2006-01-01,20,26,1\n$second_day\n"
+    for i in 2..7_305 {
+        std.time.push_date(mut csv, std.time.add_days(start, i.to_i64()))
+        csv.push(",21,27,0.7\n")
+    }
+    csv
+}
+
+@derive(std.Show)
+priv struct UnexpectedArchiveError { message: str }
+
+priv fn expect_archive<T: ?Discard>(move result: Result<T, str>) -> T fails { UnexpectedArchiveError } {
+    match move result {
+        .Ok(value) => move value
+        .Err(message) => fail UnexpectedArchiveError { message }
+    }
+}
+
+priv fn expect_open_error(path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    match open_archive(path, "/history.gz") {
+        .Err(message) => message
+        .Ok(archive) => {
+            Archive.close(move archive)
+            assert false
+            ""
+        }
+    }
+}
+
+test "a failed import rolls back both tables before a corrected retry" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        assert expect_open_error("/db") == "Cannot open /history.gz"
+        std.sys.Fs.write("/history.gz", [1, 2, 3])?
+        assert expect_open_error("/db") == "Invalid compressed history"
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress("day,low,high,rain\n"))?
+        assert expect_open_error("/db") == "Expected 7,305 Sydney days"
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-03,20,21,1")?))?
+        assert expect_open_error("/db") == "Expected 2006-01-02 in history"
+        for row in ["2006-01-02,20,19,1", "2006-01-02,20,21,-1"] {
+            std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv(row)?))?
+            assert expect_open_error("/db") == "Invalid observation on 2006-01-02"
+        }
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/db", "/history.gz"))?
+        defer Archive.close(move archive)
+        let (summary, record) = expect_archive(archive.history(FIRST, "2006-01-02", "2006-01-02"))?
+        assert summary.get("count")?.as_i64() == .Some(2)
+        assert summary.get("low")?.as_f64() == .Some(20.0)
+        assert summary.get("high")?.as_f64() == .Some(27.0)
+        assert summary.get("avgHigh")?.as_f64() == .Some(26.5)
+        assert summary.get("rain")?.as_f64() == .Some(1.7)
+        assert summary.get("wet")?.as_i64() == .Some(1)
+        assert record.get("body")?.as_str() == .Some("")
+        assert record.get("version")?.as_i64() == .Some(0)
+        let (all, last) = expect_archive(archive.history(FIRST, LAST, LAST))?
+        assert all.get("count")?.as_i64() == .Some(7_305)
+        assert last.get("day")?.as_str() == .Some(LAST)
+        assert archive.history(LAST, FIRST, LAST).is_err()
+        assert archive.read("2023-02-29").is_err()
+    }
+}
+
+test "a partial archive is rejected without altering existing records" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let _ = {
+            let db = expect_archive(plasma.sqlite.Database.open("/partial"))?
+            defer plasma.sqlite.Database.close(move db)
+            let _ = expect_archive(db.execute("CREATE TABLE weather(day TEXT PRIMARY KEY)", []))?
+            assert expect_archive(db.execute("INSERT INTO weather VALUES('2007-01-01')", []))? == 1
+        }
+        assert expect_open_error("/partial") == "Expected 7,305 Sydney days"
+        let restored = expect_archive(plasma.sqlite.Database.open("/partial"))?
+        defer plasma.sqlite.Database.close(move restored)
+        let rows = expect_archive(restored.query("SELECT day FROM weather", []))?
+        assert rows.len() == 1
+        assert rows[0].values[0].as_str() == .Some("2007-01-01")
+        assert expect_archive(restored.one("PRAGMA journal_mode", []))?.get()?.values[0].as_str() == .Some("delete")
+    }
+}
+
+priv fn edit_journal(mut archive: Archive, day: str) needs { std.sys.Fs, std.sys.Clock } fails { UnexpectedArchiveError, std.NotFound } {
+    let original = expect_archive(archive.read(day))?
+    let note = "Sydney's clouds ☁ </textarea> & a cool evening"
+    let saved = expect_archive(archive.change(day, .Some(note.clone()), 0))?
+    assert saved.get("version")?.as_i64() == .Some(1)
+    assert saved.get("body")?.as_str() == .Some(note)
+    assert archive.change(day, .Some("stale"), 0).error()? == NOTE_CONFLICT
+    let edited = expect_archive(archive.change(day, .Some("clear"), 1))?
+    assert edited.get("version")?.as_i64() == .Some(2)
+    assert archive.change(day, .None, 1).error()? == NOTE_CONFLICT
+    assert expect_archive(archive.read(day))?.encode() == edited.encode()
+    assert expect_archive(archive.change(day, .None, 2))?.encode() == original.encode()
+    assert archive.change(day, .None, 2).error()? == NOTE_CONFLICT
+    let fresh = expect_archive(archive.change(day, .Some("new"), 0))?
+    assert fresh.get("version")?.as_i64() == .Some(3)
+    assert archive.change(day, .Some("old"), 1).error()? == NOTE_CONFLICT
+    assert archive.change(day, .None, 1).error()? == NOTE_CONFLICT
+    assert expect_archive(archive.read(day))?.encode() == fresh.encode()
+}
+
+test "stale writes roll back and the revision survives deletion, recreation and restart" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let day = "2024-02-29"
+        let _ = {
+            let first = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+            defer Archive.close(move first)
+            edit_journal(mut first, day)?
+        }
+        let archive = expect_archive(open_archive("/test.sqlite", "/missing.gz"))?
+        defer Archive.close(move archive)
+        let visible = expect_archive(archive.read(day))?
+        assert visible.get("body")?.as_str() == .Some("new")
+        assert visible.get("version")?.as_i64() == .Some(3)
+        assert archive.change(day, .Some(""), 3).is_err()
+        assert archive.change("2023-02-29", .Some("bad date"), 0).is_err()
+        assert archive.change(day, .Some("invalid revision"), -1).is_err()
+        assert expect_archive(archive.change(day, .None, 3))?.get("version")?.as_i64() == .Some(0)
+    }
+}
+
+test "a failed readback rolls back the note before the next operation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        // Force the successful INSERT to produce a body which the renderer cannot decode.
+        let _ = expect_archive(archive.db.execute("""
+CREATE TRIGGER unreadable AFTER INSERT ON notes BEGIN
+    UPDATE notes SET body=X'FF' WHERE day=NEW.day;
+END;
+""", []))?
+        assert archive.change(FIRST, .Some("first"), 0).error()? == "Invalid weather data"
+        assert !archive.db.is_in_transaction()
+        assert expect_archive(archive.read(FIRST))?.get("version")?.as_i64() == .Some(0)
+        let _ = expect_archive(archive.db.execute("DROP TRIGGER unreadable", []))?
+        assert expect_archive(archive.change(FIRST, .Some("retry"), 0))?.get("version")?.as_i64() == .Some(1)
+    }
+}

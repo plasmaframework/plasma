@@ -1,0 +1,21 @@
+namespace plasmac
+
+/// Pass argv directly. Blood owns compiler output and reports its own diagnostics.
+fn compiler(args: Vec<str>, cwd: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let command = std.sys.command("blood")
+    command.args = args.clone()
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    command.cwd = cwd.clone()
+    match (try std.sys.Process.run_status(command)) {
+        .Ok(out) => match out.status {
+            .Code(code) => code,
+            .Signal(n) => 128 + n,
+            .Unknown => 1,
+        },
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Cannot run blood ($e). Check your PATH and install Blood 0.0.19.")
+            1
+        },
+    }
+}

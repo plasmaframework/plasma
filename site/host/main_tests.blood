@@ -1,0 +1,43 @@
+namespace showcase
+
+test "the film only serves named presentation assets" {
+    provide { std.sys.MemFs, Site } {
+        let entries = inventory()
+        let r = router()
+        assert r.validate().is_ok()
+        std.sys.Fs.make_dir_all("$ROOT/assets")?
+        for i in 0..entries.len() {
+            let (file, source, media) = entries[i]
+            assert !file.starts_with("/") && !file.contains("..")
+            assert source.starts_with("site/web/") || source.starts_with("bin/")
+            assert !source.contains("..")
+            for j in 0..i { assert entries[j].0 != file }
+            if file.ends_with(".wasm") { assert source == "bin/effect.wasm" }
+            std.sys.write_text("$ROOT/$file", source)?
+            let asset = r.fetch(plasma.Request.new("GET", "/$file"))
+            assert asset.status == 200 && asset.body_text() == source
+            assert asset.header("Content-Type") == .Some(media.clone())
+        }
+        assert r.fetch(plasma.Request.new("GET", "/")).body_text() == "site/web/index.html"
+        assert r.fetch(plasma.Request.new("GET", "/tutorial")).body_text() == "bin/tutorial.html"
+        assert r.fetch(plasma.Request.new("GET", "/notices.txt")).body_text() == "bin/notices.txt"
+        assert r.fetch(plasma.Request.new("POST", "/")).status == 405
+        std.sys.write_text("$ROOT/private.txt", "not part of the site")?
+        for file in ["/private.txt", "/package.lock", "/assets/plasma.wasm", "/weather.sqlite"] {
+            assert r.fetch(plasma.Request.new("GET", file)).status == 404
+        }
+    }
+}
+
+test "links to a second app require a valid port and retain the current hostname" {
+    let source = "<head></head><a class=\"brand\" href=\"#article\"></a><a href=\"/\" id=\"open\"></a>"
+    for value in ["0", "65536", "08052", "8052/other", "-1", "\"", "example.com"] {
+        assert linked_html(source, value).is_err()
+    }
+    let .Ok(standalone) = linked_html(source, "") else { assert false; return }
+    assert !standalone.contains("cirrus-port") && standalone.contains("data-cirrus hidden")
+    assert standalone.contains("class=\"brand\" href=\"./\"")
+    let .Ok(connected) = linked_html(source, "8052") else { assert false; return }
+    assert connected.contains("<meta name=\"cirrus-port\" content=\"8052\">")
+    assert !connected.contains("localhost") && !connected.contains("127.0.0.1")
+}

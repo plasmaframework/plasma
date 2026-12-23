@@ -1,0 +1,63 @@
+/// Swirling plasma and the iridescent surface used by both scenes.
+namespace effect
+
+@inline
+fn plasma(x: f32, y: f32, t: f32) -> f32 {
+    let a = x + 0.31 * wave(2.32 * y + t) + 0.12 * wave(4.41 * x + 1.73 * y - t * 0.82)
+    let b = y + 0.29 * wave(1.72 * x - 1.27 * t) + 0.13 * wave(2.73 * y - 2.41 * x + t * 1.1)
+    let r = (sq(a + wave(t * 0.58) * 0.6) + sq(b - 0.625 * wave(t * 0.74)) + 0.05).sqrt()
+    0.19 * wave(3.3 * a + 1.7 * t)
+        + 0.21 * wave(3.86 * b - 1.28 * t)
+        + 0.27 * wave(6.95 * r - 1.97 * t)
+        + 0.17 * wave(3.85 * a - 3.76 * b + 0.78 * t)
+}
+
+@derive(Copy)
+struct Light { t: f32, scale: f32, pulse: f32, sin: f32, cos: f32 }
+
+fn light(d: Raster, t: f32, rhythm: f32) -> Light {
+    let (ss, cc) = (t * 0.26).sin_cos()
+    Light { t: t, scale: d.h.to_f32() * 0.5 / 180.0, pulse: rhythm, sin: ss, cos: cc }
+}
+
+@inline
+fn liquid(
+    field: [f32], id: u64, w: u64, x: f32, y: f32, p: f32, l: Light,
+    sky: [V], reflection: [V]
+) -> V {
+    // Surface normal from the central differences of the merged field.
+    let t = l.t
+    let density = field[id]
+    let px = field[id + 1] - field[id - 1]
+    let py = field[id + w] - field[id - w]
+    let body = sat((density - 0.32) * 1.42)
+    let amp = 1.0 / (0.16 + body.sqrt())
+    let normal = v(
+        -px * 21.0 * l.scale * amp + 0.14 * wave(2.0 * t + y * 5.0 + p * 2.0),
+        -py * 21.0 * l.scale * amp + 0.12 * wave(2.4 * t + x * 3.6 + p * 2.4),
+        0.81
+    ).unit()
+    let nd = normal.z
+    let refl = normal.scale(2.0 * nd).sub(v(0.0, 0.0, 1.0))
+    let a = refl.x * l.cos + refl.y * l.sin
+    let b = refl.y * l.cos - refl.x * l.sin
+    let flow = 0.35 * p + 0.31 * b + 0.17 * a
+        + 0.091 * wave(6.1 * a + 4.7 * b + t * 1.8)
+        + 0.083 * wave(x * 3.0 + t + density * 5.0)
+        + 0.11 * wave(4.0 * normal.y + 3.0 * normal.x - t)
+    let rim = sq(1.0 - nd)
+    let shade = 0.44 + 0.42 * nd + 0.21 * wave(13.6 * flow + 1.2 * t)
+    let surface = pal(reflection, flow).scale(shade)
+    let key = bell((refl.y + 0.695 + 0.13 * refl.x + 0.07 * wave(a * 3.9 + t)) * 11.0)
+        * step(0.72, -0.54, refl.x)
+    let shine = bell((refl.y - 0.52 + refl.x * 0.44 + 0.085 * wave(t + refl.x * 3.0)) * 24.0)
+        * step(-0.87, 0.34, refl.x)
+    let flake = bell((refl.x + 0.38) * 12.0) * bell((refl.y + 0.6) * 10.0)
+        * step(-0.4, 0.6, refl.z)
+    let lip = bell((density - 0.367) * 23.0)
+    let cool = v(0.59, 0.96, 1.2).scale(1.33 * key + 0.54 * rim + 0.72 * lip)
+    let warm = v(1.22, 0.86, 0.98).scale(shine * 1.06 + flake * 2.6)
+    surface = surface.add(cool.add(warm))
+    surface = surface.add(pal(sky, flow - 0.2).scale(0.31 * bell((nd - 0.53) * 9.0) + 0.32 * lip))
+    surface.scale(0.79 + 0.18 * nd + 0.08 * l.pulse)
+}

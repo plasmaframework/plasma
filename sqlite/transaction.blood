@@ -1,0 +1,55 @@
+namespace plasma.sqlite
+
+/// Commit only an Ok result. Nested callbacks use savepoints, so a caller
+/// can recover from an inner error without losing earlier work.
+pub fn Database.transaction<T>(
+    mut db: Database,
+    work: |mut Database| -> Result<T, str>,
+) -> Result<T, str> needs { std.sys.Fs } {
+    transact(mut db, "BEGIN", work)
+}
+
+/// Acquire the SQLite write lock before a read-modify-write callback.
+pub fn Database.transaction_immediate<T>(
+    mut db: Database,
+    work: |mut Database| -> Result<T, str>,
+) -> Result<T, str> needs { std.sys.Fs } {
+    transact(mut db, "BEGIN IMMEDIATE", work)
+}
+
+priv fn transact<T>(
+    mut db: Database,
+    begin: str,
+    work: |mut Database| -> Result<T, str>,
+) -> Result<T, str> needs { std.sys.Fs } {
+    ready(db)?
+    let nested = db.depth > 0
+    let name = "plasma_${db.depth}"
+    let start = if nested { "SAVEPOINT $name" } else { begin.clone() }
+    let _ = db.raw.exec(start) catch { e => return .Err(bsqlite.error_text(e)) }
+    db.depth += 1
+    let result = work(mut db)
+    let state = ready(db)
+    db.depth -= 1
+    if result.is_ok() {
+        if state is .Err(message) { result = .Err(message.clone()) }
+        else {
+            let finish = if nested { "RELEASE $name" } else { "COMMIT" }
+            match (try db.raw.exec(finish)) {
+                .Ok(_) => return result
+                .Err(e) => result = .Err(bsqlite.error_text(e))
+            }
+        }
+    }
+    if db.raw.is_in_transaction() {
+        let undo = if nested { "ROLLBACK TO $name; RELEASE $name" } else { "ROLLBACK" }
+        let _ = db.raw.exec(undo) catch {
+            e => {
+                db.failed = true
+                let cause = result.error() ?? "Transaction failed"
+                return .Err("$cause. Rollback failed. ${bsqlite.error_text(e)}")
+            }
+        }
+    }
+    result
+}

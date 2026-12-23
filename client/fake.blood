@@ -1,0 +1,62 @@
+namespace plasma.client
+
+/// Test controls for Fake. Routes match an exact method and URL in
+/// registration order. Unmatched requests fail without opening a socket.
+pub shareable service Stub {
+    fn reply(method: Method, url: str, response: Response);
+    fn timeout(method: Method, url: str);
+    fn requests() -> Vec<Request>;
+    fn request_count() -> u64;
+    fn open_body_count() -> u64;
+}
+
+pub fn Stub.on(method: Method, url: str, status: u16, body: str) needs { Stub } {
+    Stub.reply(method, url, Response { status, body: std.bytes.of_str(body) })
+}
+
+priv struct State {
+    config: http.ClientStubConfig = http.ClientStubConfig.empty(),
+    log: Vec<Request> = [],
+    outstanding: u64 = 0,
+}
+
+priv fn replay(mut state: State, requests: [Request], max_in_flight: u64) -> Vec<Result<Response, Error>> {
+    let batch = prepare(requests)
+    for index in batch.indices { state.log.push(requests[index].clone()) }
+    provide { http.Client.Stub(state.config.clone()) } {
+        let results = execute(move batch, max_in_flight)
+        state.outstanding += http.ClientStubCtrl.open_body_count()
+        results
+    }
+}
+
+pub layer Fake: Client, Stub {
+    let store: std.sync.Shared<std.sync.Mutex<State>> = std.sync.Shared.new_mutex<State>(State {})
+
+    fn send(requests: [Request], max_in_flight: u64) -> Vec<Result<Response, Error>> {
+        std.sync.Shared.with_mutex<State, Vec<Result<Response, Error>>>(store) { mut state =>
+            replay(mut state, requests, max_in_flight)
+        }
+    }
+
+    fn reply(method: Method, url: str, response: Response) {
+        let route = http.StubRoute.ok(wire_method(method), .Url(url.clone()), response.status,
+            response.headers.fields.clone(), response.body.clone())
+        std.sync.Shared.with_mutex<State, ()>(store) { mut state => state.config.routes.push(route.clone()) }
+    }
+
+    fn timeout(method: Method, url: str) {
+        let route = http.StubRoute.err(wire_method(method), .Url(url.clone()), .Timeout { phase: .Total })
+        std.sync.Shared.with_mutex<State, ()>(store) { mut state => state.config.routes.push(route.clone()) }
+    }
+
+    fn requests() -> Vec<Request> {
+        std.sync.Shared.with_mutex<State, Vec<Request>>(store) { mut state => state.log.clone() }
+    }
+    fn request_count() -> u64 {
+        std.sync.Shared.with_mutex<State, u64>(store) { mut state => state.log.len() }
+    }
+    fn open_body_count() -> u64 {
+        std.sync.Shared.with_mutex<State, u64>(store) { mut state => state.outstanding }
+    }
+}

@@ -1,0 +1,36 @@
+namespace cirrus
+
+/// A single model drives the JSON endpoint and the HTML document. Any bad
+/// parameter restores the entire default selection to keep the two consistent.
+fn page(mut state: Weather, req: plasma.Request, editor: bool)
+    -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
+    let ids = (req.query("places") ?? "sydney").split(",")
+    let from = req.query("from") ?? FIRST
+    let to = req.query("to") ?? LAST
+    let day = req.query("day") ?? LAST
+    let model = std.json.object()
+    if !state.forecasts.valid(ids) || !valid_day(from) || !valid_day(to) || !valid_day(day) || from > to {
+        ids = ["sydney"]
+        from = FIRST
+        to = LAST
+        day = LAST
+        model.push("error", .Str("Invalid place or date range. Showing Sydney and the full archive."))
+    }
+    let .Ok(pair) = state.archive.history(from, to, day) else {
+        return plasma.error(500, "Cannot read weather history")
+    }
+    model.push("cities", state.forecasts.cities)
+    model.push("places", state.forecasts.places(ids))
+    model.push("from", .Str(from))
+    model.push("to", .Str(to))
+    model.push("day", .Str(day))
+    model.push("history", pair.0)
+    if editor {
+        model.push("record", pair.1)
+    } else {
+        let record = std.json.object()
+        for key in ["day", "low", "high", "rain"] { record.push(key, pair.1.get(key) ?? .Null) }
+        model.push("record", std.json.ObjectBuilder.finish(move record))
+    }
+    show_page(req, std.json.ObjectBuilder.finish(move model), state.templates, state.dev)
+}

@@ -1,0 +1,70 @@
+namespace cirrus
+
+struct Edit {
+    day: str,
+    body: Option<str>,
+    version: i64,
+}
+
+/// Match JavaScript String.trim, counting Unicode scalars rather than UTF-8 bytes.
+/// Keep internal spaces intact, including the ones before the final non-space.
+fn note_text(raw: str) -> Option<str> {
+    let text = ""
+    let count: u64 = 0
+    let end: u64 = 0
+    for c in raw.chars() {
+        let space = c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
+        if space && count == 0 { continue }
+        text.push_char(std.text.Char(c))
+        count += 1
+        if !space {
+            if count > 500 { return .None }
+            end = text.len()
+        }
+    }
+    if end == 0 { .None } else { .Some(text[0..end].clone()) }
+}
+
+fn parse_edit(data: std.json.Value, deleting: bool) -> Option<Edit> {
+    let day = data.get_view("day")?.as_str()?
+    let n = data.get_view("version")?.as_f64()?
+    if !valid_day(day) || n < 0.0 || n > 2147483646.0 { return .None }
+    let version = n.to_i64()
+    if version.to_f64() != n { return .None }
+    if deleting { return .Some(Edit { day, version, body: .None }) }
+    let raw = data.get_view("body")?.as_str()?
+    let text = note_text(raw)?
+    .Some(Edit { day, version, body: .Some(text) })
+}
+
+fn notes(mut archive: Archive, req: plasma.Request) -> plasma.Response needs { std.sys.Fs, std.sys.Clock } {
+    if req.method == "GET" || req.method == "HEAD" {
+        let day = req.query("day") ?? ""
+        if !valid_day(day) { return plasma.error(400, "Invalid date") }
+        return match archive.read(day) {
+            .Ok(row) => plasma.json(row),
+            .Err(_) => plasma.error(500, "Cannot read the note"),
+        }
+    }
+    if req.header("sec-fetch-site") == .Some("cross-site") {
+        return plasma.error(403, "Cross-site write")
+    }
+    let content_type = req.header("content-type") ?? ""
+    let mime = content_type[0..(content_type.find(";") ?? content_type.len())].trim()
+    if !std.text.eq_ignore_ascii_case(mime, "application/json") {
+        return plasma.error(415, "Expected application/json")
+    }
+    let bytes = req.body.view_of()
+    let skip: u64 = if bytes.len >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
+    let data = std.json.Value.parse_bytes(bytes[skip..]) catch {
+        std.json.Bad { .. } => return plasma.error(400, "Invalid JSON")
+    }
+    let .Some(edit) = parse_edit(data, req.method == "DELETE") else {
+        return plasma.error(400, "Invalid note")
+    }
+    match archive.change(edit.day, edit.body, edit.version) {
+        .Ok(row) => plasma.json(row),
+        .Err(e) if e == NOTE_CONFLICT => plasma.error(409, NOTE_CONFLICT),
+        .Err(_) => plasma.error(500, "Cannot save the note"),
+    }
+}

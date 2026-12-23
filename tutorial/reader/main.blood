@@ -1,0 +1,70 @@
+/// Build the reading copy from the same Markdown handed to each learner.
+/// This package stays outside the runtime workspace and never ships in the app.
+namespace reader
+
+struct Capture {
+    key: str,
+    label: str,
+    width: u64,
+    height: u64,
+}
+
+fn captures() -> Vec<Capture> {
+    [
+        Capture { key: "sydney", label: "Sydney at 23 degrees over Sydney Harbour", width: 1100, height: 412 },
+        Capture { key: "hours", label: "Hourly temperatures and the chance of rain at sunset", width: 968, height: 216 },
+        Capture { key: "compare", label: "Sydney and Melbourne forecasts side by side", width: 1100, height: 378 },
+        Capture { key: "archive", label: "Sydney history with 67.8 mm of rain across 29 days in February 2024", width: 902, height: 478 },
+        Capture { key: "conflict", label: "A second tab preserves the unsaved note and offers Reload note after a conflicting edit", width: 902, height: 545 },
+    ]
+}
+
+fn guide(layout: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
+    // Keep placement independent of the prose. Ordinary Markdown readers
+    // hide the comments. The standalone guide contains the images inline.
+    let marked = source.clone()
+    for shot in captures() {
+        let marker = "<!-- screenshot ${shot.key} -->"
+        if marked.split_views(marker.clone()).len() != 2 { return .Err("Expected one marker for ${shot.key}") }
+        marked = marked.replace(marker, "@@screen-${shot.key}@@")
+    }
+    let article = md.to_html(marked)
+    let nav = ""
+    let headings = article.split_views("<h2 id=\"")
+    if headings.len() != 9 { return .Err("Expected the introduction and seven lessons") }
+    for i in 1..headings.len() {
+        let part = headings[i]
+        let a = part.find("\">") ?? { return .Err("Missing heading id") }
+        let b = part.find("</h2>") ?? { return .Err("Unclosed heading") }
+        let id = part[0..a]
+        let label = part[a+2..b]
+        nav.push("<a href=\"#$id\">$label</a>\n")
+    }
+    for shot in captures() {
+        let placeholder = "<p>@@screen-${shot.key}@@</p>"
+        if !article.contains(placeholder) { return .Err("Expected a separate line for ${shot.key}") }
+        let file = std.sys.Fs.read("screens/${shot.key}.jpg") catch { e => return .Err("$e") }
+        let data = std.enc.base64_str(file, .Standard)
+        let tag = "<img data-ui alt=\"${shot.label}\" width=\"${shot.width}\" height=\"${shot.height}\" src=\"data:image/jpeg;base64,$data\">"
+        article = article.replace(placeholder, tag)
+    }
+    .Ok(layout.replace("@@nav@@", nav).replace("@@article@@", article))
+}
+
+fn write() -> Result<(), str> needs { std.sys.Fs } {
+    let layout = std.sys.Fs.read_text("reader/layout.html") catch { _ => return .Err("Cannot read layout") }
+    let source = std.sys.Fs.read_text("weather.md") catch { _ => return .Err("Cannot read weather.md") }
+    let html = guide(layout, source)?
+    std.sys.Fs.make_dir_all("../bin") catch { e => return .Err("$e") }
+    std.sys.Fs.write_atomic("../bin/tutorial.html", html) catch { e => return .Err("$e") }
+    .Ok(())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        match write() {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

@@ -1,0 +1,27 @@
+namespace cirrus
+
+linear struct Weather { forecasts: Forecasts }
+
+fn Weather.load() -> Result<Weather, str> needs { std.sys.Fs, std.sys.Env } {
+    let offline = std.sys.Env.var("WEATHER_OFFLINE") != .Some("0")
+    .Ok(Weather { forecasts: Forecasts.load(offline)? })
+}
+
+fn close(move m: std.sync.Mutex<Weather>) {
+    let Weather { forecasts: _ } = std.sync.Mutex.into_inner<Weather>(move m)
+}
+
+fn routes() -> plasma.Router {
+    let router = plasma.Router.new()
+    router.add("GET", "/", "page")
+    router.add("GET", "/api/weather", "weather")
+    router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8")
+    router
+}
+
+fn action(mut state: Weather, req: plasma.Request) -> plasma.Response needs { std.sys.Clock, plasma.client.Client } {
+    if req.route == "page" {
+        return plasma.html("<!DOCTYPE html><title>Cirrus</title><h1>Sydney</h1><a href=\"/api/weather\">Forecast</a>")
+    }
+    plasma.json(forecast_model(mut state.forecasts, req))
+}
