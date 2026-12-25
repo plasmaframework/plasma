@@ -1,0 +1,190 @@
+namespace plasma
+
+/// The trusted server body is usable before the application module loads.
+/// Keys identify a single instance of an exported component in a region.
+pub fn component<T: std.Json>(name: str, key: str, props: T, markup: str) -> str {
+    let data = escape_html(std.json.encode(props))
+    "<div data-plasma-component=\"${escape_html(name)}\" data-plasma-key=\"${escape_html(key)}\" data-plasma-props=\"$data\">$markup</div>"
+}
+
+priv fn component_source() -> str {
+    r#"
+  // Only the original script chooses executable modules. Neither fetched
+  // markup nor a frame can turn a public component name into an import.
+  const selectorComponent = '[data-plasma-component][data-plasma-key]'
+  const modules = new Map()
+  const definitions = new Map()
+  const instances = new Map()
+  const failed = new WeakSet()
+  const sources = document.currentScript?.dataset.plasmaModule?.trim()
+  function report(error) {
+    console.error('[Plasma]', error)
+    window.dispatchEvent(new CustomEvent('plasma:error', { detail: error }))
+  }
+  function dispose(root) {
+    const item = instances.get(root)
+    if (!item) return
+    instances.delete(root)
+    item.controller.abort()
+  }
+  function mount(root, setup, raw, state = Object.create(null)) {
+    const props = JSON.parse(raw)
+    const controller = new AbortController()
+    try {
+      const update = setup({ root, props, state, signal: controller.signal })
+      if (update != null && typeof update !== 'function')
+        throw Error('Expected a synchronous update function from ' + root.dataset.plasmaComponent)
+      update?.(props)
+      return { controller, state, raw, update }
+    } catch (error) {
+      controller.abort()
+      throw error
+    }
+  }
+  function hydrate(root) {
+    if (!root.isConnected || failed.has(root)) return
+    const name = root.dataset.plasmaComponent
+    const setup = definitions.get(name)
+    if (!setup) return
+    const raw = root.dataset.plasmaProps ?? '{}'
+    const item = instances.get(root)
+    if (item && item.raw === raw) return
+    try {
+      if (item) {
+        item.raw = raw
+        item.update?.(JSON.parse(raw))
+      } else {
+        instances.set(root, mount(root, setup, raw))
+      }
+    } catch (error) {
+      dispose(root)
+      failed.add(root)
+      report(error)
+    }
+  }
+  function roots(node) {
+    const list = Array.from(node.querySelectorAll?.(selectorComponent) ?? [])
+    if (node.matches?.(selectorComponent)) list.unshift(node)
+    return list
+  }
+  function sync(changes) {
+    for (const root of instances.keys()) if (!root.isConnected) dispose(root)
+    for (const change of changes) for (const node of change.addedNodes) {
+      if (node.isConnected) for (const root of roots(node)) hydrate(root)
+    }
+  }
+  function identity(root) {
+    return JSON.stringify([root.localName, root.dataset.plasmaComponent, root.dataset.plasmaKey])
+  }
+  // A component owns its subtree. Never pair duplicates by position or
+  // borrow live controls from another frame elsewhere in the page.
+  function keyed(nodes) {
+    const result = new Map()
+    for (const node of nodes) for (const root of roots(node)) {
+      if (!root.dataset.plasmaKey || root.parentElement?.closest(selectorComponent)) continue
+      const id = identity(root)
+      result.set(id, result.has(id) ? null : root)
+    }
+    return result
+  }
+  function replaceRegion(previous, next, commit) {
+    if (!sources) return commit()
+    const active = document.activeElement
+    const before = keyed(previous)
+    const after = keyed([next])
+    const matched = []
+    let focus
+    for (const [id, incoming] of after) {
+      const root = before.get(id)
+      // Only a mounted component can apply new props to the retained DOM.
+      if (!root || !incoming || incoming === next || !instances.has(root)) continue
+      if (active && root.contains(active)) {
+        focus = { node: active, start: active.selectionStart, end: active.selectionEnd,
+          direction: active.selectionDirection }
+      }
+      matched.push([root, incoming])
+    }
+    commit()
+    for (const [root, incoming] of matched) {
+      if (!incoming.isConnected) continue
+      root.dataset.plasmaProps = incoming.dataset.plasmaProps ?? '{}'
+      incoming.replaceWith(root)
+    }
+    for (const root of instances.keys()) if (!root.isConnected) dispose(root)
+    for (const [root] of matched) hydrate(root)
+    if (focus?.node.isConnected) {
+      focus.node.focus({ preventScroll: true })
+      if (focus.start != null) focus.node.setSelectionRange(focus.start, focus.end, focus.direction)
+    }
+  }
+  async function loadModule(record, revision) {
+    const url = new URL(record.url)
+    const attempt = ++record.attempt
+    if (revision) url.searchParams.set('plasma', revision)
+    const module = await import(url.href)
+    if (attempt !== record.attempt) return
+    const names = Object.keys(module).filter(name => typeof module[name] === 'function')
+    if (!names.length || record.names.some(name => !names.includes(name)) ||
+        names.some(name => definitions.has(name) && !record.names.includes(name)))
+      throw Error('Incompatible component exports in ' + url.pathname)
+    // Keep the old listeners until every live instance accepts the edit.
+    // App code owns DOM writes and nested state, which cannot be rolled back.
+    const pending = new Map()
+    if (revision) {
+      try {
+        for (const [root, item] of instances) {
+          const name = root.dataset.plasmaComponent
+          if (!root.isConnected || !names.includes(name)) continue
+          const state = record.version === module.version ?
+            Object.assign(Object.create(null), item.state) : undefined
+          pending.set(root, mount(root, module[name], item.raw, state))
+        }
+      } catch (error) {
+        for (const item of pending.values()) item.controller.abort()
+        throw error
+      }
+    }
+    record.version = module.version
+    record.names = names
+    for (const name of names) definitions.set(name, module[name])
+    for (const [root, item] of pending) {
+      dispose(root)
+      if (root.isConnected) instances.set(root, item)
+      else item.controller.abort()
+    }
+    for (const root of roots(document)) {
+      if (!names.includes(root.dataset.plasmaComponent)) continue
+      failed.delete(root)
+      hydrate(root)
+    }
+  }
+  if (sources) {
+    const observer = new MutationObserver(sync)
+    observer.observe(document, { childList: true, subtree: true })
+    window.addEventListener('pagehide', event => {
+      if (event.persisted) return
+      observer.disconnect()
+      for (const root of instances.keys()) dispose(root)
+      for (const record of modules.values()) record.attempt++
+    })
+    for (const path of sources.split(/\s+/)) {
+      let url
+      try { url = new URL(path, location.href) } catch (error) { report(error); continue }
+      if (url.origin !== location.origin || !/^https?:$/.test(url.protocol) || url.username || url.password) {
+        report(Error('Expected a same-origin component module'))
+        continue
+      }
+      if (modules.has(url.href)) continue
+      const record = { url: url.href, names: [], attempt: 0 }
+      modules.set(url.href, record)
+      loadModule(record).catch(report)
+    }
+    window.addEventListener('plasma:hot', event => {
+      for (const record of modules.values()) {
+        if (new URL(record.url).pathname === event.detail.path)
+          event.detail.accept(loadModule(record, event.detail.revision))
+      }
+    })
+  }
+"#
+}

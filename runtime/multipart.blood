@@ -1,0 +1,187 @@
+namespace plasma
+
+@derive(Copy)
+priv enum MultipartError { Invalid, Header, Size, Total, Parts, Files, Cancelled }
+
+// A parameter can contain semicolons and quoted pairs. Boundary names
+// ignore case and keep the first occurrence. Disposition uses the last.
+priv fn parameter(header: str, key: str, boundary: bool = false) -> Option<str> {
+    let bytes: [u8] = header
+    let at = std.bytes.find_byte(bytes, 0, bytes.len, ';')
+    let found: Option<str> = .None
+    while at < bytes.len {
+        at += 1
+        let eq = std.bytes.find_byte2(bytes, at, bytes.len, '=', ';')
+        if eq == bytes.len { break }
+        if bytes[eq] == ';' { at = eq; continue }
+        let name = header[at..eq].trim()
+        at = eq + 1
+        while at < bytes.len && http.is_ows(bytes[at]) { at += 1 }
+        let quoted = at < bytes.len && bytes[at] == '"'
+        if quoted { at += 1 }
+        let value: Vec<u8> = []
+        while at < bytes.len {
+            if quoted && bytes[at] == '"' { at += 1; break }
+            if !quoted && bytes[at] == ';' { break }
+            if bytes[at] == '\\' && at + 1 < bytes.len { at += 1 }
+            value.push(bytes[at])
+            at += 1
+        }
+        if name == key || (boundary && name.eq_ignore_ascii_case(key)) {
+            let raw = std.text.from_utf8(value) ?? ""
+            found = .Some(if quoted { raw.clone() } else { raw.trim() })
+            if boundary { return move found }
+        }
+        at = std.bytes.find_byte(bytes, at, bytes.len, ';')
+    }
+    found
+}
+
+priv fn part_text(bytes: [u8]) -> Result<str, MultipartError> {
+    let start: u64 = if std.bytes.starts_with(bytes, [0xef, 0xbb, 0xbf]) { 3 } else { 0 }
+    let .Ok(value) = (try std.text.from_utf8_slice(bytes[start..])) else { return .Err(.Invalid) }
+    .Ok(move value)
+}
+
+priv fn upload_name(disposition: str) -> Option<str> {
+    if parameter(disposition, "filename*") is .Some(ext) {
+        let charset_end = ext.find("'") ?? ext.len()
+        if charset_end < ext.len() {
+            let language_end = ext.find_from("'", charset_end + 1) ?? ext.len()
+            if language_end + 1 < ext.len() {
+                let encoding = ext[0..charset_end].clone().ascii_lower_str()
+                let data: view str = ext[language_end + 1..]
+                if encoding == "utf-8" || encoding == "utf8" {
+                    let decoded = ""
+                    std.enc.push_percent_decode_lossy(mut decoded, data)
+                    return .Some(move decoded)
+                }
+                if encoding == "iso-8859-1" || encoding == "windows-1252" {
+                    let bytes = std.enc.percent_decode_bytes(data) ?? []
+                    if !bytes.is_empty() { return .Some(std.text.from_windows_1252(bytes.view_of())) }
+                }
+            }
+        }
+    }
+    parameter(disposition, "filename")
+}
+
+priv fn append_part(mut form: FormData, headers: [u8], body: [u8], limits: UploadLimits)
+    -> Result<(), MultipartError> {
+    let raw = part_text(headers)?
+    let disposition = ""
+    let media = ""
+    for line in raw.split_views("\r\n") {
+        let .Ok(colon) = (try line.find(":")) else { continue }
+        let name = line[0..colon].trim().ascii_lower_str()
+        if name == "content-disposition" {
+            if !disposition.is_empty() { return .Err(.Invalid) }
+            disposition = line[colon + 1..].trim()
+        } else if name == "content-type" {
+            if !media.is_empty() { return .Err(.Invalid) }
+            let value = line[colon + 1..].trim()
+            media = value[0..(value.find(";") ?? value.len())].trim()
+        }
+    }
+    let field = parameter(disposition, "name") ?? ""
+    if field.is_empty() { return .Ok(()) }
+    let filename = upload_name(disposition)
+    if filename.is_some() || media == "application/octet-stream" {
+        if form.files.len() >= limits.max_files { return .Err(.Files) }
+        let name = filename ?? "file-upload"
+        let media_type = if media.is_empty() { "application/octet-stream" } else { media.ascii_lower_str() }
+        form.order.push(.File(form.files.len()))
+        form.files.push(Upload { field, name, media_type, bytes: body.to_vec() })
+    } else {
+        form.add_text(move field, part_text(body)?)
+    }
+    .Ok(())
+}
+
+// Overlap search windows by the delimiter length minus one, so a boundary
+// across a cancellation checkpoint is still recognised exactly once.
+priv fn find_boundary(body: [u8], start: u64, marker: [u8], cancelled: || -> bool,
+                      capacity: u64, exceeded: MultipartError)
+    -> Result<u64, MultipartError> {
+    let at = start
+    while at < body.len {
+        if cancelled() { return .Err(.Cancelled) }
+        let end = at + std.num.min<u64>(body.len - at, 16384 + marker.len - 1)
+        let pos = std.bytes.find(body, at, end, marker)
+        if pos < end {
+            if pos - start > capacity { return .Err(exceeded) }
+            return .Ok(pos)
+        }
+        // Keep at most one possible partial delimiter out of the count.
+        // A missing closing marker must not hide an observed size violation.
+        if end - start >= marker.len && end - start - marker.len >= capacity { return .Err(exceeded) }
+        if end == body.len { break }
+        at += 16384
+    }
+    .Err(.Invalid)
+}
+
+priv fn multipart(mut form: FormData, body: [u8], media: str, limits: UploadLimits, cancelled: || -> bool)
+    -> Result<(), MultipartError> {
+    let boundary = parameter(media, "boundary", true) ?? ""
+    if boundary.is_empty() || boundary.len() > 70 { return .Err(.Invalid) }
+    for c in boundary.chars() { if c < 32 || c > 126 { return .Err(.Invalid) } }
+    let marker = "\r\n--$boundary"
+    let delimiter: [u8] = marker
+    let at = if std.bytes.starts_with(body, delimiter[2..]) { delimiter.len - 2 }
+             else { find_boundary(body, 0, delimiter, cancelled, body.len, .Invalid)? + delimiter.len }
+    let count: u64 = 0
+    let total: u64 = 0
+    while true {
+        if cancelled() { return .Err(.Cancelled) }
+        let closing = std.bytes.starts_with(body[at..], "--")
+        if closing { at += 2 }
+        while at < body.len && http.is_ows(body[at]) { at += 1 }
+        if closing && at == body.len { break }
+        if !std.bytes.starts_with(body[at..], "\r\n") { return .Err(.Invalid) }
+        if closing { break }
+        at += 2
+        // Enforce the header cap before decoding or allocating header text.
+        let room = std.num.min<u64>(body.len - at, limits.max_header_size)
+        let end = at + room + std.num.min<u64>(body.len - at - room, 4)
+        let header_end = std.bytes.find(body, at, end, "\r\n\r\n")
+        if header_end == end {
+            if body.len - at > limits.max_header_size { return .Err(.Header) }
+            return .Err(.Invalid)
+        }
+        let start = header_end + 4
+        let remaining = limits.max_total_size - total
+        let cap = std.num.min<u64>(limits.max_file_size, remaining)
+        let exceeded: MultipartError = if remaining < limits.max_file_size { .Total } else { .Size }
+        let stop = find_boundary(body, start, delimiter, cancelled, cap, exceeded)?
+        total += stop - start
+        count += 1
+        if count > limits.max_parts { return .Err(.Parts) }
+        append_part(mut form, body[at..header_end], body[start..stop], limits)?
+        at = stop + delimiter.len
+    }
+    .Ok(())
+}
+
+fn parse_multipart(mut req: Request, limits: UploadLimits, suppress_errors: bool, cancelled: || -> bool)
+    -> Option<Response> {
+    if req.form.parsed || req.method == "GET" || req.method == "HEAD" ||
+        !req.media_type().starts_with("multipart/") { return .None }
+    let form = FormData { parsed: true }
+    let result = multipart(mut form, req.body.view_of(), req.header("Content-Type") ?? "", limits, cancelled)
+    // Publish fields only after validating the closing boundary.
+    match move result {
+        .Ok(_) => req.form = move form,
+        .Err(.Invalid) => {
+            if !suppress_errors { return .Some(text("Invalid multipart form", 400)) }
+            req.form = FormData { parsed: true }
+        },
+        .Err(.Header) => return .Some(text("Part headers too large", 413)),
+        .Err(.Size) => return .Some(text("Part too large", 413)),
+        .Err(.Total) => return .Some(text("Form too large", 413)),
+        .Err(.Parts) => return .Some(text("Too many parts", 413)),
+        .Err(.Files) => return .Some(text("Too many files", 413)),
+        .Err(.Cancelled) => return .Some(text("Cancelled", 503)),
+    }
+    .None
+}

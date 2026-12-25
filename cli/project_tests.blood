@@ -1,5 +1,23 @@
 namespace plasmac
 
+test "the portable compiler, both workspaces and their package tags agree" {
+    provide { std.sys.SystemFs } {
+        for dir in ["", "tutorial/"] {
+            let workspace = std.sys.Fs.read_text("${dir}workspace.blood")?
+            assert workspace.contains("toolchain: \"$BLOOD_VERSION\"")
+            let lock = std.sys.Fs.read_text("${dir}package.lock")?
+            let tagged = false
+            for line in std.text.lines(lock) {
+                if line.contains("ref: ") {
+                    assert line.contains("ref: \"refs/tags/v$BLOOD_VERSION\"")
+                    tagged = true
+                }
+            }
+            assert tagged
+        }
+    }
+}
+
 test "new requires a recognised starter and a complete lesson number" {
     assert new_starter(["new", "example"]) == .Ok(starter(0))
     assert new_starter(["new", "example", "--weather"]) == .Ok(starter(7))
@@ -157,5 +175,32 @@ test "skill discovery needs no project and only reads named bundled inputs" {
         assert skill_command(["skills", "show"]).is_err()
         assert skill_command(["skills", "install", "elsewhere"]).is_err()
         assert !std.sys.Fs.exists(".agents")?
+    }
+}
+
+test "the album editor is an independent SQLite starter" {
+    let plan = Starter { lesson: 0, client: false, sqlite: true, example: .Albums }
+    assert new_starter(["new", "demo", "--albums"]) == .Ok(plan)
+    for flag in ["--client", "--weather", "--albums", "--sqlite"] {
+        assert new_starter(["new", "demo", "--albums", flag.clone()]) is .Err(_)
+        assert new_starter(["new", "demo", flag.clone(), "--albums"]) is .Err(_)
+    }
+}
+
+test "the stream starter needs only the server runtime" {
+    let plan = Starter { lesson: 0, client: false, sqlite: false, example: .Stream }
+    assert new_starter(["new", "demo", "--stream"]) == .Ok(plan)
+    for flag in ["--client", "--weather", "--albums", "--sqlite", "--stream"] {
+        assert new_starter(["new", "demo", "--stream", flag.clone()]) is .Err(_)
+        assert new_starter(["new", "demo", flag.clone(), "--stream"]) is .Err(_)
+    }
+}
+
+test "the multipart example uses no optional packages" {
+    let plan = Starter { lesson: 0, client: false, sqlite: false, example: .Uploads }
+    assert new_starter(["new", "demo", "--uploads"]) == .Ok(plan)
+    for flag in ["--client", "--weather", "--albums", "--sqlite", "--stream", "--uploads"] {
+        assert new_starter(["new", "demo", "--uploads", flag.clone()]) is .Err(_)
+        assert new_starter(["new", "demo", flag.clone(), "--uploads"]) is .Err(_)
     }
 }

@@ -1,0 +1,140 @@
+namespace plasma
+
+/// Opt in with one named data-plasma-view and data-plasma-nav on links
+/// or GET forms. Browsers without the Navigation API keep native behaviour.
+priv fn navigation_source() -> str {
+    r#"
+  const nav = window.navigation
+  const selector = '[data-plasma-view]'
+  const views = document.querySelectorAll(selector)
+  if (!nav?.currentEntry || !window.NavigateEvent || !('sourceElement' in NavigateEvent.prototype) ||
+      views.length !== 1 || !views[0].dataset.plasmaView || document.querySelector('base')) return
+  let view = views[0]
+  const name = view.dataset.plasmaView
+  const entries = new Set()
+  let active
+  const flush = '<!-- rmx:flush document -->'
+  const finish = '<!--rmx:template-end--></template>'
+
+  function remember() {
+    const entry = nav.currentEntry
+    if (entries.has(entry.key)) return
+    entries.add(entry.key)
+    entry.addEventListener('dispose', () => entries.delete(entry.key), { once: true })
+  }
+
+  function optedIn(event) {
+    if (event.navigationType === 'traverse') return entries.has(event.destination.key)
+    const el = event.sourceElement
+    if (!(el instanceof Element)) return false
+    const link = Element.prototype.closest.call(el, 'a[href]')
+    if (link) return link.hasAttribute('data-plasma-nav') && !link.hasAttribute('download') &&
+      !link.hasAttribute('referrerpolicy') &&
+      !link.relList.contains('external') && !link.relList.contains('noreferrer')
+    const form = el instanceof HTMLFormElement ? el : el.form
+    if (!(form instanceof HTMLFormElement)) return false
+    const attr = key => Element.prototype.getAttribute.call(form, key)
+    const method = (el !== form ? el.getAttribute('formmethod') : null) ?? attr('method') ?? 'get'
+    return attr('data-plasma-nav') !== null && method.toLowerCase() === 'get' &&
+      !/\bnoreferrer\b/i.test(attr('rel') ?? '')
+  }
+
+  async function visit(event, controller) {
+    // The browser has committed the URL, even if the next navigation
+    // interrupts this fetch before a single byte arrives. Back can revisit it.
+    remember()
+    const { signal } = controller
+    if (signal.aborted || event.signal.aborted) return
+    const cancel = () => controller.abort()
+    event.signal.addEventListener('abort', cancel, { once: true })
+    const url = event.destination.url
+    const frames = registry()
+    const parser = new DOMParser()
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    let committed = false
+    let buffer = ''
+    let size = 0
+    let reader
+    function consume() {
+      if (!committed) {
+        const cut = buffer.indexOf(flush)
+        if (cut < 0) return
+        const doc = parser.parseFromString(buffer.slice(0, cut), 'text/html')
+        const next = doc.querySelectorAll(selector)
+        if (next.length !== 1 || next[0].dataset.plasmaView !== name ||
+            doc.querySelector('base') || !view.isConnected) throw Error('Different document')
+        frames.index(next[0], doc)
+        if (signal.aborted) return
+        superseded = true
+        initial.clear()
+        const old = view
+        view = next[0]
+        replaceRegion([old], view, () => old.replaceWith(view))
+        committed = true
+        if (signal.aborted) return
+        document.title = doc.title
+        buffer = buffer.slice(cut + flush.length)
+      }
+      while (!signal.aborted) {
+        const cut = buffer.indexOf(finish)
+        if (cut < 0) return
+        const packet = buffer.slice(0, cut + finish.length)
+        buffer = buffer.slice(cut + finish.length)
+        const doc = parser.parseFromString('<body>' + packet, 'text/html')
+        const tpl = doc.body.firstElementChild
+        if (!(tpl instanceof HTMLTemplateElement) || tpl.nextElementSibling) throw Error('Invalid frame')
+        frames.apply(tpl)
+      }
+    }
+    try {
+      const response = await fetch(url, { mode: 'same-origin', redirect: 'error', signal,
+        headers: { Accept: 'text/html' } })
+      if (!response.ok || !response.body || !/^text\/html(?:;|$)/i.test(response.headers.get('content-type') ?? ''))
+        throw Error('Expected HTML')
+      reader = response.body.getReader()
+      while (!signal.aborted) {
+        const { done, value } = await reader.read()
+        if (signal.aborted) return
+        if (done) {
+          buffer += decoder.decode()
+          consume()
+          if (!committed) throw Error('Missing document flush')
+          return
+        }
+        size += value.byteLength
+        if (size > 256 * 1024) throw Error('Response too large')
+        buffer += decoder.decode(value, { stream: true })
+        consume()
+      }
+    } catch {
+      // A failed tail leaves the committed fallback usable. Before commit,
+      // retry as a normal document load with the browser's own error handling.
+      if (!signal.aborted && !committed) location.replace(url)
+    } finally {
+      event.signal.removeEventListener('abort', cancel)
+      controller.abort()
+      reader?.releaseLock()
+      frames.clear()
+      if (active === controller) active = undefined
+    }
+  }
+
+  remember()
+  // Let the browser scroll to fragments, but keep their entries associated
+  // with this view when returning from a different page.
+  nav.addEventListener('currententrychange', ({ from }) => {
+    if (entries.has(from.key) && from.url.split('#')[0] === location.href.split('#')[0]) remember()
+  })
+  nav.addEventListener('navigate', event => {
+    if (!event.canIntercept || event.defaultPrevented || event.hashChange || event.formData ||
+        event.downloadRequest != null || event.navigationType === 'reload' || !optedIn(event) ||
+        new URL(event.destination.url).origin !== location.origin) return
+    const controller = new AbortController()
+    event.intercept({ handler: () => visit(event, controller),
+      focusReset: sources ? 'manual' : 'after-transition' })
+    active?.abort()
+    active = controller
+  })
+  window.addEventListener('pagehide', () => active?.abort())
+"#
+}

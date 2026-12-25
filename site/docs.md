@@ -8,28 +8,34 @@ Plasma is a web framework written in [Blood](https://blood-lang.org/). Use the s
 
 ## Create a project
 
-Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19), Git and a native compiler and linker. On Apple silicon, the Xcode Command Line Tools supply the build tools. The first build downloads the pinned packages.
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
 
-From a directory where you keep projects, build the CLI and add it to this terminal’s path.
+You can [download Plasma v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) for Apple silicon or ARM64 Linux with glibc. These archives are unsigned. Check the SHA-256 against the release checksums, extract the matching archive and add the directory containing `plasma` to your `PATH`.
+
+To build the CLI from source instead, start in a directory where you keep projects. The CLI and the tutorial reader have separate package locks.
 
 ```sh
-git clone https://github.com/plasmaframework/plasma.git
+git clone --branch v0.1.0-alpha.1 https://github.com/plasmaframework/plasma.git
 cd plasma
+blood pkg fetch
+(cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
 export PATH="$PWD/bin:$PATH"
 cd ..
 ```
 
-Create a small app alongside the checkout.
+Check that `plasma --version` prints `0.1.0-alpha.1`, then create a small app. Each new project records its generator version in `PLASMA_VERSION`. Run `blood pkg fetch` in the app before compiling or testing. Blood verifies the locked packages and needs network access on a fresh machine. With the pinned Git mirror cached, you can use `blood pkg fetch --offline`.
 
 ```sh
+plasma --version
 plasma new hello
 cd hello
+blood pkg fetch
 plasma test
 plasma dev
 ```
 
-Open `http://127.0.0.1:8055/hello/Plasma`. Change the greeting in `app/main.blood`, save and refresh. Plasma recompiles Blood sources and keeps the last working server if a build fails. Press Ctrl+C to stop it.
+Open `http://127.0.0.1:8055/hello/Plasma`. Change the greeting in `app/main.blood` and save. Plasma recompiles Blood sources, reloads the page on success and keeps the last working server if a build fails. With JavaScript disabled, refresh manually. Press Ctrl+C to stop.
 
 The default port is `8055`. It spells BOSS if you squint. The standards committee was unavailable. Use `plasma dev --port 8056` if it’s busy.
 
@@ -43,7 +49,7 @@ Save this block as `app/routes_tests.blood` inside `hello`. Run `plasma test` to
 namespace app
 
 test "a route can build its own URL" {
-    provide { std.sys.Fs.Empty, Welcome } {
+    provide { std.sys.Fs.Empty, Welcome, plasma.Local } {
         let routes = router()
         let params = [plasma.Param { name: "name", value: "Blue Sky" }]
         let .Some(path) = routes.href("greeting", params) else { assert false; return }
@@ -64,7 +70,9 @@ Register public files explicitly with `routes.asset("/style.css", "public/style.
 
 ## HTML and JSON
 
-A Blood layer provides `plasma.App`. Its `handle` method receives a `plasma.Request` and returns a `plasma.Response`. Read a query value with `req.query("q")`, a header with `req.header("Accept")` and the buffered body with `req.body.view_of()`. The default request limit is 8 KiB.
+The starter’s `Welcome` layer provides `plasma.WorkerApp`. Its `respond` method receives a `plasma.Request` and a cancellation check, then returns a `plasma.Response`. Use `plasma.Local` alongside the worker in a test to dispatch the same request in memory. Existing `plasma.App` layers can still use `handle` with `plasma.serve`.
+
+Read a query value with `req.query("q")`, a header with `req.header("Accept")` and the buffered body with `req.body.view_of()`. The default body limit is 8 KiB.
 
 Use `plasma.html` for rendered markup, `plasma.text` for plain text and `plasma.json` for values that implement `std.Json`. The second argument sets the status. It defaults to 200.
 
@@ -113,7 +121,13 @@ test "validate a form and redirect to the saved item" {
 
 Use `form.get` for the first value and `form.all` for repeated names. The `required`, `integer` and `choice` checks collect errors. If `form.valid()` is false, use `form.issue(name)` and the original values to render the page with status 422. Write to storage only after validation. A 303 redirect makes the browser issue a fresh GET.
 
-Only URL-encoded text fields are supported here. File uploads and multipart parsing are still open.
+For a page and action with independent route names, use `routes.form_routes("/", plasma.FormRoutes { page: "home", action: "inspect" })`. The [Parcel starter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.1/tutorial/uploads/main.blood.in) uses this pair for a file inspector.
+
+### Inspect multipart uploads
+
+Run `plasma new parcel --uploads`, enter `parcel`, then run `blood pkg fetch` and `plasma dev`. Choose one to three sample files. Submit an empty file, then try one larger than 128 KiB to see a 413 response. The form works without JavaScript.
+
+Use a POST form with `enctype="multipart/form-data"` and the `.Multipart` layer on the receiving route. Set a whole-body cap with `router.max_body` and separate limits with `plasma.UploadLimits`. The server buffers the request before parsing it. Read the files from `req.form.files`. Parcel displays escaped metadata and discards the contents. If you keep files, choose a private destination yourself. Never use a supplied filename as a path.
 
 ## Middleware
 
@@ -151,11 +165,13 @@ test "a guard can stop an action" {
 }
 ```
 
-For a form action, `ctx.with_form(plasma.FormOptions { strict: true })` makes decoded fields available as `ctx.form`. An unsupported submission returns 415 before the action runs. Middleware is synchronous and scoped to the handler. Global asynchronous middleware and cancellation remain open.
+For a URL-encoded form action, `ctx.with_form(plasma.FormOptions { strict: true })` makes decoded fields available as `ctx.form`. An unsupported submission returns 415 before the action runs.
+
+To process requests across handlers, use a `plasma.Chain` with `plasma.serve_pipeline`. Add layers in entry order. A layer that returns a response early skips the rest of the chain. The completed outer layers still run their response callbacks in reverse order. The [Albums starter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.1/tutorial/albums/main.blood.in) decodes a form before applying its method override and validating the edit.
 
 ## HTTP client
 
-Start a second project with `plasma new inventory --client --sqlite`. Use either flag alone when you only need one package. Each generated app includes the sources, tests, notices and lockfile for the selected packages.
+Start a second project with `plasma new inventory --client --sqlite`. Enter `inventory` and run `blood pkg fetch`. Use either flag alone when you only need one package. Each generated app includes the sources, tests, notices and lockfile for the selected packages.
 
 The live client uses `plasma.client.Live`. Construct a request with `plasma.client.Request.get(url)` and call `plasma.client.fetch`. A transport failure returns `.Err`. Even a 404 is a successful exchange, so check `reply.status` or `reply.ok()` before decoding the body.
 
@@ -201,7 +217,11 @@ plasma build
 ./bin/app
 ```
 
-Use `HOST` and `PORT` to choose the listening address. The default is `127.0.0.1:8055`. Start the binary from the project root so it can find any templates and assets you registered. Keep the [licence notices](../NOTICES.md) with redistributed builds.
+Use `HOST` and `PORT` to choose the listening address. The default is `127.0.0.1:8055`. Use a fixed development port so the browser can reconnect after a rebuild. Start the binary from the project root so it can find any templates and assets you registered. Keep the [licence notices](../NOTICES.md) with redistributed builds.
+
+### Concurrent requests
+
+`plasma.serve_concurrent` uses a bounded pool so a slow lookup can leave another worker free to answer a request. The default limit is 32 requests in flight. A full pool returns 503. Check `cancelled()` after a wait and before expensive work. Disconnecting cannot undo a completed write.
 
 ## Working with agents
 
@@ -214,7 +234,7 @@ Install [Blood and the build tools](#create-a-project). Open the folder where yo
 ```prompt
 Build a small inventory tool in Blood with Plasma. Read the setup skill at https://raw.githubusercontent.com/plasmaframework/plasma/main/.agents/skills/plasma-start/SKILL.md
 
-If the CLI is missing, build it in a separate checkout. Run plasma new stockroom --sqlite in a free location. Work inside stockroom and read its AGENTS.md.
+If the CLI is missing, build it in a separate checkout. Run plasma new stockroom --sqlite in a free location. Work inside stockroom, read its AGENTS.md and run blood pkg fetch.
 
 Use plasma-routes and plasma-data. At /items, list items and add a form to save a name and quantity in SQLite. Reject a negative quantity with 422 and keep the entered values. Redirect after a successful save.
 
@@ -231,6 +251,7 @@ Build the CLI once using [Create a project](#create-a-project). From a directory
 plasma skills list
 plasma new inventory --client --sqlite
 cd inventory
+blood pkg fetch
 plasma test
 ```
 
@@ -257,6 +278,32 @@ For a second task, ask it to use `plasma-data` to store the results of a success
 With the current CLI, run `plasma skills install` in the directory containing `plasma.json`. It adds missing files, keeps an existing `AGENTS.md` and stops before writing if a skill has local changes. Review the difference with `plasma skills show NAME`. If you keep your own instructions, add a link to each relevant skill there.
 
 ## Examples
+
+### Stream a ferry board
+
+[Harbour](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.1/tutorial/stream/main.blood.in) sends the first page while the wharf and timetable are still loading. The wharf starts a nested lookup for boarding access. Run it in a new directory with room for at least three Blood workers.
+
+```sh
+plasma new harbour --stream
+cd harbour
+blood pkg fetch
+plasma dev
+```
+
+Type a trip note and reverse the route. In browsers with the Navigation API, an opted-in GET replaces the named view and updates the title. Hydration attaches the `TripNote` function to server-rendered controls. A mounted component with a matching name and key keeps its draft and selection across view changes. Change the key when switching records. Without scripting, use **View full board** to get the complete page.
+
+In `plasma dev`, edit `public/board.css` or change the label in `public/board.js`. The stylesheet or declared component module updates in place. Save your draft before editing Blood, watched templates or ordinary scripts, which trigger a full reload. The watcher does not follow transitive imports.
+
+To stream your own page, reserve producers with `plasma.Workers { producers: 2 }`, create a `plasma.Frames` builder and call `deferred` for each slow section. Give it a useful fallback for failed lookups. Implement `WorkerApp.frame` for the result, include a classic script serving `plasma.frame_script()` after the fallbacks and return `page.document()`. Escape dynamic values. Each response can contain up to eight frames, including nested frames.
+
+### Try the other starters
+
+- Run `plasma new parcel --uploads` to inspect [multipart submissions](#forms-and-actions).
+- Run `plasma new library --albums` for a SQLite editor. Save the same record from two tabs to see how revision checks protect a newer edit.
+
+In each new project, run `blood pkg fetch`, then `plasma dev`. Stop one server before starting the next on the same port.
+
+### Follow a tutorial
 
 [Cirrus](https://github.com/plasmaframework/cirrus) uses the HTTP client and SQLite. The [seven-lesson tutorial](../tutorial/weather.md) builds the weather app from a single route through to a journal.
 

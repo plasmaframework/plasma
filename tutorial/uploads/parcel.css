@@ -1,0 +1,41 @@
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #6983a3 transparent }
+body { margin: 0; color: #102b4e; background: #f3f7fc; font: 1rem/1.5 system-ui, sans-serif }
+header { color: white; background: #102b4e }
+header div, main, footer { width: min(39rem, 90%); margin-inline: auto }
+header div, header a, li, .total { display: flex; align-items: center; justify-content: space-between; gap: 1rem }
+header div { min-height: 4.5rem; font-size: .875rem; color: #c5dbf8 }
+header a { gap: .55rem; color: white; font-size: 1.4rem; font-weight: 700; letter-spacing: -.04em; text-decoration: none }
+svg { width: 1.5em }
+main { margin-top: clamp(1.5rem, 6vh, 4.5rem); padding: clamp(1.25rem, 5vw, 2.6rem);
+  border: 1px solid #d5e1f0; border-radius: 1.1rem; background: white; box-shadow: 0 12px 38px #14365c0a; overflow-wrap: anywhere }
+h1 { margin: 0; font-size: clamp(1.8rem, 6vw, 2.5rem); letter-spacing: -.035em; line-height: 1.15 }
+p, footer, small, label span { color: #47607c }
+p { margin: .7rem 0 0 }
+footer { padding: 1.2rem .5rem 2.2rem; text-align: center; font-size: .875rem }
+form { margin-top: 2rem }
+label { display: block; margin: 1.4rem 0 .5rem; font-weight: 600 }
+label span { font-size: .85rem; font-weight: 400; margin-left: .35rem }
+input { display: block; width: 100%; min-width: 0; border: 1px solid #9fb5cf; padding: .75rem .9rem; border-radius: .55rem; color: inherit; font: inherit }
+input::placeholder { color: #61758e }
+input[type=file] { padding: 1rem; background: #f2f7ff; border: 1px dashed #658bc1; font-size: .9rem; cursor: pointer }
+input::file-selector-button { padding: .65rem .9rem; border: 1px solid #a4bddd; border-radius: .4rem; background: white; color: #144d91; margin-right: .8rem; font: inherit; font-weight: 600; cursor: pointer }
+input::file-selector-button:hover { background: #e5f0ff }
+#limits { margin-top: .5rem; font-size: .875rem }
+button, .back { display: flex; align-items: center; justify-content: center; gap: .65rem; width: 100%; margin-top: 1.75rem;
+  border: none; padding: .7rem 1rem; border-radius: .55rem; font: inherit; font-weight: 650; color: #102340; background: #ff9558; text-decoration: none; cursor: pointer }
+button:hover, .back:hover { background: #ffac73 }
+button span, .back span { font-size: 1.3rem }
+:focus-visible { outline: 3px solid #3978ce; outline-offset: 3px }
+[role=alert] { color: #812908; background: #fff1e6; padding: .9rem; margin-top: 1.4rem; border-left: 3px solid #e7652d }
+ul { margin: 1.3rem 0; padding: 0; list-style: none }
+li { border-bottom: 1px solid #d2deeb; padding: 1rem 0 }
+li div { min-width: 0; font-weight: 600 }
+small { display: block; font-weight: 400 }
+strong { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 600 }
+.total { color: inherit }
+@media(max-width: 26rem) {
+  input[type=file] { padding: .55rem }
+  li { align-items: flex-start; flex-direction: column; gap: .3rem }
+  .total, header div { flex-wrap: wrap; gap: .3rem }
+  form { margin-top: 1.25rem }
+}

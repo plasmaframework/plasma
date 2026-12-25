@@ -1,0 +1,159 @@
+namespace plasma
+
+test "resolved content needs no producers and metadata cannot close its script" {
+    let page = Frames.new()
+    page.trusted("<main>")
+    page.text("</main>&")
+    page.blocking("/a?</script>\"&", .Ok("<b>Ready</b>"))
+    page.trusted("</main>")
+    let res = page.fragment(201)
+    assert res.status == 201 && !res.is_streaming()
+    let body = res.body_text()
+    assert body.starts_with("<main>&lt;/main&gt;&amp;<!-- rmx:f:f00000001 --><b>Ready</b><!-- /rmx:f --></main>")
+    assert body.contains("\"status\":\"resolved\",\"src\":\"/a?\\u003c/script>\\\"&\"")
+    assert body.split("</script>").len() == 2 && body.ends_with("<!-- rmx:flush fragment -->")
+}
+
+test "a failed blocking result discards all earlier work and diagnostic details" {
+    let page = Frames.new()
+    page.deferred("/one", "Waiting")
+    page.blocking("/two", .Err("private error"))
+    let res = page.document()
+    assert res.status == 500 && !res.is_streaming()
+    assert !res.body_text().contains("private") && !res.body_text().contains("Waiting")
+}
+
+test "shell, frame count, source and template limits are bounded" {
+    for n in [8u64, 9u64] {
+        let page = Frames.new()
+        for _ in 0..n { page.deferred("/same", "Waiting") }
+        let res = page.fragment()
+        assert res.is_streaming() == (n == 8)
+        if n == 8 {
+            assert res.body_text().contains("<!-- rmx:f:f00000008 -->")
+        } else { assert res.status == 500 }
+    }
+    let page = Frames.new()
+    page.trusted(std.text.repeat("x", MAX_SHELL))
+    assert page.document().status == 500
+    assert stream(std.text.repeat("x", MAX_SOURCE), "text/plain").is_streaming()
+    assert stream(std.text.repeat("x", MAX_SOURCE + 1), "text/plain").status == 500
+    assert template_chunk("f00000001", .Ok(std.text.repeat("x", MAX_CHUNK))) is .More(_)
+    assert template_chunk("f00000001", .Ok(std.text.repeat("x", MAX_CHUNK + 1))) is .Done
+    assert template_chunk("f00000001", .Err("private")) is .Done
+}
+
+test "a nested shell scopes repeated sources and accounts for children in its limit" {
+    let page = Frames.new()
+    page.blocking_tree("/same") { mut branch =>
+        branch.nested("/same", "Loading")
+        branch.blocking_tree("/same") { mut child =>
+            child.deferred("/same", "Loading")
+            .Ok(())
+        }
+        .Ok(())
+    }
+    page.deferred("/same", "Loading")
+    assert page.count == 5 && page.pending.len() == 3
+    assert page.pending[0].id == "f00000009" && page.pending[0].scope == 9
+    assert page.pending[1].id == "f00000051" && page.pending[1].scope == 0
+    assert page.pending[2].id == "f00000005" && page.pending[2].scope == 0
+    page.blocking_tree("/more") { mut branch =>
+        for _ in 0..3 { branch.deferred("/extra", "Loading") }
+        .Ok(())
+    }
+    assert page.fragment().status == 500
+}
+
+test "a failed blocking tree discards its children before the shell" {
+    let page = Frames.new()
+    page.blocking_tree("/parent") { mut child =>
+        child.deferred("/child", "Wait")
+        .Err("private")
+    }
+    let res = page.document()
+    assert res.status == 500 && !res.is_streaming() && !res.body_text().contains("private")
+}
+
+test "dynamic children are submitted after their parent and share the response budget" {
+    let jobs = std.sync.Channel.new<StreamJob>(1)
+    defer jobs.release()
+    let out = std.bytes.Bytes.new()
+    let meta = http.RequestMeta { request_id: 58 }
+    for count in [7u64, 8u64] {
+        let state = StreamState { plan: .Frames { sources: [], count }, active: 1 }
+        let child = Frames { scope: 1 }
+        child.deferred("/child", "Loading")
+        state.complete(true, .More([42]), move child)
+        assert state.active == 0 && !state.failed
+        if count == 8 {
+            assert state.step(meta, jobs, mut out) is .Done
+            assert jobs.len() == 0
+        } else {
+            assert state.step(meta, jobs, mut out) is .More
+            assert jobs.len() == 0 && out.len() == 1
+            assert state.step(meta, jobs, mut out) is .Wait
+            let .Ok(job) = jobs.try_recv() else { assert false; return }
+            assert job.id == "f00000009" && job.src == "/child"
+        }
+    }
+}
+
+priv layer DeferredProbe: App {
+    fn handle(_req: Request) -> Response {
+        let page = Frames.new()
+        page.deferred("/slow", "<p>Wait</p>")
+        page.fragment()
+    }
+}
+
+test "in-memory fetch exposes only the shell and serial HTTP refuses partial output" {
+    provide { DeferredProbe, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/", "home")
+        let response = router.fetch(Request.new("GET", "/"))
+        assert response.is_streaming() && response.body_text().contains("<p>Wait</p>")
+        let head = router.fetch(Request.new("HEAD", "/"))
+        assert head.body.is_empty() && !head.is_streaming()
+        let raw = wire_request(router, "GET / HTTP/1.1\r\nHost: local\r\n\r\n")
+        assert raw.starts_with("HTTP/1.1 500 ") && !raw.contains("<p>Wait</p>")
+    }
+}
+
+test "pulling before the previous chunk arrives cannot schedule another read" {
+    let jobs = std.sync.Channel.new<StreamJob>(1)
+    defer jobs.release()
+    let state = StreamState { plan: .Bytes("download") }
+    let meta = http.RequestMeta { request_id: 42 }
+    let out = std.bytes.Bytes.new()
+    assert state.step(meta, jobs, mut out) is .Wait
+    let .Ok(first) = jobs.try_recv() else { assert false; return }
+    assert first.index == 0 && first.meta.request_id == 42
+    for _ in 0..5 { assert state.step(meta, jobs, mut out) is .Wait }
+    assert jobs.len() == 0 && state.next == 1
+    state.active -= 1
+    state.ready.push_back([42])
+    assert state.step(meta, jobs, mut out) is .More
+    assert out.len() == 1 && jobs.len() == 0
+    assert state.step(meta, jobs, mut out) is .Wait
+    let .Ok(second) = jobs.try_recv() else { assert false; return }
+    assert second.index == 1
+}
+
+test "a full channel retries the next frame once in submission order" {
+    let jobs = std.sync.Channel.new<StreamJob>(1)
+    defer jobs.release()
+    let state = StreamState { plan: .Frames { count: 2, sources: [
+        FrameSource { id: "one", src: "/same" }, FrameSource { id: "two", src: "/same" },
+    ] } }
+    let meta = http.RequestMeta { request_id: 17 }
+    let out = std.bytes.Bytes.new()
+    assert state.step(meta, jobs, mut out) is .Wait
+    assert state.next == 1 && state.active == 1
+    let .Ok(first) = jobs.try_recv() else { assert false; return }
+    assert first.id == "one"
+    assert state.step(meta, jobs, mut out) is .Wait
+    let .Ok(second) = jobs.try_recv() else { assert false; return }
+    assert second.id == "two"
+    assert state.next == 2 && state.active == 2
+}

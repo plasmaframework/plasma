@@ -6,9 +6,23 @@ struct Edit {
     version: i64,
 }
 
+/// Match JavaScript String.trim, counting Unicode scalars rather than UTF-8 bytes.
+/// Keep internal spaces intact, including the ones before the final non-space.
 fn note_text(raw: str) -> Option<str> {
-    let text = plasma.trimmed_text(raw, 500)?
-    if text.is_empty() { .None } else { .Some(text) }
+    let text = ""
+    let count: u64 = 0
+    let end: u64 = 0
+    for c in raw.chars() {
+        let space = c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
+        if space && count == 0 { continue }
+        text.push_char(std.text.Char(c))
+        count += 1
+        if !space {
+            if count > 500 { return .None }
+            end = text.len()
+        }
+    }
+    if end == 0 { .None } else { .Some(text[0..end].clone()) }
 }
 
 fn parse_edit(data: std.json.Value, deleting: bool) -> Option<Edit> {
@@ -32,10 +46,12 @@ fn notes(mut archive: Archive, req: plasma.Request) -> plasma.Response needs { s
             .Err(_) => plasma.error(500, "Cannot read the note"),
         }
     }
-    if req.cross_site() {
+    if req.header("sec-fetch-site") == .Some("cross-site") {
         return plasma.error(403, "Cross-site write")
     }
-    if !req.has_media_type("application/json") {
+    let content_type = req.header("content-type") ?? ""
+    let mime = content_type[0..(content_type.find(";") ?? content_type.len())].trim()
+    if !std.text.eq_ignore_ascii_case(mime, "application/json") {
         return plasma.error(415, "Expected application/json")
     }
     let bytes = req.body.view_of()

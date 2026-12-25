@@ -1,0 +1,161 @@
+namespace app
+
+fn routes() -> plasma.Router {
+    let r = plasma.Router.new()
+    r.add("GET", "/", "home")
+    r.form_routes("/albums/:id", plasma.FormRoutes { page: "edit", action: "save", method: "PATCH" })
+    r.asset("/albums.css", "public/albums.css", "text/css; charset=utf-8")
+    r
+}
+
+@derive(std.Json)
+struct Edit {
+    title: str,
+    artist: str,
+    version: i64,
+}
+
+fn draft() -> plasma.ContextKey<Edit> { plasma.ContextKey<Edit> { name: "albums.edit" } }
+
+// Validate the original request before interpreting its hidden method field.
+fn check_submission(mut req: plasma.Request) -> Option<plasma.Response> {
+    if req.method == "GET" || req.method == "HEAD" { return .None }
+    if req.method != "POST" && req.method != "PATCH" { return .None }
+    let host = req.header("Host") ?? ""
+    if (req.header("Sec-Fetch-Site") ?? "same-origin") != "same-origin" ||
+        (req.header("Origin") is .Some(origin) && (host.is_empty() || origin != "http://$host")) {
+        return .Some(plasma.text("Cross-site submission", 403))
+    }
+    if req.media_type() != "application/x-www-form-urlencoded" {
+        return .Some(plasma.text("Expected a URL-encoded form", 415))
+    }
+    .None
+}
+
+fn read_edit(mut req: plasma.Request) -> Option<plasma.Response> {
+    for key in ["title", "artist", "version"] {
+        if req.form.get_all(key).len() != 1 { return .Some(plasma.text("Expected one $key", 400)) }
+    }
+    let version = std.num.parse_i64(req.form.get("version") ?? "") ?? -1
+    if version < 1 { return .Some(plasma.text("Invalid revision", 400)) }
+    let title = req.form.get("title") ?? ""
+    let artist = req.form.get("artist") ?? ""
+    req.put(draft(), Edit { title: title.trim().clone(), artist: artist.trim().clone(), version })
+    .None
+}
+
+fn protect(mut _req: plasma.Request, mut res: plasma.Response) {
+    let _ = res.set_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+}
+
+layer Forms: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.After(protect))
+        chain.add(.Before(check_submission))
+        chain.add(.Form { max_fields: 4 })
+        chain.add(.MethodOverride {})
+        chain.add(.Before(read_edit), "save")
+        chain
+    }
+}
+
+fn prepare(mut db: plasma.sqlite.Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let _ = db.execute("CREATE TABLE IF NOT EXISTS albums (id INTEGER PRIMARY KEY, title TEXT NOT NULL, artist TEXT NOT NULL, version INTEGER NOT NULL)", [])?
+    let _ = db.execute("""
+        INSERT OR IGNORE INTO albums (id,title,artist,version) VALUES
+        (1,'Low Tide','Marlow Bay',1), (2,'Night Ferry','Ada Vale',1), (3,'After Rain','The Headlands',1)
+    """, [])?
+    .Ok(())
+}
+
+fn handle(mut db: plasma.sqlite.Database, req: plasma.Request, cancelled: || -> bool)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let id = std.num.parse_i64(req.param("id") ?? "") ?? 0
+    let .Some(row) = db.one("SELECT title,artist,version FROM albums WHERE id=?", [.Int(id)])?
+        else { return .Ok(plasma.text("Album not found", 404)) }
+    let current = Edit {
+        title: row.values[0].as_str() ?? "",
+        artist: row.values[1].as_str() ?? "",
+        version: row.values[2].as_i64() ?? 0,
+    }
+    if req.route == "edit" {
+        let notice = if req.query("saved") == .Some("${current.version}") { "Changes saved." } else { "" }
+        return .Ok(page(id, current, notice, 200))
+    }
+    let .Some(edit) = req.get(draft()) else { return .Ok(plasma.text("Missing edit", 400)) }
+    if edit.title.is_empty() || edit.artist.is_empty() {
+        return .Ok(page(id, edit, "Enter both an album title and an artist.", 422))
+    }
+    for value in [edit.title.clone(), edit.artist.clone()] {
+        if value.len() > 240 || value.contains("\0") || value.contains("\n") || value.contains("\r") {
+            return .Ok(page(id, edit, "Use one short line for each field.", 422))
+        }
+    }
+    if cancelled() { return .Ok(plasma.text("Cancelled", 503)) }
+    let changed = db.execute("UPDATE albums SET title=?, artist=?, version=version+1 WHERE id=? AND version=?",
+                             [.Text(edit.title.clone()), .Text(edit.artist.clone()), .Int(id), .Int(edit.version)])?
+    if changed == 0 { return .Ok(page(id, edit, "Another tab saved this album. Reload before editing again.", 409)) }
+    let path = routes().href("edit", req.params) ?? "/"
+    .Ok(plasma.redirect("$path?saved=${edit.version + 1}", 303))
+}
+
+fn close(move store: std.sync.Mutex<plasma.sqlite.Database>) needs { std.sys.Fs } {
+    plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store))
+}
+
+layer Library(move store: std.sync.Mutex<plasma.sqlite.Database>): plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock } {
+    defer close(move store)
+
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "home" { return plasma.redirect("/albums/1") }
+        std.sync.Mutex.with<plasma.sqlite.Database, plasma.Response>(store) { mut db =>
+            if cancelled() { return plasma.text("Cancelled", 503) }
+            let .Ok(res) = handle(mut db, req, cancelled) else { return plasma.text("Cannot access the album library", 500) }
+            res
+        }
+    }
+}
+
+fn run() -> Result<(), str> needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Poll,
+                                   std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+    let options = plasma.ServerOptions.from_env()?
+    let db = plasma.sqlite.Database.open("albums.sqlite")?
+    if prepare(mut db) is .Err(e) {
+        plasma.sqlite.Database.close(move db)
+        return .Err(e.clone())
+    }
+    provide { Forms, Library(std.sync.Mutex.new<plasma.sqlite.Database>(move db)) } {
+        plasma.serve_pipeline(routes(), "Albums", options.host, options.port)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        match run() {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}
+
+test "a native form saves once and a stale form preserves the first edit" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
+        let ready = prepare(mut db)
+        provide { Forms, Library(std.sync.Mutex.new<plasma.sqlite.Database>(move db)), plasma.Local } {
+            assert ready.is_ok()
+            let r = routes()
+            let chain = plasma.Pipeline.middleware()
+            let req = plasma.Request.new("POST", "/albums/1")
+            req.set_header("Content-Type", "application/x-www-form-urlencoded")
+            req.set_body("_method=patch&title=&artist=Tess&version=1")
+            assert r.fetch(req, chain).status == 422
+            req.set_body("_method=patch&title=Two+%26+Three&artist=Tess&version=1")
+            assert r.fetch(req, chain).status == 303
+            assert r.fetch(req, chain).status == 409
+            let page = r.fetch(plasma.Request.new("GET", "/albums/1"), chain)
+            assert page.body_text().contains("Two &amp; Three")
+        }
+    }
+}

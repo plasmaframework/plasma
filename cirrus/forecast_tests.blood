@@ -17,6 +17,7 @@ test "whole measurements match browser numbers" {
 test "offline choices are distinct, ordered and need no HTTP" {
     provide { std.sys.SystemFs, std.sys.Clock.Fixed, plasma.client.Fake } {
         let .Ok(f) = Forecasts.load(true) else { assert false; return }
+        defer Forecasts.close(move f)
         assert f.cities.len() == 20
         assert f.valid(["brisbane", "canberra", "sydney", "melbourne"])
         assert !f.valid(["sydney", "sydney"])
@@ -35,6 +36,7 @@ test "offline choices are distinct, ordered and need no HTTP" {
 test "incomplete times and unknown weather measurements are rejected before rendering" {
     provide { std.sys.SystemFs } {
         let .Ok(f) = Forecasts.load(true) else { assert false; return }
+        defer Forecasts.close(move f)
         let saved = f.forecasts[0].saved.encode()
         assert complete(f.forecasts[0].saved)
         for pair in [
@@ -51,14 +53,17 @@ test "incomplete times and unknown weather measurements are rejected before rend
 test "a failed city refresh falls back without replacing the next city's successful result" {
     provide { std.sys.SystemFs, std.sys.Clock.Test, plasma.client.Fake } {
         let .Ok(f) = Forecasts.load(false) else { assert false; return }
+        defer Forecasts.close(move f)
         let melbourne = f.forecasts[1].saved.encode()
         plasma.client.Stub.on(.Get, f.forecasts[0].url, 200, "{}")
         plasma.client.Stub.on(.Get, f.forecasts[1].url, 200, melbourne)
         let p = f.places(["sydney", "melbourne"])
         assert p.at(0)?.get("source")? == .Str("fallback")
         assert p.at(1)?.get("source")? == .Str("live")
-        assert f.forecasts[0].retry_at == 60_000_000_000
-        assert f.forecasts[1].retry_at == 600_000_000_000
+        let deadlines = std.sync.Mutex.with<Vec<CacheEntry>, (u64, u64)>(f.cache) { mut cache =>
+            (cache[0].retry_at, cache[1].retry_at)
+        }
+        assert deadlines == (60_000_000_000u64, 600_000_000_000u64)
         std.sys.Clock.Test.advance(std.time.seconds(59))
         let _ = f.places(["melbourne", "sydney"])
         assert plasma.client.Stub.request_count() == 2
@@ -75,6 +80,7 @@ test "a failed city refresh falls back without replacing the next city's success
 test "transport timeout, bad status and invalid JSON each keep the right city's saved forecast" {
     provide { std.sys.SystemFs, std.sys.Clock.Test, plasma.client.Fake } {
         let .Ok(f) = Forecasts.load(false) else { assert false; return }
+        defer Forecasts.close(move f)
         plasma.client.Stub.timeout(.Get, f.forecasts[0].url)
         plasma.client.Stub.on(.Get, f.forecasts[1].url, 503, f.forecasts[1].saved.encode())
         plasma.client.Stub.on(.Get, f.forecasts[2].url, 200, "{")

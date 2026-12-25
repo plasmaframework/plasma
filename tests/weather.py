@@ -378,6 +378,8 @@ def tutorial(cli, tmp, reference, remix):
             script.write_bytes(previous)
         if stage > 1:
             generate(command, app, 'lesson', str(stage))
+        if stage in (1, 5):
+            subprocess.run(['blood', 'pkg', 'fetch'], cwd=app, check=True, timeout=180)
         files = sources(app)
         package_check(files, stage)
         assert files['README.md'] == (BLOOD / 'tutorial/weather.md').read_bytes()

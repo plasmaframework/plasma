@@ -1,0 +1,111 @@
+namespace plasma
+
+/// Only the development route serves this script. Keep each poll and update
+/// in order, including edits made during a server restart or a module import.
+priv fn hot_source() -> str {
+    r#"(() => {
+  let current = JSON.parse(document.currentScript.dataset.plasmaDev)
+  let running = true
+  let timer, request
+  let sequence = 0
+  // A failed hot update must not consume a full reload from the same save.
+  // Retry the reload only after every failed asset has a working replacement.
+  let reload = false
+  const failed = new Set()
+  function stylesheet(old, revision) {
+    return new Promise((resolve, reject) => {
+      const link = old.cloneNode()
+      const url = new URL(old.href)
+      url.searchParams.set('plasma', revision)
+      link.href = url.href
+      const timeout = setTimeout(() => complete(false), 10000)
+      function complete(ok) {
+        clearTimeout(timeout)
+        link.onload = link.onerror = null
+        if (ok) {
+          old.remove()
+          resolve()
+        } else {
+          link.remove()
+          reject(Error('Failed to load ' + url.pathname))
+        }
+      }
+      link.onload = () => complete(true)
+      link.onerror = () => complete(false)
+      old.after(link)
+    })
+  }
+  async function update(next) {
+    if (next.build !== current.build) return location.reload()
+    const jobs = []
+    const owners = []
+    const revision = Date.now() + '-' + ++sequence
+    for (const [index, file] of next.files.entries()) {
+      const old = current.files[index]
+      if (!old || old.kind !== file.kind || old.path !== file.path) return location.reload()
+      if (old.digest === file.digest) continue
+      // An editor may briefly remove the target. Wait for readable bytes.
+      if (!file.digest) continue
+      old.digest = file.digest
+      failed.delete(index)
+      const path = file.path
+      const accept = work => {
+        owners.push(index)
+        jobs.push(work)
+      }
+      if (file.kind === 'css') {
+        for (const link of document.querySelectorAll('link[rel~="stylesheet"][href]')) {
+          const url = new URL(link.href)
+          if (url.origin === location.origin && url.pathname === path && !link.disabled)
+            accept(stylesheet(link, revision))
+        }
+      } else if (file.kind === 'module') {
+        const before = jobs.length
+        window.dispatchEvent(new CustomEvent('plasma:hot', { detail: { path, revision, accept } }))
+        if (jobs.length === before) reload = true
+      } else {
+        reload = true
+      }
+    }
+    const results = await Promise.allSettled(jobs)
+    for (const [i, result] of results.entries()) if (result.status === 'rejected') {
+      failed.add(owners[i])
+      console.error('[Plasma] Update failed', result.reason)
+      window.dispatchEvent(new CustomEvent('plasma:error', { detail: result.reason }))
+    }
+    if (reload && !failed.size && running) location.reload()
+  }
+  async function poll() {
+    if (!running || request) return
+    request = new AbortController()
+    const timeout = setTimeout(() => request?.abort(), 5000)
+    try {
+      let next
+      try {
+        const response = await fetch('/__plasma/state', {
+          signal: request.signal, cache: 'no-store', mode: 'same-origin', redirect: 'error'
+        })
+        if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) return
+        next = await response.json()
+      } catch {
+        // Keep the last good page while a replacement takes over the socket.
+        return
+      }
+      if (running && typeof next?.build === 'string' && Array.isArray(next.files)) await update(next)
+    } finally {
+      clearTimeout(timeout)
+      request = undefined
+      if (running) timer = setTimeout(poll, 600)
+    }
+  }
+  window.addEventListener('pagehide', () => {
+    running = false
+    clearTimeout(timer)
+    request?.abort()
+  })
+  window.addEventListener('pageshow', event => {
+    if (event.persisted) { running = true; poll() }
+  })
+  poll()
+})()"#
+}

@@ -1,0 +1,87 @@
+namespace plasma
+
+const DEV_SCRIPT: str = "/__plasma/dev.js"
+const DEV_STATE: str = "/__plasma/state"
+
+/// Watch a trusted HTML input without serving the file or disclosing its path.
+pub fn Router.watch_template(mut router: Router, path: str) {
+    router.templates.push(path.clone())
+}
+
+// Read the supervisor's build identity once, before starting any workers.
+// Plain binaries and in-memory dispatch do not install development routes.
+priv fn server_router(router: Router) -> Router needs { std.sys.Env } {
+    let copy = router.clone()
+    if std.sys.Env.var("PLASMA_DEV") == .Some("1") {
+        let id = std.sys.Env.var("PLASMA_DEV_BUILD") ?? ""
+        if id.len() != 16 { return copy }
+        let raw: [u8] = id
+        for c in raw {
+            if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return copy }
+        }
+        copy.dev = move id
+    }
+    copy
+}
+
+@derive(std.Json)
+priv struct Revision {
+    path: str,
+    kind: str,
+    digest: str,
+}
+
+@derive(std.Json)
+priv struct Snapshot {
+    build: str,
+    files: Vec<Revision>,
+}
+
+priv fn fingerprint(path: str) -> str needs { std.sys.Fs } {
+    match (try std.sys.Fs.read_regular_bounded_nofollow(path, 16 * 1024 * 1024)) {
+        .Ok(data) => std.text.fmt_hex_u64(std.hash.xxh64(data.view_of(), 0), 16),
+        .Err(_) => "",
+    }
+}
+
+// The request supplies no filesystem paths. Match the static response limit
+// and only examine registered browser assets and explicit template inputs.
+priv fn snapshot(router: Router) -> Snapshot needs { std.sys.Fs } {
+    let files: Vec<Revision> = []
+    for asset in router.assets {
+        let kind = if asset.media.starts_with("text/css") { "css" }
+            else if asset.media.starts_with("text/javascript") || asset.media.starts_with("application/javascript") {
+                "module"
+            } else { continue }
+        files.push(Revision { path: asset.path.clone(), kind, digest: fingerprint(asset.file) })
+    }
+    for path in router.templates {
+        files.push(Revision { path: "", kind: "template", digest: fingerprint(path) })
+    }
+    Snapshot { build: router.dev.clone(), files }
+}
+
+priv fn development_response(router: Router, path: str) -> Response needs { std.sys.Fs } {
+    if path == DEV_SCRIPT {
+        return bytes(std.bytes.of_str(hot_source()), "text/javascript; charset=utf-8")
+    }
+    json(snapshot(router))
+}
+
+priv fn instrument(router: Router, req: Request, mut res: Response) needs { std.sys.Fs } {
+    if (req.original != "GET" && req.original != "HEAD") || res.status != 200 ||
+        res.header("Content-Encoding").is_some() || res.header("Content-Disposition").is_some() ||
+        !(res.header("Content-Type") ?? "").starts_with("text/html") { return }
+    let dest = req.header("Sec-Fetch-Dest") ?? ""
+    if dest != "document" && !(dest == "" && (req.header("Accept") ?? "").starts_with("text/html")) { return }
+    let doc = std.bytes.to_str(res.body.view_of()) ?? { return }
+    if doc.ascii_lower_str().contains("<base") { return }
+    let at = doc.rfind("</body>") ?? doc.rfind("</html>") ?? { return }
+    let data = escape_html(std.json.encode(snapshot(router)))
+    let tag = "<script defer src=\"$DEV_SCRIPT\" data-plasma-dev=\"$data\"></script>"
+    if res.is_streaming() && doc.len() + tag.len() > MAX_SHELL { return }
+    let out = doc[0..at].clone()
+    out.push(tag)
+    out.push(doc[at..])
+    res.body = std.bytes.of_str(out)
+}

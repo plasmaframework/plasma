@@ -3,14 +3,21 @@
     <div class="eyebrow">Quick start</div>
     <h2>Build your first app.</h2>
     <p>
-      Install <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.19">Blood 0.0.19</a>
-      and a native compiler and linker. The commands here
+      Install <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.22">Blood 0.0.22</a>
+      and a native compiler and linker. The commands here use Git to
       <a href="https://github.com/plasmaframework/plasma">clone Plasma</a>,
-      build the CLI and start a new app.
+      fetch the locked packages and build the CLI from source.
+    </p>
+    <p>
+      On Apple silicon or ARM64 Linux with glibc, you can also
+      <a href="https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1">download Plasma v0.1.0-alpha.1</a>.
+      The builds are unsigned. Check the archive’s SHA-256, extract it and put its directory on
+      <code>PATH</code>. Start at <code>plasma --version</code> below.
     </p>
     <p>
       Open <code>http://127.0.0.1:8055/hello/Plasma</code>. Edit
-      <code>app/main.blood</code> and refresh. The default port is <code>8055</code>
+      <code>app/main.blood</code> and save. The page reloads when the new server is ready.
+      The default port is <code>8055</code>
       because it spells BOSS if you squint. Rigorous engineering.
     </p>
     <div class="start-links">
@@ -28,13 +35,17 @@
     </div>
     <pre
       tabindex="0"
-    ><code id="commands">git clone https://github.com/plasmaframework/plasma.git
+    ><code id="commands">git clone --branch v0.1.0-alpha.1 https://github.com/plasmaframework/plasma.git
 cd plasma
+blood pkg fetch
+(cd tutorial &amp;&amp; blood pkg fetch)
 blood run plasmac.main -- bundle
 export PATH="$PWD/bin:$PATH"
 cd ..
+plasma --version
 plasma new hello
 cd hello
+blood pkg fetch
 plasma test
 plasma dev</code></pre>
   </div>

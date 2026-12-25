@@ -2,7 +2,7 @@
 /// so a method-specific parameter can take precedence over a static 405.
 namespace plasma
 
-priv fn from_wire(wire: http.WireRequest, rx: [u8]) -> Request {
+fn from_wire(wire: http.WireRequest, rx: [u8]) -> Request {
     let req = Request {
         method: http.method_name(wire.head.method),
         path: http.path(rx, wire.head),
@@ -33,31 +33,40 @@ priv fn from_wire(wire: http.WireRequest, rx: [u8]) -> Request {
     req
 }
 
-priv fn send(mut tx: std.bytes.Bytes, move res: Response, date: [u8], close: bool, method: http.Method) {
-    let Response { status, body, fields } = move res
-    let mode = if method is .Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
-    let out = http.Response.bytes(status, move body).with_headers(move fields)
-    http.write_response(mut tx, move out, date, close, mode)
+priv fn reply(move res: Response) -> http.Response {
+    if res.is_streaming() { return reply(error(500, "Streaming requires a concurrent server")) }
+    let Response { status, body, fields, .. } = move res
+    http.Response.bytes(status, move body).with_headers(move fields)
 }
 
-priv layer Transport(router: Router): http.ConnHandler needs { App, std.sys.Fs } {
+priv fn send(mut tx: std.bytes.Bytes, move res: Response, date: [u8], close: bool, method: http.Method) {
+    let mode = if method is .Head { http.BodyMode.HeadOnly } else { http.BodyMode.Full }
+    http.write_response(mut tx, reply(move res), date, close, mode)
+}
+
+fn reject_head(router: Router, head: http.RequestHead) -> Option<Response> {
+    // This is an origin server. Reject absolute proxy targets and large
+    // declared lengths before receiving the body or sending 100 Continue.
+    let res = if head.authority.len > 0 {
+        error(400, "Expected an origin-form request target")
+    } else if head.content_length > router.max_body {
+        error(413, "Body too large")
+    } else {
+        return .None
+    }
+    let _ = res.set_header("Cache-Control", "no-store")
+    .Some(move res)
+}
+
+priv layer Transport(router: Router, chain: Chain): http.ConnHandler needs { App, std.sys.Fs } {
     fn check_head(head: http.RequestHead, _rx: [u8], date: [u8], mut tx: std.bytes.Bytes) -> bool {
-        // This is an origin server. Reject absolute proxy targets and large
-        // declared lengths before receiving the body or sending 100 Continue.
-        let res = if head.authority.len > 0 {
-            error(400, "Expected an origin-form request target")
-        } else if head.content_length > router.max_body {
-            error(413, "Body too large")
-        } else {
-            return true
-        }
-        let _ = res.set_header("Cache-Control", "no-store")
+        let .Some(res) = reject_head(router, head) else { return true }
         send(mut tx, move res, date, true, head.method)
         false
     }
 
     fn handle(req: http.WireRequest, rx: [u8], date: [u8], close: bool, mut tx: std.bytes.Bytes) {
-        let res = dispatch(router, from_wire(req, rx), true)
+        let res = dispatch(router, chain, from_wire(req, rx), true, || -> bool { std.tasks.scope_cancelled() })
         send(mut tx, move res, date, close, req.head.method)
     }
 }
@@ -86,17 +95,22 @@ priv fn listen(router: Router, name: str, host: str, addr: u32, port: u16)
     }
 }
 
-/// Bind an IPv4 address. Port zero asks the OS for a free port.
-pub fn serve(router: Router, name: str, host: str, port: u16) -> Result<(), str>
-    needs { App, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals } {
-    router.validate()?
+fn bind_address(host: str) -> Result<u32, str> {
     let addr = if host == "localhost" { http.LOOPBACK } else {
         let .Ok(ip) = (try std.sys.Ipv4Addr.parse(host)) else {
             return .Err("Expected localhost or an IPv4 address, got $host")
         }
         ip.bits()
     }
-    provide { Transport(router) } {
+    .Ok(addr)
+}
+
+/// Bind an IPv4 address. Port zero asks the OS for a free port.
+pub fn serve(router: Router, name: str, host: str, port: u16, chain: Chain = Chain {}) -> Result<(), str>
+    needs { App, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals } {
+    router.validate()?
+    let addr = bind_address(host)?
+    provide { Transport(server_router(router), chain) } {
         match (try listen(router, name, host, addr, port)) {
             .Ok(_) => .Ok(()),
             .Err(e) => .Err("Could not serve $host:$port ($e)"),

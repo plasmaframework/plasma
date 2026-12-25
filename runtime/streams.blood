@@ -1,0 +1,188 @@
+/// A bounded hand-off between the socket reactor and blocking application
+/// code. No producer runs on the reactor or holds a lock while it works.
+namespace plasma
+
+struct StreamJob {
+    meta: http.RequestMeta,
+    src: str,
+    id: str = "",
+    index: u64 = 0,
+    scope: u64 = 0,
+}
+
+struct StreamState {
+    plan: StreamPlan,
+    next: u64 = 0,
+    active: u64 = 0,
+    ready: std.VecDeque<Vec<u8>> = std.VecDeque.new<Vec<u8>>(),
+    ended: bool = false,
+    failed: bool = false,
+}
+
+shareable service Streams {
+    fn open(meta: http.RequestMeta, move plan: StreamPlan, move shell: Vec<u8>) -> bool
+    fn pull(meta: http.RequestMeta, mut out: std.bytes.Bytes) -> http.PullStep
+    fn close(meta: http.RequestMeta)
+    fn run()
+    fn stop()
+}
+
+fn StreamState.step(mut state: StreamState, meta: http.RequestMeta,
+                         jobs: std.sync.Channel<StreamJob>, mut out: std.bytes.Bytes) -> http.PullStep {
+    if state.failed { return .Abort }
+    if state.ready.pop_front() is .Some(chunk) {
+        out.push_bytes(chunk.view_of())
+        return .More
+    }
+    if state.ended { return .Done }
+    // One outstanding byte chunk at most. Frame jobs run independently.
+    // Cancelled jobs can briefly fill the channel. The next worker wake
+    // retries the same index, without dropping or duplicating it.
+    match state.plan {
+        .Bytes(src) => {
+            if state.active == 0 {
+                let job = StreamJob { meta, src: src.clone(), index: state.next }
+                if jobs.try_send(move job) is .Ok(_) {
+                    state.active += 1
+                    state.next += 1
+                }
+            }
+        },
+        .Frames { sources: frames, .. } => {
+            while state.next < frames.len() {
+                let frame = frames[state.next]
+                let job = StreamJob { meta, src: frame.src.clone(), id: frame.id.clone(), scope: frame.scope }
+                if jobs.try_send(move job) is .Err(_) { return .Wait }
+                state.active += 1
+                state.next += 1
+            }
+            if state.active == 0 { return .Done }
+        },
+    }
+    .Wait
+}
+
+priv fn produce(job: StreamJob, mut child: Frames) -> Chunk needs { WorkerApp, Pending } {
+    if Pending.cancelled(job.meta) { return .Abort }
+    if job.scope != 0 {
+        let result = WorkerApp.frame_tree(job.src, mut child, || -> bool { Pending.cancelled(job.meta) })
+        if result.is_err() || child.failed || child.scope != job.scope { return .Done }
+        child.describe()
+        return template_chunk(job.id, .Ok(std.mem.take(mut child.markup)))
+    }
+    if !job.id.is_empty() {
+        let result = WorkerApp.frame(job.src, || -> bool { Pending.cancelled(job.meta) })
+        return template_chunk(job.id, result)
+    }
+    let chunk = WorkerApp.chunk(job.src, job.index, || -> bool { Pending.cancelled(job.meta) })
+    if chunk is .More(data) && (data.len() == 0 || data.len() > MAX_CHUNK) { return .Abort }
+    move chunk
+}
+
+// Commit a parent and register its descendants together. The reactor drains
+// ready bytes before scheduling more work. A rejected subtree leaves its
+// original fallback in place without starting any of its child jobs.
+fn StreamState.complete(mut state: StreamState, frame: bool, move chunk: Chunk, move child: Frames) {
+    state.active -= 1
+    match move chunk {
+        .More(data) => {
+            if child.count > 0 {
+                let plan = std.mem.replace(mut state.plan, .Bytes(""))
+                let .Frames { sources, count } = move plan else { state.failed = true; return }
+                if child.count > MAX_FRAMES - count {
+                    state.plan = .Frames { sources, count }
+                    return
+                }
+                for item in move child.pending { sources.push(move item) }
+                state.plan = .Frames { sources, count: count + child.count }
+            }
+            state.ready.push_back(move data)
+        },
+        .Done => { if !frame { state.ended = true } },
+        .Abort => state.failed = true,
+    }
+}
+
+priv fn release_streams(move table: std.sync.Mutex<Map<u64, StreamState>>,
+                        move jobs: std.sync.Channel<StreamJob>, move wake: http.ServerHandle) {
+    jobs.release()
+    wake.release()
+    let _ = std.sync.Mutex.into_inner<Map<u64, StreamState>>(move table)
+}
+
+layer StreamQueue(limit: u64, move table: std.sync.Mutex<Map<u64, StreamState>>,
+                  move jobs: std.sync.Channel<StreamJob>, move wake: http.ServerHandle): Streams needs { WorkerApp, Pending } {
+    defer release_streams(move table, move jobs, move wake)
+
+    fn open(meta: http.RequestMeta, move plan: StreamPlan, move shell: Vec<u8>) -> bool {
+        let state = StreamState { plan }
+        if shell.len() > 0 { state.ready.push_back(move shell) }
+        std.sync.Mutex.with<Map<u64, StreamState>, bool>(table) { mut streams =>
+            if streams.len() >= limit || Pending.cancelled(meta) { return false }
+            let _ = streams.put(meta.request_id, move state)
+            true
+        }
+    }
+
+    fn pull(meta: http.RequestMeta, mut out: std.bytes.Bytes) -> http.PullStep {
+        std.sync.Mutex.with<Map<u64, StreamState>, http.PullStep>(table) { mut streams =>
+            let .Some(state) = streams.remove(meta.request_id) else { return .Abort }
+            let step = state.step(meta, jobs, mut out)
+            if step is .Wait || step is .More { let _ = streams.put(meta.request_id, move state) }
+            step
+        }
+    }
+
+    fn close(meta: http.RequestMeta) {
+        if limit == 0 { return }
+        std.sync.Mutex.with<Map<u64, StreamState>, ()>(table) { mut streams =>
+            let _ = streams.remove(meta.request_id)
+        }
+    }
+
+    fn run() {
+        while (try jobs.recv()) is .Ok(job) {
+            let child = Frames { scope: job.scope }
+            let chunk = produce(job, mut child)
+            std.sync.Mutex.with<Map<u64, StreamState>, ()>(table) { mut streams =>
+                let .Some(state) = streams.remove(job.meta.request_id) else { return }
+                state.complete(!job.id.is_empty(), move chunk, move child)
+                let _ = streams.put(job.meta.request_id, move state)
+            }
+            wake.wake()
+        }
+    }
+
+    fn stop() {
+        jobs.close()
+        std.sync.Mutex.with<Map<u64, StreamState>, ()>(table) { mut streams => streams.clear() }
+    }
+}
+
+// HeaderBuf keeps Content-Type separately from the validated CRLF lines.
+// Preserve repeated values such as Set-Cookie in the HTTP pull head.
+priv fn stream_head(status: u16, fields: http.HeaderBuf) -> http.ResponseHead fails { http.InvalidHeader } {
+    let head = http.ResponseHead.new(status)
+    if fields.content_type() is .Some(media) { head.headers.set("Content-Type", media)? }
+    let lines = fields.as_str().to_owned()
+    for line in lines.split_views("\r\n") {
+        let .Ok(at) = (try line.find(":")) else { continue }
+        head.headers.append(line[0..at].clone(), line[at + 2..].clone())?
+    }
+    head
+}
+
+fn streaming_reply(meta: http.RequestMeta, head_only: bool, move res: Response) -> http.Outcome needs { Streams } {
+    let Response { status, body, fields, plan } = move res
+    let .Some(work) = move plan else { return .Abort }
+    if body.len() > MAX_SHELL { return .Reply(reply(error(500, "Stream shell too large"))) }
+    let .Ok(head) = (try stream_head(status, fields)) else { return .Reply(reply(error(500, "Invalid headers"))) }
+    if !head_only && status >= 200 && status != 204 && status != 205 && status != 304 {
+        if !Streams.open(meta, move work, move body) {
+            let busy = error(503, "Stream capacity exceeded")
+            let _ = busy.set_header("Retry-After", "1")
+            return .Reply(reply(move busy))
+        }
+    }
+    .Pull { head, flight: http.FlightId.new(meta.request_id) }
+}

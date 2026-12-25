@@ -8,6 +8,8 @@ fn page_routes() -> plasma.Router {
     router.asset("/weather.css", "public/weather.css", "text/css; charset=utf-8")
     router.asset("/weather.js", "public/weather.js", "text/javascript; charset=utf-8")
     router.asset("/harbour.webp", "public/harbour.webp", "image/webp")
+    router.watch_template("shared/shell.html")
+    router.watch_template("shared/place.html")
     router
 }
 

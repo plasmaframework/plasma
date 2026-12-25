@@ -21,7 +21,7 @@ test "Cirrus fetch renders a saved note and keeps its revision across applicatio
         let write = plasma.Request.new("POST", "/api/notes")
         write.set_body("{\"day\":\"$day\",\"version\":0,\"body\":\" Rain <today> & @@ids@@ \"}")
         let .Ok(first) = Weather.load() else { assert false; return }
-        provide { Application(std.sync.Mutex.new<Weather>(move first)) } {
+        provide { Application(move first), plasma.Local } {
             let page = router.fetch(plasma.Request.new("GET", query))
             assert page.status == 200
             assert page.body_text().contains("<h1>Melbourne</h1>")
@@ -32,6 +32,10 @@ test "Cirrus fetch renders a saved note and keeps its revision across applicatio
             assert router.fetch(write).status == 403
             assert router.fetch(read).body_text().contains("\"version\":0")
             write.set_header("Sec-Fetch-Site", "same-origin")
+            let abandoned = write.clone()
+            abandoned.route = "write"
+            assert plasma.WorkerApp.respond(abandoned, || -> bool { true }).status == 503
+            assert router.fetch(read).body_text().contains("\"version\":0")
             let saved = router.fetch(write)
             assert saved.status == 200 && saved.body_text().contains("\"version\":1")
             assert router.fetch(write).status == 409
@@ -39,7 +43,7 @@ test "Cirrus fetch renders a saved note and keeps its revision across applicatio
         }
 
         let .Ok(second) = Weather.load() else { assert false; return }
-        provide { Application(std.sync.Mutex.new<Weather>(move second)) } {
+        provide { Application(move second), plasma.Local } {
             let page = router.fetch(plasma.Request.new("GET", query))
             assert page.body_text().contains("Rain &lt;today&gt; &amp; @@ids@@")
             assert router.fetch(write).status == 409

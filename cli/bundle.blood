@@ -56,6 +56,8 @@ fn bundle() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process,
         let contents = std.sys.Fs.read("cli/$name") catch { e => return .Err("$e") }
         std.sys.Fs.write("$root/$name", contents) catch { e => return .Err("$e") }
     }
+    // The temporary CLI package is outside the checkout's pinned workspace.
+    std.sys.write_text("$root/workspace.blood", "Workspace { members: [\".\"], toolchain: \"$BLOOD_VERSION\" }\n") catch { e => return .Err("$e") }
     std.sys.write_text("$root/stock.blood", source) catch { e => return .Err("$e") }
-    .Ok(compiler(["build", "plasmac.main", "-o", "$out/plasma"], root))
+    .Ok(compiler(["build", "plasmac.main", "--release", "-o", "$out/plasma"], root))
 }

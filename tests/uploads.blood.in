@@ -1,0 +1,127 @@
+namespace app
+
+@derive(std.Json)
+struct Part {
+    field: str,
+    kind: str,
+    name: str = "",
+    media: str = "",
+    data: str,
+}
+
+@derive(std.Json)
+struct Report { method: str, parts: Vec<Part> }
+
+fn after(mut _req: plasma.Request, mut res: plasma.Response) {
+    let _ = res.set_header("X-After", "yes")
+}
+
+layer Inspect: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.After(after))
+        chain.add(.Multipart { limits: plasma.UploadLimits {
+            max_parts: 5, max_files: 2, max_header_size: 180, max_file_size: 32, max_total_size: 50,
+        } })
+        chain.add(.Form {})
+        chain.add(.MethodOverride {})
+        chain
+    }
+}
+
+fn report(req: plasma.Request) -> plasma.Response {
+    let parts: Vec<Part> = []
+    for item in req.form.order {
+        match item {
+            .Text(i) => {
+                let pair = req.form.entries[i]
+                parts.push(Part { field: pair.0.clone(), kind: "text", data: pair.1.clone() })
+            },
+            .File(i) => {
+                let file = req.form.files[i]
+                parts.push(Part { field: file.field.clone(), kind: "file", name: file.name.clone(),
+                    media: file.media_type.clone(), data: std.enc.hex_str(file.bytes.view_of()) })
+            },
+        }
+    }
+    plasma.json(Report { method: req.method.clone(), parts })
+}
+
+fn routes() -> plasma.Router {
+    let r = plasma.Router.new()
+    r.max_body = 262144
+    r.add("POST", "/inspect", "inspect")
+    r.add("PATCH", "/inspect", "patch")
+    r.add("POST", "/save", "save")
+    r.add("GET", "/health", "health")
+    r
+}
+
+// Hold a real staging file between writes until this request is cancelled.
+fn hold(cancelled: || -> bool) -> bool needs { std.sys.Fs } {
+    if (try std.sys.write_text("staged", "")) is .Err(_) { return true }
+    let flag = std.sync.WaitFlag.new()
+    defer flag.close()
+    for _ in 0..2000 {
+        if cancelled() { return true }
+        let _ = flag.wait_timeout(5_000_000)
+    }
+    false
+}
+
+fn store(req: plasma.Request, cancelled: || -> bool) -> plasma.Response needs { std.sys.Fs } {
+    let .Some(file) = req.form.file("doc") else { return plasma.text("Missing", 422) }
+    let wait = req.query("hold").is_some()
+    let calls: u64 = 0
+    let saved = file.save("private/latest", || -> bool {
+        calls += 1
+        if wait && calls == 3 { return hold(cancelled) }
+        cancelled()
+    })
+    match saved {
+        .Ok(_) => plasma.text("Saved", 201),
+        .Err(.Storage) => plasma.text("Storage", 500),
+        .Err(.Cancelled) => {
+            if (try std.sys.write_text("cancelled", "")) is .Err(_) { return plasma.text("Failed", 500) }
+            plasma.text("Cancelled", 503)
+        },
+    }
+}
+
+layer Example: plasma.WorkerApp needs { std.sys.Fs } {
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "health" { return plasma.text("ready") }
+        if req.route != "save" { return report(req) }
+        let chain = plasma.Chain.new()
+        chain.add(.Multipart { limits: plasma.UploadLimits { max_files: 1, max_file_size: 150000 } })
+        return routes().fetch_child(req.clone(), chain, cancelled) { child, stopped => store(child, stopped) }
+    }
+}
+
+@derive(std.Json)
+struct Observation { status: u16, after: str, body: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Example, Inspect, plasma.Local } {
+        let args = std.os.args()
+        if args.len() == 2 {
+            let req = plasma.Request.new("POST", "/inspect")
+            req.set_header("Content-Type", args[0])
+            let .Ok(bytes) = (try std.enc.hex_decode_vec(args[1])) else { return 1 }
+            req.set_body(bytes.view_of())
+            let res = routes().fetch(req, plasma.Pipeline.middleware())
+            let observation = Observation { status: res.status, after: res.header("X-After") ?? "", body: res.body_text() }
+            if (try std.sys.Stdio.write_out(std.json.encode(observation))) is .Err(_) { return 1 }
+            return 0
+        }
+        let outcome = if args.len() == 1 {
+            plasma.serve_concurrent(routes(), "Storage", "127.0.0.1", 0)
+        } else {
+            plasma.serve_pipeline(routes(), "Uploads", "127.0.0.1", 0)
+        }
+        match outcome {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

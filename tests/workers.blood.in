@@ -1,0 +1,43 @@
+namespace app
+
+layer Example: plasma.WorkerApp needs { std.sys.Fs } {
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "echo" {
+            let items = std.text.join(req.headers("X-Item"), ",")
+            return plasma.text("$items/${std.text.from_utf8_lossy(req.body.view_of())}")
+        }
+        if req.route == "fast" { return plasma.text("fast") }
+        if req.route == "name" { return plasma.text(req.param("name") ?? "") }
+        let id = req.param("id") ?? ""
+        if id != "one" && id != "two" && id != "stop" && id != "queued" {
+            return plasma.text("Unknown", 400)
+        }
+        let _ = try std.sys.write_text("started-$id", "")
+        let wait = std.sync.WaitFlag.new()
+        defer wait.close()
+        for _ in 0..2000 {
+            if cancelled() {
+                let _ = try std.sys.write_text("cancelled-$id", "")
+                return plasma.text("Cancelled", 503)
+            }
+            if std.sys.Fs.exists("release-$id") ?? false { return plasma.text(id) }
+            let _ = wait.wait_timeout(5_000_000)
+        }
+        return plasma.text("Timed out", 504)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Example } {
+        let router = plasma.Router.new()
+        router.add("GET", "/wait/:id", "wait")
+        router.add("POST", "/wait/:name", "name")
+        router.add("GET", "/fast", "fast")
+        router.add("POST", "/echo", "echo")
+        let workers = plasma.Workers { count: 2, max_in_flight: 3 }
+        match plasma.serve_concurrent(router, "Workers", "127.0.0.1", 0, workers) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

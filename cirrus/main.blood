@@ -2,21 +2,20 @@
 /// HTTP or in a test with a chosen database, clock and forecast provider.
 namespace cirrus
 
-layer Application(move m: std.sync.Mutex<Weather>): plasma.App needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
-    defer close(move m)
+layer Application(move state: Weather): plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
+    defer close(move state)
 
-    fn handle(req: plasma.Request) -> plasma.Response {
-        std.sync.Mutex.with<Weather, plasma.Response>(m) { mut state => action(mut state, req) }
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        action(state, req, cancelled)
     }
 }
 
 fn run() -> Result<(), str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, plasma.client.Client } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, plasma.client.Client } {
     let options = plasma.ServerOptions.from_env()?
     let state = Weather.load()?
-    let app = std.sync.Mutex.new<Weather>(move state)
-    provide { Application(move app) } {
-        plasma.serve(routes(), "Cirrus", options.host, options.port)
+    provide { Application(move state) } {
+        plasma.serve_concurrent(routes(), "Cirrus", options.host, options.port)
     }
 }
 
@@ -25,7 +24,7 @@ pub fn main() -> u8 {
         let result = if std.sys.Env.var("WEATHER_OFFLINE") == .Some("0") {
             provide { plasma.client.Live } { run() }
         } else {
-            provide { plasma.client.Fake } { run() }
+            provide { std.tasks.PoolTasks, plasma.client.Fake } { run() }
         }
         match result {
             .Ok(_) => 0,

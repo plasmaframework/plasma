@@ -4,9 +4,11 @@ The site introduces the Plasma web framework. The 30-second **Plasma — In Bloo
 
 ## Play the intro
 
-Use [Blood 0.0.19](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
+Use [Blood 0.0.22](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
 
 ```sh
+blood pkg fetch
+(cd tutorial && blood pkg fetch)
 blood run showcase.main -- build
 blood run showcase.main -- serve
 ```
@@ -49,7 +51,7 @@ The [agent guide](docs.md#working-with-agents) lives at `/docs/working-with-agen
 
 The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. The [framework guide and tutorial](web/reader.html) share [the page layout](web/section.html) with the rest of the site. The [site builder](host/pages.blood) gives each chapter a URL. The [CLI reader](../tutorial/reader/standalone.blood) embeds the same layout, styles, fonts, licences and controls in `public/tutorial.html`. Its lesson links use local headings so a single file works offline.
 
-Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`.
+Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. When preparing a new public version, update the release links and source tag in the quick start, framework guide and `llms.txt` together. The landing test checks these against the CLI version.
 
 The [worker](web/engine.js) combines the background with [the foreground animation](web/intro.js). The [player](web/page.js), typography, artwork and score are all local. See the [licences and credits](../NOTICES.md).
 

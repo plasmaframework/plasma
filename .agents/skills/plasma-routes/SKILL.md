@@ -6,17 +6,17 @@ license: MIT
 
 # Build a request handler
 
-Locate the router and the layer implementing `plasma.App` in the entry package named by `plasma.json`. Keep app behaviour there. Plasma uses Blood route declarations. Remix 3.5 is a behavioural reference. Check the APIs in the installed Plasma version before using a feature.
+Locate the router and the layer implementing `plasma.WorkerApp` or `plasma.App` in the entry package named by `plasma.json`. Keep app behaviour there. Plasma uses Blood route declarations. Remix 3.5 is a behavioural reference. Check the APIs in the installed Plasma version before using a feature.
 
 ## One route at a time
 
-In the default starter, add `routes.add("GET", "/health", "health")` inside `router()`. Inside `Welcome.handle`, before rendering the greeting, add `if req.route == "health" { return plasma.text("ok") }`. Keep the original routes. A test in `app/health_tests.blood` can exercise the dispatcher without a socket.
+In the default starter, add `routes.add("GET", "/health", "health")` inside `router()`. Inside `Welcome.respond`, before rendering the greeting, add `if req.route == "health" { return plasma.text("ok") }`. Keep the original routes. A test in `app/health_tests.blood` can exercise the dispatcher without a socket.
 
 ```blood
 namespace app
 
 test "the health endpoint accepts reads only" {
-    provide { std.sys.Fs.Empty, Welcome } {
+    provide { std.sys.Fs.Empty, Welcome, plasma.Local } {
         let routes = router()
         let reply = routes.fetch(plasma.Request.new("GET", "/health"))
         assert reply.status == 200 && reply.body_text() == "ok"

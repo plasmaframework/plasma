@@ -3,6 +3,22 @@
   <h2>See Plasma in use.</h2>
   <div class="examples">
     <div>
+      <h3>Harbour</h3>
+      <p>
+        Stream a ferry board with <code>plasma new harbour --stream</code>. Write a trip note,
+        reverse the route and watch the wharf and boarding details arrive separately.
+      </p>
+      <a href="/docs/examples/">Run the ferry board</a>
+    </div>
+    <div>
+      <h3>Parcel</h3>
+      <p>
+        Inspect a multipart form with <code>plasma new parcel --uploads</code>.
+        Try an empty file or exceed the size limit. The app keeps no uploads on disk.
+      </p>
+      <a href="/docs/forms-and-actions/">Handle file uploads</a>
+    </div>
+    <div>
       <h3>Cirrus</h3>
       <p>
         Build a weather app in seven lessons. Fetch a forecast with the HTTP client,
@@ -22,4 +38,8 @@
       <a href="https://github.com/plasmaframework/album-editor">Browse the code ↗</a>
     </div>
   </div>
+  <p>
+    For a smaller record editor, run <code>plasma new library --albums</code>.
+    Inside any new project, run <code>blood pkg fetch</code>, then <code>plasma dev</code>.
+  </p>
 </section>

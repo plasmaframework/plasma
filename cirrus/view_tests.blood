@@ -60,6 +60,7 @@ namespace cirrus
 test "the saved forecast renders in selection order before history and notes are added" {
     provide { std.sys.SystemFs, std.sys.Clock.Fixed, plasma.client.Fake } {
         let .Ok(f) = Forecasts.load(true) else { assert false; return }
+        defer Forecasts.close(move f)
         let .Ok(templates) = cirrus.cards.Templates.load() else { assert false; return }
         let places = f.places(["melbourne", "sydney"])
         let model = std.json.object()
@@ -82,6 +83,7 @@ test "the saved forecast renders in selection order before history and notes are
 test "history gains a safely escaped editor when a revision is present" {
     provide { std.sys.SystemFs, std.sys.Clock.Fixed, plasma.client.Fake } {
         let .Ok(f) = Forecasts.load(true) else { assert false; return }
+        defer Forecasts.close(move f)
         let .Ok(templates) = cirrus.cards.Templates.load() else { assert false; return }
         let places = f.places(["sydney"])
         let history = std.json.Value.parse("{\"count\":1,\"low\":21.2,\"high\":37.6,\"rain\":1.4,\"avgHigh\":37.6,\"wet\":1}")?

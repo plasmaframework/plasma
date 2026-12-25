@@ -2,14 +2,22 @@
 
 A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](https://docs.remix.run/) as its design reference. Define named routes, return HTML or JSON, and test the same request handler in memory or over HTTP.
 
-> **Early pre-alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.19/.github/SECURITY.md). Use disposable data and keep this out of production.
+[Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1)
+
+> **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.22/.github/SECURITY.md). Use disposable data and keep this out of production.
 
 ## Get started
 
-Install [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. A first build needs Git and access to the pinned Blood packages. Start in the root of this checkout.
+Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
+
+**Use a prebuilt CLI.** Download the unsigned ARM64 archive for Apple silicon or Linux with glibc and the accompanying `SHA256SUMS`. Compare its SHA-256 digest using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract to an empty directory, add that directory to PATH and run `plasma --version`. Expect `0.1.0-alpha.1`. Keep the licences with the executable.
+
+**Build from source.** Start in the root of this checkout.
 
 ```sh
 blood --version
+blood pkg fetch
+(cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
 export PATH="$PWD/bin:$PATH"
 plasma --help
@@ -23,11 +31,12 @@ This builds a native CLI and the illustrated guide. Use the same terminal for th
 cd "$(mktemp -d)"
 plasma new hello
 cd hello
+blood pkg fetch
 plasma test
 plasma dev
 ```
 
-Open [the greeting](http://127.0.0.1:8055/hello/Sydney), edit `app/main.blood` and refresh. A failed rebuild leaves the last working server running. Press Ctrl+C to stop.
+Open [the greeting](http://127.0.0.1:8055/hello/Sydney), edit `app/main.blood` and save. The browser reloads after a successful rebuild. A failed rebuild leaves the last working server running. Press Ctrl+C to stop.
 
 The default port is **8055**, because it spells **BOSS** if you squint. This concludes the technical justification.
 
@@ -41,10 +50,21 @@ The [seven-lesson weather tutorial](tutorial/weather.md) starts with a single ro
 cd "$(mktemp -d)"
 plasma new cirrus --weather
 cd cirrus
+blood pkg fetch
 plasma dev
 ```
 
-Open [Cirrus](http://127.0.0.1:8055/) and its [illustrated guide](http://127.0.0.1:8055/tutorial). The same guide works offline at `public/tutorial.html`. For the step-by-step version, run `plasma new lessons --weather --lesson 1` in a new directory and use `plasma lesson 2` inside `lessons` to advance. The CLI checks for conflicting edits before writing. Keep your own changes under version control.
+Open [Cirrus](http://127.0.0.1:8055/) and its [illustrated guide](http://127.0.0.1:8055/tutorial). The same guide works offline at `public/tutorial.html`. For the step-by-step version, run `plasma new lessons --weather --lesson 1` in a new directory and use `plasma lesson 2` inside `lessons` to advance. Run `blood pkg fetch` again at lesson five for SQLite. The CLI checks for conflicting edits before writing. Keep your own changes under version control.
+
+### Try a starter
+
+Enter the new directory, run `blood pkg fetch`, then `plasma dev`.
+
+| Command | Try it |
+| --- | --- |
+| `plasma new harbour --stream` | Type a trip note and reverse the route. Watch the wharf and boarding details arrive separately. Edit `public/board.css` to try a live update. |
+| `plasma new library --albums` | Save the same album in two tabs to exercise validation, redirects and conflict detection. |
+| `plasma new parcel --uploads` | Inspect multipart uploads, including empty and oversized files, without keeping them on disk. |
 
 ### Edit a record collection
 
@@ -93,16 +113,16 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 
 ## Inside Plasma
 
-- [Runtime](runtime/routes.blood) matches methods and paths, builds links and serves registered files. An application supplies a `plasma.App` layer. `Router.fetch` and [the HTTP server](runtime/transport.blood) use the same dispatcher.
+- [Runtime](runtime/routes.blood) matches methods and paths, builds links and serves registered files. The starters use `plasma.WorkerApp` for bounded concurrency. The serial `plasma.App` layer remains available. `Router.fetch` and [the HTTP server](runtime/transport.blood) use the same dispatcher.
 - [Forms](runtime/forms.blood) decode URL-encoded fields and keep rejected values for redisplay. Group related routes, pair a GET page with its POST action and redirect to a named route after a save. [Middleware](runtime/middleware.blood) can share typed state within one request.
 - [HTML](runtime/html.blood) escapes text and keeps trusted markup explicit. [Cirrus](cirrus/controller.blood) maps requests to [forecast](cirrus/forecast.blood) and [journal](cirrus/notes.blood) actions.
 - [CLI](cli/main.blood) creates projects, watches Blood sources, runs tests and builds standalone applications. [Plasma ’88](site/README.md) is a separate site with a Blood renderer compiled to WebAssembly.
 
 ## Current limits
 
-The router accepts literals, `:name` segments and a final `*rest`. Request and response bodies are buffered. The default request limit is 8 KiB. Live lookups and database work can delay other requests. Middleware runs synchronously inside matched handlers. Global interception, multipart uploads, streaming frames, cancellation, authentication, automatic browser refresh and asset compilation are still open.
+The router accepts literals, `:name` segments and a final `*rest`. Requests are buffered before multipart parsing. The default request limit is 8 KiB. Streams require a producer pool, and cancellation is cooperative. Navigation uses one named region and marked same-origin GETs. Direct component and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
 
-The tested host is Apple silicon macOS. [Behavioural checks](CONTRIBUTING.md) cover the documented starter, package and Cirrus workflows. The broader Remix API remains a development target.
+The [behavioural checks](CONTRIBUTING.md) cover specific starter, package and Cirrus workflows. The broader Remix API remains a development target.
 
 ## Licence
 

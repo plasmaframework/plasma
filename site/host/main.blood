@@ -66,14 +66,8 @@ layer Site: plasma.App needs { std.sys.Fs } {
     }
 }
 
-fn compile(args: Vec<str>, cwd: str) -> Result<(), str> needs { std.sys.Process } {
-    let cmd = std.sys.command("blood")
-    cmd.args = args.clone()
-    cmd.cwd = cwd.clone()
-    cmd.stdout = .Inherit
-    cmd.stderr = .Inherit
-    let out = std.sys.Process.run_status(cmd) catch { e => return .Err("$e") }
-    if out.status is .Code(0) { .Ok(()) } else { .Err("Failed to build ${args[1]}") }
+fn compile(args: Vec<str>, cwd: str) -> Result<(), str> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    if plasmac.compiler(args, cwd) == 0 { .Ok(()) } else { .Err("Failed to build ${args[1]}") }
 }
 
 fn linked_html(page: str, port: str) -> Result<str, str> {
@@ -105,7 +99,7 @@ fn notices() -> Result<str, str> needs { std.sys.Fs } {
     .Ok(move text)
 }
 
-fn build(port: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Process } {
+fn build(port: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let _ = linked_html("", port)?
     compile(["run", "reader.main", "--", "--site"], "tutorial")?
     std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }

@@ -14,6 +14,9 @@ fn project(lesson: u64) -> Project {
     else { Project { entry: "cirrus.main", binary: "weather", lesson } }
 }
 
+@derive(std.Eq, Copy)
+enum Example { Default, Albums, Stream, Uploads }
+
 /// The generic starter can opt into either package. Cirrus introduces each
 /// dependency at the lesson that first needs it.
 @derive(std.Eq, Copy)
@@ -21,6 +24,7 @@ struct Starter {
     lesson: u64,
     client: bool,
     sqlite: bool,
+    example: Example = .Default,
 }
 
 fn starter(lesson: u64) -> Starter {
@@ -45,7 +49,12 @@ fn inputs() -> Vec<str> {
         "runtime/forms.blood", "runtime/forms_tests.blood", "runtime/middleware.blood",
         "runtime/html.blood", "runtime/html_tests.blood", "runtime/routes.blood", "runtime/routes_tests.blood",
         "runtime/server_options.blood", "runtime/server_options_tests.blood",
-        "runtime/transport.blood", "runtime/transport_tests.blood",
+        "runtime/transport.blood", "runtime/transport_tests.blood", "runtime/workers.blood",
+        "runtime/streams.blood", "runtime/frames.blood", "runtime/frame_script.blood", "runtime/frames_tests.blood",
+        "runtime/navigation.blood", "runtime/components.blood",
+        "runtime/development.blood", "runtime/hot.blood",
+        "runtime/middleware_tests.blood",
+        "runtime/multipart.blood", "runtime/uploads.blood", "runtime/uploads_tests.blood",
         "client/package.blood", "client/client.blood", "client/transport.blood",
         "client/fake.blood", "client/client_tests.blood",
         "sqlite/package.blood", "sqlite/database.blood", "sqlite/value.blood",
@@ -58,6 +67,10 @@ fn inputs() -> Vec<str> {
         "shared/place.html", "shared/shell.html", "public/weather.js", "public/weather.css", "public/harbour.webp",
         "tutorial/first.blood.in", "tutorial/forecast.blood.in", "tutorial/model.blood.in",
         "tutorial/cards.blood.in", "tutorial/history.blood.in", "tutorial/hello.blood.in",
+        "tutorial/albums/main.blood.in", "tutorial/albums/view.blood.in",
+        "tutorial/albums/albums.css", "tutorial/albums/README.md",
+        "tutorial/stream/main.blood.in", "tutorial/stream/board.css", "tutorial/stream/board.js", "tutorial/stream/README.md",
+        "tutorial/uploads/main.blood.in", "tutorial/uploads/parcel.css", "tutorial/uploads/README.md",
         "tutorial/weather.md", "tutorial/hello.md", "tutorial/AGENTS.md.in", "bin/tutorial.html",
     ]
     for (name, _) in skills() { files.push(skill_path(name)) }
@@ -182,13 +195,28 @@ fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
         before.push(lock[end + 7..])
         lock = move before
     }
-    if n == 0 {
+    if plan.example is .Uploads {
+        include(mut files, "app/main.blood", "tutorial/uploads/main.blood.in")?
+        include(mut files, "public/parcel.css", "tutorial/uploads/parcel.css")?
+        include(mut files, "README.md", "tutorial/uploads/README.md")?
+    } else if plan.example is .Stream {
+        include(mut files, "app/main.blood", "tutorial/stream/main.blood.in")?
+        include(mut files, "public/board.css", "tutorial/stream/board.css")?
+        include(mut files, "public/board.js", "tutorial/stream/board.js")?
+        include(mut files, "README.md", "tutorial/stream/README.md")?
+    } else if plan.example is .Albums {
+        include(mut files, "app/main.blood", "tutorial/albums/main.blood.in")?
+        include(mut files, "app/view.blood", "tutorial/albums/view.blood.in")?
+        include(mut files, "public/albums.css", "tutorial/albums/albums.css")?
+        include(mut files, "README.md", "tutorial/albums/README.md")?
+    } else if n == 0 {
         include(mut files, "app/main.blood", "tutorial/hello.blood.in")?
         include(mut files, "README.md", "tutorial/hello.md")?
     } else {
         weather_files(mut files, n)?
     }
     add_text(mut files, "package.lock", lock)
+    add_text(mut files, "PLASMA_VERSION", "$PLASMA_VERSION\n")
     let meta = std.json.encode_pretty(project(n))
     add_text(mut files, "plasma.json", "$meta\n")
     .Ok(move files)

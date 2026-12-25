@@ -1,14 +1,15 @@
 namespace cirrus
 
-linear struct Weather { forecasts: Forecasts }
+struct Weather { forecasts: Forecasts }
 
 fn Weather.load() -> Result<Weather, str> needs { std.sys.Fs, std.sys.Env } {
     let offline = std.sys.Env.var("WEATHER_OFFLINE") != .Some("0")
     .Ok(Weather { forecasts: Forecasts.load(offline)? })
 }
 
-fn close(move m: std.sync.Mutex<Weather>) {
-    let Weather { forecasts: _ } = std.sync.Mutex.into_inner<Weather>(move m)
+fn close(move state: Weather) {
+    let Weather { forecasts, .. } = move state
+    Forecasts.close(move forecasts)
 }
 
 fn routes() -> plasma.Router {
@@ -19,9 +20,9 @@ fn routes() -> plasma.Router {
     router
 }
 
-fn action(mut state: Weather, req: plasma.Request) -> plasma.Response needs { std.sys.Clock, plasma.client.Client } {
+fn action(state: Weather, req: plasma.Request, _cancelled: || -> bool) -> plasma.Response needs { std.sys.Clock, plasma.client.Client } {
     if req.route == "page" {
         return plasma.html("<!DOCTYPE html><title>Cirrus</title><h1>Sydney</h1><a href=\"/api/weather\">Forecast</a>")
     }
-    plasma.json(forecast_model(mut state.forecasts, req))
+    plasma.json(forecast_model(state.forecasts, req))
 }

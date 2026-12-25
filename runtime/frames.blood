@@ -1,0 +1,163 @@
+namespace plasma
+
+const MAX_FRAMES: u64 = 8
+const MAX_SOURCE: u64 = 2048
+const MAX_CHUNK: u64 = 16 * 1024
+const MAX_SHELL: u64 = 64 * 1024
+
+struct FrameSource {
+    id: str,
+    src: str,
+    scope: u64 = 0,
+}
+
+enum StreamPlan {
+    Bytes(str),
+    Frames { sources: Vec<FrameSource>, count: u64 },
+}
+
+/// Each call supplies one non-empty chunk of at most 16 KiB, ends the
+/// response cleanly, or closes a failed transfer without a final chunk.
+pub enum Chunk {
+    More(Vec<u8>),
+    Done,
+    Abort,
+}
+
+/// The source is private application state. It is never fetched by Plasma.
+pub fn stream(source: str, media: str, status: u16 = 200) -> Response {
+    if source.len() > MAX_SOURCE { return error(500, "Stream source too long") }
+    let res = bytes([], media, status)
+    res.plan = .Some(.Bytes(source.clone()))
+    res
+}
+
+/// Build one document or fragment with up to eight frames across the tree.
+/// Sources appear in the page metadata. Do not include secrets.
+pub struct Frames {
+    priv markup: str = "",
+    priv metadata: str = "",
+    priv pending: Vec<FrameSource> = [],
+    priv count: u64 = 0,
+    priv scope: u64 = 0,
+    priv allowance: u64 = MAX_FRAMES,
+    priv failed: bool = false,
+}
+
+pub fn Frames.new() -> Frames { Frames {} }
+
+pub fn Frames.trusted(mut page: Frames, markup: str) {
+    page.markup.push(markup)
+}
+
+pub fn Frames.text(mut page: Frames, value: str) {
+    page.markup.push(escape_html(value))
+}
+
+// The eight children of frame n occupy 8n+1 through 8n+8. Two producers
+// can allocate stable IDs independently, even when their sources repeat.
+priv fn Frames.open(mut page: Frames, src: str, pending: bool) -> Option<u64> {
+    if page.failed || page.count >= page.allowance || src.len() > MAX_SOURCE {
+        page.failed = true
+        return .None
+    }
+    page.count += 1
+    let number = page.scope * MAX_FRAMES + page.count
+    let id = frame_id(number)
+    let status = if pending { "pending" } else { "resolved" }
+    let encoded = std.json.encode(src).replace("<", "\\u003c")
+    if page.count > 1 { page.metadata.push(",") }
+    page.metadata.push("\"$id\":{\"status\":\"$status\",\"src\":$encoded}")
+    page.markup.push("<!-- rmx:f:$id -->")
+    .Some(number)
+}
+
+priv fn frame_id(number: u64) -> str { "f${std.text.fmt_hex_u64(number, 8)}" }
+
+priv fn Frames.close(mut page: Frames, number: u64, src: str, nested: bool) {
+    page.markup.push("<!-- /rmx:f -->")
+    page.pending.push(FrameSource { id: frame_id(number), src: src.clone(), scope: if nested { number } else { 0 } })
+}
+
+/// Resolve on the request worker before committing headers. An error
+/// discards the entire shell, including any previously scheduled frames.
+pub fn Frames.blocking(mut page: Frames, src: str, move result: Result<str, str>) {
+    match move result {
+        .Ok(markup) => {
+            if page.open(src, false).is_some() { page.markup.push("$markup<!-- /rmx:f -->") }
+        },
+        .Err(_) => page.failed = true,
+    }
+}
+
+/// The fallback and WorkerApp.frame result are trusted HTML. Use escape_html
+/// for dynamic text. On failure the fallback remains usable.
+pub fn Frames.deferred(mut page: Frames, src: str, fallback_html: str) {
+    let .Some(number) = page.open(src, true) else { return }
+    page.markup.push(fallback_html)
+    page.close(number, src, false)
+}
+
+/// WorkerApp.frame_tree receives a scoped builder after the shell is sent.
+pub fn Frames.nested(mut page: Frames, src: str, fallback_html: str) {
+    let .Some(number) = page.open(src, true) else { return }
+    page.markup.push(fallback_html)
+    page.close(number, src, true)
+}
+
+/// Children in a temporary fallback can resolve before or after its owner.
+pub fn Frames.deferred_with(mut page: Frames, src: str, fallback: (mut Frames) -> ()) {
+    let .Some(number) = page.open(src, true) else { return }
+    fallback(mut page)
+    page.close(number, src, false)
+}
+
+/// Render the nested shell synchronously and forward its pending children.
+pub fn Frames.blocking_tree(mut page: Frames, src: str, build: (mut Frames) -> Result<(), str>) {
+    let .Some(number) = page.open(src, false) else { return }
+    let child = Frames { scope: number, allowance: page.allowance - page.count }
+    if build(mut child).is_err() || child.failed || child.scope != number {
+        page.failed = true
+        return
+    }
+    child.describe()
+    page.markup.push(child.markup)
+    page.markup.push("<!-- /rmx:f -->")
+    page.count += child.count
+    for item in move child.pending { page.pending.push(move item) }
+}
+
+fn Frames.describe(mut page: Frames) {
+    if page.count > 0 {
+        page.markup.push("<script type=\"application/json\" id=\"rmx-data\">{\"f\":{${page.metadata}}}</script>")
+    }
+}
+
+priv fn Frames.finish(move page: Frames, document: bool, status: u16) -> Response {
+    if page.failed { return error(500, "Frame rendering failed") }
+    page.describe()
+    if document { page.markup.push("</body></html><!-- rmx:flush document -->") }
+    else { page.markup.push("<!-- rmx:flush fragment -->") }
+    if page.markup.len() > MAX_SHELL { return error(500, "Frame shell too large") }
+    let res = html(page.markup, status)
+    if page.pending.len() > 0 {
+        res.plan = .Some(.Frames { sources: move page.pending, count: page.count })
+    }
+    res
+}
+
+/// Supply the opening html and body tags. This closes both after the metadata.
+pub fn Frames.document(move page: Frames, status: u16 = 200) -> Response {
+    page.finish(true, status)
+}
+
+pub fn Frames.fragment(move page: Frames, status: u16 = 200) -> Response {
+    page.finish(false, status)
+}
+
+fn template_chunk(id: str, result: Result<str, str>) -> Chunk {
+    let .Ok(markup) = result else { return .Done }
+    if markup.len() > MAX_CHUNK { return .Done }
+    let html = "<template id=\"$id\">$markup<!--rmx:template-end--></template>"
+    .More(std.bytes.of_str(html))
+}

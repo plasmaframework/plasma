@@ -1,0 +1,187 @@
+namespace app
+
+fn gate(id: str, cancelled: || -> bool) -> bool needs { std.sys.Fs } {
+    let _ = try std.sys.write_text("started-$id", "")
+    let wait = std.sync.WaitFlag.new()
+    defer wait.close()
+    for _ in 0..4000 {
+        if cancelled() {
+            let _ = try std.sys.write_text("cancelled-$id", "")
+            return false
+        }
+        if std.sys.Fs.exists("release-$id") ?? false { return true }
+        let _ = wait.wait_timeout(5_000_000)
+    }
+    false
+}
+
+fn children(mut page: plasma.Frames) -> Result<(), str> {
+    page.trusted("<section>")
+    page.deferred("/child", "<p>Child pending</p>")
+    page.trusted("</section>")
+    .Ok(())
+}
+
+fn tree(mut page: plasma.Frames, mode: str) {
+    if mode == "blocking" {
+        page.blocking_tree("/parent") { mut child => children(mut child) }
+    } else if mode.starts_with("fallback") {
+        page.deferred_with("/parent") { mut temporary =>
+            temporary.deferred("/child", "<p>Child pending</p>")
+        }
+    } else {
+        page.nested("/parent", "<p>Parent pending</p>")
+    }
+}
+
+fn navigation_page(req: plasma.Request, cancelled: || -> bool) -> plasma.Response needs { std.sys.Fs } {
+    let mode = req.param("id") ?? ""
+    if mode == "slow" && !gate("slow", cancelled) { return plasma.text("Stopped", 503) }
+    let title = plasma.escape_html(req.path)
+    let page = plasma.Frames.new()
+    page.trusted("""
+        <!doctype html><html><head><title>$title</title></head><body>
+        <input id="note"><a href="/one" data-plasma-nav>One</a>
+        <a href="/two" data-plasma-nav>Two</a><a href="/slow" data-plasma-nav>Slow</a>
+        <a href="/latest" data-plasma-nav>Latest</a><a href="/pending" data-plasma-nav>Pending</a>
+        <a href="/old" data-plasma-nav>Old</a><a href="/new" data-plasma-nav>New</a>
+        <a href="/fast" data-plasma-nav>Plain response</a>
+        <a href="/bytes/split" data-plasma-nav>Split</a>
+        <a href="/one" download data-plasma-nav>Download</a><a href="/two">Native</a>
+        <form data-plasma-nav action="/two"><input name="q"><button>Search</button></form>
+        <main data-plasma-view="test">
+        """)
+    if mode == "pending" || mode == "blocking" || mode.starts_with("fallback") {
+        tree(mut page, mode)
+    } else if mode == "old" || mode == "new" {
+        page.deferred("/$mode", "Waiting for $mode")
+    } else {
+        page.trusted(title)
+    }
+    page.trusted("</main><script src=\"/frames.js\"></script>")
+    page.document()
+}
+
+layer TestApp: plasma.WorkerApp needs { std.sys.Fs } {
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "fast" { return plasma.text("ready") }
+        if req.route == "js" { return plasma.frame_script() }
+        if req.route == "navigation" { return navigation_page(req, cancelled) }
+        if req.route == "tree" {
+            let page = plasma.Frames.new()
+            page.trusted("<main>")
+            tree(mut page, req.param("id") ?? "")
+            page.trusted("</main>")
+            return page.fragment()
+        }
+        if req.route == "bytes" {
+            let src = req.param("id") ?? ""
+            if src == "split" { return plasma.stream(src, "text/html; charset=utf-8") }
+            let status: u16 = if src == "empty" { 204 } else { 200 }
+            let res = plasma.stream(src, "application/octet-stream", status)
+            let _ = res.append_header("Set-Cookie", "one=1")
+            let _ = res.append_header("Set-Cookie", "two=2")
+            return res
+        }
+        let mode = req.param("id") ?? ""
+        let page = plasma.Frames.new()
+        if mode == "browser" {
+            page.trusted("<!doctype html><html><head><meta charset=\"utf-8\"><title>News</title></head><body>")
+            page.trusted("<form action=\"/fast\"><input name=\"q\"><button>Submit</button></form>")
+        } else if mode != "fragment" {
+            page.trusted("<html><head><title>News</title></head><body>")
+        }
+        page.trusted("<main>")
+        if mode == "blocked" {
+            page.blocking("/title", .Err("unavailable"))
+        } else {
+            if mode == "hold" && !gate("title", cancelled) { return plasma.error(503, "Cancelled") }
+            page.blocking("/title", .Ok("<h1>Today</h1>"))
+        }
+        page.deferred("/first", "<p>First pending</p>")
+        page.deferred("/second", "<p>Second pending</p>")
+        page.trusted("</main>")
+        if mode == "browser" { page.trusted("<script src=\"/frames.js\"></script>") }
+        if mode == "fragment" { return page.fragment() }
+        let res = page.document()
+        let _ = res.set_header("Content-Security-Policy", "default-src 'self'")
+        res
+    }
+
+    fn frame_tree(src: str, mut page: plasma.Frames, cancelled: || -> bool) -> Result<(), str> {
+        if src != "/parent" || !gate("parent", cancelled) { return .Err("Cancelled") }
+        if std.sys.Fs.exists("fail-parent") ?? false { return .Err("parent") }
+        children(mut page)
+    }
+
+    fn frame(src: str, cancelled: || -> bool) -> Result<str, str> {
+        if src == "/parent" && gate("parent", cancelled) { return .Ok("<b>Parent</b>") }
+        if src == "/child" && gate("child", cancelled) {
+            if std.sys.Fs.exists("fail-child") ?? false { return .Err("child") }
+            return .Ok("<b>Child</b>")
+        }
+        if src == "/old" && gate("old", cancelled) { return .Ok("<b>Old</b>") }
+        if src == "/new" && gate("new", cancelled) { return .Ok("<b>New</b>") }
+        if src == "/second" && gate("second", cancelled) { return .Ok("<b>Second</b>") }
+        if src == "/first" && gate("first", cancelled) {
+            if std.sys.Fs.exists("fail") ?? false { return .Err("unavailable") }
+            return .Ok("<b>First</b>")
+        }
+        .Err("cancelled")
+    }
+
+    fn chunk(source: str, index: u64, cancelled: || -> bool) -> plasma.Chunk {
+        if source == "split" {
+            if index == 0 {
+                return .More(std.bytes.of_str("""
+                    <!doctype html><html><body><main data-plasma-view="test"><!-- rmx:f:f12345678 --><p>Pending</p><!-- /rmx:f --></main>
+                    <script src="/frames.js"></script>
+                    <script id="rmx-data" type="application/json">{"f":{"f12345678":{"status":"pending","src":"/split"}}}</script>
+                    </body></html><!-- rmx:flush document -->
+                    <template id="f12345678"><b>Part
+                    """))
+            }
+            if index == 1 && gate("tail", cancelled) {
+                return .More(std.bytes.of_str(" two</b><!--rmx:template-end--></template>"))
+            }
+            if index == 2 && gate("end", cancelled) { return .Done }
+            return .Abort
+        }
+        if source == "pressure" {
+            if index == 0 || index == 8192 { let _ = try std.sys.write_text("chunk-$index", "") }
+            if index == 8192 { return .Done }
+            return .More(Vec.filled(16384, 97u8))
+        }
+        if index == 0 {
+            if source == "head" || source == "empty" {
+                let _ = try std.sys.write_text("unexpected", "")
+            }
+            return .More([0, 255, 13, 10])
+        }
+        if index > 1 { return .Done }
+        if source == "zero" { return .More([]) }
+        if source == "oversize" { return .More(Vec.filled(16385, 0u8)) }
+        if source == "abort" { return .Abort }
+        if source == "wait" || source == "other" || source == "stop" {
+            if !gate(source, cancelled) { return .Abort }
+        }
+        .More(std.bytes.of_str(source))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, TestApp } {
+        let router = plasma.Router.new()
+        router.add("GET", "/fast", "fast")
+        router.add("GET", "/frames.js", "js")
+        router.add("GET", "/page/:id", "page")
+        router.add("GET", "/tree/:id", "tree")
+        router.add("GET", "/:id", "navigation")
+        router.add("GET", "/bytes/:id", "bytes")
+        let workers = plasma.Workers { count: 2, max_in_flight: 2, producers: 2 }
+        match plasma.serve_concurrent(router, "Streams", "127.0.0.1", 0, workers) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

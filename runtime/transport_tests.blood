@@ -2,6 +2,9 @@ namespace plasma
 
 priv layer ExchangeProbe: App {
     fn handle(req: Request) -> Response {
+        if req.route == "document" {
+            return html(render_document("<!doctype html><html><body>Page</body></html>"))
+        }
         if req.route == "page" { return html("<h1>Page</h1>") }
         let name = req.param("id") ?? ""
         let q = req.query("q") ?? ""
@@ -11,12 +14,77 @@ priv layer ExchangeProbe: App {
     }
 }
 
-priv fn wire_request(router: Router, raw: str) -> str needs { App, std.sys.Fs } {
+test "only development document loads receive a script and registered asset updates" {
+    let env = std.sys.EnvMap.from([("PLASMA_DEV", "1"), ("PLASMA_DEV_BUILD", "0f123456789abcde")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs, ExchangeProbe } {
+        let base = Router.new()
+        base.add("GET", "/", "document")
+        base.asset("/main.css", "hidden.css", "text/css")
+        base.watch_template("hidden.html")
+        std.sys.write_text("hidden.css", "aaa")?
+        std.sys.write_text("hidden.html", "template text")?
+        let load = "GET / HTTP/1.1\r\nHost: local\r\nSec-Fetch-Dest: document\r\nConnection: close\r\n\r\n"
+        let poll = "GET /__plasma/state HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n"
+        assert !wire_request(base, load).contains("data-plasma-dev")
+        assert wire_request(base, poll).starts_with("HTTP/1.1 404 ")
+        let router = server_router(base)
+        let served = wire_request(router, load)
+        assert served.contains("data-plasma-dev") && served.ends_with("</body></html><!-- rmx:flush document -->")
+        assert !wire_request(router, load.replace("document", "empty")).contains("data-plasma-dev")
+        assert !wire_request(router, load.replace("GET", "POST")).contains("data-plasma-dev")
+        assert wire_request(router, poll.replace("GET", "POST")).starts_with("HTTP/1.1 405 ")
+        let first = wire_request(router, poll)
+        assert first.contains("/main.css") && !first.contains("hidden") && !first.contains("template text")
+        std.sys.write_text("hidden.css", "bbb")?
+        let second = wire_request(router, poll)
+        assert second != first
+        std.sys.write_text("hidden.html", "template edit")?
+        assert wire_request(router, poll) != second
+    }
+}
+
+test "the dev flag alone never enables the browser endpoint" {
+    for id in ["", "0123456789abcde!", "toolong0123456789"] {
+        let env = std.sys.EnvMap.from([("PLASMA_DEV", "1"), ("PLASMA_DEV_BUILD", id.clone())])?
+        provide { std.sys.Env.Fixed(move env) } {
+            assert server_router(Router.new()).dev.is_empty()
+        }
+    }
+}
+
+test "worker limits bound both the running and queued requests" {
+    assert (Workers {}).validate().is_ok()
+    assert (Workers { count: 2, max_in_flight: 2 }).validate().is_ok()
+    assert (Workers { max_in_flight: 0 }).validate().is_err()
+    assert (Workers { max_in_flight: 513 }).validate().is_err()
+    assert (Workers { count: 3, max_in_flight: 2 }).validate().is_err()
+}
+
+test "a late close cannot cancel a new job in the same connection slot" {
+    provide { InFlight(std.sync.Mutex.new<Map<u32, u64>>(Map.new())) } {
+        let old = http.RequestMeta { request_id: 7, conn_id: http.ConnId { slot: 2, gen: 1 } }
+        let next = http.RequestMeta { request_id: 8, conn_id: http.ConnId { slot: 2, gen: 2 } }
+        let other = http.RequestMeta { request_id: 9, conn_id: http.ConnId { slot: 3, gen: 1 } }
+        Pending.start(old)
+        assert !Pending.cancelled(old)
+        Pending.start(next)
+        Pending.start(other)
+        assert Pending.cancelled(old)
+        Pending.finish(old)
+        assert !Pending.cancelled(next)
+        Pending.finish(next)
+        assert Pending.cancelled(next) && !Pending.cancelled(other)
+        Pending.stop()
+        assert Pending.cancelled(other)
+    }
+}
+
+priv fn wire_request(router: Router, raw: str, chain: Chain = Chain {}) -> str needs { App, std.sys.Fs } {
     let config = http.Config { max_body: router.max_body }
     let conn = http.Conn.open(config, 0)
     let now = http.Now { ms: 1, date: http.date_header(std.time.Timestamp { ns: 0 }) }
     conn.rx.push_str(raw)
-    provide { Transport(router) } {
+    provide { Transport(router, chain) } {
         http.received_handler_service(mut conn, config, now)
     }
     conn.tx.to_str() ?? ""
@@ -48,5 +116,19 @@ test "oversize declarations refuse Expect before reading, chunked uploads have t
         assert large.ends_with("{\"error\":\"Body too large\"}")
         assert wire_request(router, "POST /save/2 HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nabcd\r\n0\r\n\r\n").starts_with("HTTP/1.1 413 ")
         assert wire_request(router, "GET http://other.invalid/ HTTP/1.1\r\nHost: local\r\n\r\n").starts_with("HTTP/1.1 400 ")
+    }
+}
+
+test "a POST with a HEAD override cannot send the GET representation on the wire" {
+    provide { std.sys.Fs.Empty, ExchangeProbe } {
+        let router = Router.new()
+        router.form_routes("/", FormRoutes { page: "page" })
+        let chain = Chain.new()
+        chain.add(.Form {})
+        chain.add(.MethodOverride {})
+        let prefix = "POST / HTTP/1.1\r\nHost: local\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 12\r\n\r\n"
+        let out = wire_request(router, "${prefix}_method=HEAD", chain)
+        assert out.starts_with("HTTP/1.1 200 OK") && out.ends_with("\r\n\r\n")
+        assert out.contains("Content-Length: 0\r\n")
     }
 }

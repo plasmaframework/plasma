@@ -1,8 +1,25 @@
 namespace plasmac
 
+test "a child compiler resolves its workspace without losing explicit overrides" {
+    let plain = std.sys.EnvMap.from([("PATH", "/tools")])?
+    provide { std.sys.Env.Fixed(move plain) } {
+        assert compiler_command().env is .None
+    }
+    let dispatched = std.sys.EnvMap.from([
+        ("BLOOD_TOOLCHAIN_ACTIVE", "1"), ("BLOOD_TOOLCHAIN", "local"), ("CUSTOM", "a=b")
+    ])?
+    provide { std.sys.Env.Fixed(move dispatched) } {
+        let .Some(env) = compiler_command().env else { assert false; return }
+        assert env.len() == 2
+        assert env.contains("BLOOD_TOOLCHAIN=local") && env.contains("CUSTOM=a=b")
+        assert std.sys.Env.var("BLOOD_TOOLCHAIN_ACTIVE") == .Some("1")
+    }
+}
+
 test "dev inherits application settings and replaces only controlled fields" {
     let settings = std.sys.EnvMap.from([
-        ("PORT", "8111"), ("HOST", "127.0.0.1"), ("PLASMA_DEV", "0"), ("CUSTOM", "a=b")
+        ("PORT", "8111"), ("HOST", "127.0.0.1"), ("PLASMA_DEV", "0"), ("CUSTOM", "a=b"),
+        ("PLASMA_DEV_BUILD", "old")
     ])?
     provide { std.sys.Env.Fixed(move settings) } {
         let inherited = dev_env(.None)
@@ -27,11 +44,15 @@ test "dev detects same-length edits, file creation and deletion across app and r
         std.sys.write_text("app/cards/view.blood", "view")?
         std.sys.write_text("runtime/http.blood", "GET")?
         let initial = dev_sources("app")?
+        let version = build_id(initial)
+        assert version.len() == 16
         assert initial.len() == 5
         std.sys.write_text("app/main.blood", "BBB")?
         assert initial != dev_sources("app")?
+        assert version != build_id(dev_sources("app")?)
         std.sys.write_text("app/main.blood", "AAA")?
         assert initial == dev_sources("app")?
+        assert version == build_id(dev_sources("app")?)
         std.sys.write_text("app/cards/temp.blood", "extra")?
         assert initial != dev_sources("app")?
         std.sys.Fs.remove("app/cards/temp.blood")?

@@ -2,6 +2,7 @@ Package {
     name: "showcase"
     entry: "showcase.main"
     deps: [
+        Dep { name: "plasmac", caps: [.Env, .Process, .Stdio] }
         Dep { name: "plasma", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
     ]
 }

@@ -1,9 +1,11 @@
 namespace plasmac
 
 const HELP: str = """
-Plasma · Blood 0.0.19
-
+  plasma -v, --version                   Print the Plasma version
   plasma new DIR [--client] [--sqlite]   Create an app with optional HTTP client and SQLite
+  plasma new DIR --albums                Create a server-rendered SQLite album editor
+  plasma new DIR --stream                Stream a ferry board and CSV download
+  plasma new DIR --uploads               Inspect multipart file uploads
   plasma new DIR --weather               Create the complete Cirrus app
   plasma new DIR --weather --lesson N    Start at weather lesson 1 to 7
   plasma lesson N                        Apply the next lesson from the app directory
@@ -21,7 +23,16 @@ fn parse_lesson(text: str) -> Result<u64, str> {
 }
 
 fn new_starter(args: Vec<str>) -> Result<Starter, str> {
-    let usage = "Usage · plasma new DIR [--client] [--sqlite] or plasma new DIR --weather [--lesson N]"
+    let usage = "Usage · plasma new DIR [--client] [--sqlite] or plasma new DIR --albums or --stream or --uploads or --weather [--lesson N]"
+    if args.len() == 3 && args[2] == "--uploads" {
+        return .Ok(Starter { lesson: 0, client: false, sqlite: false, example: .Uploads })
+    }
+    if args.len() == 3 && args[2] == "--stream" {
+        return .Ok(Starter { lesson: 0, client: false, sqlite: false, example: .Stream })
+    }
+    if args.len() == 3 && args[2] == "--albums" {
+        return .Ok(Starter { lesson: 0, client: false, sqlite: true, example: .Albums })
+    }
     if args.len() >= 3 && args[2] == "--weather" {
         if args.len() == 3 { return .Ok(starter(7)) }
         if args.len() == 5 && args[3] == "--lesson" { return .Ok(starter(parse_lesson(args[4])?)) }
@@ -38,8 +49,12 @@ fn new_starter(args: Vec<str>) -> Result<Starter, str> {
 
 fn invoke(args: Vec<str>) -> Result<u8, str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Signals } {
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-v") {
+        std.sys.Stdio.write_out("$PLASMA_VERSION\n") catch { e => return .Err("$e") }
+        return .Ok(0)
+    }
     if args.is_empty() || args[0] == "--help" || args[0] == "help" {
-        std.sys.Stdio.write_out("$HELP\n\n$WARNING\n") catch { e => return .Err("$e") }
+        std.sys.Stdio.write_out("Plasma · Blood $BLOOD_VERSION\nPlasma $PLASMA_VERSION · developer alpha\n\n$HELP\n\n$WARNING\n") catch { e => return .Err("$e") }
         return .Ok(0)
     }
     if prepare(args)? is .Some(code) { return .Ok(code) }
@@ -52,17 +67,23 @@ fn invoke(args: Vec<str>) -> Result<u8, str>
         let plan = new_starter(args)?
         let lesson = plan.lesson
         generate(args[1], plan)?
-        let what = if lesson == 0 { "Plasma" } else { "Cirrus · lesson $lesson of 7" }
+        let what = match plan.example {
+            .Uploads => "Parcel",
+            .Albums => "Albums",
+            .Stream => "Harbour",
+            .Default => if lesson == 0 { "Plasma" } else { "Cirrus · lesson $lesson of 7" },
+        }
         std.sys.Stdio.eprintln(WARNING)
         let guide = if lesson == 0 { "" } else { "Read README.md or open /tutorial on the running server.\n" }
-        std.sys.Stdio.write_out("$what created in ${args[1]}\nOpen that directory and run plasma dev.\nAgent instructions in AGENTS.md and .agents/skills/.\n$guide") catch { e => return .Err("$e") }
+        std.sys.Stdio.write_out("$what created in ${args[1]}\nOpen that directory and run blood pkg fetch, then plasma dev.\nAgent instructions in AGENTS.md and .agents/skills/.\n$guide") catch { e => return .Err("$e") }
         return .Ok(0)
     }
     if args[0] == "lesson" && args.len() == 2 {
         let p = load_project()?
         let n = parse_lesson(args[1])?
         advance(p.lesson, n)?
-        std.sys.Stdio.write_out("Cirrus · lesson $n of 7\n") catch { e => return .Err("$e") }
+        let fetch = if n == 5 { "Run blood pkg fetch for SQLite before restarting.\n" } else { "" }
+        std.sys.Stdio.write_out("Cirrus · lesson $n of 7\n$fetch") catch { e => return .Err("$e") }
         return .Ok(0)
     }
     if args[0] == "dev" && (args.len() == 1 || (args.len() == 3 && args[1] == "--port")) {

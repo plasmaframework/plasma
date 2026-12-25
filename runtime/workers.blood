@@ -1,0 +1,197 @@
+namespace plasma
+
+/// Concurrent handlers run on a bounded pool. Check cancelled() before
+/// expensive work or a write, especially after waiting for another resource.
+pub shareable service WorkerApp {
+    fn respond(req: Request, cancelled: || -> bool) -> Response
+    fn chunk(_source: str, _index: u64, _cancelled: || -> bool) -> Chunk { .Abort }
+    fn frame(_src: str, _cancelled: || -> bool) -> Result<str, str> { .Err("Unknown frame") }
+    fn frame_tree(_src: str, mut _page: Frames, _cancelled: || -> bool) -> Result<(), str> { .Err("Unknown frame") }
+}
+
+/// Use the same application with Router.fetch, without opening any sockets.
+pub layer Local: App needs { WorkerApp } {
+    fn handle(req: Request) -> Response {
+        WorkerApp.respond(req, || -> bool { std.tasks.scope_cancelled() })
+    }
+}
+
+@derive(Copy)
+pub struct Workers {
+    pub count: u64 = 0,
+    pub max_in_flight: u64 = 32,
+    pub producers: u64 = 0,
+}
+
+// One request per connection slot. A client may abandon a partial body
+// without a close hook. Replacing by slot bounds the table even in this case.
+// Request IDs distinguish old jobs after both keep-alive and slot reuse.
+priv shareable service Pending {
+    fn start(meta: http.RequestMeta)
+    fn finish(meta: http.RequestMeta)
+    fn cancelled(meta: http.RequestMeta) -> bool
+    fn stop()
+}
+
+priv fn release_slots(move slots: std.sync.Mutex<Map<u32, u64>>) {
+    let _ = std.sync.Mutex.into_inner<Map<u32, u64>>(move slots)
+}
+
+priv layer InFlight(move slots: std.sync.Mutex<Map<u32, u64>>): Pending {
+    defer release_slots(move slots)
+
+    fn start(meta: http.RequestMeta) {
+        std.sync.Mutex.with<Map<u32, u64>, ()>(slots) { mut ids =>
+            let _ = ids.put(meta.conn_id.slot, meta.request_id)
+        }
+    }
+    fn finish(meta: http.RequestMeta) {
+        std.sync.Mutex.with<Map<u32, u64>, ()>(slots) { mut ids =>
+            if ids.lookup(meta.conn_id.slot) == .Some(meta.request_id) {
+                let _ = ids.remove(meta.conn_id.slot)
+            }
+        }
+    }
+    fn cancelled(meta: http.RequestMeta) -> bool {
+        meta.cancelled || std.tasks.scope_cancelled() ||
+            std.sync.Mutex.with<Map<u32, u64>, bool>(slots) { mut ids =>
+                ids.lookup(meta.conn_id.slot) != .Some(meta.request_id)
+            }
+    }
+    fn stop() {
+        std.sync.Mutex.with<Map<u32, u64>, ()>(slots) { mut ids => ids.clear() }
+    }
+}
+
+priv layer Active(meta: http.RequestMeta): App needs { WorkerApp, Pending } {
+    fn handle(req: Request) -> Response {
+        WorkerApp.respond(req, || -> bool { Pending.cancelled(meta) })
+    }
+}
+
+priv layer Work(router: Router, streaming: bool): http.WorkerHandler needs { Pipeline, WorkerApp, Pending, Streams, std.sys.Fs } {
+    fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if Pending.cancelled(meta) { return .Abort }
+        let input = from_wire(req.wire(), req.rx.view_of())
+        let res = provide { Active(meta) } { dispatch(router, Pipeline.middleware(), move input, true, || -> bool { Pending.cancelled(meta) }) }
+        if res.is_streaming() {
+            if !streaming { return .Reply(reply(error(500, "No stream producers configured"))) }
+            return streaming_reply(meta, req.head.method is .Head, move res)
+        }
+        .Reply(reply(move res))
+    }
+}
+
+priv layer Accept(router: Router): http.Exchange needs { Pending, Streams } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        // Blood chooses the worker lane. Plasma still resolves every route,
+        // including HEAD fallback, method precedence and registered assets.
+        let methods: Vec<http.Method> = [.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Trace, .Query]
+        let patterns = router.worker_patterns()
+        let policy = http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} }
+        for method in methods {
+            let id = b.len().to_u32()
+            b.add_with_plan(method, "/*path", id, .Worker {})?
+            for path in patterns {
+                let next = b.len().to_u32()
+                b.add(method, path, next, policy)?
+            }
+        }
+    }
+    fn check_head(meta: http.RequestMeta, req: http.Request) -> http.ExchangeHeadVerdict {
+        if reject_head(router, req.head) is .Some(res) { return .Reply(reply(move res)) }
+        Pending.start(meta)
+        .Proceed
+    }
+    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        .Reply(reply(error(400, "Invalid request target")))
+    }
+    fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
+        Streams.pull(meta, mut out)
+    }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) {
+        Pending.finish(meta)
+        Streams.close(meta)
+    }
+}
+
+fn Workers.validate(workers: Workers) -> Result<(), str> {
+    if workers.max_in_flight == 0 || workers.max_in_flight > 512 || workers.count > workers.max_in_flight {
+        return .Err("Expected 1 to 512 in-flight requests and no more workers than requests")
+    }
+    .Ok(())
+}
+
+/// Bind a worker-backed IPv4 server. Count zero uses Blood's automatic
+/// worker count. The limit covers queued, running and uncollected requests.
+pub fn serve_concurrent(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
+    -> Result<(), str> needs { WorkerApp, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
+    provide { Pipeline.Empty } { serve_pipeline(router, name, host, port, workers) }
+}
+
+/// Use the same worker pool with a request-local middleware chain.
+pub fn serve_pipeline(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
+    -> Result<(), str> needs { Pipeline, WorkerApp, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
+    router.validate()?
+    workers.validate()?
+    let limit = http.WorkerPool.max_workers()
+    if workers.producers >= limit || workers.count > limit - workers.producers {
+        return .Err("Request workers and stream producers together must fit within $limit workers")
+    }
+    let count = if workers.count == 0 && workers.producers > 0 {
+        std.num.min<u64>(4, std.num.min<u64>(limit - workers.producers, workers.max_in_flight))
+    } else { workers.count }
+    let config = http.ServerConfig {
+        addr: bind_address(host)?, port, max_conns: 512, drain_ms: 1500,
+        config: http.Config { max_body: router.max_body, read_progress_ms: 10000 },
+    }
+    let settings = http.WorkerConfig {
+        workers: count,
+        offload: http.OffloadOptions { max_in_flight: workers.max_in_flight, retry_after_secs: .Some(1) },
+        max_response_bytes: 17 * 1024 * 1024,
+    }
+    let pool = http.WorkerPool.new(settings) catch { e => return .Err("Worker limit exceeded ($e)") }
+    defer pool.release()
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => return .Err("Cannot watch signals ($e)") }
+    defer { let _ = try signals.close() }
+    let (server, handle) = http.BoundServer.bind(move config) catch { e => return .Err("Cannot bind $host ($e)") }
+    defer handle.release()
+    let bound = server.port()
+    std.sys.Stdio.eprintln(WARNING)
+    std.sys.Stdio.write_out("$name · http://$host:$bound\n") catch { e => {
+        server.close()
+        return .Err("$e")
+    }}
+    let streams = if workers.producers > 0 { workers.max_in_flight } else { 0u64 }
+    let table = std.sync.Mutex.new<Map<u64, StreamState>>(Map.new())
+    let jobs = std.sync.Channel.new<StreamJob>(std.num.max<u64>(1, streams * MAX_FRAMES))
+    provide {
+        InFlight(std.sync.Mutex.new<Map<u32, u64>>(Map.new())), http.SseHub.None,
+        StreamQueue(streams, move table, move jobs, handle.share()), Work(server_router(router), streams > 0),
+    } {
+        scope {
+            let task = fork { pool.run() }
+            let producers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _ in 0..workers.producers {
+                let producer = fork { Streams.run() }
+                producers.push_linear(move producer)
+            }
+            let result: Result<(), str> = provide { Accept(router), http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+                try {
+                    server.run_on_signals(signals)?
+                    .Ok(())
+                } catch {
+                    std.sys.IoError { .. } => .Err("HTTP server error"),
+                    http.RouteConflict.DuplicateRouteId { .. } => .Err("Duplicate worker route"),
+                    _ => .Err("Cannot configure worker routes"),
+                }
+            }
+            Pending.stop()
+            Streams.stop()
+            pool.close()
+            std.tasks.Task.join_ok<()>(move task)
+            for producer in move producers { std.tasks.Task.join_ok<()>(move producer) }
+            result
+        }
+    }
+}

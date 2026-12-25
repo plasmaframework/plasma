@@ -1,0 +1,43 @@
+namespace app
+
+fn page(id: i64, edit: Edit, notice: str, status: u16) -> plasma.Response {
+    let fields = plasma.HtmlFields.new()
+    fields.text("title", edit.title)
+    fields.text("artist", edit.artist)
+    fields.text("version", "${edit.version}")
+    fields.text("id", "$id")
+    fields.text("notice", notice)
+    fields.text("status", if status == 200 { "status" } else { "alert" })
+    fields.text("reset", if status == 409 { "Reload album" } else { "Reset" })
+    let links = ""
+    for n in 1..4 {
+        let current = if n.to_i64() == id { " aria-current=\"page\"" } else { "" }
+        links.push("<a href=\"/albums/$n\"$current>0$n</a>")
+    }
+    fields.trusted("links", move links)
+    let .Ok(document) = fields.render("""
+        <!doctype html>
+        <html lang="en-AU">
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>@@title@@ · Album library</title>
+        <link href="/albums.css" rel="stylesheet">
+        <header><strong><i></i>Album library</strong><nav aria-label="Choose album">@@links@@</nav></header>
+        <main>
+          <section class="art cover-@@id@@" aria-label="Record sleeve">
+            <div class="sleeve"><div class="print"></div><span>No. 0@@id@@</span><b>@@title@@</b><small>@@artist@@</small></div>
+          </section>
+          <form method="post" action="/albums/@@id@@">
+            <p class="meta">Record 0@@id@@ / 03</p><h1>Edit album</h1>
+            <input type="hidden" name="_method" value="PATCH">
+            <input type="hidden" name="version" value="@@version@@">
+            <label>Album title<input name="title" value="@@title@@" maxlength="80" required></label>
+            <label>Artist<input name="artist" value="@@artist@@" maxlength="80" required></label>
+            <p role="@@status@@">@@notice@@</p>
+            <div class="actions"><button>Save changes</button><a href="/albums/@@id@@">@@reset@@</a></div>
+          </form>
+        </main>
+        </html>
+    """) else { return plasma.text("Cannot render editor", 500) }
+    plasma.html(plasma.render_document(move document), status)
+}

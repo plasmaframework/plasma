@@ -1,0 +1,146 @@
+namespace plasma
+
+test "typed request context" {
+    let req = Request.new("GET", "/")
+    let n = ContextKey<u64> { name: "number", fallback: .Some(5) }
+    assert !req.has(n)
+    assert req.get(n) == .Some(5)
+    req.put(n, 9u64)
+    assert req.get(n) == .Some(9)
+}
+
+priv fn number() -> ContextKey<u64> { ContextKey<u64> { name: "count" } }
+
+priv fn count_enter(mut req: Request) -> Option<Response> {
+    let n = req.get(number()) ?? 0
+    req.put(number(), n + 1)
+    .None
+}
+
+priv fn count_leave(mut req: Request, mut res: Response) {
+    let count = req.get(number()) ?? 0
+    let _ = res.set_header("X-Number", "$count")
+    req.put(number(), count + 1)
+}
+
+priv layer FormExample: App {
+    fn handle(req: Request) -> Response {
+        let value = req.form.get("value") ?? "-"
+        let count = req.get(number()) ?? 0
+        text("${req.original_method()} $count ${req.route} $value")
+    }
+}
+
+test "form overrides are opt-in and request context unwinds in reverse order" {
+    provide { FormExample, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.form_routes("/page", FormRoutes { page: "show", action: "save" })
+        router.add("PATCH", "/page", "edit")
+        let req = Request.new("POST", "/page")
+        req.set_header("Content-Type", "application/x-www-form-urlencoded")
+        req.set_body("_method=patch&value=two+words")
+        let chain = Chain {}
+        chain.add(.Around { enter: count_enter, leave: count_leave })
+        chain.add(.Form {})
+        chain.add(.MethodOverride {})
+        chain.add(.Around { enter: count_enter, leave: count_leave }, "edit")
+        for _ in 0..2 {
+            let res = router.fetch(req, chain)
+            assert res.body_text() == "POST 2 edit two words"
+            assert res.header("X-Number") == .Some("3")
+        }
+        assert router.fetch(req).body_text() == "POST 0 save -"
+        assert !req.has(number())
+    }
+}
+
+test "forms preserve order, blank fields and lossy decoding and enforce limits" {
+    let req = Request.new("POST", "/")
+    req.set_header("Content-Type", "Application/X-WWW-FORM-urlencoded; charset=utf-8")
+    req.set_body("&&=x&tag=one&tag&name=first+last&tag=%2B&bad=%FF%zz&")
+    assert parse_form(mut req, 5).get()?.status == 413
+    assert req.form.entries.is_empty()
+    assert parse_form(mut req, 6).is_none()
+    assert req.form.has("tag") && req.form.get("tag") == .Some("one")
+    assert req.form.get_all("tag") == ["one", "", "+"]
+    assert req.form.get("") == .Some("x")
+    assert req.form.get("bad") == .Some("�%zz")
+    assert req.form.get("name") == .Some("first last")
+    assert !req.form.has("absent")
+    assert parse_form(mut req, 6).is_none() && req.form.entries.len() == 6
+}
+
+test "method override order, custom field and rejected bodies" {
+    provide { FormExample, std.sys.Fs.Empty } {
+        let r = Router.new()
+        r.form_routes("/page", FormRoutes { page: "show", action: "save" })
+        let req = Request.new("POST", "/page")
+        req.set_header("Content-Type", "application/x-www-form-urlencoded")
+        req.set_body("via=get&via=delete")
+        let chain = Chain.new()
+        chain.add(.MethodOverride { field: "via" })
+        chain.add(.Form {})
+        assert r.fetch(req, chain).body_text() == "POST 0 save -"
+        chain.add(.MethodOverride { field: "via" })
+        assert r.fetch(req, chain).body_text() == "POST 0 show -"
+        req.set_body("via=ANY")
+        assert r.fetch(req, chain).body_text() == "POST 0 save -"
+        req.set_header("Content-Type", "multipart/form-data")
+        assert r.fetch(req, chain).status == 415
+        r.max_body = 1
+        assert r.fetch(req, chain).status == 413
+        let aborted = dispatch(r, chain, Request.new("GET", "/page"), false, || -> bool { true })
+        assert aborted.status == 503
+    }
+}
+
+test "form links and redirect targets stay local" {
+    let r = Router.new()
+    r.form_routes("/albums/:id", FormRoutes { page: "show", action: "save", method: "PATCH" })
+    let params: Vec<Param> = [Param { name: "id", value: "a/b" }]
+    assert r.href("show", params) == r.href("save", params)
+    let res = redirect(r.href("show", params).get()?, 303)
+    assert res.status == 303 && res.header("Location") == .Some("/albums/a%2Fb")
+    for bad in ["//other", "https://other", "/\\other", "/\t/other", "/x\r\nX-Bad: value"] {
+        assert redirect(bad).header("Location").is_none()
+    }
+    assert redirect("/", 200).status == 500
+    r.form_routes("/bad", FormRoutes { page: "a", action: "a" })
+    assert r.validate().is_err()
+}
+
+test "a leading question mark is removed only once after the UTF-8 signature" {
+    let req = Request.new("PATCH", "/page")
+    req.set_header("Content-Type", "application/x-www-form-urlencoded")
+    let data: Vec<u8> = [239, 187, 191, '?', '?', 'x', '=', '1', '&', '?', 'y']
+    req.set_body(data)
+    assert parse_form(mut req, 2).is_none()
+    assert req.form.get("?x") == .Some("1")
+    assert req.form.get("?y") == .Some("")
+}
+
+test "grouped form routes and custom misses select their own middleware" {
+    provide { FormExample, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.default_handler = "missing"
+        router.group("/albums", "albums") { mut albums =>
+            albums.form_routes("/:id", FormRoutes { page: "show", action: "save", method: "PATCH" })
+            albums.form("/:id/edit", "edit")
+        }
+        assert router.validate().is_ok()
+        let chain = Chain.new()
+        chain.add(.Form {})
+        chain.add(.MethodOverride {})
+        chain.add(.Around { enter: count_enter, leave: count_leave }, "albums.save")
+        chain.add(.Around { enter: count_enter, leave: count_leave }, "missing")
+        let req = Request.new("POST", "/albums/1")
+        req.set_header("Content-Type", FORM_TYPE)
+        req.set_body("_method=PATCH&value=Blue+Hour")
+        assert router.fetch(req, chain).body_text() == "POST 1 albums.save Blue Hour"
+        let denied = router.fetch(req)
+        assert denied.status == 405 && denied.header("X-Number").is_none()
+        assert router.fetch(Request.new("POST", "/albums/1/edit"), chain).body_text() == "POST 0 albums.edit.action -"
+        let miss = router.fetch(Request.new("GET", "/unknown"), chain)
+        assert miss.body_text() == "GET 1 missing -" && miss.header("X-Number") == .Some("1")
+    }
+}

@@ -1,0 +1,121 @@
+namespace app
+
+fn routes() -> plasma.Router {
+    let r = plasma.Router.new()
+    r.form_routes("/albums/:id")
+    r.add("PATCH", "/albums/:id", "edit")
+    r.add("GET", "/nested", "nested")
+    r
+}
+
+fn trace() -> plasma.ContextKey<str> {
+    plasma.ContextKey<str> { name: "trace", fallback: .Some("new") }
+}
+
+fn stamp(mut req: plasma.Request, mark: str) -> Option<plasma.Response> {
+    let current = req.get(trace()) ?? ""
+    req.put(trace(), "$current/$mark")
+    .None
+}
+
+fn outer(mut req: plasma.Request) -> Option<plasma.Response> { stamp(mut req, "outer") }
+fn inner(mut req: plasma.Request) -> Option<plasma.Response> { stamp(mut req, "inner") }
+fn controller(mut req: plasma.Request) -> Option<plasma.Response> { stamp(mut req, "controller") }
+fn action(mut req: plasma.Request) -> Option<plasma.Response> { stamp(mut req, "action") }
+fn edit(mut req: plasma.Request) -> Option<plasma.Response> { stamp(mut req, "edit") }
+
+fn done(mut req: plasma.Request, mut res: plasma.Response) {
+    let _ = stamp(mut req, "OUTER")
+    let _ = res.set_header("X-Trace", req.get(trace()) ?? "")
+}
+fn after_inner(mut req: plasma.Request, mut _res: plasma.Response) { let _ = stamp(mut req, "INNER") }
+fn after_controller(mut req: plasma.Request, mut _res: plasma.Response) { let _ = stamp(mut req, "CONTROLLER") }
+fn after_action(mut req: plasma.Request, mut _res: plasma.Response) { let _ = stamp(mut req, "ACTION") }
+fn after_edit(mut req: plasma.Request, mut _res: plasma.Response) { let _ = stamp(mut req, "EDIT") }
+
+fn block(mut req: plasma.Request) -> Option<plasma.Response> {
+    if req.query("blocked").is_some() { return .Some(plasma.text("Blocked", 403)) }
+    .None
+}
+
+fn identified(mut req: plasma.Request) -> Option<plasma.Response> {
+    let id = req.param("id") ?? ""
+    if req.route == "edit" && id == "locked" { return .Some(plasma.text("Locked", 409)) }
+    stamp(mut req, id)
+}
+
+layer Hooks: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.Around { enter: outer, leave: done })
+        chain.add(.Before(block))
+        chain.add(.Form { max_fields: 6 })
+        chain.add(.MethodOverride {})
+        chain.add(.Around { enter: inner, leave: after_inner })
+        for name in ["index", "action"] {
+            chain.add(.Around { enter: controller, leave: after_controller }, name)
+        }
+        chain.add(.Around { enter: action, leave: after_action }, "action")
+        chain.add(.Around { enter: edit, leave: after_edit }, "edit")
+        for name in ["index", "action", "edit"] { chain.add(.Before(identified), name) }
+        chain
+    }
+}
+
+fn response(req: plasma.Request) -> plasma.Response {
+    let title = req.form.get("title")
+    if req.route == "action" {
+        if (title ?? "").trim().is_empty() { return plasma.text("Missing title", 422) }
+        return plasma.redirect(routes().href("index", req.params) ?? "/", 303)
+    }
+    let fields: Vec<str> = [req.original_method(), req.method.clone(), title ?? "-"]
+    for tag in req.form.get_all("tag") { fields.push(tag.clone()) }
+    plasma.text(std.text.join(fields, "|"))
+}
+
+layer Child: plasma.App {
+    fn handle(req: plasma.Request) -> plasma.Response { response(req) }
+}
+
+layer Example: plasma.WorkerApp needs { std.sys.Fs, plasma.Pipeline } {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "nested" {
+            let child = provide { Child } {
+                routes().fetch(plasma.Request.new("GET", "/albums/inner"), plasma.Pipeline.middleware())
+            }
+            return plasma.text(child.header("X-Trace") ?? "")
+        }
+        response(req)
+    }
+}
+
+@derive(std.Json)
+struct Observation {
+    status: u16,
+    body: str,
+    trace: str,
+    location: str,
+    allow: str,
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Hooks, Example, plasma.Local } {
+        let args = std.os.args()
+        if args.len() == 4 {
+            let req = plasma.Request.new(args[0], args[1])
+            req.set_header("Content-Type", args[2])
+            req.set_body(args[3])
+            let res = routes().fetch(req, plasma.Pipeline.middleware())
+            let result = Observation {
+                status: res.status, body: res.body_text(), trace: res.header("X-Trace") ?? "",
+                location: res.header("Location") ?? "", allow: res.header("Allow") ?? "",
+            }
+            std.sys.Stdio.write_out(std.json.encode(result)) catch { _ => return 1 }
+            return 0
+        }
+        match plasma.serve_pipeline(routes(), "Actions", "127.0.0.1", 0) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

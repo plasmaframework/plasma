@@ -1,8 +1,25 @@
 namespace plasmac
 
-/// Pass argv directly. Blood owns compiler output and reports its own diagnostics.
-fn compiler(args: Vec<str>, cwd: str) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+const PLASMA_VERSION: str = "0.1.0-alpha.1"
+const BLOOD_VERSION: str = "0.0.22"
+
+/// A Blood launcher that switched toolchains sets a recursion guard. A new
+/// invocation through PATH needs to resolve its own workspace pin again.
+fn compiler_command() -> std.sys.Command needs { std.sys.Env } {
     let command = std.sys.command("blood")
+    if std.sys.Env.var("BLOOD_TOOLCHAIN_ACTIVE") == .Some("1") {
+        let env: Vec<str> = []
+        for (key, value) in std.sys.Env.vars() {
+            if key != "BLOOD_TOOLCHAIN_ACTIVE" { env.push("$key=$value") }
+        }
+        command.env = .Some(move env)
+    }
+    command
+}
+
+/// Pass argv directly. Blood owns compiler output and reports its own diagnostics.
+pub fn compiler(args: Vec<str>, cwd: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let command = compiler_command()
     command.args = args.clone()
     command.stdout = .Inherit
     command.stderr = .Inherit
@@ -14,7 +31,7 @@ fn compiler(args: Vec<str>, cwd: str) -> u8 needs { std.sys.Process, std.sys.Std
             .Unknown => 1,
         },
         .Err(e) => {
-            std.sys.Stdio.eprintln("Cannot run blood ($e). Check your PATH and install Blood 0.0.19.")
+            std.sys.Stdio.eprintln("Cannot run blood ($e). Check your PATH and install Blood $BLOOD_VERSION.")
             1
         },
     }

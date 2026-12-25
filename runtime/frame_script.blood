@@ -1,0 +1,96 @@
+namespace plasma
+
+/// Load from a same-origin GET route after the fallbacks, before document().
+/// A classic script lets WebKit start observing before the response ends.
+pub fn frame_script() -> Response {
+    let source = r#"(() => {
+"#
+    source.push(component_source())
+    source.push(r#"
+  // IDs belong to a single response. A new navigation always starts with an
+  // empty registry, even when it reuses all the IDs of the previous page.
+  function registry() {
+    const pending = new Map()
+    const seen = new Set()
+    function index(root, metadata = root) {
+      const ids = new Set()
+      for (const script of metadata.querySelectorAll('script#rmx-data[type="application/json"]')) {
+        let frames
+        try { frames = JSON.parse(script.textContent).f } catch { continue }
+        for (const [id, frame] of Object.entries(frames ?? {})) {
+          if (frame?.status === 'pending' && !seen.has(id)) ids.add(id)
+        }
+      }
+      if (!ids.size) return
+      const stack = []
+      const comments = document.createTreeWalker(root, NodeFilter.SHOW_COMMENT)
+      for (let node; (node = comments.nextNode());) {
+        const id = /^ rmx:f:(f[a-f0-9]{8}) $/.exec(node.data)?.[1]
+        if (id) stack.push({ id, start: node })
+        if (node.data !== ' /rmx:f ' || !stack.length) continue
+        const frame = stack.pop()
+        if (frame.start.parentNode !== node.parentNode || !ids.delete(frame.id)) continue
+        pending.set(frame.id, { start: frame.start, end: node })
+        seen.add(frame.id)
+      }
+    }
+
+    function apply(tpl) {
+      const frame = pending.get(tpl.id)
+      if (!frame) return
+      const tail = tpl.content.lastChild
+      if (tail?.nodeType !== 8 || tail.data !== 'rmx:template-end') return false
+      const { start, end } = frame
+      pending.delete(tpl.id)
+      tpl.remove()
+      // A parent may already have replaced this child's fallback.
+      if (!start.isConnected || start.parentNode !== end.parentNode ||
+          !(start.compareDocumentPosition(end) & Node.DOCUMENT_POSITION_FOLLOWING)) return
+      tail.remove()
+      index(tpl.content)
+      const range = document.createRange()
+      range.setStartAfter(start)
+      range.setEndBefore(end)
+      const previous = []
+      if (sources) for (let node = start.nextSibling; node !== end; node = node.nextSibling) previous.push(node)
+      replaceRegion(previous, tpl.content, () => {
+        range.deleteContents()
+        end.before(tpl.content)
+      })
+    }
+    return { index, apply, clear() { pending.clear(); seen.clear() } }
+  }
+
+  const initial = registry()
+  const watcher = new MutationObserver(update)
+  let superseded = false
+  function update() {
+    if (!superseded) initial.index(document)
+    for (const tpl of document.querySelectorAll('template[id]')) {
+      // The browser owns the initial HTTP request. It can continue parsing
+      // packets after an intercepted navigation has replaced the view.
+      if (superseded) {
+        if (/^f[a-f0-9]{8}$/.test(tpl.id)) tpl.remove()
+        continue
+      }
+      // Template contents are a separate tree. Observe a partial template
+      // directly so a split sentinel never requires polling.
+      if (initial.apply(tpl) === false) watcher.observe(tpl.content, { childList: true })
+    }
+    if (document.readyState !== 'loading') stop()
+  }
+  function stop() {
+    watcher.disconnect()
+    initial.clear()
+    document.removeEventListener('DOMContentLoaded', update)
+    window.removeEventListener('pagehide', stop)
+  }
+  watcher.observe(document, { childList: true, subtree: true })
+  document.addEventListener('DOMContentLoaded', update)
+  window.addEventListener('pagehide', stop)
+  update()
+"#)
+    source.push(navigation_source())
+    source.push("})()")
+    bytes(std.bytes.of_str(source), "text/javascript; charset=utf-8")
+}

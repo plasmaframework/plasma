@@ -1,0 +1,50 @@
+namespace plasma
+
+/// Limits apply after the router's independent wire body cap. File size
+/// applies to every part, including text and parts without a field name.
+@derive(Copy)
+pub struct UploadLimits {
+    pub max_parts: u64 = 1000,
+    pub max_files: u64 = 20,
+    pub max_header_size: u64 = 8192,
+    pub max_file_size: u64 = 2_097_152,
+    pub max_total_size: u64 = 42_991_616,
+}
+
+/// The client supplies all three strings. Never use name as a storage path.
+pub struct Upload {
+    pub field: str,
+    pub name: str,
+    pub media_type: str,
+    pub bytes: Vec<u8>,
+}
+
+@derive(Copy)
+pub enum SaveError { Cancelled, Storage }
+
+/// Atomically replace one application-chosen path in a private directory.
+/// The existing file survives cancellation or a failed write. A disconnect
+/// detected after the rename cannot undo the commit.
+pub fn Upload.save(upload: Upload, path: str, cancelled: || -> bool) -> Result<(), SaveError> needs { std.sys.Fs } {
+    if cancelled() { return .Err(.Cancelled) }
+    let file = std.sys.AtomicFile.create(path, 0o600) catch { _ => return .Err(.Storage) }
+    let at: u64 = 0
+    while at < upload.bytes.len() {
+        if cancelled() {
+            file.abort()
+            return .Err(.Cancelled)
+        }
+        let end = at + std.num.min<u64>(65536, upload.bytes.len() - at)
+        if (try file.write_all(upload.bytes.view_of()[at..end])) is .Err(_) {
+            file.abort()
+            return .Err(.Storage)
+        }
+        at = end
+    }
+    if cancelled() {
+        file.abort()
+        return .Err(.Cancelled)
+    }
+    file.commit() catch { _ => return .Err(.Storage) }
+    .Ok(())
+}

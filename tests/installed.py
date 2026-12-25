@@ -20,7 +20,7 @@ WORKSPACE = """Workspace {
         Grant { via: ["plasma", "http", "tls"], caps: [.Fs] }
         Grant { via: ["plasma", "http", "tls.io"], caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.19"
+    toolchain: "0.0.22"
 }
 """
 

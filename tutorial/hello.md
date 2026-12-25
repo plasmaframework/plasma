@@ -2,9 +2,9 @@
 
 Plasma and Blood are early pre-alpha. The ownership checker has known gaps. Cryptography and TLS are unaudited. Do not use in production.
 
-Run `plasma dev` and visit the address it prints. Change the greeting in `app/main.blood`. The named routes share a handler between HTTP requests and the in-memory test. Keep untrusted data escaped with `plasma.escape_html`.
+Run `blood pkg fetch` first. Run `plasma dev` and visit the address it prints. Change the greeting in `app/main.blood`. A successful rebuild reloads the page. A failed one leaves the last working server running. The named routes share a handler between HTTP requests and the in-memory test. Keep untrusted data escaped with `plasma.escape_html`.
 
-Run `plasma test`, then `plasma build` and `./bin/app`. Alternatively, use Blood 0.0.19 directly with `blood test` and `blood run app.main`. The first build needs access to the pinned Blood packages or a warm Blood package cache.
+Run `plasma test`, then `plasma build` and `./bin/app`. Alternatively, use Blood 0.0.22 directly with `blood test` and `blood run app.main`. The first build needs access to the pinned Blood packages or a warm Blood package cache.
 
 Working with a coding agent? Start with [AGENTS.md](AGENTS.md). The bundled skills cover project setup, routes, forms, HTTP and SQLite. Run `plasma skills list` to see them.
 

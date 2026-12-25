@@ -61,12 +61,21 @@ priv fn dev_env(port: Option<u16>) -> Vec<str> needs { std.sys.Env } {
     let entries: Vec<str> = []
     for pair in std.sys.Env.vars() {
         let key = pair.0
-        if key == "PLASMA_DEV" || (key == "PORT" && port is .Some(_)) { continue }
+        if key == "PLASMA_DEV" || key == "PLASMA_DEV_BUILD" || (key == "PORT" && port is .Some(_)) { continue }
         entries.push("$key=${pair.1}")
     }
     entries.push("PLASMA_DEV=1")
     if port is .Some(n) { entries.push("PORT=$n") }
     entries
+}
+
+// Identify what actually reached the socket. A failed build, an interrupted
+// save or a return to the previous executable must not reload open tabs.
+priv fn build_id(sources: Vec<SourceStamp>) -> str {
+    let data = ""
+    for file in sources { data.push("${file.path.len()}:${file.path}:${file.digest}\n") }
+    let raw: [u8] = data
+    std.text.fmt_hex_u64(std.hash.xxh64(raw, 0), 16)
 }
 
 priv fn dev_spawn(cmd: std.sys.Command) -> std.sys.IoChild
@@ -118,8 +127,8 @@ priv fn server_status(mut running: Option<std.sys.IoChild>) -> Option<std.sys.Ex
 priv enum DevBuild { Ready, Broken, Stop }
 
 priv fn dev_build(entry: str, output: str, watch: std.sys.SignalWatcher) -> DevBuild
-    needs { std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
-    let cmd = std.sys.command("blood")
+    needs { std.sys.Env, std.sys.Process, std.sys.Signals } fails { std.sys.IoError } {
+    let cmd = compiler_command()
     cmd.args = ["build", entry.clone(), "--dev", "-o", output.clone()]
     let job = dev_spawn(cmd)?
     defer job.abort()
@@ -132,17 +141,19 @@ priv fn dev_build(entry: str, output: str, watch: std.sys.SignalWatcher) -> DevB
     }
 }
 
-priv fn start_server(path: str, env: Vec<str>) -> std.sys.IoChild
+priv fn start_server(path: str, env: Vec<str>, build: str) -> std.sys.IoChild
     needs { std.sys.Process } fails { std.sys.IoError } {
     let cmd = std.sys.command(path)
-    cmd.env = .Some(env.clone())
+    let vars = env.clone()
+    vars.push("PLASMA_DEV_BUILD=$build")
+    cmd.env = .Some(move vars)
     dev_spawn(cmd)?
 }
 
-priv fn replace_server(mut running: Option<std.sys.IoChild>, path: str, env: Vec<str>)
+priv fn replace_server(mut running: Option<std.sys.IoChild>, path: str, env: Vec<str>, build: str)
     needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
     stop_server(move running)
-    match (try start_server(path, env)) {
+    match (try start_server(path, env, build)) {
         .Ok(child) => running = .Some(move child),
         .Err(e) => {
             running = .None
@@ -162,7 +173,9 @@ priv fn supervise(entry: str, app: str, dir: str, port: Option<u16>, watch: std.
     let a = "$dir/one"
     let b = "$dir/two"
     let active = ""
+    let active_id = ""
     let recovery = ""
+    let recovery_id = ""
     std.sys.Stdio.eprintln("Plasma dev · watching $app and Plasma packages. Press Ctrl+C to stop.")
     loop {
         if (seen is .Some(_) || problem != "") &&
@@ -173,8 +186,9 @@ priv fn supervise(entry: str, app: str, dir: str, port: Option<u16>, watch: std.
                 return 1
             }
             std.sys.Stdio.eprintln("Replacement exited with $exit. Restoring the previous build.")
-            replace_server(mut running, recovery, env)?
+            replace_server(mut running, recovery, env, recovery_id)?
             active = recovery
+            active_id = recovery_id.clone()
             recovery = ""
         }
         let .Some(sources) = scan_dev(app, mut problem) else { continue }
@@ -197,17 +211,20 @@ priv fn supervise(entry: str, app: str, dir: str, port: Option<u16>, watch: std.
         // A newer edit supersedes this candidate even when the compile passed.
         let .Some(latest) = scan_dev(app, mut problem) else { continue }
         if sources != latest { continue }
+        let candidate_id = build_id(sources)
         seen = .Some(move sources)
-        replace_server(mut running, candidate, env) catch {
+        replace_server(mut running, candidate, env, candidate_id) catch {
             e => {
                 if active == "" { fail e }
                 std.sys.Stdio.eprintln("Replacement could not start ($e). Restoring the previous build.")
-                replace_server(mut running, active, env)?
+                replace_server(mut running, active, env, active_id)?
                 continue
             },
         }
         recovery = active
+        recovery_id = active_id.clone()
         active = candidate
+        active_id = move candidate_id
     }
 }
 

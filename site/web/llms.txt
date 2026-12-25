@@ -1,10 +1,19 @@
 # Plasma
 
-> A pre-alpha web framework in Blood, inspired by Remix 3.5. Use Blood 0.0.19. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript.
+> Plasma v0.1.0-alpha.1 is an experimental web framework inspired by Remix 3.5. Use Blood 0.0.22. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript. Do not use in production.
 
 ## First project
 
-Build the CLI with `blood run plasmac.main -- bundle` from the [source checkout](https://github.com/plasmaframework/plasma). Add its bin directory to PATH. Run `plasma new hello` in a separate directory and open the generated hello project. Read AGENTS.md and plasma.json. Use `plasma test`, `plasma build` and `plasma dev`. The default address is http://127.0.0.1:8055/. Use disposable data.
+[Download the unsigned ARM64 CLI](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) for Apple silicon or Linux with glibc, or build from the [tagged source](https://github.com/plasmaframework/plasma/tree/v0.1.0-alpha.1). From the source root run `blood pkg fetch`, `(cd tutorial && blood pkg fetch)` and `blood run plasmac.main -- bundle`. Add the directory containing the executable to PATH. Check `plasma --version`.
+
+Run `plasma new hello` in a separate directory. Enter the generated hello project and read AGENTS.md and plasma.json. Run `blood pkg fetch` before `plasma test`, `plasma build` or `plasma dev`. Fetch again at Cirrus lesson five when SQLite joins the project. The default address is http://127.0.0.1:8055/. Use disposable data.
+
+## Starter apps
+
+- `plasma new harbour --stream` shows deferred frames, enhanced navigation, hydration and hot updates.
+- `plasma new parcel --uploads` inspects buffered multipart submissions.
+- `plasma new library --albums` edits SQLite records with HTML forms and revision checks.
+- `plasma new cirrus --weather` builds the complete weather journal.
 
 ## Agent Skills
 
@@ -16,6 +25,7 @@ Build the CLI with `blood run plasmac.main -- bundle` from the [source checkout]
 
 - [Working with agents](/docs/working-with-agents/)
 - [Framework guide](/docs/)
+- [Starter walkthroughs](/docs/examples/)
 - [Full guide in Markdown](https://raw.githubusercontent.com/plasmaframework/plasma/main/site/docs.md)
 - [Step-by-step tutorial](/tutorial/)
 - [Record collection editor](https://github.com/plasmaframework/album-editor/blob/main/TUTORIAL.md)

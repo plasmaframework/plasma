@@ -39,7 +39,7 @@ pub struct FormOptions {
 
 /// Match the empty form supplied by Remix for GET, HEAD and non-form media.
 /// Use strict mode for endpoints that only accept URL-encoded submissions.
-/// Multipart uploads are outside the current buffered form implementation.
+/// Use a Chain with .Multipart for buffered file uploads.
 pub fn Context.with_form<T>(
     mut ctx: Context<T>,
     options: FormOptions,
@@ -52,4 +52,154 @@ pub fn Context.with_form<T>(
     }
     ctx.form = ctx.request.form_data()
     next(mut ctx)
+}
+
+/// Small request-scoped data. Keys with the same name address the same
+/// slot. A default does not mark that slot as present.
+pub struct ContextKey<T> {
+    pub name: str,
+    pub fallback: Option<T> = .None,
+}
+
+pub fn Request.put<T: std.Json>(mut req: Request, key: ContextKey<T>, value: T) {
+    let _ = req.context.put(key.name.clone(), std.json.encode(value))
+}
+
+pub fn Request.has<T>(req: Request, key: ContextKey<T>) -> bool {
+    req.context.contains(key.name)
+}
+
+pub fn Request.get<T: std.Json + std.Clone>(req: Request, key: ContextKey<T>) -> Option<T> {
+    let .Some(raw) = req.context.lookup(key.name) else { return key.fallback.clone() }
+    let value = std.json.decode<T>(raw) catch { std.json.Bad { .. } => return .None }
+    .Some(move value)
+}
+
+/// The dispatcher owns continuation. Returning a response stops entry.
+/// Leave callbacks run once, in reverse order, for layers that continued.
+pub enum Layer {
+    Before(fn(mut Request) -> Option<Response>),
+    After(fn(mut Request, mut Response) -> ()),
+    Around { enter: fn(mut Request) -> Option<Response>, leave: fn(mut Request, mut Response) -> () },
+    Form { max_fields: u64 = 1000 },
+    Multipart { limits: UploadLimits = UploadLimits {}, suppress_errors: bool = false },
+    MethodOverride { field: str = "_method" },
+}
+
+priv struct Hook {
+    route: str,
+    step: Layer,
+}
+
+pub struct Chain {
+    priv hooks: Vec<Hook> = [],
+}
+
+pub fn Chain.new() -> Chain { Chain {} }
+
+/// Function pointers stay local to the worker. Supply the same chain
+/// to Router.fetch for an in-memory request.
+pub shareable service Pipeline {
+    fn middleware() -> Chain
+}
+
+pub layer Pipeline.Empty: Pipeline {
+    fn middleware() -> Chain { Chain {} }
+}
+
+/// With no route name this runs before matching, even on a 404 or 405.
+/// Named middleware sees the matched parameters before the app runs.
+pub fn Chain.add(mut chain: Chain, move step: Layer, route: str = "") {
+    chain.hooks.push(Hook { route: route.clone(), step: move step })
+}
+
+priv fn enter_hooks(router: Router, chain: Chain, mut req: Request, mut stack: Vec<u64>, matched: bool,
+                    cancelled: || -> bool) -> Option<Response> {
+    let name = req.route.clone()
+    for i in 0..chain.hooks.len() {
+        let hook = chain.hooks[i]
+        if matched {
+            if hook.route.is_empty() || hook.route != name { continue }
+        } else if !hook.route.is_empty() { continue }
+        if cancelled() { return .Some(text("Cancelled", 503)) }
+        match hook.step {
+            .Before(before) => {
+                let result = before(mut req)
+                if result.is_some() { return result.clone() }
+            },
+            .After(_) => stack.push(i),
+            .Around { enter, .. } => {
+                let result = enter(mut req)
+                if result.is_some() { return result.clone() }
+                stack.push(i)
+            },
+            .Form { max_fields } => {
+                let result = parse_form(mut req, max_fields)
+                if result.is_some() { return move result }
+            },
+            .Multipart { limits, suppress_errors } => {
+                let result = parse_multipart(mut req, limits, suppress_errors, cancelled)
+                if result.is_some() { return move result }
+            },
+            .MethodOverride { field } => override_method(mut req, field),
+        }
+        if req.invalid { return .Some(error(400, "Invalid request")) }
+        if req.body.len() > router.max_body { return .Some(error(413, "Body too large")) }
+    }
+    .None
+}
+
+priv fn run_hooks(router: Router, chain: Chain, mut req: Request, mut stack: Vec<u64>, mut strip: bool,
+                  cancelled: || -> bool, handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
+    if router.problem.len() > 0 { return error(500, "Invalid router configuration") }
+    if req.invalid { return error(400, "Invalid request") }
+    if req.body.len() > router.max_body { return error(413, "Body too large") }
+    let global = enter_hooks(router, chain, mut req, mut stack, false, cancelled)
+    match move global { .Some(res) => return move res, .None => {}, }
+    let resolved = resolve(router, mut req, mut strip)
+    match move resolved { .Some(res) => return move res, .None => {}, }
+    let scoped = enter_hooks(router, chain, mut req, mut stack, true, cancelled)
+    match move scoped { .Some(res) => return move res, .None => {}, }
+    if cancelled() { return text("Cancelled", 503) }
+    handle(req, cancelled)
+}
+
+fn dispatch(router: Router, chain: Chain, move req: Request, wire: bool, cancelled: || -> bool) -> Response needs { App, std.sys.Fs } {
+    dispatch_with(router, chain, move req, wire, cancelled) { input, _cancelled => App.handle(input) }
+}
+
+/// Run a nested handler with a fresh request context and the caller's
+/// cancellation check. The handler can use that same check while saving.
+pub fn Router.fetch_child(router: Router, move req: Request, chain: Chain, cancelled: || -> bool,
+                          handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
+    dispatch_with(router, chain, move req, false, cancelled, handle)
+}
+
+priv fn dispatch_with(router: Router, chain: Chain, move req: Request, wire: bool, cancelled: || -> bool,
+                      handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
+    req.route = ""
+    req.params.clear()
+    req.original = req.method.clone()
+    req.context.clear()
+    req.form = FormData {}
+    let stack: Vec<u64> = []
+    let strip = false
+    let res = run_hooks(router, chain, mut req, mut stack, mut strip, cancelled, handle)
+    let _ = res.set_header("Cache-Control", "no-store")
+    while (try stack.pop()) is .Ok(i) {
+        match chain.hooks[i].step {
+            .After(after) => after(mut req, mut res),
+            .Around { leave, .. } => leave(mut req, mut res),
+            _ => {},
+        }
+    }
+    if wire && !router.dev.is_empty() { instrument(router, req, mut res) }
+    // Outer middleware sees the full GET response. The wire writer needs
+    // its length, whereas an in-memory HEAD fallback exposes no body.
+    // A POST overridden to HEAD still has POST framing on the wire.
+    if strip && (!wire || req.original != "HEAD") {
+        res.body.clear()
+        res.plan = .None
+    }
+    res
 }

@@ -24,6 +24,11 @@ BLOOD = Path(__file__).resolve().parents[1]
 WEB = BLOOD / 'site/web'
 OUT = BLOOD / 'site/out'
 ENGINES = ('chromium', 'firefox', 'webkit')
+REPO = 'https://github.com/plasmaframework/plasma'
+VERSIONS = dict(re.findall(r'^const (\w+)_VERSION: str = "([^"]+)"',
+                           (BLOOD / 'cli/compiler.blood').read_text(), re.M))
+TAG = 'v' + VERSIONS['PLASMA']
+RELEASE = f'{REPO}/releases/tag/{TAG}'
 
 
 DOCS = (
@@ -151,6 +156,16 @@ def assets():
     assert not any(f.is_symlink() for f in OUT.rglob('*'))
     for name in copied:
         assert (OUT / name).read_bytes() == (WEB / name).read_bytes(), name
+    for name in ('index.html', 'start/index.html', 'docs/index.html',
+                 'docs/create-a-project/index.html', 'llms.txt'):
+        page = (OUT / name).read_text()
+        assert RELEASE in page and 'Blood ' + VERSIONS['BLOOD'] in page, name
+        assert 'blood pkg fetch' in page and 'plasma --version' in page, name
+        assert '0.0.19' not in page, name
+    for name in ('index.html', 'examples/index.html', 'docs/examples/index.html', 'llms.txt'):
+        page = (OUT / name).read_text()
+        for starter in ('harbour --stream', 'parcel --uploads', 'library --albums'):
+            assert f'plasma new {starter}' in page, (name, starter)
     notices = (OUT / 'notices.txt').read_bytes()
     for original in (
         BLOOD / 'LICENSE',
@@ -613,17 +628,30 @@ def journey(browser, base, reference=None):
         assert companion.is_visible() == bool(port)
         if port:
             assert urlsplit(companion.get_attribute('href')).port == int(port)
-    repo = 'https://github.com/plasmaframework/plasma'
+    repo = REPO
     expect(page.get_by_role('link', name='GitHub', exact=False)).to_have_attribute('href', repo)
     expect(page.get_by_role('link', name='clone Plasma')).to_have_attribute('href', repo)
+    expect(page.locator('#start').get_by_role('link', name=f'download Plasma {TAG}')).to_have_attribute(
+        'href', RELEASE
+    )
+    expect(page.locator('#explore')).to_contain_text(TAG)
     expect(page.get_by_role('link', name='Licences')).to_have_attribute('href', '/notices.txt')
     commands = page.locator('#commands').inner_text().splitlines()
-    assert commands[:3] == [
-        f'git clone {repo}.git',
+    assert commands == [
+        f'git clone --branch {TAG} {repo}.git',
         'cd plasma',
+        'blood pkg fetch',
+        '(cd tutorial && blood pkg fetch)',
         'blood run plasmac.main -- bundle',
+        'export PATH="$PWD/bin:$PATH"',
+        'cd ..',
+        'plasma --version',
+        'plasma new hello',
+        'cd hello',
+        'blood pkg fetch',
+        'plasma test',
+        'plasma dev',
     ]
-    assert commands[-4:] == ['plasma new hello', 'cd hello', 'plasma test', 'plasma dev']
     assert '--weather' not in ' '.join(commands)
     expect(page.locator('#examples a[href="/tutorial/"]:visible').first).to_be_visible()
     expect(
@@ -678,7 +706,9 @@ def journey(browser, base, reference=None):
     assert links == [f'/docs/{slug}/' for slug in DOCS[:9]]
     assert page.locator('article h2').evaluate_all('els=>els.map(el=>el.id)') == list(DOCS)
     expect(page.locator('#open')).to_have_attribute('href', repo)
-    expect(page.locator('article pre code')).to_have_count(11)
+    expect(page.locator('article pre code')).to_have_count(12)
+    expect(page.locator(f'article a[href="{RELEASE}"]')).to_be_visible()
+    expect(page.locator('article')).to_contain_text('plasma new harbour --stream')
     expect(page.locator('article code.language-prompt')).to_have_count(2)
     for width in (320, 390, 720, 1024, 1440):
         page.set_viewport_size({'width': width, 'height': 840})

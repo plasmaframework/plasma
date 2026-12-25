@@ -1,23 +1,30 @@
 namespace cirrus
 
-linear struct Weather {
+struct Weather {
     forecasts: Forecasts,
     templates: cirrus.cards.Templates,
     dev: bool,
-    archive: Archive,
+    archive: std.sync.Mutex<Archive>,
 }
 
 fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let path = std.sys.Env.var("WEATHER_DB") ?? "weather.sqlite"
     let offline = std.sys.Env.var("WEATHER_OFFLINE") != .Some("0")
     let dev = std.sys.Env.var("PLASMA_DEV") == .Some("1")
-    let forecasts = Forecasts.load(offline)?
     let templates = cirrus.cards.Templates.load()?
-    let archive = open_archive(path, "data/history.csv.gz")?
-    .Ok(Weather { forecasts, templates, dev, archive: move archive })
+    let forecasts = Forecasts.load(offline)?
+    let archive = match open_archive(path, "data/history.csv.gz") {
+        .Ok(a) => move a,
+        .Err(e) => {
+            Forecasts.close(move forecasts)
+            return .Err(e.clone())
+        },
+    }
+    .Ok(Weather { forecasts: move forecasts, templates, dev, archive: std.sync.Mutex.new<Archive>(move archive) })
 }
 
-fn close(move m: std.sync.Mutex<Weather>) needs { std.sys.Fs } {
-    let Weather { archive, .. } = std.sync.Mutex.into_inner<Weather>(move m)
-    Archive.close(move archive)
+fn close(move state: Weather) needs { std.sys.Fs } {
+    let Weather { forecasts, archive, .. } = move state
+    Forecasts.close(move forecasts)
+    Archive.close(std.sync.Mutex.into_inner<Archive>(move archive))
 }

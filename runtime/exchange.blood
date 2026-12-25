@@ -13,8 +13,16 @@ pub struct Request {
     pub route: str = "",
     pub params: Vec<Param> = [],
     pub body: Vec<u8> = [],
+    pub form: FormData = FormData {},
+    priv original: str = "",
+    priv context: Map<str, str> = Map.new(),
     priv fields: http.ClientHeaders = http.ClientHeaders.new(),
     priv invalid: bool = false,
+}
+
+/// The transport method remains available after a form override.
+pub fn Request.original_method(req: Request) -> str {
+    if req.original.is_empty() { req.method.clone() } else { req.original.clone() }
 }
 
 /// Construct an origin-form request. Fragments never reach the server.
@@ -76,6 +84,13 @@ pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
     priv fields: http.HeaderBuf,
+    priv plan: Option<StreamPlan> = .None,
+}
+
+/// In memory, body contains the initial shell only. Producers run on demand
+/// when a concurrent server is writing the response.
+pub fn Response.is_streaming(res: Response) -> bool {
+    res.plan.is_some()
 }
 
 pub fn Response.header(res: Response, name: str) -> Option<str> {
@@ -104,17 +119,6 @@ pub fn bytes(move body: Vec<u8>, media: str, status: u16 = 200) -> Response {
         let _ = fields.push("Content-Type", "application/octet-stream")
     }
     Response { status, body, fields }
-}
-
-/// Empty local redirect. Use a named route when interpolating path parameters.
-pub fn redirect(location: str, status: u16 = 302) -> Response {
-    if !(status == 301 || status == 302 || status == 303 || status == 307 || status == 308) ||
-        !location.starts_with("/") || location.starts_with("//") || location.contains("\\") {
-        return error(500, "Invalid redirect")
-    }
-    let res = Response { status, body: [], fields: http.HeaderBuf.new() }
-    if !res.set_header("Location", location) { return error(500, "Invalid redirect") }
-    res
 }
 
 pub fn text(value: str, status: u16 = 200) -> Response {

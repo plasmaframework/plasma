@@ -224,11 +224,28 @@ def check(cli, root, defaults):
     app = root / 'hello'
     help_text = subprocess.check_output([command, '--help'], cwd=root, text=True, timeout=30)
     assert '127.0.0.1:8055' in help_text and '[--client] [--sqlite]' in help_text
-    subprocess.run([command, 'new', app.name], cwd=root, check=True, timeout=30)
+    release = '0.1.0-alpha.1'
+    assert f'Plasma {release} · developer alpha' in help_text and 'pre-alpha' in help_text
+    for flag in ('-v', '--version'):
+        output = subprocess.check_output([command, flag], cwd=root, env={'PATH': ''}, timeout=30)
+        assert output == f'{release}\n'.encode()
+    for flags in (['--unknown'], ['--version', 'new', 'hello']):
+        result = subprocess.run([command, *flags], cwd=root, env={'PATH': ''}, capture_output=True, timeout=30)
+        assert result.returncode == 1 and not result.stdout and b'Unknown command' in result.stderr
+        assert not app.exists()
+    output = subprocess.check_output([command, 'new', app.name], cwd=root, env={'PATH': ''}, timeout=30)
+    assert b'blood pkg fetch, then plasma dev' in output
+    assert (app / 'PLASMA_VERSION').read_bytes() == f'{release}\n'.encode()
+    version = subprocess.check_output(['blood', '--version'], cwd=app, text=True, timeout=30).split()[1]
+    assert help_text.splitlines()[0] == f'Plasma · Blood {version}'
+    assert f'toolchain: "{version}"' in (app / 'workspace.blood').read_text()
+    assert f'Blood {version}' in (app / 'README.md').read_text()
     lock = (app / 'package.lock').read_bytes()
     assert b'bsqlite' not in lock and not (app / 'cirrus').exists()
     assert all(not (app / name).exists() for name in ('client', 'sqlite', 'site'))
     assert '8055' in (app / 'README.md').read_text() and 'BOSS' in (app / 'README.md').read_text()
+    subprocess.run(['blood', 'pkg', 'fetch'], cwd=app, check=True, timeout=180)
+    assert (app / 'package.lock').read_bytes() == lock
     subprocess.run([command, 'test'], cwd=app, check=True, timeout=600)
     if defaults:
         check_defaults(command, app)

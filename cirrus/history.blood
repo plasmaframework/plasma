@@ -2,7 +2,7 @@ namespace cirrus
 
 /// A single model drives the JSON endpoint and the HTML document. Any bad
 /// parameter restores the entire default selection to keep the two consistent.
-fn page(mut state: Weather, req: plasma.Request, editor: bool)
+fn page(state: Weather, req: plasma.Request, editor: bool, cancelled: || -> bool)
     -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
     let ids = (req.query("places") ?? "sydney").split(",")
     let from = req.query("from") ?? FIRST
@@ -16,11 +16,16 @@ fn page(mut state: Weather, req: plasma.Request, editor: bool)
         day = LAST
         model.push("error", .Str("Invalid place or date range. Showing Sydney and the full archive."))
     }
-    let .Ok(pair) = state.archive.history(from, to, day) else {
+    let result = std.sync.Mutex.with<Archive, Result<(std.json.Value, std.json.Value), str>>(state.archive) { mut archive =>
+        if cancelled() { .Err("Cancelled") } else { archive.history(from, to, day) }
+    }
+    if cancelled() { return plasma.text("Cancelled", 503) }
+    let .Ok(pair) = result else {
         return plasma.error(500, "Cannot read weather history")
     }
     model.push("cities", state.forecasts.cities)
     model.push("places", state.forecasts.places(ids))
+    if cancelled() { return plasma.text("Cancelled", 503) }
     model.push("from", .Str(from))
     model.push("to", .Str(to))
     model.push("day", .Str(day))

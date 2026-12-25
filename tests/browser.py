@@ -73,7 +73,7 @@ def tutorial(page):
     page.locator(':target + pre button').click()
     expect(page.locator('#status')).to_have_text('Copied')
     journey.check(
-        page.evaluate('window.copied') == 'plasma lesson 5\nplasma dev', 'Wrong copy text'
+        page.evaluate('window.copied') == 'plasma lesson 5\nblood pkg fetch\nplasma dev', 'Wrong copy text'
     )
     page.locator('#open').click()
     expect(page.locator('h1')).to_have_text('Sydney')

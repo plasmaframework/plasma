@@ -1,0 +1,45 @@
+* { box-sizing:border-box; scrollbar-width:thin; scrollbar-color:#8398ae transparent }
+:root { color:#102840; background:#f7f6f0; font:16px/1.5 system-ui,sans-serif }
+body { margin:auto; max-width:1170px; padding:0 clamp(20px,6vw,85px) }
+header, strong, nav, .actions { display:flex; align-items:center }
+header { justify-content:space-between; padding:30px 0; border-bottom:1px solid #bdc6ca }
+strong { gap:10px; font-size:19px; letter-spacing:-.02em }
+i { width:27px; height:27px; border-radius:50%; background:radial-gradient(circle,#ff783f 17%,#102840 19% 44%,#61768a 46% 49%,#102840 51%) }
+a { color:inherit; text-underline-offset:4px }
+nav a { text-decoration:none; padding:9px 13px; font:600 15px ui-monospace,monospace }
+nav [aria-current] { background:#102840; color:white; border-radius:5px }
+main { display:grid; grid-template-columns:1.2fr 1fr; align-items:center; gap:clamp(40px,8vw,110px); margin:clamp(40px,9vh,110px) 0 }
+.art { --ink:#072d56; --sky:#90cded; --sun:#ff6931; min-width:0; isolation:isolate; position:relative }
+.cover-2 { --ink:#161e44; --sky:#a9a4e8; --sun:#ffb742 }
+.cover-3 { --ink:#063f50; --sky:#92d7bf; --sun:#fa7852 }
+.sleeve { position:relative; display:flex; flex-direction:column; justify-content:end; overflow:hidden; aspect-ratio:1; padding:7%; color:#fff9eb; background:var(--ink); box-shadow:0 15px 28px #0c27452b; container-type:inline-size }
+.print { position:absolute; inset:0 0 35%; background:radial-gradient(circle at 65% 56%,var(--sun) 0 27%,transparent 27.3%),var(--sky); overflow:hidden }
+.print::before,.print::after { content:""; position:absolute; width:145%; height:110%; left:-50%; top:46%; border-radius:50%; background:repeating-radial-gradient(ellipse,var(--ink) 0 5px,var(--sky) 6px 7px) }
+.print::after { left:6%; top:61%; transform:rotate(-18deg) }
+.sleeve span,.meta { font:600 13px/1.4 ui-monospace,monospace; text-transform:uppercase; letter-spacing:.1em }
+.sleeve span { position:absolute; top:8%; color:var(--ink) }
+.sleeve b,.sleeve small { text-overflow:ellipsis; white-space:nowrap; overflow:hidden }
+.sleeve b { font-size:10cqw; line-height:1.2; letter-spacing:-.028em }
+.sleeve small { font-size:4.5cqw }
+.meta { color:#526476; margin:0 }
+h1 { font-size:clamp(36px,4vw,56px); letter-spacing:-.038em; line-height:1.08; margin:8px 0 30px }
+label { display:block; font-weight:600; font-size:14px; margin:18px 0 0 }
+input,button { color:inherit; font:inherit; font-size:16px; border-radius:5px; padding:12px 14px }
+input { width:100%; background:#fffefa; margin-top:6px; border:1px solid #96a6b2; font-weight:400 }
+:focus-visible { outline:3px solid #235abd; outline-offset:3px }
+[role] { font-weight:600; font-size:14px; color:#076451; margin:16px 0 }
+[role="alert"] { color:#a02f1c }
+[role]:empty { display:none }
+.actions { margin-top:28px; gap:26px; font-weight:600 }
+button { padding:13px 24px; background:#ff803e; border:0; cursor:pointer }
+button:hover { background:#ff965b }
+@media (max-width:740px) {
+  body { max-width:510px }
+  header { padding:18px 0 }
+  strong { font-size:16px; gap:6px }
+  nav a { padding:10px 9px }
+  main { grid-template-columns:1fr; margin:25px 0 36px; gap:26px }
+  .art { width:min(58vw,240px); margin:auto }
+  .sleeve span { font-size:10px }
+  h1 { margin:5px 0 18px }
+}

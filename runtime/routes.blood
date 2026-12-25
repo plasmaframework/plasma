@@ -27,6 +27,8 @@ pub struct Router {
     pub default_handler: str = "",
     priv routes: Vec<Route> = [],
     priv assets: Vec<Asset> = [],
+    priv templates: Vec<str> = [],
+    priv dev: str = "",
     priv problem: str = "",
     priv base: str = "",
     priv scope: str = "",
@@ -152,6 +154,36 @@ pub fn Router.validate(router: Router) -> Result<(), str> {
     if router.problem.len() > 0 { .Err(router.problem.clone()) } else { .Ok(()) }
 }
 
+// Blood's HTTP router accepts encoded slashes only in explicit parameter
+// slots. Register each shape once, using positional names so overlapping
+// routes agree. Plasma still selects the method and decodes the raw values.
+fn Router.worker_patterns(router: Router) -> Vec<str> {
+    let patterns: Vec<str> = []
+    for route in router.routes {
+        let path = ""
+        let captures: u64 = 0
+        let named = false
+        for part in route.parts {
+            path.push("/")
+            match part {
+                .Literal(s) => std.url.encode_component(mut path, s),
+                .Param(_) => {
+                    path.push("{p$captures}")
+                    captures += 1
+                    named = true
+                },
+                .Rest(_) => {
+                    path.push("*rest")
+                    captures += 1
+                },
+            }
+        }
+        // Larger patterns still use the ordinary wildcard worker route.
+        if named && captures <= 16 && !patterns.contains(path) { patterns.push(move path) }
+    }
+    patterns
+}
+
 fn lookup(params: [Param], name: str) -> Option<str> {
     for p in params {
         if p.name == name { return .Some(p.value.clone()) }
@@ -244,18 +276,22 @@ priv fn static_response(asset: Asset, req: Request) -> Response needs { std.sys.
 
 /// A default action has no captures or URL of its own. Like Remix’s defaultHandler
 /// it only sees misses. A method mismatch is still a 405 with an Allow header.
-priv fn unmatched(router: Router, move req: Request) -> Response needs { App } {
-    if router.default_handler.is_empty() { return missing(req.path) }
+priv fn unmatched(router: Router, mut req: Request) -> Option<Response> {
+    if router.default_handler.is_empty() { return .Some(missing(req.path)) }
     req.route = router.default_handler.clone()
-    req.params = []
-    App.handle(req)
+    req.params.clear()
+    .None
 }
 
-priv fn route_response(router: Router, move req: Request, wire: bool) -> Response needs { App, std.sys.Fs } {
-    if router.problem.len() > 0 { return error(500, "Invalid router configuration") }
-    if req.invalid { return error(400, "Invalid request") }
-    if req.body.len() > router.max_body { return error(413, "Body too large") }
-    let .Some(parts) = decode_path(req.path) else { return unmatched(router, move req) }
+// Return a ready response for an unmatched path, a method error or an asset.
+// Otherwise the matched route and captures are in the request.
+priv fn resolve(router: Router, mut req: Request, mut strip: bool) -> Option<Response> needs { std.sys.Fs } {
+    if !router.dev.is_empty() && (req.path == DEV_SCRIPT || req.path == DEV_STATE) {
+        if req.method != "GET" && req.method != "HEAD" { return .Some(denied(req.method, ["GET"])) }
+        strip = req.method == "HEAD"
+        return .Some(development_response(router, req.path))
+    }
+    let .Some(parts) = decode_path(req.path) else { return unmatched(router, mut req) }
     let best = ""
     let fallback = false
     let allowed: Vec<str> = []
@@ -274,30 +310,20 @@ priv fn route_response(router: Router, move req: Request, wire: bool) -> Respons
         }
     }
     if best.len() > 0 {
-        let res = App.handle(req)
-        // The HTTP writer needs the original bytes to compute Content-Length.
-        // A Fetch HEAD inherited from GET exposes an empty body immediately.
-        if !wire && fallback { res.body.clear() }
-        return res
+        strip = fallback
+        return .None
     }
-    if allowed.len() > 0 { return denied(req.method, allowed) }
+    if allowed.len() > 0 { return .Some(denied(req.method, allowed)) }
     for asset in router.assets {
         if req.path == asset.path {
-            let res = static_response(asset, req)
-            if !wire && req.method == "HEAD" { res.body.clear() }
-            return res
+            strip = req.method == "HEAD"
+            return .Some(static_response(asset, req))
         }
     }
-    unmatched(router, move req)
-}
-
-priv fn dispatch(router: Router, move req: Request, wire: bool) -> Response needs { App, std.sys.Fs } {
-    let res = route_response(router, move req, wire)
-    let _ = res.set_header("Cache-Control", "no-store")
-    res
+    unmatched(router, mut req)
 }
 
 /// Dispatch an independent in-memory request using the same routes as serve().
-pub fn Router.fetch(router: Router, req: Request) -> Response needs { App, std.sys.Fs } {
-    dispatch(router, req.clone(), false)
+pub fn Router.fetch(router: Router, req: Request, chain: Chain = Chain {}) -> Response needs { App, std.sys.Fs } {
+    dispatch(router, chain, req.clone(), false, || -> bool { std.tasks.scope_cancelled() })
 }

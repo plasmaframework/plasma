@@ -1,0 +1,111 @@
+namespace plasma
+
+priv fn upload_request(content: str) -> Request {
+    let req = Request.new("POST", "/")
+    req.set_header("Content-Type", "multipart/form-data; boundary=demo")
+    req.set_body(content)
+    req
+}
+
+priv const SAMPLE: str = "--demo\r\nContent-Disposition: form-data; name=\"item\"\r\n\r\none\r\n--demo\r\nContent-Disposition: form-data; name=\"item\"; filename=\"café\"\r\n\r\ntwo\r\n--demo--"
+
+test "multipart is opt-in and parses mixed fields just once" {
+    let req = upload_request(SAMPLE)
+    assert parse_form(mut req, 5).get()?.status == 415
+    assert parse_multipart(mut req, UploadLimits {}, false, || -> bool { false }).is_none()
+    assert req.form.get("item") == .Some("one") && req.form.get_all("item") == ["one"]
+    assert req.form.has("item") && !req.form.has("other")
+    assert req.form.order.len() == 2 && req.form.files.len() == 1
+    assert req.form.files[0].name == "café" && req.form.files[0].bytes.to_str()? == "two"
+    assert parse_multipart(mut req, UploadLimits { max_files: 0 }, false, || -> bool { false }).is_none()
+    assert parse_form(mut req, 0).is_none() && req.form.order.len() == 2
+}
+
+test "failed multipart bodies expose no fields or files, including at a late failure" {
+    for suffix in ["!", "\r"] {
+        let req = upload_request("$SAMPLE$suffix")
+        let reason = parse_multipart(mut req, UploadLimits {}, false, || -> bool { false })
+        assert reason.get()?.status == 400 && req.form.order.is_empty() && req.form.files.is_empty()
+        req.set_body(SAMPLE)
+        assert parse_multipart(mut req, UploadLimits {}, false, || -> bool { false }).is_none()
+        assert req.form.order.len() == 2
+    }
+    let malformed = upload_request("${SAMPLE}!")
+    assert parse_multipart(mut malformed, UploadLimits {}, true, || -> bool { false }).is_none()
+    assert malformed.form.order.is_empty() && malformed.form.entries.is_empty()
+    assert parse_form(mut malformed, 5).is_none()
+}
+
+test "suppression cannot swallow a known size violation or cancellation" {
+    let req = upload_request(SAMPLE)
+    for limits in [UploadLimits { max_parts: 1 }, UploadLimits { max_files: 0 },
+                   UploadLimits { max_header_size: 1 }, UploadLimits { max_file_size: 2 },
+                   UploadLimits { max_total_size: 5 }] {
+        let result = parse_multipart(mut req, limits, true, || -> bool { false })
+        assert result.get()?.status == 413 && req.form.order.is_empty()
+    }
+    let stopped = parse_multipart(mut req, UploadLimits {}, true, || -> bool { true })
+    assert stopped.get()?.status == 503 && !req.form.has("item")
+    let cut = upload_request("--demo\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n0123456789abcdef")
+    let limited = parse_multipart(mut cut, UploadLimits { max_file_size: 3 }, true, || -> bool { false })
+    assert limited.get()?.status == 413
+}
+
+test "a multipart boundary spanning each search window retains the exact file" {
+    for size in [16380u64, 16383u64, 16384u64, 16385u64, 32766u64] {
+        let data = std.text.repeat("x", size)
+        let req = upload_request("--demo\r\nContent-Disposition: form-data; name=\"f\"; filename=\"\"\r\n\r\n$data\r\n--demo--")
+        let limits = UploadLimits { max_file_size: size, max_total_size: size }
+        assert parse_multipart(mut req, limits, false, || -> bool { false }).is_none()
+        assert req.form.has("f") && req.form.get("f").is_none()
+        let .Some(file) = req.form.file("f") else { assert false; return }
+        assert file.name == "" && file.bytes.to_str()? == data
+    }
+}
+
+priv fn mark_after(mut req: Request, mut res: Response) {
+    let _ = res.set_header("X-Parts", "${req.form.order.len()}")
+}
+
+priv fn child_response(req: Request, cancelled: || -> bool) -> Response {
+    if cancelled() { return text("Stopped", 503) }
+    text(req.form.get("item") ?? "Missing")
+}
+
+test "cancelling a nested parse skips its action and unwinds middleware with no partial state" {
+    provide { std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.max_body = 100000
+        router.add("POST", "/", "post")
+        let chain = Chain.new()
+        chain.add(.After(mark_after))
+        chain.add(.Multipart {})
+        let body = SAMPLE.replace("two", std.text.repeat("x", 50000))
+        let checks: u64 = 0
+        let res = router.fetch_child(upload_request(body), chain, || -> bool {
+            checks += 1
+            checks >= 7
+        }) { _req, _cancelled => text("Unexpected") }
+        assert res.status == 503 && res.header("X-Parts") == .Some("0")
+        let next = router.fetch_child(upload_request(SAMPLE), chain, || -> bool { false }) { req, cancelled =>
+            child_response(req, cancelled)
+        }
+        assert next.body_text() == "one" && next.header("X-Parts") == .Some("2")
+    }
+}
+
+test "a cancelled save aborts the private staging file without replacing existing data" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("private")?
+        std.sys.write_text("private/slot", "old")?
+        let upload = Upload { field: "f", name: "../wrong", media_type: "text/plain", bytes: std.bytes.of_str("new") }
+        let calls: u64 = 0
+        let saved = upload.save("private/slot", || -> bool { calls += 1; calls == 3 })
+        assert saved is .Err(.Cancelled)
+        assert std.sys.Fs.read_text("private/slot")? == "old"
+        assert std.sys.Fs.list("private")?.len() == 1 && !std.sys.Fs.exists("wrong")?
+        assert upload.save("private/slot", || -> bool { false }).is_ok()
+        assert std.sys.Fs.read_text("private/slot")? == "new"
+        assert upload.save("missing/slot", || -> bool { false }) is .Err(.Storage)
+    }
+}

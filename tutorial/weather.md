@@ -8,22 +8,25 @@ Turn a single Sydney page into a weather app for 20 cities. Explore two decades 
 
 ## Getting started
 
-Use [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19), a supported compiler and linker, and the Blood edition of `plasma`. The app runs from its project directory. With a clean package cache the first compilation needs Git and access to Blood’s pinned packages. All the forecasts, observations and artwork for the lessons are included.
+Use [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), a supported compiler and linker, and the Blood edition of `plasma`. The app runs from its project directory. With a clean package cache the first compilation needs Git and access to Blood’s pinned packages. All the forecasts, observations and artwork for the lessons are included.
 
 Starting from the [Plasma source](https://github.com/plasmaframework/plasma), build the CLI and put `bin/` first on your path for this terminal.
 
 ```sh
 blood --version
+blood pkg fetch
+(cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
 export PATH="$PWD/bin:$PATH"
 plasma --help
 ```
 
-If you already have the compiled CLI on your path, skip that build. The help text should say **Blood 0.0.19**. Choose a working directory outside the checkout. To run the finished example straight away, use the following commands.
+If you already have the compiled CLI on your path, skip that build. The help text should say **Blood 0.0.22**. Choose a working directory outside the checkout. To run the finished example straight away, use the following commands.
 
 ```sh
 plasma new finished --weather
 cd finished
+blood pkg fetch
 plasma dev
 ```
 
@@ -41,6 +44,7 @@ Each lesson is runnable. Stop the development server with Ctrl+C before moving o
 plasma new cirrus --weather \
   --lesson 1
 cd cirrus
+blood pkg fetch
 plasma dev
 ```
 
@@ -53,7 +57,7 @@ let router = plasma.Router.new()
 router.add("GET", "/", "page")
 ```
 
-The `FirstPage` layer supplies the handler. Change Sydney to your neighbourhood in the heading, save, then refresh the browser. The supervisor rebuilds the Blood source and replaces the server. Try a syntax error and refresh again. The previous working build continues to serve requests. Restore the original line before continuing.
+The `FirstPage` layer supplies the handler. Change Sydney to your neighbourhood in the heading and save. The supervisor rebuilds the Blood source and replaces the server. The browser reloads when the new build is ready. With scripting disabled, refresh manually. Try a syntax error. The previous working build continues to serve requests. Restore the original line before continuing.
 
 The `runtime` directory contains Plasma itself. `workspace.blood` joins the two packages. The same application handler also accepts an in-memory request through `router.fetch`. Try adding this test at the end of `cirrus/main.blood`. Run `plasma test` and restore the file before lesson two, which replaces the first page.
 
@@ -84,6 +88,8 @@ Open `/api/weather?places=sydney,melbourne` and find `places`. The first current
 Follow the request through `cirrus/state.blood` and `cirrus/forecast.blood`. Each city ID selects coordinates from `data/cities.json`. The application verifies that each hourly temperature has a matching timestamp, that enough hours follow the current reading and that all seven days are present.
 
 Lesson two adds `plasma.client` to the workspace. Look for `needs { plasma.client.Client, std.sys.Clock }` on `Forecasts.places`. These are services the caller must supply. In `cirrus/main.blood` the app chooses `plasma.client.Live` for live forecasts or `plasma.client.Fake` for offline use.
+
+From this lesson onwards, `plasma.serve_concurrent` runs the `Application` handler on a bounded pool of workers. A worker reserves the cities it needs, then releases the cache lock before contacting the provider. If another request asks for a city during that refresh, it can use the previous reading or the saved forecast immediately.
 
 Cirrus builds a `plasma.client.Request` per missing forecast. It sets a four-second timeout and a 256 KiB response limit, then calls `plasma.client.fetch_all(requests, 4)`. The results stay in city order even when requests finish out of order. In `cirrus/forecast_tests.blood` a test advances the clock by 59 seconds and then one more second to check exactly when a retry is allowed.
 
@@ -131,7 +137,7 @@ The JSON endpoint and the document share one model. `cirrus/pages.blood` picks i
 
 Find `fields.text("ids", ids)` and `fields.trusted("cards", move cards)` in the view. Use `text` for a value that belongs inside an element or quoted attribute. Reserve `trusted` for markup you have built with all dynamic text already escaped. The `move` passes ownership of the finished card markup to the template.
 
-Open `shared/place.html` and add a short word before the city name inside the heading. A refresh should show it immediately. Restore the file. Try an unknown template field and check the error, then fix it. The browser module is still empty in this lesson.
+Open `shared/place.html` and add a short word before the city name inside the heading. The development page reloads when the template changes. Restore the file. Try an unknown template field and check the error, then fix it and refresh. The weather module is still empty in this lesson.
 
 ## Compare cities
 
@@ -152,6 +158,7 @@ Open that comparison in a private window. Both city names should still be there.
 
 ```sh
 plasma lesson 5
+blood pkg fetch
 plasma dev
 ```
 
@@ -192,7 +199,9 @@ Open the same historical day in two tabs. In the first, save **Rain after lunch*
 
 Trace the write from `cirrus/controller.blood` through `cirrus/notes.blood` into `Archive.change`. The client sends the version it read. The database compares that version in the write and returns the fresh record in the same transaction. A competing update receives HTTP 409. Deleting clears the body and preserves the last internal revision, so an old tab cannot edit a replacement note.
 
-Save `</textarea> & @@ids@@` and refresh. It should display as plain text. Favourites stay in the browser. Notes live in the shared SQLite database.
+The journal and forecast cache have separate locks. A slow forecast leaves the database available for another worker to save a note. The handler checks `cancelled()` after waiting for the database. Once a transaction has started it can finish even if the browser disconnects.
+
+Try saving `</textarea> & @@ids@@` and refresh. The note should still be plain text. These notes are shared by everyone who can reach this server, unlike browser favourites. There is no sign-in or access control in the demo.
 
 ## Build and run
 
@@ -219,8 +228,8 @@ cd "$demo"
 
 To share the demo with your phone on a trusted network, set `HOST=0.0.0.0` before starting the server. Visit the computer’s LAN address on port `8055` or the port you chose. The app defaults to loopback. Stop it when the review is over.
 
-Plasma’s code licence is in `licenses/Plasma.txt`. Keep the notices in `licenses/` with the framework when distributing your app. Choose your own licence for code you write. The tutorial screenshots and generated Sydney Harbour illustration are separate from the code licence. Replace them with your own artwork before publishing a derivative app unless you have permission to reuse them.
-
 ### Weather data
+
+Plasma’s code licence is in `licenses/Plasma.txt`. Keep the notices in `licenses/` with the framework when distributing your app. Choose your own licence for code you write. The tutorial screenshots and generated Sydney Harbour illustration are separate from the code licence. Replace them with your own artwork before publishing a derivative app unless you have permission to reuse them.
 
 Weather data by [Open-Meteo](https://open-meteo.com/), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The Sydney CSV and database adapt [ERA5 hourly data](https://doi.org/10.24381/cds.adbb2d47) from the Copernicus Climate Change Service using the [Open-Meteo Weather API](https://doi.org/10.5281/zenodo.7970649). The archive contains gridded estimates. Check the [provider terms](https://open-meteo.com/en/terms) before enabling live requests.

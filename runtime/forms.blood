@@ -25,9 +25,54 @@ fn decode_field(field: str) -> Param {
     Param { name, value }
 }
 
+/// Each item indexes the corresponding vector in FormData, in submission order.
+@derive(Copy)
+pub enum FormPart { Text(u64), File(u64) }
+
+/// A missing key differs from a submitted empty value or an empty file.
 pub struct FormData {
-    priv entries: Vec<Param> = [],
+    pub entries: Vec<(str, str)> = [],
+    pub files: Vec<Upload> = [],
+    pub order: Vec<FormPart> = [],
+    priv parsed: bool = false,
     priv issues: Vec<Param> = [],
+}
+
+fn FormData.add_text(mut form: FormData, move key: str, move value: str) {
+    form.order.push(.Text(form.entries.len()))
+    form.entries.push((move key, move value))
+}
+
+/// Only a text value in the first matching position is a string. In
+/// particular a file named _method cannot activate a later override.
+pub fn FormData.get(form: FormData, name: str) -> Option<str> {
+    if form.files.is_empty() { return http.Form.get_cloned(form.entries, name) }
+    for part in form.order {
+        match part {
+            .Text(i) => { if form.entries[i].0 == name { return .Some(form.entries[i].1.clone()) } },
+            .File(i) => { if form.files[i].field == name { return .None } },
+        }
+    }
+    .None
+}
+
+pub fn FormData.file(form: FormData, name: str) -> Option<view Upload> from { form } {
+    for i in 0..form.files.len() {
+        if form.files[i].field == name { return .Some(form.files[i]) }
+    }
+    .None
+}
+
+pub fn FormData.get_all(form: FormData, name: str) -> Vec<str> {
+    let values: Vec<str> = []
+    for (key, value) in form.entries {
+        if key == name { values.push(value.clone()) }
+    }
+    values
+}
+
+pub fn FormData.has(form: FormData, name: str) -> bool {
+    http.Form.get_view(form.entries, name).is_some() || form.file(name).is_some()
 }
 
 /// Read only URL-encoded text fields. The request body remains available.
@@ -36,25 +81,18 @@ pub fn Request.form_data(req: Request) -> FormData {
     if req.method == "GET" || req.method == "HEAD" || !req.has_media_type(FORM_TYPE) { return form }
     let body = std.text.from_utf8_lossy(req.body.view_of())
     for field in body.split_views("&") {
-        if field.len() > 0 { form.entries.push(decode_field(field)) }
+        if !field.is_empty() { form.add_field(field) }
     }
     form
 }
 
-pub fn FormData.get(form: FormData, name: str) -> Option<str> {
-    lookup(form.entries.view_of(), name)
+priv fn FormData.add_field(mut form: FormData, field: str) {
+    let Param { name, value } = decode_field(field)
+    form.add_text(move name, move value)
 }
 
 pub fn FormData.all(form: FormData, name: str) -> Vec<str> {
-    let values: Vec<str> = []
-    for entry in form.entries {
-        if entry.name == name { values.push(entry.value.clone()) }
-    }
-    values
-}
-
-pub fn FormData.has(form: FormData, name: str) -> bool {
-    form.get(name).is_some()
+    form.get_all(name)
 }
 
 /// Attach one message per field. Leave the submitted values untouched for
@@ -135,4 +173,80 @@ pub fn FormData.choice(mut form: FormData, name: str, label: str, options: [str]
     }
     form.reject(name, "Choose $label.")
     .None
+}
+
+// Use the same forgiving form decoding as URLSearchParams, including
+// replacement characters for malformed UTF-8. The router bounds body bytes.
+fn parse_form(mut req: Request, max_fields: u64) -> Option<Response> {
+    if req.form.parsed { return .None }
+    let form = FormData { parsed: true }
+    if req.method != "GET" && req.method != "HEAD" {
+        let media = req.media_type()
+        if media.starts_with("multipart/") { return .Some(text("Unsupported form encoding", 415)) }
+        if media == FORM_TYPE {
+            let bytes = req.body.view_of()
+            let start: u64 = if bytes.len >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
+            // The parser counts non-empty parts before TextDecoder and
+            // URLSearchParams consume a BOM and a single leading '?'.
+            let count: u64 = 0
+            let at: u64 = 0
+            while at < bytes.len {
+                let end = std.bytes.find_byte(bytes, at, bytes.len, '&')
+                if end > at {
+                    count += 1
+                    if count > max_fields { return .Some(text("Too many fields", 413)) }
+                }
+                at = end + 1
+            }
+            let body = std.text.from_utf8_lossy(bytes[start..])
+            at = if body.starts_with("?") { 1 } else { 0 }
+            while at < body.len() {
+                let end = std.text.find_byte_in(body, at, body.len(), '&')
+                let field: view str = body[at..end]
+                at = end + 1
+                if field.is_empty() { continue }
+                form.add_field(field)
+            }
+        }
+    }
+    req.form = move form
+    .None
+}
+
+fn override_method(mut req: Request, field: str) {
+    if req.form.get(field) is .Some(raw) {
+        let method = raw.ascii_upper_str()
+        if method != "ANY" && valid_method(method) { req.method = move method }
+    }
+}
+
+pub struct FormRoutes {
+    pub page: str = "index",
+    pub action: str = "action",
+    pub method: str = "POST",
+}
+
+/// Register the page and submit action at one path with separate reverse links.
+pub fn Router.form_routes(mut router: Router, pattern: str, options: FormRoutes = FormRoutes {}) {
+    let method = options.method
+    if method == "GET" || method == "HEAD" || method == "ANY" || options.action == options.page {
+        router.problem = "Expected a separate form action and a body method"
+        return
+    }
+    router.add("GET", pattern, options.page)
+    router.add(method, pattern, options.action)
+}
+
+/// Only local, absolute paths. Use 303 after a successful form update.
+pub fn redirect(location: str, status: u16 = 302) -> Response {
+    if !location.starts_with("/") || location.starts_with("//") || location.contains("\\") ||
+        (status != 301 && status != 302 && status != 303 && status != 307 && status != 308) {
+        return error(500, "Invalid redirect")
+    }
+    for c in location.chars() {
+        if c <= 32 || c == 127 { return error(500, "Invalid redirect") }
+    }
+    let res = Response { status, body: [], fields: http.HeaderBuf.new() }
+    if !res.set_header("Location", location) { return error(500, "Invalid redirect") }
+    res
 }

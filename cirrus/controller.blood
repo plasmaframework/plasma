@@ -8,11 +8,13 @@ fn routes() -> plasma.Router {
     router
 }
 
-fn action(mut state: Weather, req: plasma.Request)
+fn action(state: Weather, req: plasma.Request, cancelled: || -> bool)
     -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
     match req.route {
-        "record" | "write" | "delete" => notes(mut state.archive, req),
-        "page" | "weather" => page(mut state, req, true),
+        "record" | "write" | "delete" => std.sync.Mutex.with<Archive, plasma.Response>(state.archive) { mut archive =>
+            if cancelled() { plasma.text("Cancelled", 503) } else { notes(mut archive, req) }
+        },
+        "page" | "weather" => page(state, req, true, cancelled),
         _ => plasma.text("Not found", 404),
     }
 }

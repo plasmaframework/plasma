@@ -13,6 +13,9 @@ CLI = ROOT / 'bin/plasma'
 def run(tmp, name, blocks, *flags):
     subprocess.run([CLI, 'new', name, *flags], cwd=tmp, check=True, env=dict(os.environ, PATH=''))
     folder = tmp / name
+    lock = (folder / 'package.lock').read_bytes()
+    subprocess.run(['blood', 'pkg', 'fetch'], cwd=folder, check=True, timeout=180)
+    assert (folder / 'package.lock').read_bytes() == lock
     for filename, body in blocks:
         assert filename.startswith('app/') and filename.endswith('_tests.blood')
         (folder / filename).write_text(body)

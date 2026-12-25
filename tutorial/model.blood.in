@@ -1,6 +1,6 @@
 namespace cirrus
 
-fn forecast_model(mut forecasts: Forecasts, req: plasma.Request)
+fn forecast_model(forecasts: Forecasts, req: plasma.Request)
     -> std.json.Value needs { std.sys.Clock, plasma.client.Client } {
     let ids = (req.query("places") ?? "sydney").split(",")
     let model = std.json.object()

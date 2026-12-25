@@ -29,3 +29,10 @@ test "empty fields, adjacent references and surrounding UTF-8" {
 test "a complete document has one final flush marker" {
     assert render_document("<html></html>") == "<html></html><!-- rmx:flush document -->"
 }
+
+test "component data cannot introduce attributes or end the server body" {
+    let body = component("A&\"B", "k<'", "</div><script>bad</script>", "<button>Read</button>")
+    assert body.contains("A&amp;&quot;B") && body.contains("k&lt;&#39;")
+    assert body.contains("&quot;&lt;/div&gt;&lt;script&gt;bad&lt;/script&gt;&quot;")
+    assert !body.contains("<script>") && body.ends_with("<button>Read</button></div>")
+}

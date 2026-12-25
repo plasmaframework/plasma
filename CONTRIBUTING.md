@@ -1,12 +1,14 @@
 # Working on Plasma
 
-Start with [Blood 0.0.19](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
+Start with [Blood 0.0.22](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
 
 ## Local checks
 
 Run the smallest test that demonstrates the change. Include a failure case. For shared behaviour, compare the in-memory handler with a real HTTP request and check what a user sees in a generated app.
 
 ```sh
+blood pkg fetch
+(cd tutorial && blood pkg fetch)
 blood check
 blood lint runtime/ client/ sqlite/ cirrus/ cli/ site/host/ site/effect/
 blood test
@@ -31,6 +33,8 @@ python -B tests/dev.py
 python -B tests/packages.py
 python -B tests/installed.py
 python -B tests/skills.py
+python -B tests/workers.py
+python -B tests/albums.py
 python -B tests/docs.py
 python -B tests/weather.py
 ```
@@ -42,7 +46,7 @@ To test a separate build on mobile and desktop in all three engines, use the sam
 ```sh
 export PATH="$PWD/bin:$PATH"
 work=$(mktemp -d)
-(cd "$work" && plasma new cirrus --weather && cd cirrus && plasma build)
+(cd "$work" && plasma new cirrus --weather && cd cirrus && blood pkg fetch && plasma build)
 python -B tests/browser.py --app "$work/cirrus" --binary "$work/cirrus/bin/weather"
 ```
 
@@ -55,11 +59,16 @@ Install Node 24 with npm for these optional comparisons. Keep the dependencies i
 ```sh
 npm ci --prefix framework/parity --include=dev --ignore-scripts
 python -B tests/actions.py
+python -B tests/chains.py
+python -B tests/uploads.py
+python -B tests/streams.py
 python -B tests/packages.py --remix
 python -B tests/weather.py --remix
 ```
 
 The action comparison runs 24 requests through Remix 3.5.0 and a generated Plasma app over HTTP. It compares named routes, redirects, custom unmatched responses, repeated form fields, validation failures and the order of middleware calls. In the malformed `/%ZZ` case, both in-memory routers can use the default handler. Blood’s HTTP parser rejects the request with 400 before dispatch. The other 23 requests match. The package comparison exercises Fetch and the Remix SQLite adapter. The Cirrus comparison checks eleven requests, including invalid inputs. It compares JSON, the main element, the exact remaining HTML differences, static assets and journal behaviour. Pass `--reference PATH` to `tests/weather.py` to add a full-document comparison with an independently supplied native Cirrus executable.
+
+The chain comparison checks 21 requests in memory and over HTTP. The upload suite compares 42 form submissions, including one-byte chunks, and tests the script-free Parcel workflow. The streaming suite checks wire framing, cancellation, overload, deferred results and the Harbour browser example.
 
 A passing example establishes only the paths it exercises. Record remaining differences when adding a comparison. Never import a development reference from the runtime, generated project or website.
 

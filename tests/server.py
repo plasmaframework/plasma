@@ -1,5 +1,6 @@
 """Disposable loopback servers for the Blood integration tests."""
 
+import json
 import os
 import re
 import signal
@@ -7,11 +8,14 @@ import socket
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection
+from urllib.parse import urlsplit
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 HOST = '127.0.0.1'
+ROOT = Path(__file__).resolve().parents[1]
 
 
 @contextmanager
@@ -25,6 +29,7 @@ def serve(
     name='Cirrus',
     args=(),
     default_port=False,
+    check_exit=False,
 ):
     """Launch a local build, CLI or reference server against a private test DB."""
     with TemporaryDirectory(prefix='plasma-cirrus-') as tmp:
@@ -92,3 +97,26 @@ def serve(
                         child.wait()
                     except ProcessLookupError:
                         child.wait()
+                if check_exit and sys.exception() is None and child.returncode != 0:
+                    print(log.read_text(errors='replace')[-2500:], file=sys.stderr)
+                    raise RuntimeError(f'{name} exited with {child.returncode} during shutdown')
+
+
+def request(origin, path, status=200, body=None):
+    with closing(HTTPConnection('127.0.0.1', urlsplit(origin).port, timeout=12)) as conn:
+        if body is None:
+            conn.request('GET', path)
+        else:
+            conn.request('POST', path, json.dumps(body), {'Content-Type': 'application/json'})
+        response = conn.getresponse()
+        raw = response.read()
+        assert response.status == status, (path, response.status, raw[:200])
+        return json.loads(raw) if path.startswith('/api/') else raw
+
+
+def wait_for(path):
+    deadline = time.monotonic() + 5
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError(path)
+        time.sleep(.005)

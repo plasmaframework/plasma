@@ -1,0 +1,180 @@
+namespace app
+
+fn routes() -> plasma.Router {
+    let router = plasma.Router.new()
+    router.add("GET", "/", "board")
+    router.add("GET", "/frames.js", "frames")
+    router.add("GET", "/sailings.csv", "download")
+    router.asset("/board.css", "public/board.css", "text/css; charset=utf-8")
+    router.asset("/board.js", "public/board.js", "text/javascript; charset=utf-8")
+    router
+}
+
+// Sample data shared by the table and the streamed download.
+struct Crossing { from: str, to: str, wharf: str, times: Vec<(str, str)> }
+
+fn crossing(origin: str) -> Crossing {
+    if origin == "manly" {
+        return Crossing { from: "Manly", to: "Circular Quay", wharf: "Wharf 1",
+            times: [("09:20", "09:50"), ("09:50", "10:20"), ("10:20", "10:50"), ("10:50", "11:20")] }
+    }
+    Crossing { from: "Circular Quay", to: "Manly", wharf: "Wharf 3",
+        times: [("09:00", "09:30"), ("09:30", "10:00"), ("10:00", "10:30"), ("10:30", "11:00")] }
+}
+
+fn panel(src: str) -> str {
+    if src.starts_with("/access/") {
+        return "<p>Step-free boarding available. Allow five minutes to reach the gate.</p>"
+    }
+    let trip = crossing(if src.ends_with("/manly") { "manly" } else { "quay" })
+    if src.starts_with("/wharf/") {
+        return "<strong>${trip.wharf}</strong><p>${trip.from}</p>"
+    }
+    let table = "<table aria-label=\"Morning sailings\"><thead><tr><th>Departs</th><th>Arrives</th><th>Duration</th></tr></thead><tbody>"
+    for pair in trip.times {
+        table.push("<tr><td>${pair.0}</td><td>${pair.1}</td><td>30 min</td></tr>")
+    }
+    table.push("</tbody></table>")
+    table
+}
+
+fn waiting(origin: str) -> str {
+    "<p class=\"waiting\">Loading… <a href=\"/?from=$origin&amp;full=1\">View full board</a></p>"
+}
+
+fn boarding(mut page: plasma.Frames, origin: str, full: bool) -> Result<(), str> {
+    page.trusted(panel("/wharf/$origin"))
+    let src = "/access/$origin"
+    if full { page.blocking(src, .Ok(panel(src))) }
+    else { page.deferred(src, waiting(origin)) }
+    .Ok(())
+}
+
+fn board(origin: str, full: bool) -> plasma.Response {
+    let trip = crossing(origin)
+    let reverse = if origin == "manly" { "quay" } else { "manly" }
+    let mode = if full { "<input type=\"hidden\" name=\"full\" value=\"1\">" } else { "" }
+    let page = plasma.Frames.new()
+    page.trusted("""
+        <!doctype html><html lang="en-AU"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width,initial-scale=1">
+        <title>${trip.from} to ${trip.to} · Harbour</title>
+        <link rel="stylesheet" href="/board.css"></head><body>
+        <div data-plasma-view="board">
+        <header><div class="wrap">
+        <nav><b>Harbour</b><span>Sample timetable</span></nav>
+        <div class="route"><div><small>Sydney ferries &nbsp; / &nbsp; F1</small>
+        <h1>${trip.from}<br><span>to</span> ${trip.to}</h1>
+        <form method="get" data-plasma-nav><input type="hidden" name="from" value="$reverse">$mode
+        <button><span aria-hidden="true">⇄</span> Reverse route</button></form></div>
+        <svg aria-hidden="true" viewBox="0 0 320 220">
+          <circle fill="#ff914c" cx="196" cy="100" r="82"/>
+          <path fill="#ffbc72" d="M117 122h158l-9 20H126zM139 158h114l-21 18h-72z"/>
+          <path fill="#09254a" d="M58 129h211v36H58zM87 100h130v40H87zM141 76h5v25h-5zM180 87h4v14h-4z"/>
+          <path fill="#f3f6fc" d="M39 147h251l-32 36H69zM55 144l15-25h184l10 25zM78 115l11-20h120l20 20z"/>
+          <path stroke="#12365f" stroke-width="10" stroke-dasharray="15 6" d="M79 132h175M97 106h109"/>
+          <path fill="#ff7438" d="M49 159h230l-8 9H56zM145 77h28l-6 5 6 6h-28z"/>
+          <path stroke="#79c3eb" stroke-width="4" stroke-linecap="round" d="M22 183h276M74 197h61m19 0h87m-121 14h63"/>
+        </svg></div></div></header>
+        <main class="wrap"><section><h2>Morning sailings</h2><div class="sailings" aria-live="polite">
+        """)
+    if full { page.blocking("/times/$origin", .Ok(panel("/times/$origin"))) }
+    else { page.deferred("/times/$origin", waiting(origin)) }
+    page.trusted("</div></section><section><h2>Boarding</h2><div class=\"wharf\" aria-live=\"polite\">")
+    if full {
+        page.blocking_tree("/wharf/$origin") { mut child => boarding(mut child, origin, true) }
+    } else {
+        page.nested("/wharf/$origin", waiting(origin))
+    }
+    page.trusted("</div></section></main>")
+    if !full {
+        page.trusted(plasma.component("TripNote", "draft", trip.to, """
+            <div class="note wrap">
+            <label for="draft">Trip note</label><span id="count"></span>
+            <input id="draft" maxlength="80" autocomplete="off" placeholder="Meet by the gate">
+            <small>Only in this tab</small></div>
+            """))
+    }
+    page.trusted("""
+        <footer class="wrap">
+        <a href="/sailings.csv?from=$origin" download>Download timetable (CSV) ↓</a>
+        <span>Illustrative times only</span></footer></div>
+        """)
+    if !full { page.trusted("<script src=\"/frames.js\" data-plasma-module=\"/board.js\"></script>") }
+    let res = page.document()
+    let _ = res.set_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
+    res
+}
+
+// Simulate lookups while allowing a new navigation to cancel the old work.
+fn pause(steps: u64, cancelled: || -> bool) -> bool {
+    let wait = std.sync.WaitFlag.new()
+    defer wait.close()
+    for _ in 0..steps {
+        if cancelled() { return false }
+        let _ = wait.wait_timeout(50_000_000)
+    }
+    !cancelled()
+}
+
+layer Harbour: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "frames" { return plasma.frame_script() }
+        let origin = req.query("from") ?? "quay"
+        if origin != "quay" && origin != "manly" { return plasma.text("Unknown wharf", 400) }
+        if req.route == "download" {
+            let res = plasma.stream(origin, "text/csv; charset=utf-8")
+            let _ = res.set_header("Content-Disposition", "attachment; filename=sailings.csv")
+            return res
+        }
+        board(origin, req.query("full") == .Some("1"))
+    }
+
+    fn frame_tree(src: str, mut page: plasma.Frames, cancelled: || -> bool) -> Result<(), str> {
+        if !pause(10, cancelled) { return .Err("Cancelled") }
+        boarding(mut page, if src.ends_with("/manly") { "manly" } else { "quay" }, false)
+    }
+
+    fn frame(src: str, cancelled: || -> bool) -> Result<str, str> {
+        if !pause(if src.starts_with("/times/") { 28 } else { 6 }, cancelled) { return .Err("Cancelled") }
+        .Ok(panel(src))
+    }
+
+    fn chunk(source: str, index: u64, cancelled: || -> bool) -> plasma.Chunk {
+        if cancelled() { return .Abort }
+        if index == 0 { return .More(std.bytes.of_str("From,To,Departs,Arrives\r\n")) }
+        let trip = crossing(source)
+        if index > trip.times.len() { return .Done }
+        let pair = trip.times[index - 1]
+        .More(std.bytes.of_str("${trip.from},${trip.to},${pair.0},${pair.1}\r\n"))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Harbour } {
+        let .Ok(options) = plasma.ServerOptions.from_env() else {
+            std.sys.Stdio.eprintln("Check HOST and PORT")
+            return 1
+        }
+        let workers = plasma.Workers { producers: 2 }
+        match plasma.serve_concurrent(routes(), "Harbour", options.host, options.port, workers) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}
+
+test "the full board needs no script and both directions share the CSV source" {
+    provide { std.sys.Fs.Empty, Harbour, plasma.Local } {
+        let router = routes()
+        assert router.fetch(plasma.Request.new("GET", "/")).is_streaming()
+        assert router.fetch(plasma.Request.new("GET", "/?from=bad")).status == 400
+        for origin in ["manly", "quay"] {
+            let page = router.fetch(plasma.Request.new("GET", "/?from=$origin&full=1"))
+            assert !page.is_streaming() && !page.body_text().contains("/frames.js")
+            assert page.body_text().contains(crossing(origin).wharf)
+            assert page.body_text().contains("Step-free boarding")
+            assert router.fetch(plasma.Request.new("GET", "/sailings.csv?from=$origin")).is_streaming()
+        }
+    }
+}

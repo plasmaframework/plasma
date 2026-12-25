@@ -1,6 +1,6 @@
 namespace cirrus
 
-linear struct Weather {
+struct Weather {
     forecasts: Forecasts,
     templates: cirrus.cards.Templates,
     dev: bool,
@@ -9,18 +9,19 @@ linear struct Weather {
 fn Weather.load() -> Result<Weather, str> needs { std.sys.Fs, std.sys.Env } {
     let offline = std.sys.Env.var("WEATHER_OFFLINE") != .Some("0")
     let dev = std.sys.Env.var("PLASMA_DEV") == .Some("1")
-    let forecasts = Forecasts.load(offline)?
     let templates = cirrus.cards.Templates.load()?
-    .Ok(Weather { forecasts, templates, dev })
+    let forecasts = Forecasts.load(offline)?
+    .Ok(Weather { forecasts: move forecasts, templates, dev })
 }
 
-fn close(move m: std.sync.Mutex<Weather>) {
-    let Weather { forecasts: _, templates: _, dev: _ } = std.sync.Mutex.into_inner<Weather>(move m)
+fn close(move state: Weather) {
+    let Weather { forecasts, .. } = move state
+    Forecasts.close(move forecasts)
 }
 
 fn routes() -> plasma.Router { page_routes() }
 
-fn action(mut state: Weather, req: plasma.Request) -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
-    let model = forecast_model(mut state.forecasts, req)
+fn action(state: Weather, req: plasma.Request, _cancelled: || -> bool) -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
+    let model = forecast_model(state.forecasts, req)
     show_page(req, model, state.templates, state.dev)
 }

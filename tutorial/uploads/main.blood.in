@@ -1,0 +1,121 @@
+namespace app
+
+fn routes() -> plasma.Router {
+    let r = plasma.Router.new()
+    // Includes part headers and boundaries as well as the submitted values.
+    r.max_body = 272 * 1024
+    r.form_routes("/", plasma.FormRoutes { page: "home", action: "inspect" })
+    r.asset("/parcel.css", "public/parcel.css", "text/css; charset=utf-8")
+    r
+}
+
+fn page(content: str, status: u16 = 200) -> plasma.Response {
+    let body = """
+        <!doctype html><html lang="en-AU"><head><meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <link rel="stylesheet" href="/parcel.css"><title>Parcel · File inspector</title></head>
+        <body><header><div><a href="/"><svg viewBox="0 0 32 32" aria-hidden="true">
+        <path fill="#ff975c" d="M16 1 30 8 16 15 2 8z"/><path fill="#ff743b" d="M2 10 15 17v14L2 24z"/>
+        <path fill="#ffc095" d="M30 10 17 17v14l13-7z"/></svg>Parcel</a><span>Plasma in Blood</span></div></header>
+        <main>$content</main><footer>Files are processed in memory and discarded after the request.</footer></body></html>
+        """
+    let res = plasma.html(plasma.render_document(move body), status)
+    let _ = res.set_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
+    let _ = res.set_header("Cache-Control", "no-store")
+    res
+}
+
+fn picker(problem: str = "", status: u16 = 200) -> plasma.Response {
+    let alert = if problem.is_empty() { "" } else { "<p role=\"alert\">${plasma.escape_html(problem)}</p>" }
+    page("""
+        <h1>Inspect files</h1>
+        <p>Check the names, types and sizes received by the server. Use sample files only.</p>
+        $alert
+        <form method="post" enctype="multipart/form-data">
+        <label for="title">Batch name <span>Optional</span></label>
+        <input id="title" name="title" maxlength="80" placeholder="e.g. Field notes">
+        <label for="files">Files</label>
+        <input id="files" type="file" name="files" required multiple aria-describedby="limits">
+        <p id="limits">Up to 3 files · 128 KiB each · 256 KiB total including the batch name</p>
+        <button>Inspect files <span aria-hidden="true">→</span></button>
+        </form>
+        """, status)
+}
+
+fn multipart_only(mut req: plasma.Request) -> Option<plasma.Response> {
+    if req.media_type() != "multipart/form-data" { return .Some(picker("Choose a multipart form.", 415)) }
+    .None
+}
+
+fn explain(mut _req: plasma.Request, mut res: plasma.Response) {
+    if res.status == 400 { res = picker("We couldn't read that form. Select your files again.", 400) }
+    if res.status == 413 { res = picker("This batch exceeds a limit. Choose fewer or smaller files.", 413) }
+}
+
+layer Forms: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.After(explain), "inspect")
+        chain.add(.Before(multipart_only), "inspect")
+        chain.add(.Multipart { limits: plasma.UploadLimits {
+            max_files: 3, max_parts: 4, max_file_size: 131072, max_total_size: 262144,
+        } }, "inspect")
+        chain
+    }
+}
+
+layer Parcel: plasma.WorkerApp {
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "home" { return picker() }
+        let title = (req.form.get("title") ?? "").trim()
+        if title.len() > 320 || req.form.get_all("title").len() > 1 {
+            return picker("Enter one short batch name.", 422)
+        }
+        let heading = if title.is_empty() { "File details" } else { plasma.escape_html(title) }
+        let rows = ""
+        let total: u64 = 0
+        for file in req.form.files {
+            if cancelled() { return plasma.text("Cancelled", 503) }
+            if file.field != "files" || file.name.is_empty() { continue }
+            let name = plasma.escape_html(file.name)
+            let media = plasma.escape_html(file.media_type)
+            let size = file.bytes.len()
+            total += size
+            rows.push("<li><div><bdi>$name</bdi><small>$media</small></div><strong>$size bytes</strong></li>")
+        }
+        if rows.is_empty() { return picker("Choose at least one file.", 422) }
+        page("""
+            <h1>$heading</h1><p>File types are reported by your browser.</p>
+            <ul>$rows</ul><p class="total">Total file size <strong>$total bytes</strong></p>
+            <a class="back" href="/">Inspect another batch <span aria-hidden="true">→</span></a>
+            """)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Forms, Parcel } {
+        let .Ok(options) = plasma.ServerOptions.from_env() else {
+            std.sys.Stdio.eprintln("Check HOST and PORT")
+            return 1
+        }
+        match plasma.serve_pipeline(routes(), "Parcel", options.host, options.port) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}
+
+test "the native form escapes metadata and does not echo the contents" {
+    provide { std.sys.Fs.Empty, Forms, Parcel, plasma.Local } {
+        let r = routes()
+        let chain = plasma.Pipeline.middleware()
+        let req = plasma.Request.new("POST", "/")
+        assert r.fetch(req, chain).status == 415
+        req.set_header("Content-Type", "multipart/form-data; boundary=x")
+        assert r.fetch(req, chain).status == 400
+        req.set_body("--x\r\nContent-Disposition: form-data; name=\"files\"; filename=\"<b>\"\r\n\r\nsample\r\n--x--")
+        let res = r.fetch(req, chain)
+        assert res.status == 200 && res.body_text().contains("&lt;b&gt;")
+        assert res.body_text().contains("6 bytes") && !res.body_text().contains("sample")
+    }
+}
