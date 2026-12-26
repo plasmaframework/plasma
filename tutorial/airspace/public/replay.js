@@ -21,7 +21,7 @@ function ascii(view, p, length) {
 
 export function decode(buffer, shard) {
   const view = new DataView(buffer)
-  if (view.byteLength < 12 || view.byteLength > LIMIT || ascii(view,0,4) !== 'PAS2')
+  if (view.byteLength < 12 || view.byteLength > LIMIT || ascii(view,0,4) !== 'ROW3')
     throw Error('Unknown replay format')
   if (view.getUint16(8,true)!==shard || shard>=PARTS || view.getUint16(10,true)!==PARTS)
     throw Error('Wrong replay part')
@@ -112,6 +112,7 @@ export class Replay {
   bins = Array.from({length: DAY/BIN}, () => [])
   lookup = new Map()
   loaded = new Set()
+  failed = new Set()
   fixes = 0
   // Stable IDs belong to the original eight callsign buckets. Check the
   // complete batch before publishing any of it, including after a retry.
@@ -123,6 +124,7 @@ export class Replay {
       if (this.#seen[id>>3] & (1<<(id&7))) throw Error('Duplicate segment number')
     }
     this.loaded.add(shard)
+    this.failed.delete(shard)
     for (const r of rows) {
       this.#seen[r.id>>3] |= 1<<(r.id&7)
       this.fixes += r.n
@@ -194,13 +196,13 @@ export function checkDay(day) {
   const list=(values,n,max)=>Array.isArray(values) && values.length===n &&
     values.every(x=>Number.isInteger(x) && x>=0 && x<=max)
   const sum=series=>series.reduce((a,b)=>a+b,0)
-  if (day.format!=='PAS2' || !Number.isSafeInteger(day.day) || day.day%DAY!==0 ||
+  if (day.format!=='PAS3' || !Number.isSafeInteger(day.day) || day.day%DAY!==0 ||
       typeof day.date!=='string' || !/^\d{4}-\d\d-\d\d$/.test(day.date) ||
       Date.parse(day.date+'T00:00:00Z')!==day.day || day.parts!==PARTS ||
       !list(day.bytes,PARTS,LIMIT) || day.bytes.includes(0) ||
       !list(day.counts,PARTS,50000) || day.counts.includes(0) || sum(day.counts)!==day.legs ||
       !list(day.samples,PARTS,Math.floor(LIMIT/STEP)) || sum(day.samples)!==day.fixes ||
-      day.samples.some((n,i)=>n<2*day.counts[i] || 12+21*day.counts[i]+n*STEP>LIMIT) ||
+      day.samples.some((n,i)=>n<2*day.counts[i] || 16+21*day.counts[i]+n*STEP>LIMIT) ||
       !list(day.last,PARTS,DAY-1) || day.last.some((v,i)=>v<i*WINDOW) ||
       !list(day.timeline,DAY/BIN,day.legs)) throw Error('Invalid replay index')
 }
@@ -250,15 +252,15 @@ function reader(background, local, signal) {
       worker.onmessageerror=stop
     } catch { stop() }
   }
-  async function part(index,size) {
+  async function part(index,size,cache) {
     if (worker) {
       const buffer=await new Promise((resolve,reject)=>{
         pending.set(index,{resolve,reject,timer:setTimeout(stop,50000)})
-        try { worker.postMessage({index,size}) } catch { stop() }
+        try { worker.postMessage({index,size,cache}) } catch { stop() }
       })
       if (buffer) return buffer
     }
-    return local.unpack(await local.download(index,size,signal))
+    return local.unpack(await local.download(index,size,signal,cache))
   }
   return part
 }
@@ -282,11 +284,14 @@ export async function loadReplay(day, archive, progress, {tour=false,at=0,earth,
   const failed=[]
   async function publish(index) {
     try {
-      const buffer=await next(index,day.bytes[index])
+      // The HTTP cache can hold a complete 200 even when validation fails.
+      // Replace that entry on retry and leave interrupted reads cacheable.
+      const buffer=await next(index,day.bytes[index],archive.failed.has(index)?'reload':'default')
       lifetime.signal.throwIfAborted()
       archive.add(index,partRows(day,index,buffer))
     } catch (error) {
       lifetime.signal.throwIfAborted()
+      archive.failed.add(index)
       failed.push(index)
       console.warn('Track part unavailable',index,error)
       return

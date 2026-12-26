@@ -74,9 +74,9 @@ scheduled flights.
 ## Binary format
 
 Each part is one gzip member with a little-endian payload. Read four ASCII bytes
-`PAS2`, an unsigned 32-bit record count, an unsigned 16-bit part index starting
-at zero and an unsigned 16-bit total number of parts. Reject a file over 4 MiB
-at either side of decompression.
+`PAS3`, an unsigned 32-bit record count, an unsigned 16-bit part index starting
+at zero, an unsigned 16-bit total number of parts and an unsigned 32-bit sample
+count `N`. Reject a file over 4 MiB at either side of decompression.
 
 The records within a part are sorted by their original segment numbers.
 Start the previous number at zero for each file. Read one byte and add it
@@ -86,10 +86,19 @@ valid when records move between files. The original number is the CRC32 of
 the ASCII callsign modulo eight, multiplied by 100,000, plus the zero-based
 record number in that bucket in source order.
 
-After the number, each record has a 20-byte header.
+All record headers precede the samples. After its segment number, each record
+has a 20-byte header.
 The callsign, aircraft type, first and last airport codes are zero-padded ASCII
-fields of 8, 4, 3 and 3 bytes. An unsigned 16-bit count follows. Each of the
-record's samples occupies nine bytes, in this order.
+fields of 8, 4, 3 and 3 bytes. An unsigned 16-bit count follows. The sum of
+these counts must equal `N`.
+
+The last `9 × N` bytes contain nine runs of `N` bytes each, in the same order
+as the records. Runs 0 and 1 contain the low and high bytes of the time
+difference, 2 and 3 the latitude difference, 4 and 5 the longitude difference.
+Runs 6, 7 and 8 hold altitude, speed and heading differences. This groups small
+changes together for gzip. To read sample `i`, take byte `i` of each run.
+Start each field at zero at the beginning of every segment, add each difference
+modulo the field width, then interpret the accumulated bits as follows.
 
 | Field | Encoding | Conversion |
 | --- | --- | --- |
@@ -99,6 +108,11 @@ record's samples occupies nine bytes, in this order.
 | Barometric altitude | u8 | Multiply by 200 feet |
 | Ground speed | u8 | Multiply by 4 knots |
 | Ground track | u8 | Multiply by 360 / 256 degrees clockwise from north |
+
+The browser restores these values once in `public/parts.js`. It keeps each
+flight’s samples together so seeking and drawing can read two adjacent fixes
+without replaying every preceding change. Deploy the index, scripts and all
+twelve files together. Older eight-part archives require their matching reader.
 
 ## Rebuild from the source archive
 

@@ -24,8 +24,8 @@ test "the final catalogue has a complete source tree and no room files" {
             assert response.header("Content-Type") == .Some("application/gzip")
             assert response.header("Content-Encoding").is_none()
             let decoded = std.compress.gzip.decompress(response.body, 4_194_304)?
-            assert decoded.len() > 12
-            assert std.text.from_utf8_lossy(decoded[0..4]) == "PAS2"
+            assert decoded.len() > 16
+            assert std.text.from_utf8_lossy(decoded[0..4]) == "PAS3"
             assert decoded[8].to_u64() == i && decoded[10] == 12
         }
     }

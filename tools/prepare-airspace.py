@@ -29,6 +29,7 @@ TYPES = set(('A20N A21N A318 A319 A320 A321 A332 A333 A339 A343 A346 A359 A35K A
              'E195 E75L E75S AT76 DH8D').split())
 HEADER = struct.Struct('<8s4s3s3sH')
 FIX = struct.Struct('<HhhBBB')
+DELTA = struct.Struct('<HHHBBB')
 # Keep the original eight callsign buckets for stable links. Send the records
 # in UTC order instead, so a tour needs just the first two hours to begin.
 ID_BUCKETS = 8
@@ -202,16 +203,29 @@ def pack_fix(point):
 def pack_window(index, records):
     if not 0 < len(records) <= 50_000:
         raise ValueError('Invalid replay part size')
-    payload = bytearray(struct.pack('<4sIHH', b'PAS2', len(records), index, WINDOWS))
+    headers, samples = bytearray(), bytearray()
     previous = 0
     for identity, record in sorted(records):
         delta = identity - previous
         if delta < 255:
-            payload.append(delta)
+            headers.append(delta)
         else:
-            payload.extend(struct.pack('<BI', 255, identity))
+            headers.extend(struct.pack('<BI', 255, identity))
         previous = identity
-        payload.extend(record)
+        headers.extend(record[:HEADER.size])
+        # Keep every quantised sample. Reset all six predictors at each leg
+        # and use modular differences so longitude and heading can wrap.
+        prior = (0,)*6
+        for point in FIX.iter_unpack(memoryview(record)[HEADER.size:]):
+            t, lat, lon, alt, speed, track = (value-old for value, old in zip(point, prior))
+            samples.extend(DELTA.pack(t, lat & 65535, lon & 65535, alt & 255, speed & 255, track & 255))
+            prior = point
+    # Keep similar bytes together for gzip, including the high bytes of
+    # small changes. Every part still decodes without its neighbours.
+    payload = bytearray(struct.pack('<4sIHHI', b'PAS3', len(records), index, WINDOWS, len(samples)//FIX.size))
+    payload.extend(headers)
+    for channel in range(FIX.size):
+        payload.extend(samples[channel::FIX.size])
     compressed = gzip.compress(payload, compresslevel=9, mtime=0)
     if max(len(payload), len(compressed)) > 4_194_304:
         raise ValueError('Part exceeds portable input limit')
@@ -302,7 +316,7 @@ def build(source, dest):
         compressed = pack_window(i, records)
         (dest/f'tracks-{i}.gz').write_bytes(compressed)
         sizes.append(len(compressed))
-    stats = dict(date='2026-12-25', day=EPOCH*1000, format='PAS2', parts=WINDOWS, bytes=sizes,
+    stats = dict(date='2026-12-25', day=EPOCH*1000, format='PAS3', parts=WINDOWS, bytes=sizes,
                  counts=list(map(len,windows)), samples=samples, last=last,
                  legs=sum(counts.values()), callsigns=len(callsigns), fixes=totals,
                  airports=len(table), paired=endpoints, links=len(links), observed=observations, timeline=timeline)

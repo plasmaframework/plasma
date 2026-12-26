@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { Replay, decode, position, fix, distance, checkDay, partRows, advanceTour,
   loadReplay, replayTime } from '../../tutorial/airspace/public/replay.js'
-import { unpack } from '../../tutorial/airspace/public/parts.js'
+import { restoreRows, unpack } from '../../tutorial/airspace/public/parts.js'
 import { view, wrap, sun, unit } from '../../tutorial/airspace/public/earth.js'
 import { segments } from '../../tutorial/airspace/public/exposure.js'
 import { featuredFlights } from '../../tutorial/airspace/public/flight.js'
@@ -20,18 +20,69 @@ const archive = new Replay()
 function near(a,b,tolerance=1e-6) {
   assert.ok(Math.abs(a-b)<tolerance, `${a} should be close to ${b}`)
 }
-function raw(index) {
+function wire(index) {
   const compressed=file('tracks-'+index+'.gz')
   assert.equal(compressed.length,day.bytes[index])
   const buf=gunzipSync(compressed)
   return buf.buffer.slice(buf.byteOffset,buf.byteOffset+buf.byteLength)
 }
+function raw(index) { return restoreRows(wire(index)) }
+
+test('compressed columns preserve a date-line crossing and reset at the next leg',()=>{
+  // Two segments with different identifiers, one long jump and four samples.
+  const points=[
+    [1,-12,32765,140,112,253], [2,8,-32765,125,108,2],
+    [5,100,-200,101,119,180], [9,96,-204,100,118,177],
+  ]
+  const packed=Buffer.alloc(16+21+25+9*4)
+  packed.write('PAS3')
+  packed.writeUInt32LE(2,4)
+  packed.writeUInt16LE(12,10)
+  packed.writeUInt32LE(4,12)
+  const header=(offset,name)=>{
+    packed.write(name,offset)
+    packed.write('A320',offset+8)
+    packed.writeUInt16LE(2,offset+18)
+  }
+  header(17,'FLT1')
+  packed[37]=255
+  packed.writeUInt32LE(100001,38)
+  header(42,'FLT2')
+  const columns=[
+    [1,1,5,4],[0,0,0,0],
+    [244,20,100,252],[255,0,0,255],
+    [253,6,56,252],[127,0,255,255],
+    [140,241,101,255],[112,252,119,255],[253,5,180,253],
+  ]
+  packed.set(columns.flat(),62)
+  const rows=decode(restoreRows(packed.buffer),0)
+  assert.deepEqual(rows.map(row=>row.id),[0,100001])
+  const restored=rows.flatMap(({view,offset})=>[offset,offset+9].map(p=>[
+    view.getUint16(p,true),view.getInt16(p+2,true),view.getInt16(p+4,true),
+    view.getUint8(p+6),view.getUint8(p+7),view.getUint8(p+8),
+  ]))
+  assert.deepEqual(restored,points)
+  for (const [offset,value] of [[3,50],[4,0],[12,5],[12,0xffffffff],[35,1],[60,3]]) {
+    const damaged=packed.buffer.slice(0)
+    new DataView(damaged).setUint32(offset,value,true)
+    assert.throws(()=>restoreRows(damaged))
+  }
+  assert.throws(()=>restoreRows(packed.buffer.slice(0,15)))
+  assert.throws(()=>restoreRows(packed.buffer.slice(0,-1)))
+  assert.throws(()=>restoreRows(new ArrayBuffer(4194305)))
+  assert.throws(()=>restoreRows(new Uint8Array([...packed,0]).buffer))
+  const overflow=packed.buffer.slice(0)
+  new Uint8Array(overflow)[67]=255
+  assert.throws(()=>restoreRows(overflow),/time/)
+})
 
 test('all sampled tracks agree with the UTC manifest and its histogram',()=>{
   assert.equal(new Date(day.day).toISOString(),'2026-12-25T00:00:00.000Z')
   assert.equal(day.observed,60897820)
-  assert.equal(day.format,'PAS2')
+  assert.equal(day.format,'PAS3')
   assert.equal(day.parts,12)
+  assert.ok(day.bytes[0] < 900_000, 'Keep the opening interval below 900 kB')
+  assert.ok(day.bytes.reduce((n,size)=>n+size,0) < 7_500_000, 'Keep the full replay below 7.5 MB')
   for(let i=0;i<day.parts;i++) {
     const buf=raw(i)
     const batch=decode(buf,i)
@@ -210,7 +261,7 @@ test('replay links distinguish callsigns repeated across a day, even after scrub
 
 test('mixed archives, invalid manifests and overlapping identities fail before publication', async()=>{
   checkDay(day)
-  for (const patch of [{format:'PAS1'},{date:'2026-12-24'},{day:day.day+1},{parts:0},{last:[]},{counts:[0]},
+  for (const patch of [{format:'PAS1'},{format:'PAS2'},{date:'2026-12-24'},{day:day.day+1},{parts:0},{last:[]},{counts:[0]},
         {samples:day.counts,fixes:day.legs}, {bytes:[...day.bytes,1]},
         {timeline:[...day.timeline.slice(1),-1]}, {samples:day.samples.map(n=>n-1)}]) {
     assert.throws(()=>checkDay({...day,...patch}),/index/)
@@ -308,9 +359,9 @@ function workerFixture(t, handler, fetchPart) {
   const original=globalThis.fetch
   const log=[]
   globalThis.Worker=class {
-    postMessage({index}) {
+    postMessage({index,cache}) {
       log.push(index)
-      handler(this,index)
+      handler(this,index,cache)
     }
     terminate() { log.push('stop') }
   }
@@ -334,6 +385,33 @@ test('a worker without gzip falls back to a single page fetch and validates it',
   assert.deepEqual(await loadReplay(day,replay,()=>{},{tour:true}),[])
   assert.deepEqual(log,[0,'stop','page'])
   assert.equal(replay.rows.length,day.counts[0])
+})
+
+test('only failed parts bypass cache after interruption, including worker fallback',async t=>{
+  const replay=new Replay()
+  for (let i=3;i<day.parts;i++) replay.loaded.add(i)
+  const first=new AbortController()
+  const jobs=[], pages=[]
+  const warning=t.mock.method(console,'warn',()=>{})
+  workerFixture(t,(worker,index,cache)=>{
+    jobs.push([index,cache])
+    if (first.signal.aborted) worker.onmessage({data:{index,unsupported:true}})
+    else if (index===0) worker.onmessage({data:{index,buffer:raw(1)}})
+    else first.abort()
+  },(url,{cache})=>{
+    const index=Number(/tracks-(\d+)/.exec(url.pathname)[1])
+    pages.push([index,cache])
+    return new Response(file('tracks-'+index+'.gz'))
+  })
+  await assert.rejects(loadReplay(day,replay,()=>assert.fail('Unexpected update'),{
+    tour:true,signal:first.signal
+  }),{name:'AbortError'})
+  assert.equal(warning.mock.callCount(),1)
+  assert.deepEqual([...replay.loaded],Array.from({length:9},(_,i)=>i+3))
+  assert.deepEqual(await loadReplay(day,replay,()=>{},{tour:true}),[])
+  assert.deepEqual(jobs,[[0,'default'],[1,'default'],[0,'reload']])
+  assert.deepEqual(pages,[[0,'reload'],[1,'default'],[2,'default']])
+  assert.equal(replay.loaded.size,day.parts)
 })
 
 test('a failed update cancels pending jobs without publishing or fetching them again',async t=>{
