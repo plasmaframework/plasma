@@ -117,7 +117,9 @@ The action comparison runs 24 requests through Remix 3.5.0 and a generated Plasm
 
 The live action comparison checks conditional updates, conflicts and rejected form data against the pinned reference. Optimistic rollback and delivery order are also checked against the Plasma browser store. The chain comparison checks 21 requests in memory and over HTTP. The upload suite compares 42 form submissions, including one-byte chunks, and tests the script-free Parcel workflow. The streaming suite checks wire framing, cancellation, overload, deferred results and the Harbour browser example.
 
-A passing example establishes only the paths it exercises. Record remaining differences when adding a comparison. Never import a development reference from the runtime, generated project or website.
+The [comparison notes](PARITY.md) describe the covered workflows and intentional differences. A passing example establishes only the paths it exercises. Record remaining differences when adding a comparison. Never import a development reference from the runtime, generated project or website.
+
+For changes to the replay, rebuild the [source data](tutorial/airspace/data/README.md#rebuild-from-the-source-archive) into a temporary directory and compare every generated file. The Node checks validate all original observation bytes, IDs and five-minute counts, plus the 900 kB opening and 7.5 MB full-day track limits for this archive. Use `python -B tests/airspace_delivery.py --site site/out` after building the site. It exercises the worker, the page fallback and a corrupt, cacheable response followed by a fresh visit.
 
 ## Before submitting
 

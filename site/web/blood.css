@@ -435,7 +435,9 @@ section#examples {
 }
 .reader article img {
   display: block;
-  max-width: 100%;
+  /* Use the same width as the hosted placeholders. Capping the intrinsic
+     width of an inline JPEG instead can round to a different fraction. */
+  width: 100%;
   height: auto;
   margin: 2rem 0;
 }

@@ -10,7 +10,7 @@ Check for `plasma.json` first. In an existing app, read its `entry`, `binary` an
 
 ## Obtain the CLI
 
-Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.23. A first build needs Git, a C toolchain and access to pinned packages. For an existing CLI, check that `plasma --version` prints `0.1.0-alpha.2`. Otherwise [download the matching ARM64 archive](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.2) and check its SHA-256 against `SHA256SUMS`, or build from the root of a Plasma v0.1.0-alpha.2 checkout.
+Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.23. A first build needs Git, a C toolchain and access to pinned packages. For an existing CLI, check that `plasma --version` prints `0.1.0-alpha.3`. Otherwise [download the matching ARM64 archive](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3) and check its SHA-256 against `SHA256SUMS`, or build from the root of a Plasma v0.1.0-alpha.3 checkout.
 
 ```sh
 blood pkg fetch
@@ -26,7 +26,7 @@ The resulting `bin/plasma` carries its own starters and skills. Use its absolute
 
 - `plasma new hello` creates a Blood server with `/` and `/hello/:name`.
 - Add `--client` for outbound HTTP, `--sqlite` for persistence or both. For example, `plasma new inventory --client --sqlite`.
-- `plasma new harbour --stream` demonstrates streamed frames and a hydrated trip note.
+- `plasma new harbour --stream` streams a board and updates a named fare frame. Check the trip note survives a fare change and test the form without JavaScript.
 - `plasma new library --albums` builds a SQLite editor with conflict checks.
 - `plasma new parcel --uploads` inspects multipart submissions without saving them.
 - `plasma new sky --airspace` creates the global flight explorer. Add `--lesson 1` to start the eight lessons. The complete app has a one-minute tour at `/#tour`, a guide at `/tutorial` and one shared playback room. Use `AIRSPACE_OFFLINE=1` for local tests and dedicated SQLite files.

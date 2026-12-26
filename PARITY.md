@@ -1,0 +1,38 @@
+# Comparing Plasma with Remix 3.5
+
+Plasma v0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.23. The development fixtures use `remix@3.5.0` and `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
+
+## What to check before moving an app
+
+| Area | Compared with the pinned reference | Boundaries in Plasma |
+| --- | --- | --- |
+| [Route matching and links](ROUTING.md) | 53 declarations, 191 requests, 59 links and 16 invalid declarations. The cases include precedence, HEAD and 405, nested optional segments, escaped dots and slashes, terminal wildcards, repeated search keys and URL generation. | Routes receive origin-form paths and queries. Host, protocol and port patterns are outside the API. The HTTP parser returns 400 for `/assets/sky.` and `/files/%ZZ.json` where the in-memory routers return 404. |
+| [File responses](FILES.md) | 90 inputs through `Router.fetch`, serial HTTP and concurrent HTTP. These compare methods, status, conditional requests, headers, ranges, coding selection and the decoded body. | Register each path explicitly. With an equal date in `If-Range`, Plasma returns the whole file and Remix returns a range. Plasma keeps its cache policy and any representation variation on 304, and sends `no-store` on errors. Only single ranges and buffered gzip are available. |
+| [Frames and navigation](FRAMES.md) | Compare frame handles, form fields and encodings, navigation, named targets, lazy reads and selected failure paths in Chromium, Firefox and WebKit. Compare the streamed shell, markers and completion order separately. | Mark links and forms explicitly. A whole-page update requires a matching view. Scripts and styles stay in place. A write must use the local redirect helper to request a follow-up GET. A replacement is limited to 256 KiB. |
+| [Forms and actions](ACTIONS.md) | Named actions, validation, middleware order, redirects, conflicts, rejected writes, repeated controls and multipart forms. | Incoming bodies are buffered and the default limit is 8 KiB. The native HTTP parser can reject malformed targets before a handler runs. |
+| [Packages](PACKAGES.md) | Selected Fetch and SQLite workflows and the seven-lesson Cirrus app, including invalid inputs and journal writes. | The database layer exposes bound SQLite statements. A complete table API, schema tools and network database adapters remain separate work. |
+
+The route compiler indexes literal paths and eligible prefixes. It holds capture offsets while matching, then allocates the named parameters for the winner. The allocation test isolates that binding step. It cannot predict end-to-end request time.
+
+## Checks specific to Plasma
+
+- **Harbour** exercises a fare update during a pending timetable, Back and Forward across two boards, a preserved trip note, a failed GET with no second attempt, and the full board without JavaScript. Frame lifecycle tests cover replacement, cancellation and restoration of an interrupted lazy read.
+- **Airspace** checks the generated disk and single-executable servers, a static subdirectory and a module worker with a page fallback. The replay checks compare the original IDs and observations by digest, all 288 timeline positions, interval coverage, interrupted reads and a corrupt cached part. These are application tests.
+- **The guides** compare the hosted and offline readers at four viewport widths. The browser checks measure the space reserved for screenshots before and after deferred loading.
+
+## Replay the focused comparisons
+
+Follow the [contributor setup](CONTRIBUTING.md) in this checkout. Install the pinned development dependencies and Playwright engines, fetch both Blood workspaces and rebuild the CLI whenever its embedded sources change.
+
+```sh
+blood run plasmac.main -- bundle
+python -B tests/routing.py
+python -B tests/routing.py --alloc
+python -B tests/files.py
+python -B tests/frames.py
+python -B tests/streams.py
+python -B tests/airspace_delivery.py
+node --test framework/parity/airspace.test.mjs
+```
+
+The [route fixture](tests/routing.py) checks the two HTTP rejections explicitly. The [file fixture](tests/files.py) treats weak tags as opaque, compares decompressed payloads and asserts each intentional response difference. Use the guide-specific commands in [CONTRIBUTING.md](CONTRIBUTING.md) for installed consumers, browser journeys and real generated apps.

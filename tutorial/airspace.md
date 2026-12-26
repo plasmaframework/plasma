@@ -2,11 +2,11 @@
 
 Turn a day of radio reports into a globe you can spin, search and fly around in a minute. Then put the controls on a second screen. Plasma serves the page, loads the observations, saves live snapshots in SQLite and synchronises the two browsers. The browser draws Earth and the aircraft.
 
-> **Developer alpha.** This tutorial uses Plasma v0.1.0-alpha.2 with Blood 0.0.23. Do not use in production. Never use this educational visualisation for navigation or flight planning.
+> **Developer alpha.** This tutorial uses Plasma v0.1.0-alpha.3 with Blood 0.0.23. Do not use in production. Never use this educational visualisation for navigation or flight planning.
 
 The archive works without an API key or an internet connection. Its 1,237,756 sampled positions come from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical) contributors under the [Open Database Licence](https://opendatacommons.org/licenses/odbl/1-0/). Airport locations are from [OurAirports](https://ourairports.com/data/). NASA Earth Observatory supplied the Blue Marble and Black Marble imagery.
 
-[Play the one-minute tour](https://plasmaweb.dev/globe/#tour) or start with the first lesson below. To skip to the finished project, use `plasma new sky --airspace` or [download the project ZIP](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.2/airspace-project.zip) and run `unzip airspace-project.zip -d sky`. Enter `sky`, then run `blood pkg fetch` and `plasma dev`.
+[Play the one-minute tour](https://plasmaweb.dev/globe/#tour) or start with the first lesson below. To skip to the finished project, use `plasma new sky --airspace` or [download the project ZIP](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.3/airspace-project.zip) and run `unzip airspace-project.zip -d sky`. Enter `sky`, then run `blood pkg fetch` and `plasma dev`.
 
 ![Airspace showing a flight crossing North America with a timeline of worldwide traffic](airspace/screens/world.jpg)
 
@@ -14,10 +14,10 @@ The website plays the archived day. The local app also has **Live**, **Recording
 
 ## Serve a globe
 
-Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native C toolchain. On Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.2](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.2). Verify the unsigned archive against `SHA256SUMS`, extract it and add its directory to `PATH`. Alternatively, build the CLI from source in a fresh directory.
+Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native C toolchain. On Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3). Verify the unsigned archive against `SHA256SUMS`, extract it and add its directory to `PATH`. Alternatively, build the CLI from source in a fresh directory.
 
 ```sh
-git clone --branch v0.1.0-alpha.2 https://github.com/plasmaframework/plasma.git
+git clone --branch v0.1.0-alpha.3 https://github.com/plasmaframework/plasma.git
 cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
@@ -26,7 +26,7 @@ export PATH="$PWD/bin:$PATH"
 cd ..
 ```
 
-Check that `plasma --version` prints `0.1.0-alpha.2`. Choose a new folder name. Keep the project outside the framework checkout. Run these commands in the same terminal.
+Check that `plasma --version` prints `0.1.0-alpha.3`. Choose a new folder name. Keep the project outside the framework checkout. Run these commands in the same terminal.
 
 ```sh
 plasma new sky --airspace --lesson 1
@@ -128,6 +128,8 @@ The screenshot shows the finished app. The shared-view indicator arrives in less
 The archive covers 25 December 2026 in UTC. Each part holds the full paths of flights first observed in a two-hour interval. With `/#tour` the browser loads the midnight interval and the Earth images first. Once they are ready, the camera starts in Europe while the remaining parts load in the background. The same flight keeps its original link when it crosses into the next interval.
 
 Open `public/replay.js` and find `loadReplay`. Up to three downloads run together. A tour uses `public/parts.js` in a worker, with a fallback in the page if workers are unavailable. The server sends `application/gzip` without an extra content encoding. `DecompressionStream` inflates each part once. The decoder checks the interval, record count and sample count before adding the tracks to five-minute bins.
+
+Look inside `restoreRows` in `public/parts.js`. A flight cruising at a steady altitude has many identical readings. Saving the change from each reading to the next turns those repeats into zeros. Grouping the altitude changes together gives gzip a long run of zeros to compress. The reader restores every observation once, so dragging the clock still jumps straight to the relevant part of a flight. The full format is in `data/README.md`.
 
 Open `position` in that module. It uses binary search to find the observations either side of the clock. The following calculation takes the short way across the international date line.
 

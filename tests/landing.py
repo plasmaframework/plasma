@@ -28,7 +28,7 @@ REPO = 'https://github.com/plasmaframework/plasma'
 VERSIONS = dict(re.findall(r'^const (\w+)_VERSION: str = "([^"]+)"',
                            (BLOOD / 'cli/compiler.blood').read_text(), re.M))
 TAG = 'v' + VERSIONS['PLASMA']
-PUBLIC_TAG = 'v0.1.0-alpha.2'
+PUBLIC_TAG = 'v0.1.0-alpha.3'
 PUBLIC_BLOOD = '0.0.23'
 RELEASE = f'{REPO}/releases/tag/{PUBLIC_TAG}'
 SKY_PROJECT = f'{REPO}/releases/download/{PUBLIC_TAG}/airspace-project.zip'
@@ -232,7 +232,7 @@ def assets():
         assert VERSIONS['PLASMA'] in page and 'Blood ' + PUBLIC_BLOOD in page, name
     for path in [OUT / page / 'index.html' for page in PAGES] + [OUT / 'llms.txt']:
         page = path.read_text()
-        for stale in ('v0.1.0-alpha.1', 'Blood 0.0.22', 'unpublished', 'local alpha.2 preview'):
+        for stale in ('v0.1.0-alpha.1', 'v0.1.0-alpha.2', 'Blood 0.0.22', 'unpublished', 'local alpha.2 preview'):
             assert stale not in page, (path, stale)
     assert PUBLIC_TAG == TAG and PUBLIC_BLOOD == VERSIONS['BLOOD']
     for name in ('index.html', 'start/index.html', 'docs/index.html',
@@ -321,7 +321,12 @@ def static_site():
         def log_message(self, *args):
             pass
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), partial(Handler, directory=str(OUT))) as server:
+    class StaticServer(ThreadingHTTPServer):
+        # A browser can request the globe images and track files together.
+        # Avoid resetting connections when the default queue holds only five.
+        request_queue_size = max(32, ThreadingHTTPServer.request_queue_size)
+
+    with StaticServer(('127.0.0.1', 0), partial(Handler, directory=str(OUT))) as server:
         thread = Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -498,6 +503,14 @@ def player(page):
     expect(page.locator('#notice')).to_be_empty()
 
 
+def screenshot_boxes(shots):
+    """Keep integer positions and subpixel sizes for every screenshot, including the phone."""
+    return shots.evaluate_all("""nodes => nodes.map(n => {
+        const box = n.getBoundingClientRect()
+        return [n.offsetTop, n.offsetWidth, n.offsetHeight, box.left, box.width, box.height, box.top]
+    })""")
+
+
 def compare_readers(browser, site, book):
     """Compare the distributed single file to the website in the same engine."""
     standalone = browser.new_page(offline=True, java_script_enabled=False)
@@ -544,6 +557,12 @@ def compare_readers(browser, site, book):
             actual = standalone.evaluate(inspect)
             for left, right in zip(expected, actual, strict=True):
                 assert left == right, (width, left, right)
+            if book == 'airspace':
+                hosted = screenshot_boxes(site.locator('article img'))
+                embedded = screenshot_boxes(standalone.locator('article img'))
+                assert hosted == embedded, (width, hosted, embedded)
+                # The phone capture must stay narrow even on a wide screen.
+                assert 0 < hosted[-1][4] <= min(320, hosted[0][4]), (width, hosted)
     finally:
         site.set_viewport_size({'width': 360, 'height': 800})
         standalone.close()
@@ -724,9 +743,9 @@ def permalinks(browser, base):
     page.close()
 
 
-def lazy_screenshots(browser, base):
+def lazy_screenshots(browser, base, width):
     """Check the actual load boundary and reserved layout in a fresh tab."""
-    page=browser.new_page(base_url=base,viewport={'width':390,'height':844})
+    page=browser.new_page(base_url=base,viewport={'width':width,'height':844})
     photos=[]
     page.on('request',lambda r:photos.append(urlsplit(r.url).path) if '/assets/airspace' in r.url else None)
     try:
@@ -734,9 +753,8 @@ def lazy_screenshots(browser, base):
         page.evaluate('document.fonts.ready')
         shots=page.locator('article img[data-ui]')
         assert shots.count()==5
-        boxes='nodes=>nodes.map(n=>[n.offsetTop,n.offsetWidth,n.offsetHeight])'
-        before=shots.evaluate_all(boxes)
-        assert all(w>0 and h>0 for _,w,h in before)
+        before=screenshot_boxes(shots)
+        assert all(w>0 and h>0 for _,w,h,*_ in before)
         assert photos==['/assets/airspace.jpg'],photos
         for shot in shots.all():
             shot.evaluate('el=>el.scrollIntoView({block:"center",behavior:"instant"})')
@@ -744,15 +762,19 @@ def lazy_screenshots(browser, base):
                                    arg=shot.evaluate('el=>el.src'))
             shot.evaluate('el=>el.decode()')
         assert len(set(photos))==len(photos)==5,photos
-        assert shots.evaluate_all(boxes)==before
-        print('The cover loads first. Four deferred screenshots keep their space on scroll.',flush=True)
+        # DOM rectangles are relative to the viewport. Return to the same
+        # origin for an exact comparison, including fractional pixels.
+        page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
+        assert screenshot_boxes(shots)==before
+        print(f'{width}px cover loads first. Four deferred screenshots keep their space on scroll.',flush=True)
     finally:
         page.close()
 
 
 def static_replay(browser, base):
     """Only the data and rendering code ship on the companion-free host."""
-    lazy_screenshots(browser,base)
+    for width in (320,390):
+        lazy_screenshots(browser,base,width)
     for width, height in ((360,800), (1366,768)):
         page=browser.new_page(base_url=base, reduced_motion='reduce', viewport={'width':width,'height':height})
         errors, failed, urls = [], [], []

@@ -2,17 +2,19 @@
 
 A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](https://docs.remix.run/) as its design reference. Define named routes, return HTML or JSON, and test the same request handler in memory or over HTTP.
 
-[Play the Airspace tour](https://plasmaweb.dev/globe/#tour) · [Airspace tutorial](https://plasmaweb.dev/airspace/) · [Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.2](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.2)
+[Play the Airspace tour](https://plasmaweb.dev/globe/#tour) · [Airspace tutorial](https://plasmaweb.dev/airspace/) · [Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3)
 
 > **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.23/.github/SECURITY.md). Use disposable data and keep this out of production.
 
 ## Get started
 
-Plasma **v0.1.0-alpha.2** adds [parallel loaders](LOADERS.md), [event channels](EVENTS.md) and [optimistic actions](ACTIONS.md). Try all three in [Airspace](#fly-around-earth-in-a-minute).
+Plasma **v0.1.0-alpha.3** adds [route patterns and reverse links](ROUTING.md), [conditional file responses](FILES.md) and [named frames](FRAMES.md). Watch [Airspace](#fly-around-earth-in-a-minute) start the tour from its first two hours of observations while the rest of the day downloads.
+
+Try `plasma new harbour --stream` to change a fare without losing a trip note. The [comparison with Remix 3.5](PARITY.md) records which requests and browser interactions we checked, including the differences.
 
 To develop apps, install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
 
-For Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.2](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.2) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.2`, then [start a small app](#start-a-small-app).
+For Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.3`, then [start a small app](#start-a-small-app).
 
 ### Build from source
 
@@ -20,7 +22,7 @@ To build the CLI yourself, start in a new directory.
 
 ```sh
 blood --version
-git clone --branch v0.1.0-alpha.2 https://github.com/plasmaframework/plasma.git
+git clone --branch v0.1.0-alpha.3 https://github.com/plasmaframework/plasma.git
 cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
@@ -29,7 +31,7 @@ export PATH="$PWD/bin:$PATH"
 plasma --version
 ```
 
-Expect `0.1.0-alpha.2`. This builds a native CLI and two illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
+Expect `0.1.0-alpha.3`. This builds a native CLI and two illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
 
 ### Start a small app
 
@@ -52,9 +54,11 @@ The [framework guide](site/docs.md) includes runnable examples for routes, forms
 
 [Play the one-minute tour](https://plasmaweb.dev/globe/#tour) or [follow eight lessons](https://plasmaweb.dev/airspace/). Airspace replays 25 December 2026 UTC using 1,237,756 sampled positions from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical). The globe, Earth imagery, flight data and eight lessons are in the CLI.
 
+The [track files](tutorial/airspace/data/README.md) now total 7.31 MB, down from 11.87 MB in alpha.2. The tour starts with the first 836 kB of tracks and the Earth imagery. All 98,082 flight legs keep their original IDs. Replace the scripts, index and twelve parts together when upgrading an existing deployment.
+
 [![Airspace tracking a flight across North America on a globe of daily air traffic](tutorial/airspace/screens/world.jpg)](https://plasmaweb.dev/globe/)
 
-For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.2/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
+For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.3/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
 
 ```sh
 cd "$(mktemp -d)"
@@ -152,7 +156,7 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 
 ## Current limits
 
-The router accepts literals, `:name` segments and a final `*rest`. Requests are buffered before multipart parsing. The default request limit is 8 KiB. Streams require a producer pool, and cancellation is cooperative. Navigation uses one named region and marked same-origin GETs. Direct component and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
+The router handles origin-form paths and search constraints. A parameter stops at a raw dot or slash. See [route matching limits](ROUTING.md#validation-and-limits) before migrating existing patterns. Requests are buffered before multipart parsing. The default request limit is 8 KiB. Streams require a producer pool, and cancellation is cooperative. Marked same-origin links and GET or POST forms can update the page or a named frame. Unmarked forms keep native navigation. Direct component and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
 
 The [behavioural checks](CONTRIBUTING.md) cover specific starter, package and Cirrus workflows. The broader Remix API remains a development target.
 

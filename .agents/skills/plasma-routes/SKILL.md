@@ -8,6 +8,12 @@ license: MIT
 
 Locate the router and the layer implementing `plasma.WorkerApp` or `plasma.App` in the entry package named by `plasma.json`. Keep app behaviour there. Plasma uses Blood route declarations. Remix 3.5 is a behavioural reference. Check the APIs in the installed Plasma version before using a feature.
 
+## Match and link the same URL
+
+Use `/items/:id(.:format)` for optional extensions. An unescaped dot ends a capture. Keep optional separators inside their group. Use `routes.href` with named parameters and optional ordered search pairs. Test matching, the generated URL, a wrong method and a missing parameter. For a static file, register a fixed path with `routes.asset`. Use `plasma.FileOptions { cache_control: "no-cache" }` only for resources suitable for browser storage. Keep personalised data private.
+
+For a partial page, mark the link or form with `data-plasma-nav` and `data-plasma-target`. Return the fragment for the matching `req.frame_target()` and a full document for ordinary visits. Include both `X-Plasma-Frame` and `X-Plasma-Target` in `Vary`. Keep navigation optional. Test a 422, Back, and the form without JavaScript.
+
 ## One route at a time
 
 In the default starter, add `routes.add("GET", "/health", "health")` inside `router()`. Inside `Welcome.respond`, before rendering the greeting, add `if req.route == "health" { return plasma.text("ok") }`. Keep the original routes. A test in `app/health_tests.blood` can exercise the dispatcher without a socket.
