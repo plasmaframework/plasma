@@ -51,13 +51,15 @@ priv fn frame_client_source() -> str {
       frame.root.dataset.plasmaFrame === frame.name && frame.root.dataset.plasmaSrc === frame.source
   }
   function cancel(frame) {
+    frame.lazy = undefined
     frame.observer?.disconnect()
     frame.observer = undefined
     frame.current?.abort()
   }
-  function begin(frame) {
+  function begin(frame, lazy) {
     const prior = frame.current
     const controller = frame.current = new AbortController()
+    frame.lazy = lazy
     frame.observer?.disconnect()
     frame.observer = undefined
     // Abort listeners may start newer work synchronously.
@@ -78,10 +80,11 @@ priv fn frame_client_source() -> str {
     return frame
   }
   function deferFrame(frame) {
+    const visit = frame.lazy = {}
     const start = () => {
-      if (!frame.current && mounted(frame) && findFrame(frame.name) === frame) {
+      if (frame.lazy === visit && !frame.current && mounted(frame) && findFrame(frame.name) === frame) {
         // Failed loads leave the server fallback and the handle available for retry.
-        reload(frame).catch(() => {})
+        reload(frame, {}, visit).catch(() => {})
       }
     }
     const targets = Array.from(frame.root.children)
@@ -99,7 +102,11 @@ priv fn frame_client_source() -> str {
   // handle follows the new element. Never let a previous response write into it.
   function transferFrame(old, incoming) {
     const frame = frameNodes.get(old)
-    if (!frame || frame.src !== incoming.dataset.plasmaSrc) return
+    if (!frame) return
+    // Navigations carry absolute URLs. A server-rendered source is a local path.
+    try {
+      if (local(frame.src).href !== local(incoming.dataset.plasmaSrc).href) return
+    } catch { return }
     frameNodes.delete(old)
     frame.root = incoming
     frame.source = incoming.dataset.plasmaSrc
@@ -128,15 +135,33 @@ priv fn frame_client_source() -> str {
   })
   frameWatcher.observe(document, {childList:true, subtree:true,
     attributeFilter:['data-plasma-frame','data-plasma-src']})
+  const suspended = Symbol()
   window.addEventListener('pagehide', event => {
     topFrame.current?.abort()
     for (const frame of frameNodes.values()) {
-      if (event.persisted) frame.current?.abort()
-      else cancel(frame)
+      if (!event.persisted) cancel(frame)
+      else {
+        // Only an automatic lazy load can be re-armed. A completed response,
+        // replacement or explicit reload (especially a POST) must stay put.
+        if (frame.lazy) {
+          frame.lazy = suspended
+          frame.observer?.disconnect()
+          frame.observer = undefined
+        }
+        frame.current?.abort()
+      }
     }
     if (!event.persisted) {
       frameWatcher.disconnect()
       frameNodes.clear()
+    }
+  })
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return
+    for (const frame of frameNodes.values()) {
+      if (frame.lazy !== suspended || !mounted(frame)) continue
+      frame.current = undefined
+      deferFrame(frame)
     }
   })
   syncFrames()
@@ -211,7 +236,7 @@ priv fn frame_client_source() -> str {
     if (!mounted(frame)) return AbortSignal.abort()
     const input = submission({ ...options, src:options.src ?? frame.src })
     frame.src = input.src
-    const controller = begin(frame)
+    const controller = begin(frame, frame.lazy === visit ? visit : undefined)
     const signal = controller.signal
     if (signal.aborted || !mounted(frame) || visit.signal?.aborted) {
       controller.abort()
@@ -242,6 +267,7 @@ priv fn frame_client_source() -> str {
       throw error
     } finally {
       visit.signal?.removeEventListener('abort', abort)
+      if (frame.lazy === visit) frame.lazy = undefined
       finish(signal)
       if (frame.current === controller && mounted(frame)) {
         frame.handle.dispatchEvent(new Event('reloadComplete'))
@@ -253,6 +279,19 @@ priv fn frame_client_source() -> str {
   const fragmentFlush = '<!-- rmx:flush fragment -->'
   const templateEnd = '<!--rmx:template-end--></template>'
   const responseLimit = 256 * 1024
+  function isDocument(markup) {
+    // A document may start with comments. Skip them in a single forward
+    // pass so a long run of comments cannot force repeated backtracking.
+    let index = 0
+    for (;;) {
+      while (index < markup.length && /\s/.test(markup[index])) index++
+      if (!markup.startsWith('<!--', index)) break
+      const end = markup.indexOf('-->', index + 4)
+      if (end < 0) return false
+      index = end + 3
+    }
+    return /^(?:<!doctype\b|<html(?=[\s/>]))/i.test(markup.slice(index))
+  }
   async function renderFrame(frame, content, signal, visit) {
     const frames = registry()
     const parser = new DOMParser()
@@ -266,8 +305,7 @@ priv fn frame_client_source() -> str {
         if (cut < 0 && !final) return
         if (cut < 0 && !frame.name && !visit.direct) throw Error('Missing document flush')
         const markup = cut < 0 ? buffer : buffer.slice(0,cut)
-        const fragment = frame.name && (marker === fragmentFlush ||
-          cut < 0 && !/^\s*(?:<!doctype|<html\b)/i.test(markup))
+        const fragment = frame.name && (marker === fragmentFlush || cut < 0 && !isDocument(markup))
         const doc = parser.parseFromString(fragment ? '<body>' + markup : markup, 'text/html')
         if (doc.querySelector('base')) throw Error('Unexpected document base')
         if (!current()) return

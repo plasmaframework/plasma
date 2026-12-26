@@ -41,6 +41,16 @@ layer FrameApp: plasma.WorkerApp {
         if req.route == "denied" { return plasma.redirect("/saved", 308) }
         if req.route == "bad" { return plasma.text("Invalid result") }
         if req.route == "lazy" { return plasma.html("<b id=\"loaded\">Visible</b>") }
+        if req.route == "commented" {
+            let target = if req.query("wrong").is_some() { "other" } else { "panel" }
+            return plasma.html("""
+                <!-- cache --><!-- version 2 -->
+                <!doctype html><html><body>
+                <p id="outside">Outside</p>
+                <section data-plasma-frame="$target"><strong id="readout">Inside</strong></section>
+                </body></html>
+                """)
+        }
         if req.route == "piece" && req.frame_target() == .Some("panel") {
             let page = plasma.Frames.new()
             let text = if req.method == "POST" { "Saved" } else { "Details" }
@@ -60,7 +70,7 @@ pub fn main() -> u8 {
         router.add("GET", "/frames.js", "js")
         router.add("GET", "/actions.js", "actions")
         router.add("POST", "/revision", "revision")
-        for name in ["next", "invalid", "lazy", "piece", "saved", "post"] {
+        for name in ["next", "invalid", "lazy", "piece", "saved", "post", "commented"] {
             router.add("GET", "/$name", name)
         }
         for name in ["post", "piece", "save", "saved", "again", "denied", "bad"] {

@@ -192,6 +192,26 @@ def ownership(browser, origin):
         ], observed
 
 
+def lifecycle(browser, origin):
+    with session(browser, origin, {}) as (page, _):
+        observed = page.evaluate("async () => (await import('/probe.mjs')).transfers()")
+        assert observed == [True, True, True, '/start'], observed
+        observed = page.evaluate("async () => (await import('/probe.mjs')).documents()")
+        assert observed == [['Current', 'Current', 'Current', 'Inside'],
+                            ['Different frame'] * 2, ['Different frame'], False], observed
+    for action, methods, content in [('resume', ['get', 'get'], 'Visible'),
+                                     ('immediate', ['get', 'get'], 'Visible'),
+                                     ('post', ['post'], 'Pending'),
+                                     ('replace', ['get'], 'Chosen')]:
+        with session(browser, origin, {}) as (page, requests):
+            observed = page.evaluate(
+                "async action => (await import('/probe.mjs')).interruptedLazy(action)", action)
+            assert observed == [methods, True, content], (action, observed)
+            # Only a resumed request goes through to the server.
+            assert [row[1] for row in requests if row[0] == '/lazy'] == (
+                ['GET'] if content == 'Visible' else []), requests
+
+
 def writes(browser, origin):
     with session(browser, origin, {}) as (page, requests):
         page.evaluate("""() => {
@@ -310,11 +330,12 @@ def check(app):
                 with engine.launch() as browser:
                     compare(browser, origin, pages)
                     ownership(browser, origin)
+                    lifecycle(browser, origin)
                     writes(browser, origin)
                     controls(browser, origin)
                     enhancement(browser, origin)
                     print(engine.name, browser.version,
-                          'frames, lazy reveal, nested keys, form encodings, 422, redirects and history passed')
+                          'frames, lazy reveal and restoration, nested keys, form encodings, 422, redirects and history passed')
 
 
 if __name__ == '__main__':

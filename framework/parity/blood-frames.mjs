@@ -180,21 +180,97 @@ export async function nested() {
   return [first, second, third, fourth, scoped, window.lifecycle]
 }
 
+export async function transfers() {
+  const { top, get } = window.plasmaFrames
+  const prior = get('panel')
+  prior.src = new URL(prior.src, location.href).href
+  await top.reload({ src:'/next' })
+  const same = prior === get('panel')
+  prior.src = '/start?different'
+  await top.reload({ src:'/' })
+  const panel = get('panel')
+  return [same, panel !== prior, (await prior.reload()).aborted, panel.src]
+}
+
+export async function documents() {
+  const panel = window.plasmaFrames.get('panel')
+  const read = () => document.querySelector('[data-plasma-frame="panel"]').textContent.trim()
+  const errors = [], failures = []
+  addEventListener('plasma:error', event => errors.push(event.detail.message))
+  await panel.replace('<!-- cached snippet --><span>Current</span>')
+  const states = [read()]
+  try { await panel.replace(' \n<!-- hint -->\n<!-- another --> <HTML><body>Wrong</body></HTML>') }
+  catch (error) { failures.push(error.message) }
+  states.push(read())
+  try { await panel.reload({ src:'/commented?wrong' }) }
+  catch (error) { failures.push(error.message) }
+  states.push(read())
+  await panel.reload({ src:'/commented' })
+  states.push(read())
+  return [states, failures, errors, !!document.getElementById('outside')]
+}
+
+// Keep a request pending without relying on service latency. Reproduce the two
+// persisted lifecycle events even when a particular browser evicts the page.
+export async function interruptedLazy(action) {
+  const root = document.querySelector('[data-plasma-frame="later"]')
+  const frame = window.plasmaFrames.get('later')
+  const attempts = [], finished = []
+  const original = window.fetch
+  const transition = name => dispatchEvent(new PageTransitionEvent(name, { persisted:true }))
+  const tick = () => new Promise(resolve => requestAnimationFrame(resolve))
+  frame.addEventListener('reloadStart', event => finished.push(event.finished))
+  window.fetch = (src, init) => {
+    if (new URL(src, location.href).pathname === '/lazy') {
+      attempts.push(init.method)
+      if (attempts.length === 1) return new Promise((_, reject) => {
+        init.signal.addEventListener('abort', () => reject(init.signal.reason), { once:true })
+      })
+    }
+    return original(src, init)
+  }
+  try {
+    if (action === 'post') frame.reload({ method:'post', body:new FormData() })
+    root.scrollIntoView()
+    await until(() => attempts.length === 1, 'lazy request')
+    transition('pagehide')
+    const aborted = (await finished[0]).aborted
+    if (action === 'replace') await frame.replace('<b>Chosen</b>')
+    if (action === 'immediate') window.IntersectionObserver = undefined
+    transition('pageshow')
+    if (action === 'resume' || action === 'immediate') {
+      await until(() => root.querySelector('#loaded'), 'resumed lazy request')
+      await finished[1]
+      // A completed load is never restarted on a later restoration.
+      transition('pagehide')
+      transition('pageshow')
+    }
+    await tick()
+    await tick()
+    return [attempts, aborted, root.textContent]
+  } finally {
+    window.fetch = original
+  }
+}
+
+function until(probe, label) {
+  return new Promise((resolve, reject) => {
+    const end = performance.now() + 10000
+    function poll() {
+      if (probe()) resolve()
+      else if (performance.now() >= end) reject(Error('Timed out waiting for ' + label))
+      else requestAnimationFrame(poll)
+    }
+    poll()
+  })
+}
+
 export async function streams() {
   const {get} = window.plasmaFrames
   const panel = get('panel')
   const root = document.querySelector('[data-plasma-frame=panel]')
   let release, cancelled = 0
   const bytes = new TextEncoder()
-  const until = probe => new Promise((resolve, reject) => {
-    const end = performance.now() + 10000
-    function poll() {
-      if (probe()) resolve()
-      else if (performance.now() >= end) reject(Error('Timed out waiting for packet ' + root.textContent))
-      else requestAnimationFrame(poll)
-    }
-    poll()
-  })
   const flush = '<!-- rmx:flush fragment -->'
   const marker = '<p><!-- rmx:f:f00000001 -->Wait<!-- /rmx:f --></p>' +
     '<script type="application/json" id="rmx-data">{"f":{"f00000001":{"status":"pending"}}}</script>' + flush
@@ -206,16 +282,16 @@ export async function streams() {
   })
   const incoming = panel.replace(response())
   for (const byte of bytes.encode(marker)) release.enqueue(Uint8Array.of(byte))
-  await until(() => read() === 'Wait')
+  await until(() => read() === 'Wait', 'the first shell')
   const stages = [read()]
   for (const byte of bytes.encode(template)) release.enqueue(Uint8Array.of(byte))
-  await until(() => read() === 'Café')
+  await until(() => read() === 'Café', 'the split UTF-8 packet')
   stages.push(read())
   release.close()
   await incoming
   const pending = panel.replace(response())
   release.enqueue(bytes.encode(marker))
-  await until(() => read() === 'Wait')
+  await until(() => read() === 'Wait', 'the superseded shell')
   await panel.replace('<p>Current</p>')
   await pending
   const failures = []
