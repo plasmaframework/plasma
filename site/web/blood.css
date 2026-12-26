@@ -34,6 +34,20 @@
   text-decoration: underline;
   text-underline-offset: 0.25em;
 }
+@media (max-height: 520px) and (orientation: landscape) {
+  #home .deck {
+    position: absolute;
+    left: 0;
+    bottom: max(0.5rem, env(safe-area-inset-bottom));
+    padding-block: 0;
+  }
+  .intro h1 {
+    width: min(58vw, 80svh);
+  }
+  .airspace-tour {
+    margin-top: 0;
+  }
+}
 .benefit b {
   word-spacing: 0.11em;
 }

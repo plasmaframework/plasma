@@ -11,7 +11,7 @@ The HTTP client and SQLite are independent Blood packages. Choose them when you 
 
 The CLI copies the selected packages, tests and lockfile into the project. Edit your application in `app/` and run `plasma test` from the project root. The development server also watches the package sources. You can use either package without Cirrus.
 
-> **Pre-alpha.** Plasma and Blood are experimental. Blood’s ownership checker has known gaps. Cryptography and TLS are unaudited. Use disposable data and keep this out of production.
+> **Developer alpha.** Blood is pre-alpha. Blood’s ownership checker has known gaps. Cryptography and TLS are unaudited. Use disposable data and keep this out of production.
 
 ## Save a reply
 

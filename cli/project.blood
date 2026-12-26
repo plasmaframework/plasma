@@ -1,6 +1,6 @@
 namespace plasmac
 
-const WARNING: str = "Plasma and Blood are early pre-alpha. The ownership checker has known gaps. Cryptography and TLS are unaudited. Do not use in production."
+const WARNING: str = "Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Do not use in production."
 
 @derive(std.Json, std.Eq)
 struct Project {

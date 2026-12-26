@@ -1,6 +1,6 @@
 # Your first Plasma app
 
-Plasma and Blood are early pre-alpha. The ownership checker has known gaps. Cryptography and TLS are unaudited. Do not use in production.
+Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Do not use in production.
 
 Run `blood pkg fetch` first. Run `plasma dev` and visit the address it prints. Change the greeting in `app/main.blood`. A successful rebuild reloads the page. A failed one leaves the last working server running. The named routes share a handler between HTTP requests and the in-memory test. Keep untrusted data escaped with `plasma.escape_html`.
 

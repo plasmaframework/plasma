@@ -2,7 +2,7 @@
 
 Before the first build, run `blood pkg fetch` in this directory to verify the locked packages.
 
-Use `plasma dev` and open the printed address. These are sample ferries, times and wharves for a local demonstration. Do not use them to plan travel. Plasma and Blood are pre-alpha and unsuitable for production.
+Use `plasma dev` and open the printed address. These are sample ferries, times and wharves for a local demonstration. Do not use them to plan travel. Plasma is a developer alpha and Blood is pre-alpha. Do not use in production.
 
 1. Watch the route and form arrive first. The boarding section reveals the wharf, then the access information. The timetable loads independently.
 2. Reverse the route while it loads. On browsers with the Navigation API the board changes in place. Try Back and Forward. Each visit has its own frames, so a late result cannot change the new board.

@@ -2,7 +2,7 @@
 
 Turn a single Sydney page into a weather app for 20 cities. Explore two decades of observations and build a journal that catches conflicting edits.
 
-> **Pre-alpha** — Plasma and Blood are experimental. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Do not use in production. Use a private test database and keep personal information out of shared notes.
+> **Developer alpha.** Blood is pre-alpha. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Do not use in production. Use a private test database and keep personal information out of shared notes.
 
 <!-- screenshot sydney -->
 

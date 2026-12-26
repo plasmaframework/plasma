@@ -4,7 +4,7 @@ Before the first build, run `blood pkg fetch` in this directory to verify the lo
 
 Run `plasma dev` and open the printed address. Select one to three small sample files, add an optional batch name and submit the native form. Try an empty file, repeated names and a file just over 128 KiB. Turn off scripting to exercise the same workflow.
 
-This example inspects file metadata and byte counts in memory. It does not save files or display their contents. Use disposable data only. Plasma and Blood are pre-alpha.
+This example inspects file metadata and byte counts in memory. It does not save files or display their contents. Use disposable data only. Plasma is a developer alpha and Blood is pre-alpha. Do not use in production.
 
 ## Adapt the handler
 

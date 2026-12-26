@@ -169,7 +169,8 @@ def session(command, app, shutdown, *, optional=False):
     ):
         try:
             output = expect_log(child, log, 0, ready, timeout=600)
-            assert 'pre-alpha' in output and 'Do not use in production.' in output
+            assert 'Plasma is a developer alpha and Blood is pre-alpha.' in output
+            assert 'Do not use in production.' in output
             page = check_routes(port)
             if optional:
                 check_package_edits(app, child, log, port, ready, page)
@@ -225,7 +226,9 @@ def check(cli, root, defaults):
     help_text = subprocess.check_output([command, '--help'], cwd=root, text=True, timeout=30)
     assert '127.0.0.1:8055' in help_text and '[--client] [--sqlite]' in help_text
     release = '0.1.0-alpha.2'
-    assert f'Plasma {release} · developer alpha' in help_text and 'pre-alpha' in help_text
+    assert f'Plasma {release} · developer alpha' in help_text and 'Blood is pre-alpha' in help_text
+    assert 'Plasma and Blood are early pre-alpha' not in help_text
+    assert 'Do not use in production.' in help_text
     for flag in ('-v', '--version'):
         output = subprocess.check_output([command, flag], cwd=root, env={'PATH': ''}, timeout=30)
         assert output == f'{release}\n'.encode()

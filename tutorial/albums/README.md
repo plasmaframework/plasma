@@ -16,4 +16,4 @@ Run `plasma dev` with Blood 0.0.23 and open the printed address. Choose a record
 
 Run `plasma test` for the in-memory comparison. Run `plasma build` and then `./bin/app` from the project directory for the standalone build. Keep `public/albums.css` alongside the app.
 
-Plasma and Blood are early pre-alpha. The ownership checker has known gaps. Cryptography and TLS are unaudited. Do not use in production. The editor is a local HTTP example with no accounts. Anyone who can reach the server can change the records.
+Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Do not use in production. The editor is a local HTTP example with no accounts. Anyone who can reach the server can change the records.

@@ -779,6 +779,7 @@ def journey(browser, base, reference=None):
     for width, height in [
         (320, 640),
         (390, 844),
+        (568, 320),
         (844, 390),
         (720, 1024),
         (1024, 768),
@@ -795,7 +796,7 @@ def journey(browser, base, reference=None):
             '#explore',
             '.airspace-tour[href="/globe/#tour"]',
         ):
-            expect(page.locator(control)).to_be_in_viewport()
+            expect(page.locator(control)).to_be_in_viewport(ratio=1)
         companion = page.locator('#examples [data-cirrus]')
         assert companion.is_visible() == bool(port)
         if port:

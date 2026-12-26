@@ -1,7 +1,7 @@
 namespace plasma
 
 /// Keep the same warning with the runtime in generated applications.
-pub const WARNING: str = "Plasma and Blood are early pre-alpha. The ownership checker has known gaps. Cryptography and TLS are unaudited. Do not use in production."
+pub const WARNING: str = "Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Do not use in production."
 
 pub const DEFAULT_PORT: u16 = 8055
 
