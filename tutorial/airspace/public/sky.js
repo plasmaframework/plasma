@@ -430,14 +430,19 @@ function openReplay() {
   if (!location.hash.startsWith('#flight/')) return
   if (pair?.active()) { note('Leave the shared view to open a flight link.'); return }
   const fields=/^#flight\/(\d{4}-\d{2}-\d{2})\/([A-Z0-9]{1,8}\.(?:0|[1-9]\d{0,6}))\/(0|[1-9]\d{0,7})$/.exec(location.hash)
-  const r=fields && state.day?.date===fields[1] && state.archive.find(fields[2],Number(fields[3]))
   const at=fields && Number(fields[3])
+  const valid=fields && at<DAY && (!state.day || state.day.date===fields[1])
+  const r=valid && state.archive.find(fields[2],at)
+  if (valid && !r && state.day?.parts!==state.archive.loaded.size) {
+    // Progress callbacks only resolve a link in Replay. Enter it now so a
+    // later switch to Live or a recording can cancel this pending choice.
+    pendingReplay=true
+    if (state.mode!=='replay') mode('replay')
+    return
+  }
   if (!r || at<r.start || at>r.end) {
-    if (state.day?.parts===state.archive.loaded.size) {
-      if (!state.current) { selection=initialFlight; choosePending(clock()) }
-      note('This observation is unavailable. Try a flight search.')
-    }
-    else pendingReplay=true
+    if (state.mode==='replay' && !state.current) { selection=initialFlight; choosePending(clock()) }
+    note('This observation is unavailable. Try a flight search.')
     return
   }
   if (state.mode!=='replay') mode('replay')

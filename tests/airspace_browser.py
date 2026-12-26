@@ -443,11 +443,7 @@ def waiting_guest(browser, origin):
         print('A guest tracked the host before the first part and left without rewinding',flush=True)
 
 
-def background_replay(page, origin):
-    """Finish the archive in live mode, then return to a playable clock."""
-    hold_replay(page,origin)
-    page.locator('#live').click()
-    expect(page.locator('#live')).to_have_attribute('aria-pressed','true')
+def release_replay(page):
     # Observe the real decoder. Waiting on the network alone can switch
     # modes before the last inflated part has reached the archive.
     page.evaluate("""async()=>{
@@ -461,6 +457,80 @@ def background_replay(page, origin):
     }""")
     expect(page.locator('html')).to_have_attribute('data-loaded-parts','12',timeout=30000)
     page.evaluate('()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
+
+
+def pending_flights(page, origin):
+    """Resolve a same-document flight link while the requested leg is still on disk."""
+    leg='2026-12-25/UAL2112.11532/70400000'
+    def visit(token):
+        page.evaluate("""hash=>new Promise(resolve=>{
+            if (hash===location.hash) throw Error('Expected a new flight link')
+            addEventListener('hashchange',()=>resolve(),{once:true})
+            location.hash=hash
+        })""",'#flight/'+token)
+
+    hold_replay(page,origin)
+    page.locator('#live').click()
+    expect(page.locator('#liveMessage')).to_contain_text('disabled')
+    page.locator('#share').click()
+    page.locator('#startRoom').click()
+    expect(page.locator('#pairStatus')).to_contain_text('Connected')
+    page.keyboard.press('Escape')
+    visit(leg)
+    expect(page.locator('#notice')).to_contain_text('Leave the shared view')
+    expect(page.locator('#live')).to_have_attribute('aria-pressed','true')
+    assert request(origin,'/api/room')['state']['mode']=='live'
+    page.locator('#share').click()
+    page.locator('#leave').click()
+    for invalid in ('2026-12-24/UAL2112.11532/70400000','2026-12-25/UAL2112.11532/NaN',
+                    '2026-12-25/UAL2112.11532/86400000'):
+        visit(invalid)
+        expect(page.locator('#notice')).to_contain_text('unavailable')
+        expect(page.locator('#live')).to_have_attribute('aria-pressed','true')
+    visit(leg)
+    expect(page.locator('#replay')).to_have_attribute('aria-pressed','true')
+    assert page.evaluate('window.reads')==3
+    release_replay(page)
+    expect(page.locator('#scope')).to_have_text('Global air traffic')
+    expect(page.locator('#callsign')).to_have_text('UAL2112')
+    expect(page.locator('#from')).to_have_text('DEN')
+    expect(page.locator('#to')).to_have_text('PSP')
+    expect(page.locator('#now')).to_have_text('19:33:20')
+    expect(page.locator('#play')).to_have_attribute('aria-label','Play replay')
+    assert page.evaluate('window.reads')==12
+
+    # The same gate is reinstalled for a fresh document. Open an offline
+    # fixture, then change the user's mind before the delayed leg arrives.
+    frame={'asOf':1798200000000,'aircraft':[]}
+    page.route(origin+'/api/recordings',lambda route:route.fulfill(
+        json={'recordings':[{'id':'1','asOf':frame['asOf'],'count':0}]}))
+    page.route(origin+'/api/recordings/1',lambda route:route.fulfill(json=frame))
+    page.goto(origin+'/?canvas&recording',wait_until='domcontentloaded')
+    expect(page.locator('html')).to_have_attribute('data-reads','3',timeout=20000)
+    page.locator('#live').click()
+    expect(page.locator('#liveMessage')).to_contain_text('disabled')
+    page.locator('#saved').click()
+    page.locator('#recordings button').click()
+    expect(page.locator('#liveMessage')).to_contain_text('Saved snapshot')
+    visit(leg)
+    expect(page.locator('#replay')).to_have_attribute('aria-pressed','true')
+    page.locator('#live').click()
+    release_replay(page)
+    expect(page.locator('#live')).to_have_attribute('aria-pressed','true')
+    page.locator('#replay').click()
+    expect(page.locator('#scope')).to_have_text('Global air traffic')
+    expect(page.locator('#now')).to_have_text('14:30:00')
+    expect(page.locator('#detail')).to_be_hidden()
+    assert page.evaluate('window.reads')==12
+    print('Delayed flight links, paired controls, malformed links and cancellation passed',flush=True)
+
+
+def background_replay(page, origin):
+    """Finish the archive in live mode, then return to a playable clock."""
+    hold_replay(page,origin)
+    page.locator('#live').click()
+    expect(page.locator('#live')).to_have_attribute('aria-pressed','true')
+    release_replay(page)
     page.locator('#replay').click()
     expect(page.locator('#scope')).to_have_text('Global air traffic')
     expect(page.locator('#total')).to_have_text('4,745')
@@ -492,6 +562,7 @@ def check(browser, origin, folder=None):
         replay_links(desktop,mobile,origin,folder)
         textures(browser,origin,folder)
         degraded(desktop,origin)
+        pending_flights(desktop,origin)
         background_replay(mobile,origin)
         waiting_guest(browser,origin)
         assert not errors, errors
