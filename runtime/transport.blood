@@ -35,7 +35,11 @@ fn from_wire(wire: http.WireRequest, rx: [u8]) -> Request {
 
 priv fn reply(move res: Response) -> http.Response {
     if res.is_streaming() { return reply(error(500, "Streaming requires a concurrent server")) }
-    let Response { status, body, fields, .. } = move res
+    let Response { status, body, fields, head_size, .. } = move res
+    if status == 304 { return http.Response.empty(status).with_headers(move fields) }
+    if body.is_empty() && head_size is .Some(len) {
+        return http.Response { status, content_type: "", headers: "", body: .SizedEmpty(len) }.with_headers(move fields)
+    }
     http.Response.bytes(status, move body).with_headers(move fields)
 }
 

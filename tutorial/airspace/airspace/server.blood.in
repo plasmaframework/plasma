@@ -41,11 +41,14 @@ priv fn media(path: str) -> str {
     "text/plain; charset=utf-8"
 }
 
-fn page(key: str) -> plasma.Response needs { std.sys.Fs } {
+fn page(key: str, req: plasma.Request = plasma.Request.new("GET", "/")) -> plasma.Response needs { std.sys.Fs } {
     if key == "lesson" { return plasma.json(LESSON) }
     if !catalogue().contains(key) { return plasma.error(404, "Unknown asset") }
-    let .Some(body) = read_asset(key) else { return plasma.error(404, "Missing asset") }
-    let reply = plasma.bytes(move body, media(key))
+    let policy = if key.ends_with(".gz") || key.ends_with(".jpg") || key.ends_with(".woff") {
+        "private, max-age=3600"
+    } else { "no-cache" }
+    let options = plasma.FileOptions { cache_control: policy, max_bytes: 4_194_304 }
+    let reply = asset_response(key, req, media(key), options)
     let _ = reply.set_header("X-Content-Type-Options", "nosniff")
     // Firefox and WebKit send Origin: null on same-origin form POSTs
     // under no-referrer. Keep the referrer local and require a real origin.
@@ -53,11 +56,6 @@ fn page(key: str) -> plasma.Response needs { std.sys.Fs } {
     if key == "public/index.html" {
         let _ = reply.set_header("Content-Security-Policy",
             "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")
-    }
-    if key.ends_with(".gz") || key.ends_with(".jpg") || key.ends_with(".woff") {
-        let _ = reply.set_header("Cache-Control", "private, max-age=3600")
-    } else {
-        let _ = reply.set_header("Cache-Control", "no-cache")
     }
     reply
 }

@@ -2,7 +2,7 @@ namespace airspace
 
 layer Globe: plasma.WorkerApp needs { std.sys.Fs } {
     fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
-        page(req.route)
+        page(req.route, req)
     }
 }
 

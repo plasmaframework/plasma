@@ -1,0 +1,137 @@
+namespace plasma
+
+priv layer FileDemo: App {
+    fn handle(req: Request) -> Response {
+        if req.route == "delegate" {
+            let file = EmbeddedFile { size: 4096, fingerprint: 1, source: unopened }
+            return file.serve(Request.new("HEAD", "/"), "image/jpeg")
+        }
+        let out = text(req.route)
+        if req.route == "private" { let _ = out.set_header("Cache-Control", "private, no-store") }
+        out
+    }
+}
+
+priv fn file_leave(mut _req: Request, mut res: Response) {
+    let _ = res.set_header("X-Body", res.body_text())
+    let _ = res.set_header("Cache-Control", "no-cache")
+}
+
+test "file policies preserve explicit headers, HEAD observers and the development override" {
+    provide { std.sys.MemFs, FileDemo } {
+        std.sys.write_text("/image", "abcdef")?
+        let router = Router.new()
+        router.asset("/img", "/image", "image/jpeg", FileOptions { cache_control: "private, max-age=60" })
+        router.add("GET", "/private", "private")
+        router.add("GET", "/delegate", "delegate")
+        router.add("GET", "/", "home")
+        assert router.fetch(Request.new("GET", "/")).header("Cache-Control") == .Some("no-store")
+        assert router.fetch(Request.new("GET", "/private")).header("Cache-Control") == .Some("private, no-store")
+        let get = router.fetch(Request.new("GET", "/img"))
+        assert get.header("Cache-Control") == .Some("private, max-age=60") && get.body_text() == "abcdef"
+        let chain = Chain.new()
+        chain.add(.After(file_leave))
+        let head = router.fetch(Request.new("HEAD", "/img"), chain)
+        assert head.body.is_empty() && head.header("X-Body") == .Some("abcdef")
+        assert head.header("Cache-Control") == .Some("no-cache")
+        let raw = "HEAD /img HTTP/1.1\r\nHost: local\r\nRange: bytes=1-2\r\n\r\n"
+        let wire = wire_request(router, raw)
+        assert wire.starts_with("HTTP/1.1 200 ") && wire.contains("Content-Length: 6\r\n")
+        assert wire.ends_with("\r\n\r\n")
+        let forwarded = wire_request(router, "GET /delegate HTTP/1.1\r\nHost: local\r\n\r\n")
+        assert forwarded.ends_with("\r\n\r\n") && forwarded.contains("Content-Length: 0\r\n")
+        let changed = Request.new("GET", "/img")
+        changed.set_header("If-None-Match", get.header("ETag").get()?)
+        assert router.fetch(changed).status == 304
+        router.dev = "1234567890abcdef"
+        let fresh = router.fetch(changed, chain)
+        assert fresh.status == 200 && fresh.body == get.body
+        assert fresh.header("Cache-Control") == .Some("no-store")
+        assert fresh.header("ETag").is_none() && fresh.header("Last-Modified").is_none()
+        assert router.fetch(Request.new("GET", "/private")).header("Cache-Control") == .Some("no-store")
+    }
+}
+
+test "invalid file options, oversized inputs, links and directories are refused before ranges" {
+    provide { std.sys.MemFs, FileDemo } {
+        let bad = Router.new()
+        bad.asset("/", "index", "text/html", FileOptions { cache_control: "no-cache\r\nX-Injected: yes" })
+        assert bad.validate().is_err()
+        let router = Router.new()
+        std.sys.write_text("/input", "abcd")?
+        std.sys.Fs.symlink("/input", "/link")?
+        std.sys.Fs.make_dir_all("/directory")?
+        router.asset("/small", "/input", "image/png", FileOptions { max_bytes: 3 })
+        router.asset("/link", "/link", "image/png")
+        router.asset("/directory", "/directory", "image/png")
+        for path in ["/small", "/link", "/directory"] {
+            let req = Request.new("GET", path)
+            req.set_header("Range", "bytes=0-1")
+            let result = router.fetch(req)
+            assert result.status == 404 && result.header("ETag").is_none()
+        }
+    }
+}
+
+test "negotiation is limited to transformable non-range text" {
+    provide { std.sys.MemFs } {
+        let body = std.text.repeat("data", 256)
+        std.sys.write_text("large", body)?
+        let req = Request.new("GET", "/")
+        req.set_header("Accept-Encoding", "gzip")
+        let reply = file_response(req, "large", "text/plain")
+        assert reply.header("Content-Encoding") == .Some("gzip")
+        assert reply.header("Vary") == .Some("Accept-Encoding")
+        let unpacked = std.compress.gzip.decompress(reply.body, 1024)?
+        assert unpacked == std.bytes.of_str(body)
+        for options in [FileOptions { gzip: false }, FileOptions { cache_control: "private, No-Transform" }] {
+            let plain = file_response(req, "large", "text/plain", options)
+            assert plain.body_text() == body && plain.header("Content-Encoding").is_none()
+        }
+        req.set_header("Range", "bytes=2-4")
+        let part = file_response(req, "large", "text/plain", FileOptions { ranges: .Some(true) })
+        assert part.status == 206 && part.body_text() == "tad"
+        assert part.header("Content-Encoding").is_none() && part.header("Content-Range") == .Some("bytes 2-4/1024")
+        req.set_header("Accept-Encoding", "gzip;q=0, identity;q=0")
+        assert file_response(req, "large", "text/plain").status == 406
+    }
+}
+
+priv fn unopened() -> str { assert false; "" }
+
+test "embedded metadata answers HEAD, 304, 412 and 416 without touching the payload" {
+    let file = EmbeddedFile { size: 4_194_304, fingerprint: 73, source: unopened }
+    let head = Request.new("HEAD", "/")
+    let res = file.serve(head, "application/gzip")
+    assert res.status == 200 && res.head_size == .Some(file.size)
+    assert res.body.is_empty() && res.header("Last-Modified").is_none()
+    let req = Request.new("GET", "/")
+    req.set_header("Range", "bytes=4194304-")
+    let invalid = file.serve(req, "application/gzip")
+    assert invalid.status == 416 && invalid.header("Content-Range") == .Some("bytes */4194304")
+    req.set_header("If-None-Match", res.header("ETag").get()?)
+    assert file.serve(req, "application/gzip").status == 304
+    req.set_header("If-Match", "\"other\"")
+    assert file.serve(req, "application/gzip").status == 412
+    let css = EmbeddedFile { size: 2000, fingerprint: 75, gzip_size: 50, source: unopened }
+    head.set_header("Accept-Encoding", "gzip")
+    let packed = css.serve(head, "text/css")
+    assert packed.status == 200 && packed.head_size == .Some(50)
+    assert packed.header("Content-Encoding") == .Some("gzip")
+}
+
+priv fn sample_asset() -> str { "YWJjZGVmZw==" }
+
+test "embedded ranges trim base64 groups exactly at every offset" {
+    let file = EmbeddedFile { size: 7, fingerprint: 12, source: sample_asset }
+    let all = file.read().get()?
+    for start in 0..7 {
+        for end in start..7 {
+            let req = Request.new("GET", "/")
+            req.set_header("Range", "bytes=$start-$end")
+            let res = file.serve(req, "image/jpeg")
+            assert res.status == 206 && res.body == all[start..end + 1].to_vec()
+            assert res.header("Content-Range") == .Some("bytes $start-${end}/7")
+        }
+    }
+}

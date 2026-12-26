@@ -6,7 +6,7 @@ layer Atlas(move cache: plasma.LoadCache): plasma.WorkerApp
 
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
         if req.route == "world" { return world(cache, cancelled) }
-        page(req.route)
+        page(req.route, req)
     }
 }
 

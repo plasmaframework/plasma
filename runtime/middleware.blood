@@ -127,10 +127,11 @@ priv fn enter_hooks(router: Router, chain: Chain, mut req: Request, mut stack: V
                 let result = before(mut req)
                 if result.is_some() { return result.clone() }
             },
-            .After(_) => stack.push(i),
+            .After(_) => { req.file_body = true; stack.push(i) },
             .Around { enter, .. } => {
                 let result = enter(mut req)
                 if result.is_some() { return result.clone() }
+                req.file_body = true
                 stack.push(i)
             },
             .Form { max_fields } => {
@@ -180,12 +181,16 @@ priv fn dispatch_with(router: Router, chain: Chain, move req: Request, wire: boo
     req.route = ""
     req.params.clear()
     req.original = req.method.clone()
+    req.file_dev = !router.dev.is_empty()
+    req.file_body = false
     req.context.clear()
     req.form = FormData {}
     let stack: Vec<u64> = []
     let strip = false
     let res = run_hooks(router, chain, mut req, mut stack, mut strip, cancelled, handle)
-    let _ = res.set_header("Cache-Control", "no-store")
+    if (res.header("Cache-Control") ?? "").trim().is_empty() {
+        let _ = res.set_header("Cache-Control", "no-store")
+    }
     while (try stack.pop()) is .Ok(i) {
         match chain.hooks[i].step {
             .After(after) => after(mut req, mut res),
@@ -193,13 +198,17 @@ priv fn dispatch_with(router: Router, chain: Chain, move req: Request, wire: boo
             _ => {},
         }
     }
+    if !router.dev.is_empty() { let _ = res.set_header("Cache-Control", "no-store") }
     if wire && !router.dev.is_empty() { instrument(router, req, mut res) }
     // Outer middleware sees the full GET response. The wire writer needs
     // its length, whereas an in-memory HEAD fallback exposes no body.
     // A POST overridden to HEAD still has POST framing on the wire.
-    if strip && (!wire || req.original != "HEAD") {
-        res.body.clear()
-        res.plan = .None
+    if !wire || req.original != "HEAD" {
+        res.head_size = .None
+        if strip {
+            res.body.clear()
+            res.plan = .None
+        }
     }
     res
 }

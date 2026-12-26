@@ -5,6 +5,7 @@ with a native Cirrus reference executable for a complete document check.
 """
 
 import argparse
+import gzip
 import json
 import os
 import re
@@ -176,6 +177,8 @@ def wire_checks(origin):
         ('HEAD', '/', 200),
         ('HEAD', '/api/weather', 200),
         ('HEAD', '/weather.css', 200),
+        ('HEAD', '/weather.js', 200),
+        ('HEAD', '/harbour.webp', 200),
         ('PUT', '/api/notes', 405),
         ('GET', '/data/history.csv.gz', 404),
         ('GET', '/weather.sqlite', 404),
@@ -185,7 +188,29 @@ def wire_checks(origin):
             response = connection.getresponse()
             data = response.read()
             assert response.status == status, (method, path, response.status, data[:100])
-            assert response.getheader('Cache-Control') == 'no-store'
+            if path in ('/weather.css', '/weather.js', '/harbour.webp'):
+                policy = 'private, max-age=3600' if path.endswith('.webp') else 'no-cache'
+                assert response.getheader('Cache-Control') == policy
+                assert response.getheader('ETag') and response.getheader('Last-Modified')
+                assert response.getheader('X-Content-Type-Options') == 'nosniff'
+                tag = response.getheader('ETag')
+                connection.request('GET', path, headers={'If-None-Match': tag})
+                cached = connection.getresponse()
+                assert cached.status == 304 and not cached.read()
+                assert cached.getheader('ETag') == tag and cached.getheader('Cache-Control') == policy
+                connection.request('GET', path, headers={'Accept-Encoding': 'gzip'})
+                selected = connection.getresponse()
+                assert selected.status == 200 and selected.getheader('ETag') == tag
+                raw = selected.read()
+                if path.endswith('.webp'):
+                    assert selected.getheader('Content-Encoding') is None
+                else:
+                    assert selected.getheader('Content-Encoding') == 'gzip'
+                    assert selected.getheader('Vary') == 'Accept-Encoding'
+                    raw = gzip.decompress(raw)
+                assert raw == (BLOOD / 'public' / Path(path).name).read_bytes()
+            else:
+                assert response.getheader('Cache-Control') == 'no-store'
             if method == 'HEAD':
                 assert not data and int(response.getheader('Content-Length')) > 0
             if status == 405:

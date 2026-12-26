@@ -6,7 +6,7 @@ fn respond_common(cache: plasma.LoadCache, req: plasma.Request, cancelled: || ->
         "world" => world(cache, cancelled),
         "live" | "recordings" | "recording" => Feed.handle(req, cancelled),
         "events" => plasma.event_stream(req, "airspace"),
-        _ => page(req.route),
+        _ => page(req.route, req),
     }
 }
 

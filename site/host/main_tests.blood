@@ -32,8 +32,21 @@ test "the film only serves named presentation assets" {
             let asset = r.fetch(plasma.Request.new("GET", "/$file"))
             assert asset.status == 200 && asset.body_text() == source
             assert asset.header("Content-Type") == .Some(media.clone())
+            assert asset.header("Cache-Control") == .Some("no-cache")
+            assert asset.header("ETag").is_some()
         }
         assert r.fetch(plasma.Request.new("GET", "/")).body_text() == "site/web/index.html"
+        let first = r.fetch(plasma.Request.new("GET", "/globe/data/tracks-0.gz?v=2"))
+        assert first.status == 200
+        let cached = plasma.Request.new("GET", "/globe/data/tracks-0.gz?v=2")
+        cached.set_header("If-None-Match", first.header("ETag").get()?)
+        let again = r.fetch(cached)
+        assert again.status == 304 && again.body.is_empty()
+        assert again.header("Cache-Control") == .Some("no-cache")
+        let part = plasma.Request.new("GET", "/globe/data/tracks-0.gz?v=2")
+        part.set_header("Range", "bytes=0-7")
+        let prefix = r.fetch(part)
+        assert prefix.status == 206 && prefix.body_text() == "tutorial"
         assert r.fetch(plasma.Request.new("GET", "/docs")).body_text() == "bin/docs.html"
         assert r.fetch(plasma.Request.new("GET", "/tutorial")).body_text() == "bin/lessons.html"
         assert r.fetch(plasma.Request.new("GET", "/airspace")).body_text() == "bin/airspace-lessons.html"

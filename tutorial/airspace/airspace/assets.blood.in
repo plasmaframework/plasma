@@ -5,3 +5,8 @@ fn read_asset(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let input = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? { return .None }
     .Some(input.into_vec())
 }
+
+fn asset_response(path: str, req: plasma.Request, media: str, options: plasma.FileOptions)
+    -> plasma.Response needs { std.sys.Fs } {
+    plasma.file_response(req, path, media, options)
+}

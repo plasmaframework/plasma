@@ -10,7 +10,7 @@ fn serve() -> Result<(), str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, plasma.App } {
     let router = plasma.Router.new()
     router.add("GET", "/", "page")
-    router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8")
+    router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8", plasma.FileOptions { cache_control: "no-cache" })
     let options = plasma.ServerOptions.from_env()?
     plasma.serve(router, "Cirrus", options.host, options.port)
 }

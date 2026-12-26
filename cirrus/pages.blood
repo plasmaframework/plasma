@@ -4,10 +4,11 @@ fn page_routes() -> plasma.Router {
     let router = plasma.Router.new()
     router.add("GET", "/", "page")
     router.add("GET", "/api/weather", "weather")
-    router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8")
-    router.asset("/weather.css", "public/weather.css", "text/css; charset=utf-8")
-    router.asset("/weather.js", "public/weather.js", "text/javascript; charset=utf-8")
-    router.asset("/harbour.webp", "public/harbour.webp", "image/webp")
+    let revalidate = plasma.FileOptions { cache_control: "no-cache" }
+    router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8", revalidate)
+    router.asset("/weather.css", "public/weather.css", "text/css; charset=utf-8", revalidate)
+    router.asset("/weather.js", "public/weather.js", "text/javascript; charset=utf-8", revalidate)
+    router.asset("/harbour.webp", "public/harbour.webp", "image/webp", plasma.FileOptions { cache_control: "private, max-age=3600" })
     router.watch_template("shared/shell.html")
     router.watch_template("shared/place.html")
     router

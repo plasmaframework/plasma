@@ -1,0 +1,205 @@
+/// Conditional delivery for explicitly registered files and generated assets.
+namespace plasma
+
+const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024
+
+pub struct FileOptions {
+    /// Unversioned files can opt into "no-cache" for revalidation.
+    pub cache_control: str = "no-store",
+    /// Binary formats default to byte ranges. A ranged representation
+    /// never receives a content coding, even on a full response.
+    pub ranges: Option<bool> = .None,
+    pub gzip: bool = true,
+    /// An application can reduce the framework's 16 MiB ceiling.
+    pub max_bytes: u64 = MAX_FILE_BYTES,
+}
+
+fn valid_file_options(options: FileOptions, media: str) -> bool {
+    !media.trim().is_empty() && !options.cache_control.trim().is_empty() &&
+        http.is_valid_header("Content-Type", media) && http.is_valid_header("Cache-Control", options.cache_control)
+}
+
+priv struct FileMeta {
+    size: u64,
+    tag: str,
+    modified: Option<std.time.Timestamp> = .None,
+    gzip_size: u64 = 0,
+}
+
+priv enum FilePlan {
+    Done(Response),
+    Read { reply: Response, start: u64, end: u64, gzip: bool },
+}
+
+priv fn file_error(status: u16, size: u64) -> Response {
+    let message = match status {
+        406 => "Only 'gzip', 'identity' encodings are supported",
+        412 => "Precondition Failed",
+        416 => "Range Not Satisfiable",
+        _ => "Bad Request",
+    }
+    let reply = text(message, status)
+    let _ = reply.set_header("X-Content-Type-Options", "nosniff")
+    if status == 416 { let _ = reply.set_header("Content-Range", "bytes */$size") }
+    if status == 406 { let _ = reply.set_header("Vary", "Accept-Encoding") }
+    reply
+}
+
+// Plan the representation before reading from disk or decoding the archive.
+// A HEAD only needs its size unless an exit hook can inspect the body,
+// a dev script needs injecting or the gzip size is unknown.
+priv fn plan_file(req: Request, meta: FileMeta, media: str, options: FileOptions) -> FilePlan {
+    let textual = compressible(media)
+    let ranges = options.ranges ?? !textual
+    let policy = if req.file_dev { "no-store" } else { options.cache_control.clone() }
+    let negotiate = !req.file_dev && !ranges && textual && options.gzip && meta.size >= 1024 && transformable(policy)
+    let condition = if req.file_dev { http.Precondition.Proceed } else {
+        file_condition(req, meta.modified, meta.tag)
+    }
+    let reply = match condition {
+        .PreconditionFailed => file_error(412, meta.size),
+        .NotModified => Response { status: 304, fields: http.HeaderBuf.new(), body: [] },
+        .Proceed => bytes([], media),
+    }
+    let _ = reply.set_header("X-Content-Type-Options", "nosniff")
+    if ranges { let _ = reply.set_header("Accept-Ranges", "bytes") }
+    if !req.file_dev {
+        let _ = reply.set_header("ETag", meta.tag)
+        if meta.modified is .Some(stamp) { let _ = reply.set_header("Last-Modified", http.format_date(stamp)) }
+    }
+    if condition == .PreconditionFailed { return .Done(move reply) }
+    let _ = reply.set_header("Cache-Control", policy)
+    if negotiate { let _ = reply.set_header("Vary", "Accept-Encoding") }
+    if condition == .NotModified { return .Done(move reply) }
+
+    let start = 0u64
+    let end = meta.size
+    if ranges {
+        match select_range(req, meta.size, meta.modified, meta.tag) {
+            .Err(status) => return .Done(file_error(status, meta.size)),
+            .Ok(.Some(part)) => {
+                reply.status = 206
+                start = part.start
+                end = part.end
+                let _ = reply.set_header("Content-Range", "bytes $start-${end - 1}/${meta.size}")
+            },
+            .Ok(.None) => {},
+        }
+    }
+    let gzip = false
+    if negotiate {
+        let .Some(selected) = file_gzip(req) else { return .Done(file_error(406, meta.size)) }
+        if selected {
+            gzip = true
+            let _ = reply.set_header("Content-Encoding", "gzip")
+            let _ = reply.set_header("Accept-Ranges", "none")
+        }
+    }
+    let inject = req.file_dev && media.starts_with("text/html")
+    if req.method == "HEAD" && !inject && !req.file_body && (!gzip || meta.gzip_size != 0) {
+        reply.head_size = .Some(if gzip { meta.gzip_size } else { end - start })
+        return .Done(move reply)
+    }
+    .Read { reply: move reply, start, end, gzip }
+}
+
+priv fn read_extent(fd: std.os.Fd, start: u64, end: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let data = std.bytes.Bytes.with_capacity(end - start)
+    let offset = start
+    while offset < end {
+        let count = std.sys.Fs.read_at(fd, offset, end - offset, mut data) ?? { return .None }
+        if count == 0 || count > end - offset { return .None }
+        offset += count
+    }
+    .Some(data.into_vec())
+}
+
+/// Serve one trusted local pathname. Keep the containing directories under
+/// application control. Never concatenate a URL or capture into this path.
+pub fn file_response(req: Request, path: str, media: str, options: FileOptions = FileOptions {})
+    -> Response needs { std.sys.Fs } {
+    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
+    if !valid_file_options(options, media) { return error(500, "Invalid file options") }
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? { return missing(req.path) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd) ?? { return missing(req.path) }
+    if stat.kind != .File || stat.len > MAX_FILE_BYTES || stat.len > options.max_bytes { return missing(req.path) }
+    let meta = FileMeta {
+        size: stat.len, tag: http.file_etag(stat.len, stat.modified), modified: .Some(stat.modified),
+    }
+    let plan = plan_file(req, meta, media, options)
+    match move plan {
+        .Done(res) => move res,
+        .Read { reply, start, end, gzip } => {
+            let .Some(data) = read_extent(fd, start, end) else { return missing(req.path) }
+            reply.body = if gzip { std.compress.gzip.compress(data) } else { move data }
+            move reply
+        },
+    }
+}
+
+/// The CLI emits a small index and a separate base64 source function for
+/// each asset. A gzip_size of zero means that the *original* bytes are
+/// stored, including .gz downloads that must remain application/gzip.
+@derive(Copy)
+pub struct EmbeddedFile {
+    pub size: u64,
+    pub fingerprint: u64,
+    pub gzip_size: u64 = 0,
+    pub source: fn() -> str,
+}
+
+priv fn EmbeddedFile.extent(file: EmbeddedFile, start: u64, end: u64, gzip: bool) -> Option<Vec<u8>> {
+    if start > end || end > file.size || file.size > MAX_FILE_BYTES { return .None }
+    let source = file.source
+    let encoded = source()
+    if file.gzip_size != 0 {
+        let packed = std.enc.base64_decode_vec(encoded, .Standard) ?? { return .None }
+        if packed.len() != file.gzip_size { return .None }
+        if gzip { return .Some(move packed) }
+        let plain = std.compress.gzip.decompress(packed, file.size) ?? { return .None }
+        if plain.len() != file.size { return .None }
+        if start == 0 && end == file.size { return .Some(move plain) }
+        return .Some(plain[start..end].to_vec())
+    }
+
+    // Base64 groups three input bytes into four ASCII characters. Decode
+    // only the intersecting groups, trimming at most two bytes at each end.
+    let raw: [u8] = encoded
+    if raw.len() != (file.size + 2) / 3 * 4 { return .None }
+    let left = start / 3 * 4
+    let right = (end + 2) / 3 * 4
+    let data = std.enc.base64_decode_vec(raw[left..right], .Standard) ?? { return .None }
+    let offset = start % 3
+    let len = end - start
+    let expected = if right == raw.len() { file.size - start + offset } else { (right - left) / 4 * 3 }
+    if data.len() != expected || offset + len > data.len() { return .None }
+    let selected = if offset != 0 || len != data.len() { data[offset..offset + len].to_vec() } else { move data }
+    if gzip { .Some(std.compress.gzip.compress(selected)) } else { .Some(move selected) }
+}
+
+/// Return original bytes for an application-owned loader.
+pub fn EmbeddedFile.read(file: EmbeddedFile) -> Option<Vec<u8>> {
+    file.extent(0, file.size, false)
+}
+
+pub fn EmbeddedFile.serve(file: EmbeddedFile, req: Request, media: str, options: FileOptions = FileOptions {})
+    -> Response {
+    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
+    if !valid_file_options(options, media) { return error(500, "Invalid file options") }
+    if file.size > MAX_FILE_BYTES || file.size > options.max_bytes { return missing(req.path) }
+    // A content fingerprint is a weak validator. Build timestamps would
+    // prevent independent builds from producing identical executables.
+    let meta = FileMeta {
+        size: file.size, tag: "W/\"${file.size}-${file.fingerprint}\"", gzip_size: file.gzip_size,
+    }
+    let plan = plan_file(req, meta, media, options)
+    match move plan {
+        .Done(res) => move res,
+        .Read { reply, start, end, gzip } => {
+            let .Some(data) = file.extent(start, end, gzip) else { return error(500, "Invalid embedded file") }
+            reply.body = move data
+            move reply
+        },
+    }
+}

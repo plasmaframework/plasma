@@ -52,19 +52,20 @@ fn inventory() -> Vec<(str, str, str)> {
 
 fn router() -> plasma.Router {
     let routes = plasma.Router.new()
+    let revalidate = plasma.FileOptions { cache_control: "no-cache" }
     routes.default_handler = "missing"
     for (file, _, media) in inventory() {
         let target = "$ROOT/$file"
-        routes.asset("/$file", target, media)
+        routes.asset("/$file", target, media, revalidate)
         if file.ends_with("index.html") {
             let path = page_path(file)
-            routes.asset(path, target, media)
-            if path != "/" { routes.asset(path[0..path.len() - 1].clone(), target, media) }
+            routes.asset(path, target, media, revalidate)
+            if path != "/" { routes.asset(path[0..path.len() - 1].clone(), target, media, revalidate) }
         }
     }
-    routes.asset("/docs.html", "$ROOT/docs/index.html", HTML)
-    routes.asset("/tutorial.html", "$ROOT/tutorial/index.html", HTML)
-    routes.asset("/airspace.html", "$ROOT/airspace/index.html", HTML)
+    routes.asset("/docs.html", "$ROOT/docs/index.html", HTML, revalidate)
+    routes.asset("/tutorial.html", "$ROOT/tutorial/index.html", HTML, revalidate)
+    routes.asset("/airspace.html", "$ROOT/airspace/index.html", HTML, revalidate)
     routes
 }
 

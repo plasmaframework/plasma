@@ -16,7 +16,7 @@ fn routes() -> plasma.Router {
     let router = plasma.Router.new()
     router.add("GET", "/", "page")
     router.add("GET", "/api/weather", "weather")
-    router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8")
+    router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8", plasma.FileOptions { cache_control: "no-cache" })
     router
 }
 

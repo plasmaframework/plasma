@@ -1,0 +1,296 @@
+"""Compare Remix 3.5.0, Router.fetch, serial HTTP, workers and both Airspace readers."""
+
+import argparse
+import base64
+from contextlib import closing
+import gzip
+from http.client import HTTPConnection
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from server import ROOT, serve
+
+CLI = ROOT / 'bin/plasma'
+ORACLE = ROOT / 'framework/parity/blood-files.mjs'
+POLICY = 'private, max-age=120'
+FIELDS = {
+    'cache': 'cache-control', 'media': 'content-type', 'range': 'content-range',
+    'accept': 'accept-ranges', 'vary': 'vary', 'etag': 'etag', 'date': 'last-modified',
+    'encoding': 'content-encoding', 'nosniff': 'x-content-type-options',
+}
+
+
+def exchange(origin, method, path, headers=()):
+    with closing(HTTPConnection('127.0.0.1', urlsplit(origin).port, timeout=20)) as conn:
+        conn.putrequest(method, path, skip_accept_encoding=True)
+        for key, value in headers:
+            conn.putheader(key, value)
+        conn.endheaders()
+        with conn.getresponse() as response:
+            data = response.read()
+            raw = response.getheaders()
+            fields = {k.lower(): v for k, v in raw}
+            for key in (*FIELDS.values(), 'content-length'):
+                assert sum(k.lower() == key for k, _ in raw) <= 1, (path, key, raw)
+            if response.status == 304:
+                assert not data and 'content-length' not in fields, (path, raw)
+            elif method == 'HEAD':
+                assert not data
+            else:
+                assert len(data) == int(fields['content-length']), (path, len(data), raw)
+            return response.status, fields, data
+
+
+def wire(origin):
+    def request(method, path, headers):
+        status, fields, body = exchange(origin, method, path, headers.items())
+        if method == 'HEAD' and status != 304:
+            # A range applies only to GET. Compare the HEAD length to the
+            # actual encoded representation that each server sent on GET.
+            full = [(k, v) for k, v in headers.items() if k.lower() != 'range']
+            expected_status, _, payload = exchange(origin, 'GET', path, full)
+            assert status == expected_status and int(fields['content-length']) == len(payload)
+        return dict(status=status, body=base64.b64encode(body).decode(),
+                    **{k: fields.get(v, '') for k, v in FIELDS.items()})
+    return request
+
+
+def memory(app, binary):
+    def request(method, path, headers):
+        args = [item for pair in headers.items() for item in pair]
+        return json.loads(subprocess.check_output([binary, method, path, *args], cwd=app, timeout=10))
+    return request
+
+
+def compare(request, cases):
+    initial = {}
+    for case in cases:
+        method, path = case['method'], case['path']
+        if path not in initial:
+            first = request('GET', path, {})
+            assert first['etag'].startswith('W/"') and first['etag'].endswith('"') and first['date']
+            initial[path] = first['etag'], first['date']
+        tag, stamp = initial[path]
+        headers = {k: v.replace('@tag', tag).replace('@date', stamp).replace('@opaque', tag[2:])
+                   for k, v in case['input'].items()}
+        actual = request(method, path, headers)
+        expected = {k: v for k, v in case.items() if k not in ('input', 'method', 'path', 'type')}
+        expected['media'] = case['type']
+        # Both implementations issue opaque weak tags. Compare their use
+        # in every condition and ensure the same tag survives a 206/304.
+        expected['etag'] = tag if expected['etag'] else ''
+        if actual['encoding'] == 'gzip' and method != 'HEAD':
+            raw = gzip.decompress(base64.b64decode(actual['body']))
+            actual['body'] = base64.b64encode(raw).decode()
+        for side in (expected, actual):
+            side['media'] = side['media'].lower().replace(' ', '')
+        # Documented framework policies are checked explicitly. Keep cache
+        # metadata on a 304 and harden every error with no-store and nosniff.
+        if case['input'].get('If-Range') == '@date':
+            # Remix accepts an equal timestamp. Blood requires a strong
+            # validator, so the same request must receive all original bytes.
+            full = next(r for r in cases if r['path'] == path and r['method'] == 'GET' and not r['input'])
+            assert case['status'] == 206 and case['range'] == 'bytes 2-4/1536'
+            assert base64.b64decode(case['body']) == base64.b64decode(full['body'])[2:5]
+            expected.update(status=200, range='', body=full['body'])
+        if case['status'] == 304:
+            assert not case['cache'] and not case['vary']
+            expected['cache'] = POLICY
+            expected['vary'] = 'Accept-Encoding' if path == '/large.css' else ''
+        if case['status'] >= 400:
+            assert not case['cache']
+            expected.update(cache='no-store', nosniff='nosniff')
+        if case['status'] in (400, 416):
+            # These short known-length error bodies never negotiate a coding.
+            assert case['vary'] == 'Accept-Encoding'
+            expected['vary'] = ''
+        diff = {k: (str(expected.get(k))[:100], str(actual.get(k))[:100])
+                for k in actual.keys() | expected.keys() if expected.get(k) != actual.get(k)}
+        assert not diff, (method, path, headers, diff)
+    for path in ('/link', '/huge', '/unknown'):
+        missing = request('GET', path, {'Range': 'bytes=0-1'})
+        assert missing['status'] == 404 and not missing['etag'] and missing['cache'] == 'no-store'
+    assert request('GET', '/', {})['cache'] == 'private, no-store'
+    assert request('GET', '/api', {'If-None-Match': '*'})['cache'] == 'no-store'
+    assert request('POST', '/photo.jpg', {})['status'] == 405
+    archived = request('GET', '/archive', {'Accept-Encoding': 'gzip'})
+    assert archived['status'] == 200 and archived['cache'] == 'no-cache' and not archived['encoding']
+    assert archived['body'] == request('GET', '/data.gz', {})['body']
+
+
+def fixtures(app):
+    root = app / 'media'
+    root.mkdir()
+    for path, data in {
+        'photo.jpg': bytes(range(256)) * 6, 'empty.png': b'',
+        'small.css': b'a' * 1023, 'large.css': b'b' * 1024,
+        'data.gz': gzip.compress(b'rows' * 2048, mtime=0),
+    }.items():
+        (root / path).write_bytes(data)
+        os.utime(root / path, (1735689600, 1735689600))
+    (root / 'link').symlink_to('../package.lock')
+    with (root / 'huge').open('wb') as large:
+        large.truncate(16 * 1024 * 1024 + 1)
+    return root
+
+
+def verify(app, binary):
+    cases = json.loads(subprocess.check_output(['node', ORACLE, app / 'media'], timeout=30))
+    assert len(cases) == 90
+    compare(memory(app, binary), cases)
+    for args in [('serial',), ()]:
+        with serve(app, binary, name='Files', clean_path=True, check_exit=True, args=args) as origin:
+            compare(wire(origin), cases)
+            path = '/photo.jpg'
+            _, fields, original = exchange(origin, 'GET', path)
+            tag = fields['etag']
+            status, _, _ = exchange(origin, 'GET', path, [('If-None-Match', '"x"'), ('If-None-Match', tag)])
+            assert status == 304
+            status, _, _ = exchange(origin, 'GET', path, [('Range', 'bytes=0-1'), ('Range', 'bytes=5-7')])
+            assert status == 400
+            # A filesystem timestamp cannot guarantee a strong validator.
+            status, _, body = exchange(origin, 'GET', path,
+                                       [('Range', 'bytes=1-3'), ('If-Range', fields['last-modified'])])
+            assert status == 200 and body == original
+            source = app / 'media/photo.jpg'
+            source.write_bytes(original[::-1])
+            os.utime(source, (1735689602, 1735689602))
+            status, changed, body = exchange(origin, 'GET', path, [('If-None-Match', tag)])
+            assert status == 200 and changed['etag'] != tag and body == original[::-1]
+            source.write_bytes(original)
+            os.utime(source, (1735689600, 1735689600))
+    print(f'{len(cases)} pinned Remix file cases checked through Router.fetch, serial HTTP and workers')
+
+
+def check(root):
+    app = root / 'files'
+    subprocess.run([CLI, 'new', app], cwd=root, check=True)
+    fixtures(app)
+    source = ROOT / 'tests/files.blood.in'
+    snippets = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'FILES.md').read_text(), re.S)
+    assert len(snippets) == 2
+    for snippet in snippets:
+        assert ' '.join(snippet.split()) in ' '.join(source.read_text().split())
+    shutil.copyfile(source, app / 'app/main.blood')
+    subprocess.run([CLI, 'build'], cwd=app, check=True, timeout=600)
+    verify(app, app / 'bin/app')
+
+
+def catalogue(origin, app, embedded):
+    for path in ('/api/lesson', '/api/world', '/api/room'):
+        status, fields, _ = exchange(origin, 'GET', path, [('If-None-Match', '*')])
+        assert status == 200 and fields['cache-control'] == 'no-store' and 'etag' not in fields
+    for path in ('/package.lock', '/airspace-room.sqlite', '/airspace-feed.sqlite', '/public/missing.jpg'):
+        status, fields, _ = exchange(origin, 'GET', path, [('Range', 'bytes=0-2')])
+        assert status == 404 and fields['cache-control'] == 'no-store'
+    count = compressed = ranged = 0
+    for directory in ('public', 'data'):
+        for path in sorted((app / directory).glob('*')):
+            if path.name.startswith('.') or not path.is_file():
+                continue
+            url = '/' + path.relative_to(app).as_posix()
+            data = path.read_bytes()
+            status, fields, plain = exchange(origin, 'GET', url)
+            assert status == 200 and data == plain, url
+            binary = path.suffix in ('.jpg', '.gz', '.woff')
+            policy = 'private, max-age=3600' if binary else 'no-cache'
+            tag = fields['etag']
+            assert tag.startswith('W/"') and ('last-modified' in fields) != embedded
+            assert fields['cache-control'] == policy and fields['x-content-type-options'] == 'nosniff'
+            assert fields['referrer-policy'] == 'same-origin' and 'content-encoding' not in fields
+            status, cached, _ = exchange(origin, 'GET', url, [('If-None-Match', tag)])
+            assert status == 304 and cached['cache-control'] == policy and cached['etag'] == tag, url
+            encoding = [('Accept-Encoding', 'gzip')]
+            status, head, _ = exchange(origin, 'HEAD', url, encoding)
+            assert status == 200 and head['etag'] == tag
+            status, sent, coded = exchange(origin, 'GET', url, encoding)
+            assert status == 200 and int(head['content-length']) == len(coded)
+            assert head.get('content-encoding') == sent.get('content-encoding')
+            if binary:
+                assert coded == data and 'content-encoding' not in sent
+                assert sent['accept-ranges'] == 'bytes'
+                if path.suffix == '.gz':
+                    assert fields['content-type'] == 'application/gzip'
+                for spec, start, end in [('1-31', 1, 31), ('-17', len(data) - 17, len(data) - 1)]:
+                    status, headers, part = exchange(origin, 'GET', url, [*encoding, ('Range', 'bytes=' + spec)])
+                    assert status == 206 and headers['content-range'] == f'bytes {start}-{end}/{len(data)}'
+                    assert headers['etag'] == tag and part == data[start:end + 1]
+                    assert 'content-encoding' not in headers
+                status, headers, _ = exchange(origin, 'GET', url, [('Range', f'bytes={len(data)}-')])
+                assert status == 416 and headers['content-range'] == f'bytes */{len(data)}'
+                assert headers['cache-control'] == 'no-store'
+                ranged += 1
+            elif len(data) >= 1024:
+                assert sent['content-encoding'] == 'gzip' and gzip.decompress(coded) == data
+                assert sent['vary'] == cached['vary'] == 'Accept-Encoding'
+                compressed += 1
+            else:
+                assert coded == data and 'content-encoding' not in sent
+            count += 1
+    assert compressed >= 3 and ranged >= 5
+    mode = 'embedded' if embedded else 'disk'
+    print(f'Airspace {mode} served {count} assets, {compressed} with gzip and {ranged} with byte ranges')
+
+
+def airspace(app):
+    import airspace
+
+    with TemporaryDirectory(prefix='plasma-files-') as empty:
+        with airspace.launch(Path(empty), app / 'bin/airspace') as origin:
+            catalogue(origin, app, True)
+    with airspace.launch(app, app / 'bin/disk') as origin:
+        catalogue(origin, app, False)
+
+
+def site():
+    """Exercise the actual build directory, including a conditional repeat visit."""
+    root = ROOT / 'site/out'
+    pages = [('/', 'index.html'), ('/airspace/', 'airspace/index.html'), ('/globe/', 'globe/index.html')]
+    assets = [p.relative_to(root).as_posix() for p in (root / 'globe').rglob('*')
+              if p.is_file() and p.name != 'index.html']
+    assert sum('/data/tracks-' in path for path in assets) == 12
+    pages.extend(('/' + name, name) for name in sorted(assets))
+    encoded = [('Accept-Encoding', 'gzip')]
+    with serve(ROOT, ROOT / 'bin/showcase', name='Plasma', args=['serve'], clean_path=True) as origin:
+        total = 0
+        for path, name in pages:
+            code, fields, payload = exchange(origin, 'GET', path, encoded)
+            assert code == 200 and fields['cache-control'] == 'no-cache', (path, fields)
+            total += len(payload)
+            plain = gzip.decompress(payload) if 'content-encoding' in fields else payload
+            assert plain == (root / name).read_bytes(), path
+            if name.endswith('.gz'):
+                assert 'content-encoding' not in fields and fields['accept-ranges'] == 'bytes'
+            if name.endswith('.html') or name.endswith('replay.js'):
+                assert fields['content-encoding'] == 'gzip' and fields['vary'] == 'Accept-Encoding'
+            tag = fields['etag']
+            code, head, _ = exchange(origin, 'HEAD', path, encoded)
+            assert code == 200 and int(head['content-length']) == len(payload) and head['etag'] == tag
+            code, cached, _ = exchange(origin, 'GET', path, encoded + [('If-None-Match', tag)])
+            assert code == 304 and cached['etag'] == tag and cached['cache-control'] == 'no-cache'
+        code, missing, _ = exchange(origin, 'GET', '/globe/api/live', encoded)
+        assert code == 404 and missing['cache-control'] == 'no-store'
+    print(f'{len(pages)} site resources revalidated without a body after {total:,} bytes on the first GETs')
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise RuntimeError('Run without -O')
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--airspace', type=Path, help='Check an Airspace app with bin/airspace and bin/disk')
+    mode.add_argument('--site', action='store_true', help='Check the built local site with bin/showcase')
+    args = parser.parse_args()
+    if args.site:
+        site()
+    elif args.airspace:
+        airspace(args.airspace.resolve(strict=True))
+    else:
+        with TemporaryDirectory(prefix='plasma-files-') as tmp:
+            check(Path(tmp).resolve())

@@ -1,0 +1,129 @@
+namespace plasma
+
+// Reuse Blood's HTTP parser for both adapters, including quoted commas,
+// duplicate fields, condition precedence and second-precision HTTP dates.
+// Only the four relevant fields are materialised, after request middleware.
+priv fn file_condition(req: Request, modified: Option<std.time.Timestamp>, tag: str) -> http.Precondition {
+    let lines = std.bytes.Bytes.new()
+    let count = 0u32
+    for field in req.fields.entries() {
+        if !field.name.eq_ignore_ascii_case("If-Match") && !field.name.eq_ignore_ascii_case("If-None-Match") &&
+            !field.name.eq_ignore_ascii_case("If-Modified-Since") && !field.name.eq_ignore_ascii_case("If-Unmodified-Since") {
+            continue
+        }
+        lines.push_str(field.name)
+        lines.push_str(": ")
+        lines.push_bytes(field.value.view_of())
+        lines.push_str("\r\n")
+        count += 1
+    }
+    if count == 0 { return .Proceed }
+    let empty = std.bytes.Span { off: 0, len: 0 }
+    let head = http.RequestHead {
+        method: if req.method == "HEAD" { .Head } else { .Get }, target: empty, path_len: 0, minor: 1,
+        headers: std.bytes.Span { off: 0, len: lines.len().to_u32() }, header_count: count,
+        content_length: 0, chunked: false, keep_alive: false,
+    }
+    http.check_conditions(http.WireRequest { head, body: empty }, lines.view_of(), modified, .Some(tag.clone()))
+}
+
+// The Remix helper accepts exactly one *satisfiable* member. Check the
+// whole syntax before deciding whether a stale If-Range disables slicing.
+priv fn select_range(req: Request, size: u64, modified: Option<std.time.Timestamp>, tag: str)
+    -> Result<Option<http.ByteRange>, u16> {
+    if req.method != "GET" { return .Ok(.None) }
+    let headers = req.headers("Range")
+    if headers.is_empty() { return .Ok(.None) }
+    if headers.len() != 1 { return .Err(400) }
+    let raw = headers[0].trim()
+    let eq = raw.find("=") ?? { return .Err(400) }
+    if eq == 0 || http.token_end(raw, 0, eq) != eq { return .Err(400) }
+    if !raw[0..eq].eq_ignore_ascii_case("bytes") { return .Ok(.None) }
+
+    let found: Option<http.ByteRange> = .None
+    let several = false
+    let members: str = raw[eq + 1..].clone()
+    for member in members.split_views(",") {
+        let value = member.trim()
+        match http.parse_byte_range("bytes=$value", size) {
+            .Satisfied(range) => { several = found.is_some(); found = .Some(range) },
+            .Unsatisfiable => {},
+            .Ignore | .None => return .Err(400),
+        }
+    }
+    if size == 0 { return .Ok(.None) }
+    let validators = req.headers("If-Range")
+    if validators.len() > 1 ||
+        (validators.len() == 1 && !http.if_range_matches(validators[0], modified, .Some(tag.clone()))) {
+        return .Ok(.None)
+    }
+    if several || found.is_none() { return .Err(416) }
+    .Ok(found)
+}
+
+// Only gzip and identity are available. Parse a qvalue without float
+// conversion. A malformed weight cannot re-enable a refused coding.
+priv fn positive_weight(value: str) -> bool {
+    let bytes: [u8] = value
+    if bytes.len() == 0 || bytes.len() > 5 || (bytes[0] != '0' && bytes[0] != '1') { return false }
+    let positive = bytes[0] == '1'
+    if bytes.len() == 1 { return positive }
+    if bytes[1] != '.' { return false }
+    for i in 2..bytes.len() {
+        if bytes[i] < '0' || bytes[i] > '9' { return false }
+        if bytes[i] != '0' {
+            if bytes[0] == '1' { return false }
+            positive = true
+        }
+    }
+    positive
+}
+
+priv fn file_gzip(req: Request) -> Option<bool> {
+    let gzip: Option<bool> = .None
+    let identity: Option<bool> = .None
+    let any: Option<bool> = .None
+    for line in req.headers("Accept-Encoding") {
+        for field in line.split_views(",") {
+            let item = field.to_owned()
+            let parts = item.split_views(";")
+            if parts.is_empty() { continue }
+            let enabled = true
+            for i in 1..parts.len() {
+                let part = parts[i].trim()
+                let eq = part.find("=") ?? { continue }
+                if part[0..eq].trim().eq_ignore_ascii_case("q") {
+                    enabled = positive_weight(part[eq + 1..].trim())
+                    break
+                }
+            }
+            match parts[0].trim().ascii_lower_str() {
+                "gzip" => gzip = .Some(enabled),
+                "identity" => identity = .Some(enabled),
+                "*" => any = .Some(enabled),
+                _ => {},
+            }
+        }
+    }
+    if gzip ?? (any ?? false) { return .Some(true) }
+    if identity ?? (any ?? true) { .Some(false) } else { .None }
+}
+
+priv fn transformable(control: str) -> bool {
+    for directive in control.split_views(",") {
+        if directive.trim().eq_ignore_ascii_case("no-transform") { return false }
+    }
+    true
+}
+
+// Plasma does not guess a type from bytes. These are the text and structured
+// formats used by the framework. Other types default to byte-range delivery.
+priv fn compressible(media: str) -> bool {
+    let mime = media[0..(media.find(";") ?? media.len())].trim().ascii_lower_str()
+    if mime.starts_with("text/") || mime.ends_with("+json") || mime.ends_with("+xml") { return true }
+    match mime {
+        "application/json" | "application/javascript" | "application/xml" | "application/wasm" |
+        "application/manifest+json" | "font/otf" | "font/ttf" => true,
+        _ => false,
+    }
+}

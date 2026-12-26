@@ -19,6 +19,7 @@ priv struct Asset {
     path: str,
     file: str,
     media: str,
+    options: FileOptions,
 }
 
 pub struct Router {
@@ -141,13 +142,13 @@ pub fn Router.add(mut router: Router, method: str, path: str, action: str) {
 
 /// The file path comes exclusively from the trusted application manifest.
 /// Never build a filesystem path by concatenating text from the URL.
-pub fn Router.asset(mut router: Router, path: str, file: str, media: str) {
+pub fn Router.asset(mut router: Router, path: str, file: str, media: str, options: FileOptions = FileOptions {}) {
     if router.problem.len() > 0 { return }
-    if !path.starts_with("/") || path.contains("?") || path.contains("#") || file.len() == 0 {
+    if !path.starts_with("/") || path.contains("?") || path.contains("#") || file.len() == 0 || !valid_file_options(options, media) {
         router.problem = "Invalid asset $path"
         return
     }
-    router.assets.push(Asset { path: nested_path(router, path), file: file.clone(), media: media.clone() })
+    router.assets.push(Asset { path: nested_path(router, path), file: file.clone(), media: media.clone(), options: options.clone() })
 }
 
 pub fn Router.validate(router: Router) -> Result<(), str> {
@@ -267,11 +268,7 @@ priv fn denied(method: str, allowed: Vec<str>) -> Response {
 }
 
 priv fn static_response(asset: Asset, req: Request) -> Response needs { std.sys.Fs } {
-    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
-    match (try std.sys.Fs.read_regular_bounded_nofollow(asset.file, 16 * 1024 * 1024)) {
-        .Ok(input) => bytes(input.into_vec(), asset.media),
-        .Err(_) => missing(req.path),
-    }
+    file_response(req, asset.file, asset.media, asset.options)
 }
 
 /// A default action has no captures or URL of its own. Like Remix’s defaultHandler

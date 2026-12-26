@@ -103,6 +103,7 @@ npm ci --prefix framework/parity --include=dev --ignore-scripts
 python -B tests/actions.py
 python -B tests/actions_live.py
 python -B tests/chains.py
+python -B tests/files.py
 python -B tests/uploads.py
 python -B tests/streams.py
 python -B tests/packages.py --remix

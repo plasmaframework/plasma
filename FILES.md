@@ -1,0 +1,41 @@
+# Serving files
+
+Register one URL for each file you want to serve. The file names below are relative to the app's working directory. Keep the paths and their parent directories under your control. Never interpolate a URL, capture or form value into a file name.
+
+```blood
+let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
+router.asset("/photo.jpg", "media/photo.jpg", "image/jpeg", policy)
+router.asset("/large.css", "media/large.css", "text/css; charset=utf-8", policy)
+```
+
+Omit the fourth argument for `no-store`. Use `no-cache` when a browser can store a copy and must check for changes before reuse. Only choose a lifetime when a stale copy is acceptable for that long. Development forces `no-store` and bypasses file validators and compression so edited pages can receive live updates. Dynamic handlers default to `no-store` and retain explicit policies outside development.
+
+## From a named handler
+
+Give the handler access to `std.sys.Fs` and pass the request through so Plasma can evaluate conditions and select the right bytes.
+
+```blood
+fn archive(req: plasma.Request) -> plasma.Response needs { std.sys.Fs } {
+    let options = plasma.FileOptions { cache_control: "no-cache", max_bytes: 4_194_304 }
+    plasma.file_response(req, "media/data.gz", "application/gzip", options)
+}
+```
+
+Files must be regular files up to 16 MiB. The final path component cannot be a symbolic link. Set `max_bytes` to reduce the limit. Plasma opens the path once, checks the descriptor and reads only the requested extent. Missing, unreadable and oversized files return 404. Only GET and HEAD are allowed.
+
+## What a client receives
+
+- Disk responses carry a weak ETag derived from size and modification time, plus Last-Modified. Conditional requests support If-Match, If-Unmodified-Since, If-None-Match and If-Modified-Since in that order. A matching If-None-Match returns 304 without a body. A failed If-Match returns 412. ETags take precedence over the corresponding dates.
+- Binary files such as JPEG, WebP, WOFF and gzip archives support one satisfiable byte range. A request for `Range: bytes=0-31` on a 1,536-byte photo returns 206 and `Content-Range: bytes 0-31/1536`. An out-of-bounds request or multiple satisfiable ranges return 416 with `bytes */1536`. Malformed byte ranges return 400. Unknown units, HEAD and valid ranges on an empty file receive the full response status. If-Range falls back to a full response because the validators are weak and a filesystem timestamp cannot guarantee a unique version within one second.
+- Text, JSON, JavaScript, XML, SVG and other recognised compressible types negotiate gzip at 1,024 bytes or more. Identity and gzip share a weak ETag and `Vary: Accept-Encoding`. If the client refuses both representations, Plasma returns 406. Set `gzip: false` or use `Cache-Control: no-transform` to disable compression. Set `ranges: .Some(true)` to allow ranges on a text file and disable compression. Use `ranges: .Some(false)` to turn ranges off. A `.gz` file served as `application/gzip` retains its exact bytes without an extra content coding.
+- The standalone Airspace build embeds a content fingerprint, sizes and a separate payload for every catalogue entry. It omits Last-Modified so builds do not depend on a source timestamp. HEAD, conditional hits and refused ranges use only the index. A ranged read of an uncompressed entry decodes only the intersecting base64 groups. Gzip-capable clients can receive the stored compressed text directly. Disk HEAD requests for negotiated gzip need compression to determine the exact length. Exit hooks that inspect a representation and development instrumentation also require its body.
+
+## Scope of the comparison
+
+`python3 tests/files.py` uses the pinned Remix 3.5.0 static and compression middleware configured for gzip, then checks the same requests in memory and on both Blood HTTP adapters. Build `bin/plasma` and install the development lockfile under `framework/parity` first.
+
+The comparison treats ETags as opaque and compares decompressed payloads. Remix accepts an equal If-Range timestamp. Plasma follows Blood’s stricter requirement for a strong validator. Plasma keeps cache policy and representation variation on 304, sets `nosniff` on file responses and uses `no-store` for errors. Buffered short errors omit unnecessary compression negotiation. The type list is explicit and defaults unknown binary formats to ranges. Multipart ranges, Brotli, streaming compression, directory discovery and automatic caching of dynamic pages are outside this API.
+
+For an Airspace project built with `plasma build` and `blood build airspace.main --dev -o bin/disk`, run `python3 tests/files.py --airspace /path/to/project`. This checks each file against the original source bytes, verifies cache and encoding headers and serves the standalone executable from an empty directory.
+
+The local showcase opts into revalidation for its fixed list of files. After building the site and the host binary, run `python3 tests/files.py --site` to compare the first GET, HEAD and conditional GET for the home page, guide and every replay resource. A static deployment needs equivalent cache rules from the hosting service.

@@ -66,33 +66,44 @@ priv fn embedded_reader(root: str) -> Result<str, str> needs { std.sys.Fs } {
     namespace airspace
 
     fn read_asset(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+        let .Some(asset) = embedded(path) else { return .None }
+        asset.read()
+    }
+
+    fn asset_response(path: str, req: plasma.Request, media: str, options: plasma.FileOptions)
+        -> plasma.Response needs { std.sys.Fs } {
+        let .Some(asset) = embedded(path) else { return plasma.error(404, "Unknown asset") }
+        asset.serve(req, media, options)
+    }
+
+    priv fn embedded(path: str) -> Option<plasma.EmbeddedFile> {
         match std.enc.base64_str(path, .Standard) {
     """
-    for i in 0..paths.len() {
-        let key = std.enc.base64_str(paths[i], .Standard)
-        src.push("\n        \"$key\" => embedded_asset_${i}(),")
-    }
-    src.push("\n        _ => .None,\n    }\n}\n")
-    // Blood bounds each source file. Emit large functions separately so
-    // the complete 24-hour replay never becomes one oversized declaration.
+    // Keep the index small. HEAD, validators and rejected ranges use only
+    // sizes and the content fingerprint, without materialising any payload.
     for i in 0..paths.len() {
         let path = paths[i].clone()
+        let key = std.enc.base64_str(path, .Standard)
         let raw = read_build_asset(path)?
-        let unit = "namespace airspace\n\nfn embedded_asset_${i}() -> Option<Vec<u8>> {\n"
-        if path.ends_with(".html") || path.ends_with(".css") || path.ends_with(".js") || path.ends_with(".json") {
+        let fingerprint = std.hash.xxh64(raw.view_of(), 0)
+        let gzip_size = 0u64
+        let unit = "namespace airspace\n\nfn embedded_asset_${i}() -> str {\n    \""
+        if path.ends_with(".html") || path.ends_with(".css") || path.ends_with(".js") || path.ends_with(".json") ||
+            path.ends_with(".txt") || path.ends_with(".md") || path.ends_with(".svg") {
             let data = std.compress.gzip.compress(raw.view_of())
-            unit.push("    let bytes = std.enc.base64_decode_vec(\"")
+            gzip_size = data.len()
             std.enc.push_base64(mut unit, data, data.len(), .Standard)
-            unit.push("\", .Standard) ?? { return .None }\n    try std.compress.gzip.decompress(bytes, 4_194_304)\n")
         } else {
-            unit.push("    try std.enc.base64_decode_vec(\"")
             std.enc.push_base64(mut unit, raw.view_of(), raw.len(), .Standard)
-            unit.push("\", .Standard)\n")
         }
-        unit.push("}\n")
+        unit.push("\"\n}\n")
+        // Blood bounds each source file, so emit large functions separately.
         let output = "$root/airspace/plasma_asset_$i.blood"
         write_new(output, std.bytes.of_str(unit)) catch { e => return .Err("Cannot stage asset $path ($e)") }
+        src.push("\n        \"$key\" => .Some(plasma.EmbeddedFile { size: ${raw.len()}, fingerprint: ${fingerprint}u64, ")
+        src.push("gzip_size: $gzip_size, source: embedded_asset_$i }),")
     }
+    src.push("\n        _ => .None,\n    }\n}\n")
     .Ok(move src)
 }
 

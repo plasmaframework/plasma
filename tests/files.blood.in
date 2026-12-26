@@ -1,0 +1,72 @@
+namespace app
+
+fn routes() -> plasma.Router {
+    let router = plasma.Router.new()
+    let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
+    router.asset("/photo.jpg", "media/photo.jpg", "image/jpeg", policy)
+    router.asset("/large.css", "media/large.css", "text/css; charset=utf-8", policy)
+    for (path, mime) in [
+        ("empty.png", "image/png"), ("small.css", "text/css; charset=utf-8"),
+        ("data.gz", "application/gzip"), ("link", "text/plain"), ("huge", "image/jpeg"),
+    ] {
+        router.asset("/$path", "media/$path", mime, policy)
+    }
+    router.add("GET", "/", "home")
+    router.add("GET", "/api", "api")
+    router.add("GET", "/archive", "archive")
+    router
+}
+
+fn archive(req: plasma.Request) -> plasma.Response needs { std.sys.Fs } {
+    let options = plasma.FileOptions { cache_control: "no-cache", max_bytes: 4_194_304 }
+    plasma.file_response(req, "media/data.gz", "application/gzip", options)
+}
+
+layer Files: plasma.WorkerApp needs { std.sys.Fs } {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "archive" { return archive(req) }
+        let response = plasma.text("dynamic")
+        if req.route == "home" { let _ = response.set_header("Cache-Control", "private, no-store") }
+        response
+    }
+}
+
+@derive(std.Json)
+struct Observation {
+    status: u16, body: str, cache: str, media: str, range: str, accept: str, vary: str,
+    etag: str, date: str, encoding: str, nosniff: str,
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Files, plasma.Local } {
+        let args = std.os.args()
+        if args.len() >= 2 {
+            let req = plasma.Request.new(args[0], args[1])
+            let i: u64 = 2
+            while i+1 < args.len() {
+                req.set_header(args[i], args[i+1])
+                i += 2
+            }
+            let res = routes().fetch(req)
+            let observed = Observation {
+                status: res.status, body: std.enc.base64_str(res.body, .Standard),
+                cache: res.header("Cache-Control") ?? "", media: res.header("Content-Type") ?? "",
+                range: res.header("Content-Range") ?? "", accept: res.header("Accept-Ranges") ?? "",
+                vary: res.header("Vary") ?? "", etag: res.header("ETag") ?? "",
+                date: res.header("Last-Modified") ?? "", encoding: res.header("Content-Encoding") ?? "",
+                nosniff: res.header("X-Content-Type-Options") ?? "",
+            }
+            std.sys.Stdio.write_out(std.json.encode(observed)) catch { _ => return 1 }
+            return 0
+        }
+        let result = if args.len() == 1 {
+            plasma.serve(routes(), "Files", "127.0.0.1", 0)
+        } else {
+            plasma.serve_concurrent(routes(), "Files", "127.0.0.1", 0)
+        }
+        match result {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

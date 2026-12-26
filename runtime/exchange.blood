@@ -18,6 +18,8 @@ pub struct Request {
     priv context: Map<str, str> = Map.new(),
     priv fields: http.ClientHeaders = http.ClientHeaders.new(),
     priv invalid: bool = false,
+    priv file_dev: bool = false,
+    priv file_body: bool = false,
 }
 
 /// The transport method remains available after a form override.
@@ -85,6 +87,7 @@ pub struct Response {
     pub body: Vec<u8>,
     priv fields: http.HeaderBuf,
     priv plan: Option<StreamPlan> = .None,
+    priv head_size: Option<u64> = .None,
 }
 
 /// In memory, body contains the initial shell only. Producers run on demand

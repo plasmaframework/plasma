@@ -193,7 +193,7 @@ priv fn stream_head(status: u16, fields: http.HeaderBuf) -> http.ResponseHead fa
 }
 
 fn streaming_reply(meta: http.RequestMeta, head_only: bool, move res: Response) -> http.Outcome needs { Streams } {
-    let Response { status, body, fields, plan } = move res
+    let Response { status, body, fields, plan, .. } = move res
     let .Some(work) = move plan else { return .Abort }
     if body.len() > MAX_SHELL { return .Reply(reply(error(500, "Stream shell too large"))) }
     let .Ok(head) = (try stream_head(status, fields)) else { return .Reply(reply(error(500, "Invalid headers"))) }
