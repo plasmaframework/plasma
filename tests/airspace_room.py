@@ -74,6 +74,8 @@ def rejections(port, first):
         dict(mode='tour', rate=1440, follow=True), dict(mode='tour', rate=1440, selected='ABC123'),
         dict(at=86400000), dict(at=-1), dict(rate=5), dict(playing='False'),
         dict(selected='TOOLONG99'), dict(selected='QF 1'), dict(selected='aa'),
+        dict(selected='QF.01'), dict(selected='.4'), dict(selected='AA.3.6'),
+        dict(selected='ABC.50000'), dict(selected='AA.2', mode='live'),
         dict(lat='NaN'), dict(lat='-90.001'), dict(lon='Infinity'), dict(lon='181'),
         dict(zoom='1e400'), dict(zoom='0.999'), dict(follow='1'), dict(stamp=1),
     ]:

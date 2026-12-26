@@ -34,8 +34,17 @@ priv fn valid_playback(state: Playback) -> bool {
         1 | 10 | 60 | 120 | 300 | 600 | 1440 | 3600 => {},
         _ => return false,
     }
-    if state.selected.len() > 8 { return false }
-    for c in state.selected.chars() {
+    // Live reports use only a callsign. A replay may also carry the
+    // segment's shard and row number, so seeking past it keeps it selected.
+    if state.selected.len() > 16 { return false }
+    let parts = state.selected.split(".")
+    if parts.len() > 2 || parts[0].len() > 8 { return false }
+    if parts.len() == 2 {
+        if state.mode != "replay" || parts[0].is_empty() { return false }
+        let .Some(id) = playback_integer(parts[1]) else { return false }
+        if id >= 2_400_000 || id % 100_000 >= 50_000 || "$id" != parts[1] { return false }
+    }
+    for c in parts[0].chars() {
         if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') { return false }
     }
     state.lat >= -90.0 && state.lat <= 90.0 && state.lon >= -180.0 && state.lon <= 180.0 &&

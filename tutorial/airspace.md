@@ -162,6 +162,10 @@ Look at `public/planes.js`. The markers use `view.project` and `view.bearing` so
 
 Try `LHR`, a city name, or `A320`. A clock symbol means a match is outside the current time. Choosing it jumps to that part of the day. Dragging the globe releases the camera from a followed aircraft. The layer menu also lets you filter by altitude.
 
+**Share a moment.** Choose the link icon on a replay flight. On a phone, expand the flight first. The link opens the same segment and pauses the clock. If the clock is outside its observations, the link uses the closer endpoint. Each visitor can explore independently.
+
+**Try two legs with one callsign.** Open [UAL2112 near Houston and Denver](/#flight/2026-12-25/UAL2112.127/52200000), then [the later segment near Denver and Palm Springs](/#flight/2026-12-25/UAL2112.11532/70400000). Move the clock past the end of the first segment. Its airport labels stay put. The address carries the date, callsign, segment number and milliseconds since midnight UTC. From the offline guide, open the running app and search for `UAL2112`.
+
 **Check the distinction.** In **Live**, choose a flight. You see one reported position, without an invented destination or future path. Switch back to **Replay** for historical tracks.
 
 ## Record and replay

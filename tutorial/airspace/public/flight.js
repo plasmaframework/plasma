@@ -1,4 +1,4 @@
-import { el, on, show, text, time, pressed, uses, format, coordinate } from './hud.js'
+import { el, on, show, text, time, date, pressed, uses, format, coordinate, copyAddress } from './hud.js'
 import { clamp } from './earth.js'
 import { fix, position, distance } from './replay.js'
 
@@ -216,6 +216,24 @@ export function explorer(state,{choose,follow,restart,close,currentTime,redraw})
   }
   on('closeDetail',()=>{expand(false);close()})
   on('startLeg',()=>{expand(false);restart()})
+  on('linkFlight',()=>{
+    const r=state.current
+    if (!r?.view || !state.day) return
+    const at=clamp(Math.floor(currentTime()),r.start,r.end)
+    const address=new URL(location.pathname,location.origin)
+    address.hash=`flight/${state.day.date}/${r.flight}.${r.id}/${at}`
+    el('flightLink').value=address.href
+    text('linkTitle',`Share ${r.flight}`)
+    text('linkSummary',`Anyone with access to this site can open an independent replay paused at ${time(at)} UTC on ${date(state.day.day)}.`)
+    text('linkMessage','')
+    show('sendFlight',typeof navigator.share==='function')
+    el('flightDialog').showModal()
+  })
+  on('copyFlight',()=>copyAddress(el('flightLink'),'linkMessage'))
+  on('sendFlight',async()=>{
+    try { await navigator.share({title:el('linkTitle').textContent,url:el('flightLink').value}) }
+    catch(error) { if (error.name!=='AbortError') text('linkMessage','Use Copy link instead.') }
+  })
   on('follow',()=>{expand(false);follow()})
   function update(r,p,active) {
     if (prev!==r) {
@@ -228,6 +246,7 @@ export function explorer(state,{choose,follow,restart,close,currentTime,redraw})
         show('profile',!!r.view)
         show('route',!!r.view)
         show('startLeg',!!r.view)
+        show('linkFlight',!!r.view)
         show('coordinates',!r.view)
         el('detail').classList.toggle('single',!r.view)
         if (r.view) {

@@ -1,5 +1,5 @@
 /// Every address has a complete index document on disk. The same list
-/// drives the local host and the static build. Only the player needs JS.
+/// drives the local host and the static build. The readers work without JS.
 namespace showcase
 
 fn sections() -> Vec<(str, str)> {

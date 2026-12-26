@@ -30,14 +30,36 @@ export function choice(title,value,action) {
   return button
 }
 
-let timeout
+// The clipboard API can be unavailable on a plain HTTP LAN address.
+export async function copyAddress(field,status) {
+  try { await navigator.clipboard.writeText(field.value) }
+  catch {
+    field.select()
+    try {
+      if (document.execCommand('copy')) { text(status,'Link copied');return }
+    } catch {}
+    text(status,'Select and copy the link above.')
+    return
+  }
+  text(status,'Link copied')
+}
+
+let timeout, imageWarning
+export function warnImagery(message) {
+  imageWarning=message
+  if (el('status').hidden) note('')
+}
 export function note(message,retry) {
   clearTimeout(timeout)
+  if (!message && imageWarning) {
+    message=imageWarning
+    retry=()=>location.reload()
+  }
   text('notice',message)
   show('status',!!message)
   show('retry',!!retry)
   el('retry').onclick = retry || null
-  if (!retry) timeout = setTimeout(() => show('status',false),4200)
+  if (message && !retry) timeout = setTimeout(() => note(''),4200)
 }
 export function busy(message) {
   el('busy').querySelector('span').textContent = message

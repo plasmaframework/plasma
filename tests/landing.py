@@ -233,6 +233,10 @@ def assets():
     # Markdown captures stay byte-identical in both editions.
     source = (BLOOD / 'tutorial/airspace.md').read_text()
     hosted = (OUT / 'airspace/index.html').read_text()
+    flight_links=re.findall(r'\]\((/#flight/[^)]+)\)',source)
+    assert len(flight_links)==2
+    for link in flight_links:
+        assert f'href="{link}"' in airspace and f'href="/globe{link}"' in hosted
     for filename in re.findall(r'!\[[^\n]*?\]\((airspace/screens/[a-z0-9-]+\.jpg)\)', source):
         raw = (BLOOD / 'tutorial' / filename).read_bytes()
         data = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode()
@@ -687,7 +691,16 @@ def static_replay(browser, base):
             expect(page.locator('#callsign')).to_have_text('UAL2441')
             expect(page.locator('#total')).to_have_text('4,745')
             expect(page.locator('#earth[data-renderer]')).to_have_count(1)
+            expect(page.locator('#status')).to_be_hidden()
             expect(page.locator('#follow')).to_have_text('Follow flight')
+            page.goto('/globe/#flight/2026-12-25/UAL2112.127/52200000')
+            expect(page.locator('#callsign')).to_have_text('UAL2112')
+            expect(page.locator('#to')).to_have_text('DEN')
+            if width<901:
+                page.locator('#toggleDetail').click()
+            page.locator('#linkFlight').click()
+            expect(page.locator('#flightLink')).to_have_value(base+'/globe/#flight/2026-12-25/UAL2112.127/52200000')
+            page.keyboard.press('Escape')
             for name in ('live','saved','share'):
                 expect(page.locator('#'+name)).to_be_hidden()
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')

@@ -154,7 +154,10 @@ kbd{font:12px var(--mono);color:#8fa8c2;padding:2px 6px;border:1px solid var(--l
 .times{display:flex;align-items:center;justify-content:space-between;font-size:10px}
 .detailActions{display:flex;gap:8px;margin-top:var(--pad)}
 #follow{flex:1}
-#startLeg{padding:0;min-width:41px}
+#startLeg,#linkFlight{padding:0;min-width:38px}
+.detailActions #follow{min-width:0;padding-inline:6px;gap:6px}
+@media (min-width:901px) and (max-width:1160px){.detailActions #follow{font-size:12px;gap:4px}.detailActions #follow svg{width:14px}}
+#linkFlight .icon{width:22px;height:22px}
 #tools,#location{position:absolute;display:flex;align-items:center;gap:10px;bottom:calc(var(--base) + var(--bar) + 22px)}
 #tools{right:var(--margin)}
 #location{left:var(--margin)}
@@ -245,9 +248,9 @@ dialog .primary,dialog .secondary{width:100%;margin-top:12px;min-height:44px}
 .options input:checked:before{transform:translateX(16px);background:#0b1323}
 #code{display:block;max-width:220px;width:85%;margin:20px auto;image-rendering:pixelated;border-radius:7px}
 .pairLink{display:flex;gap:8px}
-.pairLink input{width:100%;font:12px var(--mono)}
-#copy{width:auto;margin:0}
-#roomMessage{color:#f4a96c;margin-bottom:0}
+.pairLink input{width:100%;min-width:0;font:12px var(--mono)}
+#copy,#copyFlight{width:auto;margin:0;white-space:nowrap;flex-shrink:0}
+#roomMessage,#linkMessage{color:#f4a96c;margin-bottom:0}
 noscript article{position:fixed;inset:0;padding:10%;line-height:1.7;background:var(--navy)}
 @media(max-height:820px) and (min-width:901px){
   :root{--base:34px;--top:64px;--bar:78px}
@@ -359,7 +362,7 @@ noscript article{position:fixed;inset:0;padding:10%;line-height:1.7;background:v
   #detail:not(.more) #progress{flex-basis:21%;margin:0 6px}
   #detail:not(.more) #follow{font-size:12px;padding:0 10px;min-height:34px;gap:5px}
   #detail:not(.more) #follow svg{width:15px}
-  #detail:not(.more) #startLeg{display:none}
+  #detail:not(.more) #startLeg,#detail:not(.more) #linkFlight{display:none}
   #detail:not(.more).single .identity{margin-right:44px}
   #sky.selected.liveMode :is(#location,#tools){bottom:calc(var(--base) + var(--bar) + 86px)}
   #sky.selected.liveMode #bounds{bottom:calc(var(--base) + var(--bar) + 130px)}

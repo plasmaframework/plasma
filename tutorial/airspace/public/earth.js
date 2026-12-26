@@ -258,15 +258,32 @@ function software(canvas, images) {
   }
 }
 
-async function texture(file) {
-  const image = new Image()
-  image.src = new URL(file,import.meta.url).href
-  await image.decode()
-  return image
+async function texture(file,missing) {
+  for (const suffix of ['', '?retry=1']) {
+    const image = new Image()
+    image.src = new URL(file+suffix,import.meta.url).href
+    try { await image.decode();return image }
+    catch { /* Retry once, independently of the other texture. */ }
+  }
+  missing.push(file)
+  // Preserve the projection and coordinate grid without inventing coastlines
+  // or city lights. Both renderers accept a plain canvas as a texture.
+  const base = document.createElement('canvas')
+  base.width=2
+  base.height=1
+  const pen=base.getContext('2d')
+  pen.fillStyle=file==='day.jpg'?'#0c2952':'#000'
+  pen.fillRect(0,0,2,1)
+  return base
 }
 
-export async function earth(canvas) {
-  const images = await Promise.all(['day.jpg','night.jpg'].map(texture))
+export async function earth(canvas, warn) {
+  const missing = []
+  const images = await Promise.all(['day.jpg','night.jpg'].map(file=>texture(file,missing)))
+  if (missing.length) {
+    const layer=missing.length===2?'Earth imagery':missing[0]==='day.jpg'?'Day imagery':'Night imagery'
+    warn(`${layer} unavailable. Showing a simplified globe.`)
+  }
   const useCPU = new URLSearchParams(location.search).has('canvas')
   let draw = null
   if (!useCPU) {

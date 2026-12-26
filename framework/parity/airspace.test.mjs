@@ -173,3 +173,15 @@ test('every track is drawn for its observed duration, including clipped window e
   assert.equal(seconds,archive.rows.reduce((sum,r)=>sum+(r.end-r.start)/1000,0))
   assert.ok(lines>=day.fixes-day.legs)
 })
+
+test('replay links distinguish callsigns repeated across a day, even after scrubbing',()=>{
+  const earlier=archive.find('UAL2112',52200000)
+  const later=archive.find('UAL2112',70400000)
+  assert.equal(earlier.id,127)
+  assert.equal(later.id,11532)
+  assert.ok(archive.find('UAL2112.127',70400000)===earlier)
+  assert.ok(archive.find('UAL2112.11532',52200000)===later)
+  for (const token of ['UAL2112.', 'UAL2112.0127','UAL2112.128','AA.127','UAL2112.127.1','UAL2112.127e0']) {
+    assert.equal(archive.find(token,52200000),null)
+  }
+})

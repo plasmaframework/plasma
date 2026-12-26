@@ -134,10 +134,13 @@ export function scene({frame,interrupt,commit,hover,pick,fail}) {
     const rect = bounds.getBoundingClientRect()
     const width = canvas.clientWidth, height = canvas.clientHeight
     const scale = Math.min(2,devicePixelRatio)
-    canvas.width = Math.round(width*scale)
-    canvas.height = Math.round(height*scale)
+    const w = Math.round(width*scale), h = Math.round(height*scale)
+    if (!size || canvas.width!==w || canvas.height!==h) {
+      canvas.width = w
+      canvas.height = h
+      stars(el('stars'),width,height)
+    }
     ctx.setTransform(scale,0,0,scale,0,0)
-    stars(el('stars'),width,height)
     size = {width,height,radius:Math.max(1,Math.min(rect.width,rect.height)/2),
       x:rect.left+rect.width/2, y:rect.top+rect.height/2}
     dirty = true
@@ -167,7 +170,7 @@ export function scene({frame,interrupt,commit,hover,pick,fail}) {
     interrupt,commit,hover,pick
   }
   pointerInput(canvas,controls)
-  earth(el('earth')).then(renderer => { draw = renderer; dirty = true }).catch(fail)
+  earth(el('earth'),fail).then(renderer => { draw = renderer; dirty = true }).catch(fail)
 
   function next(now) {
     requestAnimationFrame(next)

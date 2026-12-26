@@ -112,9 +112,11 @@ export class Replay {
     return bin.filter(r => r.start <= time && time <= r.end)
   }
 
-  find(flight, time) {
+  find(token, time) {
+    const [flight, segment, extra] = token.split('.')
     const options = this.lookup.get(flight)
-    if (!options?.length) return null
+    if (!options?.length || extra !== undefined) return null
+    if (segment !== undefined) return options.find(r => String(r.id) === segment) || null
     const delta = r => Math.max(r.start-time, time-r.end, 0)
     return options.reduce((best,r) => delta(r) < delta(best) ||
       delta(r) === delta(best) && r.n > best.n ? r : best)

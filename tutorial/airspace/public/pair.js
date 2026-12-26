@@ -1,5 +1,5 @@
 import {createActions} from '/plasma-actions.js'
-import {el,on,show,text,note} from './hud.js'
+import {el,on,show,text,note,copyAddress} from './hud.js'
 
 // QR generation stays in this browser, including on plain HTTP on a LAN.
 async function renderQR(target) {
@@ -122,14 +122,7 @@ export function pairing(read,apply) {
   on('share',open)
   on('startRoom',()=>start(true))
   on('joinRoom',()=>start(false))
-  on('copy',async()=>{
-    try { await navigator.clipboard.writeText(link) }
-    catch {
-      el('link').select()
-      if (!document.execCommand('copy')) {text('roomMessage','Select and copy the link above.');return}
-    }
-    text('roomMessage','Link copied')
-  })
+  on('copy',()=>copyAddress(el('link'),'roomMessage'))
   on('leave',()=>{leave();dialog.close();note('This screen is now independent')})
   window.addEventListener('hashchange',()=>{if (location.hash==='#pair') open()})
   if (location.hash==='#pair') open()

@@ -1,6 +1,6 @@
 import {scene} from './controls.js'
 import {HOME,clamp,wrap} from './earth.js'
-import {el,on,show,text,date,format,coordinate,menu,playback,busy,note,pressed} from './hud.js'
+import {el,on,show,text,date,format,coordinate,menu,playback,busy,note,pressed,warnImagery} from './hud.js'
 
 const replayOnly=document.documentElement.hasAttribute('data-replay-only')
 const DAY = 86400000, START = 52200000
@@ -16,6 +16,7 @@ const state = {
 }
 let globe, exposure, traffic, data, finder, player, source, pair, routes, orbit, connections
 let lastRows=-Infinity, lastHud=-Infinity, lastFloor=0, selection=initialFlight, started=false
+let pendingReplay=false
 let snapRows=[], liveProblem='', collecting=false, loadingWorld=false
 
 function clock(now=Date.now()) {
@@ -77,7 +78,8 @@ function read() {
   const p=state.current && state.follow?data.position(state.current,clock()):c
   return {
     at:Math.floor(clock()),mode:state.tour?'tour':state.mode,rate:state.rate,playing:state.playing,
-    selected:selection || '',follow:state.follow,lat:p.lat.toFixed(6),lon:p.lon.toFixed(6),zoom:c.zoom.toFixed(4)
+    selected:state.current?.view ? `${state.current.flight}.${state.current.id}` : selection || '',
+    follow:state.follow,lat:p.lat.toFixed(6),lon:p.lon.toFixed(6),zoom:c.zoom.toFixed(4)
   }
 }
 
@@ -120,9 +122,10 @@ function clear() {
 
 function choose(r,move=false) {
   if (!r) return
+  pendingReplay=false
   state.follow=false
   state.current=r
-  selection=r.flight
+  selection=r.view ? r.flight+"."+r.id : r.flight
   let at=clock()
   if (r.view && (at<r.start || at>r.end)) {
     at=r.start+Math.floor((r.end-r.start)*.35)
@@ -332,6 +335,7 @@ async function collect() {
       finder?.reset()
       if (!state.current && selection && !pair?.active() && state.archive.loaded.size===state.day.parts) selection=''
       show('playback',true)
+      if (pendingReplay) openReplay()
     }
     lastRows=lastHud=-Infinity
     globe.redraw()
@@ -379,6 +383,29 @@ async function load() {
   }
 }
 
+// A link identifies one observed segment, even when its callsign flew
+// another leg later on the same day. Opening it never starts a live request.
+function openReplay() {
+  pendingReplay=false
+  if (!location.hash.startsWith('#flight/')) return
+  if (pair?.active()) { note('Leave the shared view to open a flight link.'); return }
+  const fields=/^#flight\/(\d{4}-\d{2}-\d{2})\/([A-Z0-9]{1,8}\.(?:0|[1-9]\d{0,6}))\/(0|[1-9]\d{0,7})$/.exec(location.hash)
+  const r=fields && state.day?.date===fields[1] && state.archive.find(fields[2],Number(fields[3]))
+  const at=fields && Number(fields[3])
+  if (!r || at<r.start || at>r.end) {
+    if (state.day?.parts===state.archive.loaded.size) {
+      if (!state.current) { selection=initialFlight; choosePending(clock()) }
+      note('This observation is unavailable. Try a flight search.')
+    }
+    else pendingReplay=true
+    return
+  }
+  if (state.mode!=='replay') mode('replay')
+  cinematic(false)
+  change(at,false,60)
+  choose(r,true)
+}
+
 async function run() {
   if (replayOnly) state.lesson=5
   else {
@@ -396,7 +423,7 @@ async function run() {
       if (hit) choose(hit.row)
       else if (el('detail').classList.contains('more')) el('detail').classList.remove('more')
     },
-    fail:()=>note('Could not load Earth imagery.',()=>location.reload())
+    fail:message=>warnImagery(typeof message==='string'?message:'Could not load Earth imagery.')
   })
   globe.settings(settings)
   menu(n,globe,settings,commit,interrupt)
@@ -464,6 +491,11 @@ async function run() {
       else if (state.current) {clear();commit()}
     }
   })
+  if (n>=5) {
+    pendingReplay=location.hash.startsWith('#flight/')
+    if (pendingReplay) selection=''
+    window.addEventListener('hashchange',openReplay)
+  }
   await load()
   if (n>=4 && state.archive.loaded.size && location.hash==='#tour' && !pair?.active()) {
     cinematic(true)

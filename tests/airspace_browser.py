@@ -94,6 +94,8 @@ def local_checks(page, origin, folder):
     expect(page.locator('#unit')).to_have_text('filtered')
     expect(page.locator('#routeCaption')).to_contain_text('below altitude filter')
     assert 0<int(page.locator('#total').inner_text().replace(',',''))<4745
+    expect(page.locator('#detail')).to_be_visible()
+    expect(page.locator('#routeCaption')).to_have_text('Selected flight below altitude filter')
     page.locator('#layers').click()
     page.locator('#lighting').select_option('0')
     page.locator('#floor').select_option('0')
@@ -240,18 +242,123 @@ def pair_checks(host, phone, origin, folder):
     print('Two real screens, pairing, optimistic rollback, follow, tour, seeking and leaving passed',flush=True)
 
 
+def replay_links(host,phone,origin,folder):
+    link=origin+'/#flight/2026-12-25/UAL2112.127/52200000'
+    # This callsign flew on to Palm Springs after reaching Denver.
+    host.goto('about:blank')
+    host.goto(link)
+    expect(host.locator('#scope')).to_have_text('Global air traffic',timeout=30000)
+    expect(host.locator('#callsign')).to_have_text('UAL2112')
+    expect(host.locator('#from')).to_have_text('IAH')
+    expect(host.locator('#to')).to_have_text('DEN')
+    expect(host.locator('#now')).to_have_text('14:30:00')
+    expect(host.locator('#play')).to_have_attribute('aria-label','Play replay')
+    host.get_by_role('button',name='Share flight',exact=True).click()
+    expect(host.locator('#flightLink')).to_have_value(link)
+    expect(host.locator('#linkSummary')).to_contain_text('14:30:00 UTC')
+    capture(host,folder,'share-flight')
+    host.keyboard.press('Escape')
+    phone.goto('about:blank')
+    phone.goto(link)
+    expect(phone.locator('#callsign')).to_have_text('UAL2112',timeout=30000)
+    phone.locator('#toggleDetail').tap()
+    phone.locator('#linkFlight').tap()
+    expect(phone.locator('#flightLink')).to_have_value(link)
+    # Exercise the plain-HTTP fallback without replacing the user's clipboard.
+    phone.evaluate("""() => {
+      Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true})
+      document.execCommand=op=>{
+        const el=document.activeElement
+        if (op!=='copy') return false
+        window.copiedLink=el.value.slice(el.selectionStart,el.selectionEnd)
+        return true
+      }
+    }""")
+    phone.locator('#copyFlight').tap()
+    expect(phone.locator('#linkMessage')).to_have_text('Link copied')
+    assert phone.evaluate('window.copiedLink')==link
+    capture(phone,folder,'share-phone')
+    phone.keyboard.press('Escape')
+    phone.locator('#toggleDetail').tap()
+    phone.locator('#share').tap()
+    with phone.expect_response(lambda r:r.url==origin+'/api/room' and r.request.method=='POST') as write:
+        phone.locator('#startRoom').tap()
+    assert write.value.status==200
+    expect(phone.locator('#pairedPanel')).to_be_visible()
+    expect(phone.locator('#pairStatus')).to_contain_text('Connected')
+    phone.keyboard.press('Escape')
+    host.locator('#share').click()
+    host.locator('#joinRoom').click()
+    expect(host.locator('#shareDialog')).to_be_hidden()
+    expect(host.locator('#pairStatus')).to_contain_text('Connected')
+    seek(phone,70400)
+    expect(host.locator('#now')).to_have_text('19:33:20')
+    expect(host.locator('#from')).to_have_text('IAH')
+    expect(host.locator('#to')).to_have_text('DEN')
+    expect(host.locator('#routeCaption')).to_contain_text('Track ended')
+    for page in (phone,host):
+        page.locator('#share').click()
+        page.locator('#leave').click()
+    host.goto(origin+'/#flight/2026-12-25/UAL2112.11532/70400000')
+    expect(host.locator('#from')).to_have_text('DEN')
+    expect(host.locator('#to')).to_have_text('PSP')
+    for suffix in ('2026-12-25/UAL2112.127/70400000','2026-12-24/UAL2112.127/52200000',
+                   '2026-12-25/UAL2112.128/52200000','2026-12-25/UAL2112.127/NaN'):
+        host.goto(origin+'/#flight/'+suffix)
+        expect(host.locator('#notice')).to_contain_text('unavailable')
+        expect(host.locator('#to')).to_have_text('PSP')
+        expect(host.locator('#pairStatus')).to_be_hidden()
+    print('Independent phone and desktop replay links, repeated callsigns and invalid links passed',flush=True)
+
+
+def textures(browser,origin,folder):
+    # Separate contexts keep valid preloaded images from masking the failure.
+    page=browser.new_page(viewport={'width':1440,'height':900},reduced_motion='reduce')
+    broken='**/public/night.jpg*'
+    def corrupt(route):
+        route.fulfill(status=200,content_type='image/jpeg',body=b'not an image')
+    page.route(broken,corrupt)
+    ready(page,origin)
+    expect(page.locator('#notice')).to_contain_text('Night imagery unavailable')
+    expect(page.locator('#earth')).to_have_attribute('data-renderer',re.compile('webgl|canvas'))
+    capture(page,folder,'no-night')
+    page.close()
+    page=browser.new_page(viewport={'width':1440,'height':900},reduced_motion='reduce')
+    day='**/public/day.jpg*'
+    page.route(broken,corrupt)
+    page.route(day,lambda route:route.fulfill(status=503,body=b''))
+    ready(page,origin,'?canvas')
+    expect(page.locator('#notice')).to_contain_text('Earth imagery unavailable')
+    expect(page.locator('#earth')).to_have_attribute('data-renderer','canvas')
+    page.locator('#follow').click()
+    expect(page.locator('#follow')).to_have_attribute('aria-pressed','true')
+    capture(page,folder,'no-textures')
+    page.unroute(day)
+    page.unroute(broken)
+    with page.expect_navigation():
+        page.locator('#retry').click()
+    expect(page.locator('#earth[data-renderer]')).to_have_count(1,timeout=30000)
+    expect(page.locator('#scope')).to_have_text('Global air traffic',timeout=30000)
+    expect(page.locator('#status')).to_be_hidden()
+    page.close()
+    print('Independent texture failures, simplified sphere, tracking and recovery passed',flush=True)
+
+
 def degraded(page, origin):
     bad='**/data/tracks-4.gz'
     page.route(bad,lambda route:route.fulfill(status=200,body=b'not gzip'))
-    page.goto(origin+'/?canvas')
+    page.goto(origin+'/?canvas#flight/2026-12-25/UAL2441.401789/52200000')
     expect(page.locator('#earth')).to_have_attribute('data-renderer','canvas',timeout=30000)
     expect(page.locator('#scope')).to_have_text('Partial coverage',timeout=30000)
     assert 0<int(page.locator('#total').inner_text().replace(',',''))<4745
+    expect(page.locator('#detail')).to_be_hidden()
     page.unroute(bad)
     page.locator('#retry').click()
     expect(page.locator('#scope')).to_have_text('Global air traffic',timeout=30000)
     expect(page.locator('#total')).to_have_text('4,745')
     expect(page.locator('#callsign')).to_have_text('UAL2441')
+    expect(page.locator('#now')).to_have_text('14:30:00')
+    expect(page.locator('#camera')).not_to_have_text('30.0°N 93.0°W')
     page.locator('#paths').click()
     expect(page.locator('#traceLegend')).to_be_visible()
     # A missing parallel source keeps the replay. A retry needs only
@@ -301,6 +408,8 @@ def check(browser, origin, folder=None):
     try:
         local_checks(desktop,origin,folder)
         pair_checks(desktop,mobile,origin,folder)
+        replay_links(desktop,mobile,origin,folder)
+        textures(browser,origin,folder)
         degraded(desktop,origin)
         assert not errors, errors
         assert not unexpected, unexpected

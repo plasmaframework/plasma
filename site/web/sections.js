@@ -25,7 +25,10 @@ if ($('.reader')) {
   const menu = $('.reader details')
   // Each tutorial app serves one long page. Keep the return link above the fold on phones.
   const app = $('#open[href="/"]:not([data-cirrus])')
-  if (app && location.protocol === 'file:') app.hidden = true
+  if (app && location.protocol === 'file:') {
+    app.hidden = true
+    for (const link of document.querySelectorAll('a[href^="/#flight/"]')) link.replaceWith(link.textContent)
+  }
   else if (app) {
     const sidebar = app.parentElement
     const phone = matchMedia('(max-width: 720px)')

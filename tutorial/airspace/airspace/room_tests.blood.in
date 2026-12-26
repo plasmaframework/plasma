@@ -167,3 +167,14 @@ test "tour playback needs the full day speed and releases the selected flight" {
         assert playback_command(control(command.replace(key, value))).is_none()
     }
 }
+
+test "replay controls can distinguish observations sharing a callsign" {
+    for id in ["0","127","11532","2349999"] {
+        let command = CONTROL.replace("selected=QF1", "selected=QF1.$id")
+        assert playback_command(control(command)).is_some()
+        assert playback_command(control(command.replace("mode=replay", "mode=live"))).is_none()
+    }
+    for name in [".1","A.","A.0.","A.02","A.50000","A.2400000","AA.3X","QF1.-1","QF1.2.3","123456789.1"] {
+        assert playback_command(control(CONTROL.replace("selected=QF1", "selected=$name"))).is_none()
+    }
+}
