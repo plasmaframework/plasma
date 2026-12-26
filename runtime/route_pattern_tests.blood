@@ -1,0 +1,194 @@
+namespace plasma
+
+priv fn stale_capture(mut req: Request) -> Option<Response> {
+    req.params.push(Param { name: "id", value: "earlier" })
+    .None
+}
+
+test "the winning route replaces parameters supplied by a global hook" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/items/:id(.:type)", "change")
+        router.add("GET", "/items/all", "change")
+        let chain = Chain.new()
+        chain.add(.Before(stale_capture))
+        let hit = router.fetch(Request.new("GET", "/items/37.json"), chain)
+        assert hit.body_text() == "id=37"
+        let fixed = router.fetch(Request.new("GET", "/items/all"), chain)
+        assert fixed.body_text() == "id=<missing>"
+    }
+}
+
+test "route groups, optional captures and named form actions round trip" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.group("/docs/(:lang/)api", "api") { mut api =>
+            api.form("(/v:major(.:minor))/:topic(.:format)", "read")
+        }
+        // A group child, like a standalone route, must start with a slash.
+        assert router.validate().is_err()
+        let routes = Router.new()
+        routes.group("/docs/(:lang/)api(/v:major(.:minor))", "api") { mut api =>
+            api.form("/:topic(.:format)", "read")
+            api.add("GET", "/?index", "index")
+        }
+        assert routes.validate().is_ok()
+        assert routes.href("api.index", []) == .Some("/docs/api?index=")
+        expect_route(routes, "GET", "/docs/fr/api?index", 200, "api.index")
+        let topic = Param { name: "topic", value: "x.y/z" }
+        let simple = routes.href("api.read.index", [topic.clone()]) ?? ""
+        assert simple == "/docs/api/x%2Ey%2Fz"
+        let params = [topic, Param { name: "lang", value: "fr" }, Param { name: "major", value: "3" },
+                      Param { name: "minor", value: "5" }, Param { name: "format", value: "txt" }]
+        let full = routes.href("api.read.action", params) ?? ""
+        assert full == "/docs/fr/api/v3.5/x%2Ey%2Fz.txt"
+        for path in [simple, full, "/docs/api/v3/intro", "/docs/en/api/basics.html"] {
+            expect_route(routes, "GET", path, 200, "api.read.index")
+            expect_route(routes, "POST", path, 200, "api.read.action")
+            expect_route(routes, "PUT", path, 405, "Method Not Allowed: PUT", "GET, HEAD, POST")
+        }
+        for path in ["/docs/api", "/docs/any/other", "/docs/api/v3.5.1/intro", "/docs/api/a.b.c"] {
+            expect_route(routes, "GET", path, 404, "Not Found: $path")
+        }
+        assert routes.href("api.read.index", []) is .None
+    }
+}
+
+test "route literals and structural dots stay distinct from encoded separators" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/input/id-:id.json", "change")
+        router.add("GET", "/input/id-:id.:ext", "mixed")
+        router.add("GET", "/input/id-x%2Ey.json", "fixed")
+        router.add("GET", "/input/*rest", "tail")
+        router.add("GET", "/time/12\\:30", "noon")
+        router.add("GET", "/place/café", "coffee")
+        assert router.validate().is_ok()
+        expect_route(router, "GET", "/input/id-x%2ey.json", 200, "fixed")
+        expect_route(router, "GET", "/input/id-a%2fb%2Ec.json", 200, "id=a/b.c")
+        expect_route(router, "GET", "/input/id-a%252fb.json", 200, "id=a%2fb")
+        expect_route(router, "GET", "/input/id-a.txt", 200, "mixed")
+        expect_route(router, "GET", "/input/id-x.y.json", 200, "id-x.y.json")
+        expect_route(router, "GET", "/input/id-.json", 200, "id-.json")
+        expect_route(router, "GET", "/input/%E2%98%81.txt/one", 200, "☁.txt/one")
+        expect_route(router, "GET", "/time/12%3A30", 200, "noon")
+        expect_route(router, "GET", "/place/caf%C3%A9", 200, "coffee")
+        let id = Param { name: "id", value: "a/b.c +?%" }
+        let link = router.href("change", [id]) ?? ""
+        assert link == "/input/id-a%2Fb%2Ec%20%2B%3F%25.json"
+        expect_route(router, "GET", link, 200, "id=a/b.c +?%")
+    }
+}
+
+test "route search constraints compare values before flags and preserve repeated extras" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/board", "all")
+        router.add("GET", "/board?tag&q", "flags")
+        router.add("GET", "/board?tag=blue", "single")
+        router.add("GET", "/board?tag=blue&tag=red&tag=red&q", "double")
+        router.add("POST", "/board?tag=red&q", "update")
+        router.add("GET", "/board?bad=%FF&literal=%ZZ", "lossy")
+        expect_route(router, "GET", "/board?bad=%FF&literal=%25ZZ", 200, "lossy")
+        expect_route(router, "GET", "/board?q=q", 200, "all")
+        expect_route(router, "GET", "/board?q&tag=", 200, "flags")
+        expect_route(router, "GET", "/board?tag=blue&q=1&tag=blue", 200, "single")
+        expect_route(router, "GET", "/board?tag=red&tag=blue", 200, "single")
+        expect_route(router, "GET", "/board?%74ag=red&q&tag=bl%75e", 200, "double")
+        expect_route(router, "PUT", "/board?tag=red", 405, "Method Not Allowed: PUT", "GET, HEAD")
+        let pairs: Vec<Param> = [Param { name: "tag", value: "red" }, Param { name: "tag", value: "x y" },
+                     Param { name: "other", value: "+~*" }]
+        let url = "/board?tag=red&tag=x+y&other=%2B%7E*&tag=blue&q="
+        assert router.href("double", [], pairs) == .Some(url.clone())
+        assert router.redirect("double", [], 303, pairs).header("Location") == .Some(url.clone())
+        expect_route(router, "GET", url, 200, "double")
+        expect_route(router, "POST", url, 200, "update")
+        expect_route(router, "PATCH", url, 405, "Method Not Allowed: PATCH", "GET, HEAD, POST")
+    }
+}
+
+test "route declarations and generated links reject ambiguous and unsafe local targets" {
+    for pattern in ["//example.org/x", "https://example.org/", "/bad#fragment", "/x/\r\n",
+                    "/x/../y", "/x/%2E%2E/y", "/x/%FF", "/x/%Z", "/x/\\",
+                    "/:id-:suffix", "/(:a)(:b)", "/a(/:id)(/:name)", "/a(.:x)(.:y)",
+                    "/a/:x(.txt)tail", "/x/:1", "/x/((a)", "/x/)", "/x/:x(.:x)"] {
+        let router = Router.new()
+        router.add("GET", pattern, "bad")
+        assert router.validate().is_err()
+    }
+    let router = Router.new()
+    router.add("GET", "/*rest", "tail")
+    router.add("GET", "/album(/:id)", "show")
+    assert router.validate().is_ok()
+    for path in ["/host", "a/../b", "./x", ".."] {
+        let params = [Param { name: "rest", value: path.clone() }]
+        assert router.href("tail", params).is_none()
+        assert router.redirect("tail", params).header("Location").is_none()
+    }
+    for input in ["", ".", ".."] {
+        assert router.href("show", [Param { name: "id", value: input.clone() }]).is_none()
+    }
+    let hostile = Param { name: "id", value: "//host?x#part" }
+    assert router.href("show", [hostile]) == .Some("/album/%2F%2Fhost%3Fx%23part")
+}
+
+test "route selection scales across indexed literals and shared parameter prefixes" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        for i in 0..1024 {
+            router.add("GET", "/:tenant/area$i/:id", "area$i")
+            router.add("GET", "/south/area$i/summary", "summary$i")
+        }
+        router.add("HEAD", "/:tenant/area0/:id", "head")
+        router.add("POST", "/south/area1023/:id", "change")
+        assert router.validate().is_ok()
+        expect_route(router, "GET", "/north/area0/summary", 200, "area0")
+        expect_route(router, "GET", "/north/area1023/summary", 200, "area1023")
+        expect_route(router, "GET", "/south/area1023/summary", 200, "summary1023")
+        expect_route(router, "HEAD", "/south/area0/value", 200, "head")
+        expect_route(router, "HEAD", "/south/area0/summary", 200, "")
+        expect_route(router, "POST", "/south/area1023/summary", 200, "id=summary")
+        expect_route(router, "PUT", "/south/area1023/summary", 405, "Method Not Allowed: PUT", "GET, HEAD, POST")
+        expect_route(router, "GET", "/north/area1024/missing", 404, "Not Found: /north/area1024/missing")
+    }
+}
+
+test "route optionals rejoin without exponential expansion or leaking a failed capture" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        let pattern = std.text.repeat("(a)", 40)
+        router.add("GET", "/$pattern/:id", "change")
+        router.add("GET", "/:tenant/$pattern/:id", "change")
+        router.add("GET", "/file(/:ignored)/:id", "change")
+        router.add("GET", "/large/:a/:b/:c/:d(/:extra)/:id", "change")
+        let segment = std.text.repeat("a", 20)
+        expect_route(router, "GET", "/$segment/yes", 200, "id=yes")
+        expect_route(router, "GET", "/tenant/$segment/next", 200, "id=next")
+        expect_route(router, "GET", "/file/one", 200, "id=one")
+        expect_route(router, "GET", "/file/two/three", 200, "id=three")
+        expect_route(router, "GET", "/large/a/b/c/d/last", 200, "id=last")
+        expect_route(router, "GET", "/large/a/b/c/d/e/value", 200, "id=value")
+        let long = std.text.repeat("x", 65_536)
+        assert router.fetch(Request.new("GET", "/$long")).status == 414
+    }
+}
+
+test "route worker shapes bind optional mixed segments without duplicate registrations" {
+    let router = Router.new()
+    router.form("/prefix(/v:major(.:minor))/:id(.json)", "record")
+    router.add("GET", "/prefix/:id?archived", "archived")
+    let shapes = router.worker_patterns()
+    assert shapes.len() == 2
+    assert shapes.contains("/prefix/{p0}/{p1}")
+    assert shapes.contains("/prefix/{p0}")
+    let deep = Router.new()
+    let before = std.text.repeat("(/alt", 10)
+    let after = std.text.repeat(")", 10)
+    deep.add("GET", "/nested$before$after/:id", "nested")
+    assert deep.worker_patterns().len() == 11
+    let broad = Router.new()
+    let many = std.text.repeat("(/child)", 40)
+    broad.add("GET", "/many$many/:id", "many")
+    let variants = broad.worker_patterns()
+    assert !variants.is_empty() && variants.len() <= 256
+}

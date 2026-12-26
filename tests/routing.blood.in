@@ -1,0 +1,77 @@
+namespace app
+
+@derive(std.Json)
+struct Rule { method: str, pattern: str, name: str }
+@derive(std.Json)
+struct Entry { name: str, value: str }
+@derive(std.Json)
+struct Link { name: str, params: Vec<Entry>, search: Vec<Entry> }
+@derive(std.Json)
+struct Case { method: str, target: str }
+@derive(std.Json)
+struct Reply { status: u16, action: str, allow: str, body: str }
+
+fn params(values: [Entry]) -> Vec<plasma.Param> {
+    let pairs: Vec<plasma.Param> = []
+    for v in values { pairs.push(plasma.Param { name: v.name.clone(), value: v.value.clone() }) }
+    pairs
+}
+
+layer Demo: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        let object = std.json.object()
+        for p in req.params { object.push(p.name, .Str(p.value.clone())) }
+        let res = plasma.json(std.json.ObjectBuilder.finish(move object))
+        let _ = res.set_header("X-Action", req.route)
+        res
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Demo, plasma.Local } {
+        let args = std.os.args()
+        if args.len() < 1 { return 2 }
+        let router = plasma.Router.new()
+        let rules = std.json.decode<Vec<Rule>>(args[0]) catch { _ => return 3 }
+        for rule in rules { router.add(rule.method, rule.pattern, rule.name) }
+        if router.validate() is .Err(message) { std.sys.Stdio.eprintln(message); return 4 }
+        if args.len() == 1 {
+            match plasma.serve_concurrent(router, "Routing", "127.0.0.1", 0) {
+                .Ok(_) => return 0,
+                .Err(message) => { std.sys.Stdio.eprintln(message); return 5 },
+            }
+        }
+        if args.len() != 3 { return 6 }
+        let output = ""
+        if args[1] == "match" {
+            let cases = std.json.decode<Vec<Case>>(args[2]) catch { _ => return 7 }
+            let replies: Vec<Reply> = []
+            for row in cases {
+                let res = router.fetch(plasma.Request.new(row.method, row.target))
+                replies.push(Reply {
+                    status: res.status, action: res.header("X-Action") ?? "",
+                    allow: res.header("Allow") ?? "", body: res.body_text(),
+                })
+            }
+            output = std.json.encode(replies)
+        } else if args[1] == "href" {
+            let links = std.json.decode<Vec<Link>>(args[2]) catch { _ => return 8 }
+            let replies: Vec<Option<str>> = []
+            for row in links {
+                replies.push(router.href(row.name, params(row.params), params(row.search)))
+            }
+            output = std.json.encode(replies)
+        } else if args[1] == "reject" {
+            let cases = std.json.decode<Vec<str>>(args[2]) catch { _ => return 9 }
+            let replies: Vec<bool> = []
+            for pattern in cases {
+                let bad = plasma.Router.new()
+                bad.add("GET", pattern, "bad")
+                replies.push(bad.validate().is_err())
+            }
+            output = std.json.encode(replies)
+        } else { return 10 }
+        std.sys.Stdio.write_out(output) catch { _ => return 11 }
+        0
+    }
+}

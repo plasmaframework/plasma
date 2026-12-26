@@ -1,0 +1,306 @@
+/// A pathname program shared by request matching, link generation and worker registration.
+/// Parentheses compile to forward branches. Keep the original declaration linear in size.
+namespace plasma
+
+@derive(Copy, Eq)
+priv enum RouteOp { Slash, Text, Capture, Rest, Open, Close }
+
+priv struct RouteToken {
+    op: RouteOp,
+    text: str = "",
+    jump: u64 = 0,
+}
+
+priv struct SearchKey {
+    key: str,
+    values: Vec<str> = [],
+}
+
+priv struct RoutePattern {
+    tokens: Vec<RouteToken> = [],
+    search: Vec<SearchKey> = [],
+    pairs: u64 = 0,
+    flags: u64 = 0,
+    branches: u64 = 0,
+}
+
+priv fn identifier_begin(c: u8) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$'
+}
+
+priv fn identifier_tail(c: u8) -> bool {
+    identifier_begin(c) || (c >= '0' && c <= '9')
+}
+
+// encodeURIComponent leaves five characters untouched that RFC 3986 component
+// encoding escapes. A variable additionally quotes dots to distinguish them from
+// structural dots in the declaration. Wildcards preserve structural dots.
+priv fn route_literal_byte(c: u8) -> bool {
+    c == ':' || c == '@' || c == '$' || c == '&' || c == '+' || c == ',' || c == ';' || c == '='
+}
+
+priv fn route_encode(mut out: str, input: str, dots: bool, literal: bool = false) {
+    let data: [u8] = input
+    let start: u64 = 0
+    for i in 0..data.len() {
+        let c = data[i]
+        if c == '!' || c == '\'' || c == '(' || c == ')' || c == '*' || (dots && c == '.') ||
+            (literal && route_literal_byte(c)) {
+            std.url.encode_component(mut out, input[start..i])
+            if c == '.' { out.push("%2E") } else { out.push(input[i..i + 1]) }
+            start = i + 1
+        }
+    }
+    std.url.encode_component(mut out, input[start..])
+}
+
+// Structural dots and slashes remain raw. Encoded separators are data and
+// never introduce another path boundary, even when adjacent to UTF-8 bytes.
+priv fn normal_route_path(raw: str) -> Option<str> {
+    let data: [u8] = raw
+    let out = ""
+    let start: u64 = 0
+    let touched = false
+    let copy_from: u64 = 0
+    for i in 0..data.len() + 1 {
+        if i < data.len() && data[i] != '/' && data[i] != '.' {
+            let c = data[i]
+            if !(identifier_tail(c) || route_literal_byte(c) || c == '~' || c == '-' ||
+                c == '!' || c == '\'' || c == '(' || c == ')' || c == '*') { touched = true }
+            continue
+        }
+        if touched {
+            out.push(raw[copy_from..start])
+            let decoded = ""
+            if (try std.url.decode_segment(raw[start..i], mut decoded)) is .Err(_) { return .None }
+            route_encode(mut out, decoded, true, true)
+            copy_from = i
+            touched = false
+        }
+        start = i + 1
+    }
+    out.push(raw[copy_from..])
+    .Some(move out)
+}
+
+priv fn unsafe_route_segment(s: str) -> bool {
+    s == "." || s == ".." || s == "%2E" || s == ".%2E" || s == "%2E." || s == "%2E%2E"
+}
+
+priv fn safe_route_path(path: str) -> bool {
+    if !path.starts_with("/") || path.starts_with("//") { return false }
+    let at: u64 = 1
+    while at < path.len() {
+        let end = std.text.find_byte_in(path, at, path.len(), '/')
+        if unsafe_route_segment(path[at..end]) { return false }
+        at = end + 1
+    }
+    true
+}
+
+priv fn route_text(path: str, mut index: u64) -> Option<str> {
+    let bytes: [u8] = path
+    let text = ""
+    let start = index
+    while index < bytes.len() {
+        let c = bytes[index]
+        if c == '/' || c == '(' || c == ')' || c == ':' || c == '*' { break }
+        if c == '\\' {
+            text.push(path[start..index])
+            index += 1
+            if index == bytes.len() { return .None }
+            match bytes[index] {
+                '/' => text.push("%2F"),
+                '%' => text.push("%25"),
+                ':' | '.' | '*' | '(' | ')' => text.push(path[index..index + 1]),
+                _ => return .None,
+            }
+            start = index + 1
+        }
+        index += 1
+    }
+    text.push(path[start..index])
+    normal_route_path(text)
+}
+
+priv fn same_optional_shape(tokens: [RouteToken], open: u64) -> bool {
+    if open == 0 || tokens[open - 1].op != .Close { return false }
+    let earlier = tokens[open - 1].jump
+    let length = tokens.len() - open - 1
+    if open - earlier != length + 2 { return false }
+    let captures = false
+    for i in 0..length {
+        let a = tokens[earlier + 1 + i]
+        let b = tokens[open + 1 + i]
+        if a.op != b.op { return false }
+        if a.op == .Text && a.text != b.text { return false }
+        if a.op == .Capture || a.op == .Rest { captures = true }
+    }
+    captures
+}
+
+priv fn parse_path(mut program: RoutePattern, source: str) -> bool {
+    let bytes: [u8] = source
+    // Avoid building a hash table for the usual single-capture path.
+    let first_name = ""
+    let names: Set<str> = []
+    let stack: Vec<(u64, bool)> = []
+    let at: u64 = 0
+    let delimiter = false
+    let terminal = false
+    while at < bytes.len() {
+        let c = bytes[at]
+        if terminal && c != ')' { return false }
+        if c == '(' {
+            stack.push((program.tokens.len(), delimiter))
+            program.tokens.push(RouteToken { op: .Open })
+            program.branches += 1
+            at += 1
+        } else if c == ')' {
+            let .Ok(mark) = (try stack.pop()) else { return false }
+            let open = mark.0
+            if open + 1 == program.tokens.len() || same_optional_shape(program.tokens, open) { return false }
+            // A parameter before or at the end of the group can reach the
+            // following token. Both paths must see a legal delimiter.
+            delimiter = delimiter || mark.1
+            let next = program.tokens.len() + 1
+            program.tokens[open].jump = next
+            program.tokens.push(RouteToken { op: .Close, jump: open })
+            at += 1
+        } else if c == '/' {
+            program.tokens.push(RouteToken { op: .Slash })
+            delimiter = false
+            at += 1
+        } else if c == ':' || c == '*' {
+            if delimiter { return false }
+            at += 1
+            let start = at
+            if at < bytes.len() && identifier_begin(bytes[at]) {
+                at += 1
+                while at < bytes.len() && identifier_tail(bytes[at]) { at += 1 }
+            }
+            let key = source[start..at].clone()
+            if key.is_empty() && c == ':' { return false }
+            if first_name.is_empty() { first_name = key.clone() }
+            else {
+                if first_name == key || names.contains(key) { return false }
+                names.insert(key.clone())
+            }
+            terminal = c == '*'
+            delimiter = true
+            program.tokens.push(RouteToken { op: if terminal { .Rest } else { .Capture }, text: move key })
+        } else {
+            let .Some(text) = route_text(source, mut at) else { return false }
+            if delimiter && !text.starts_with(".") { return false }
+            if program.tokens[program.tokens.len() - 1].op == .Slash &&
+                (at == bytes.len() || bytes[at] == '/') && unsafe_route_segment(text) { return false }
+            delimiter = false
+            program.tokens.push(RouteToken { op: .Text, text: move text })
+        }
+    }
+    stack.is_empty()
+}
+
+priv fn parse_search(mut program: RoutePattern, query: str) {
+    let index: Map<str, u64> = Map.new()
+    for field in query.split_views("&") {
+        if field.is_empty() { continue }
+        let item = decode_field(field)
+        let i = index.lookup(item.name) ?? program.search.len()
+        if i == program.search.len() {
+            let _ = index.put(item.name.clone(), i)
+            program.search.push(SearchKey { key: item.name.clone() })
+            program.flags += 1
+        }
+        if !item.value.is_empty() && !program.search[i].values.contains(item.value) {
+            if program.search[i].values.is_empty() { program.flags -= 1 }
+            program.search[i].values.push(item.value)
+            program.pairs += 1
+        }
+    }
+}
+
+priv fn compile_route(source: str) -> Option<RoutePattern> {
+    if !source.starts_with("/") || source.starts_with("//") || source.contains("#") ||
+        source.len() > 65_536 { return .None }
+    for c in source.chars() { if c < 32 || c == 127 { return .None } }
+    let path_end = source.find("?") ?? source.len()
+    let program = RoutePattern {}
+    if !parse_path(mut program, source[0..path_end]) { return .None }
+    if path_end < source.len() { parse_search(mut program, source[path_end + 1..]) }
+    .Some(move program)
+}
+
+priv fn add_pair(mut output: str, mut first: bool, key: str, value: str) {
+    output.push(if first { "?" } else { "&" })
+    first = false
+    std.enc.push_percent(mut output, key, .Form)
+    output.push("=")
+    std.enc.push_percent(mut output, value, .Form)
+}
+
+priv fn includes_pair(search: [Param], key: str, value: str) -> bool {
+    for pair in search {
+        if pair.name == key && (value.is_empty() || pair.value == value) { return true }
+    }
+    false
+}
+
+priv fn add_search(mut path: str, program: RoutePattern, search: [Param]) {
+    let first = true
+    for p in search { add_pair(mut path, mut first, p.name, p.value) }
+    for item in program.search {
+        if item.values.is_empty() && !includes_pair(search, item.key, "") {
+            add_pair(mut path, mut first, item.key, "")
+        }
+        for value in item.values {
+            if !includes_pair(search, item.key, value) { add_pair(mut path, mut first, item.key, value) }
+        }
+    }
+}
+
+priv fn encode_rest(mut path: str, value: str) -> bool {
+    let pieces = value.split_views("/")
+    for i in 0..pieces.len() {
+        if pieces[i] == "." || pieces[i] == ".." { return false }
+        if i > 0 { path.push("/") }
+        route_encode(mut path, pieces[i], false)
+    }
+    true
+}
+
+priv fn route_link(program: RoutePattern, params: [Param], search: [Param]) -> Option<str> {
+    let path = ""
+    let stack: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < program.tokens.len() {
+        let token = program.tokens[at]
+        match token.op {
+            .Open => stack.push((token.jump, path.len())),
+            .Close => { if (try stack.pop()) is .Err(_) { return .None } },
+            .Slash => path.push("/"),
+            .Text => path.push(token.text),
+            .Capture | .Rest => {
+                let value = if token.text.is_empty() { lookup(params, "*") } else { lookup(params, token.text) }
+                let .Some(v) = value else {
+                    let .Ok(mark) = (try stack.pop()) else { return .None }
+                    path = path[0..mark.1].clone()
+                    at = mark.0
+                    continue
+                }
+                if token.op == .Rest {
+                    if !encode_rest(mut path, v) { return .None }
+                } else {
+                    // A dot can be data in :id.json. Reject standalone dot
+                    // segments only once adjacent literals have been written.
+                    if v.is_empty() { return .None }
+                    route_encode(mut path, v, true)
+                }
+            },
+        }
+        at += 1
+    }
+    if !safe_route_path(path) { return .None }
+    add_search(mut path, program, search)
+    .Some(move path)
+}

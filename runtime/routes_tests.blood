@@ -72,7 +72,13 @@ test "named routes generate useful links and encode parameter slashes" {
     assert router.href("show", []) is .None
     assert router.href("show", [Param { name: "id", value: ".." }]) is .None
     assert router.href("unknown", []) is .None
-    for path in ["bare", "/:id/:id", "/*x/next", "/:", "/dir/:a.:b", "/(optional)"] {
+    router.add("GET", "/dir/:a.:b", "mixed")
+    router.add("GET", "/(optional)", "optional")
+    assert router.validate().is_ok()
+    assert router.href("mixed", [Param { name: "a", value: "one" },
+                               Param { name: "b", value: "two" }]) == .Some("/dir/one.two")
+    assert router.href("optional", []) == .Some("/optional")
+    for path in ["bare", "/:id/:id", "/*x/next", "/:", "/dir/:a:b", "/()", "/(optional"] {
         let bad = Router.new()
         bad.add("GET", path, "bad")
         assert bad.validate() is .Err(_)

@@ -1,0 +1,277 @@
+/// A route belongs to one bucket only. Keep registration order as an explicit
+/// tie breaker, independent of which bucket is consulted first.
+namespace plasma
+
+priv struct RouteIndex {
+    names: Map<str, u64> = Map.new(),
+    fixed: Map<str, u64> = Map.new(),
+    first: Map<str, u64> = Map.new(),
+    second: Map<str, u64> = Map.new(),
+    other: u64 = 0,
+    source_bytes: u64 = 0,
+}
+
+priv fn link_route(mut table: Map<str, u64>, key: str, id: u64) -> u64 {
+    let previous = table.lookup(key) ?? 0
+    let _ = table.put(key.clone(), id)
+    previous
+}
+
+priv fn index_route(mut index: RouteIndex, program: RoutePattern, id: u64) -> u64 {
+    let literal = ""
+    let exact = for token in program.tokens {
+        if token.op == .Slash { literal.push("/") }
+        else if token.op == .Text { literal.push(token.text) }
+        else { break false }
+    } else { true }
+    if exact { return link_route(mut index.fixed, literal, id) }
+    // A literal second segment also separates /:tenant/invoices/:id from
+    // /:tenant/customers/:id without allocating the common tenant parameter.
+    let tokens = program.tokens
+    let segment: u64 = 0
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if token.op == .Slash {
+            segment += 1
+            if segment > 2 { break }
+        } else if token.op == .Open || token.op == .Rest {
+            break
+        } else if token.op == .Text && i > 0 && tokens[i - 1].op == .Slash &&
+            (i + 1 == tokens.len() || tokens[i + 1].op == .Slash) {
+            if segment == 1 { return link_route(mut index.first, token.text, id) }
+            if segment == 2 { return link_route(mut index.second, token.text, id) }
+        }
+    }
+    let previous = index.other
+    index.other = id
+    previous
+}
+
+@derive(Copy)
+priv struct PathSpan {
+    token: u64,
+    start: u64,
+    end: u64,
+    rest: bool,
+}
+
+priv const EMPTY_SPAN: PathSpan = PathSpan { token: 0, start: 0, end: 0, rest: false }
+
+// Keep common captures on the stack. Longer patterns reuse a spill vector
+// across all candidates in the same dispatch.
+priv struct PathSpans {
+    size: u64 = 0,
+    local: [PathSpan; 4] = [EMPTY_SPAN; 4],
+    extra: Vec<PathSpan> = [],
+}
+
+priv fn PathSpans.push(mut spans: PathSpans, span: PathSpan) {
+    if spans.size < 4 { spans.local[spans.size] = span }
+    else { spans.extra.push(span) }
+    spans.size += 1
+}
+
+priv fn PathSpans.at(spans: PathSpans, index: u64) -> PathSpan {
+    if index < 4 { spans.local[index] } else { spans.extra[index - 4] }
+}
+
+priv fn PathSpans.truncate(mut spans: PathSpans, size: u64) {
+    if spans.size > 4 { spans.extra.truncate(if size > 4 { size - 4 } else { 0 }) }
+    spans.size = size
+}
+
+@derive(Copy)
+priv struct PathChoice {
+    target: u64,
+    at: u64,
+    size: u64,
+    history: u64,
+}
+
+priv struct Selection {
+    winner: u64 = 0,
+    fallback: bool = false,
+    winning: PathSpans = PathSpans {},
+    current: PathSpans = PathSpans {},
+    retry: Vec<PathChoice> = [],
+    history: u64 = 0,
+    query: Vec<Param> = [],
+    query_parsed: bool = false,
+    allowed: Vec<str> = [],
+    remaining: u64 = 1_000_000,
+}
+
+priv fn better_path(current: PathSpans, winning: PathSpans) -> Option<bool> {
+    for i in 0..std.num.min<u64>(current.size, winning.size) {
+        let a = current.at(i)
+        let b = winning.at(i)
+        // Match the leftmost difference. Literal text outranks a variable,
+        // and a variable outranks a wildcard starting in the same place.
+        if a.start != b.start { return .Some(a.start > b.start) }
+        if a.rest != b.rest { return .Some(!a.rest) }
+    }
+    if current.size == winning.size { .None } else { .Some(current.size < winning.size) }
+}
+
+priv fn preferred(routes: [Route], id: u64, fallback: bool, selection: Selection) -> bool {
+    if selection.winner == 0 { return true }
+    if better_path(selection.current, selection.winning) is .Some(result) { return result }
+    let current = routes[id - 1].program
+    let prior = routes[selection.winner - 1].program
+    if current.pairs != prior.pairs { return current.pairs > prior.pairs }
+    if current.flags != prior.flags { return current.flags > prior.flags }
+    if fallback != selection.fallback { return !fallback }
+    id < selection.winner
+}
+
+priv fn consider(routes: [Route], id: u64, method: str, mut selection: Selection) {
+    let verb = routes[id - 1].method
+    let fallback = method == "HEAD" && verb == "GET"
+    if !fallback && verb != method && verb != "ANY" {
+        if !selection.allowed.contains(verb) { selection.allowed.push(verb.clone()) }
+        return
+    }
+    if !preferred(routes, id, fallback, selection) { return }
+    selection.winner = id
+    selection.fallback = fallback
+    selection.winning.truncate(0)
+    for i in 0..selection.current.size { selection.winning.push(selection.current.at(i)) }
+}
+
+priv fn path_step(token: RouteToken, pc: u64, path: str, mut at: u64, mut selection: Selection) -> bool {
+    match token.op {
+        .Slash => {
+            if at == path.len() || path.byte(at) != '/' { return false }
+            at += 1
+        },
+        .Text => {
+            if !path[at..].starts_with(token.text) { return false }
+            at += token.text.len()
+        },
+        .Open => selection.retry.push(PathChoice {
+            target: token.jump, at, size: selection.current.size, history: selection.history,
+        }),
+        .Close => {},
+        .Capture | .Rest => {
+            let start = at
+            let rest = token.op == .Rest
+            if rest {
+                at = path.len()
+            } else {
+                while at < path.len() && path.byte(at) != '/' && path.byte(at) != '.' { at += 1 }
+                if at == start { return false }
+            }
+            selection.current.push(PathSpan { token: pc, start, end: at, rest })
+        },
+    }
+    true
+}
+
+// Decode the search once and only after a constrained pathname has matched.
+priv fn matches_search(program: RoutePattern, raw: str, mut selection: Selection) -> Option<bool> {
+    if raw.is_empty() { return .Some(false) }
+    if !selection.query_parsed {
+        for field in raw.split_views("&") {
+            if !field.is_empty() { selection.query.push(decode_field(field)) }
+        }
+        selection.query_parsed = true
+    }
+    for item in program.search {
+        let work = (selection.query.len() + 1) * std.num.max<u64>(item.values.len(), 1)
+        if work > selection.remaining { return .None }
+        selection.remaining -= work
+        if item.values.is_empty() && !includes_pair(selection.query, item.key, "") { return .Some(false) }
+        for value in item.values {
+            if !includes_pair(selection.query, item.key, value) { return .Some(false) }
+        }
+    }
+    .Some(true)
+}
+
+// Only ranges are saved during dispatch. Materialise keys and decoded
+// parameter values once, after method, specificity and registration ties.
+priv fn match_candidate(routes: [Route], id: u64, method: str, path: str, query: str,
+                        mut selection: Selection) -> bool {
+    let program = routes[id - 1].program
+    let constrained = !program.search.is_empty()
+    let pc: u64 = 0
+    let at: u64 = 0
+    let histories: u64 = 0
+    selection.history = 0
+    selection.retry.clear()
+    selection.current.truncate(0)
+    // Deep independent literal optionals can rejoin at the same cursor.
+    // Share these states only while every preceding capture is identical.
+    let visited: Set<u64> = []
+    loop {
+        while pc < program.tokens.len() {
+            if selection.remaining == 0 { return false }
+            selection.remaining -= 1
+            let token = program.tokens[pc]
+            if program.branches > 8 && token.op == .Open {
+                let key = (selection.history * program.tokens.len() + pc) * (path.len() + 1) + at
+                if visited.contains(key) { break }
+                visited.insert(key)
+            }
+            let start = at
+            if !path_step(token, pc, path, mut at, mut selection) { break }
+            if program.branches > 8 && (token.op == .Capture || token.op == .Rest) {
+                histories += 1
+                selection.history = histories
+            }
+            let work = at - start
+            if work > selection.remaining { return false }
+            selection.remaining -= work
+            pc += 1
+        }
+        if pc == program.tokens.len() && at == path.len() {
+            if constrained {
+                let .Some(ok) = matches_search(program, query, mut selection) else { return false }
+                if !ok { return true }
+                constrained = false
+            }
+            consider(routes, id, method, mut selection)
+        }
+        let .Ok(choice) = (try selection.retry.pop()) else { break }
+        pc = choice.target
+        at = choice.at
+        selection.history = choice.history
+        selection.current.truncate(choice.size)
+    }
+    true
+}
+
+priv fn scan_routes(router: Router, method: str, path: str, query: str, mut selection: Selection) -> bool {
+    let end = std.text.find_byte_in(path, 1, path.len(), '/')
+    let first = router.index.first.lookup(path[1..end]) ?? 0
+    let second: u64 = 0
+    if end < path.len() && router.index.second.len() > 0 {
+        let stop = std.text.find_byte_in(path, end + 1, path.len(), '/')
+        second = router.index.second.lookup(path[end + 1..stop]) ?? 0
+    }
+    let fixed = router.index.fixed.lookup(path) ?? 0
+    for head in [fixed, first, second, router.index.other] {
+        let id = head
+        while id != 0 {
+            if !match_candidate(router.routes, id, method, path, query, mut selection) { return false }
+            id = router.routes[id - 1].previous
+        }
+    }
+    true
+}
+
+priv fn bind_winner(route: Route, path: str, spans: PathSpans, mut req: Request) -> bool {
+    // Global middleware may have rewritten the target and its parameters.
+    // Only captures belonging to this route are visible to scoped hooks.
+    req.params.clear()
+    for i in 0..spans.size {
+        let span = spans.at(i)
+        let key = route.program.tokens[span.token].text
+        if key.is_empty() { continue }
+        let value = ""
+        if (try std.url.decode_segment(path[span.start..span.end], mut value)) is .Err(_) { return false }
+        req.params.push(Param { name: key.clone(), value })
+    }
+    req.route = route.name.clone()
+    true
+}

@@ -2,17 +2,11 @@
 /// POST parameter at the same URL. Equal-rank matches keep registration order.
 namespace plasma
 
-priv enum Segment {
-    Literal(str),
-    Param(str),
-    Rest(str),
-}
-
 priv struct Route {
     method: str,
     name: str,
-    parts: Vec<Segment>,
-    rank: str,
+    program: RoutePattern,
+    previous: u64,
 }
 
 priv struct Asset {
@@ -27,6 +21,7 @@ pub struct Router {
     /// Optional action name for unmatched requests. An empty name uses Plasma’s 404.
     pub default_handler: str = "",
     priv routes: Vec<Route> = [],
+    priv index: RouteIndex = RouteIndex {},
     priv assets: Vec<Asset> = [],
     priv templates: Vec<str> = [],
     priv dev: str = "",
@@ -44,18 +39,6 @@ priv fn valid_method(method: str) -> bool {
     false
 }
 
-priv fn decode_path(path: str) -> Option<Vec<str>> {
-    if !path.starts_with("/") { return .None }
-    let parts: Vec<str> = []
-    let raw = path.split_views("/")
-    for i in 1..raw.len() {
-        let value = ""
-        if (try std.url.decode_segment(raw[i], mut value)) is .Err(_) { return .None }
-        parts.push(move value)
-    }
-    .Some(parts)
-}
-
 /// Register a nested route map. A child "/" uses the group's own URL.
 /// Both path and name prefixes are restored before the next sibling.
 pub fn Router.group(
@@ -65,7 +48,7 @@ pub fn Router.group(
     register: |mut Router| -> (),
 ) {
     if router.problem.len() > 0 { return }
-    if !prefix.starts_with("/") || (prefix.len() > 1 && prefix.ends_with("/")) || name.is_empty() {
+    if !prefix.starts_with("/") || prefix.contains("?") || (prefix.len() > 1 && prefix.ends_with("/")) || name.is_empty() {
         router.problem = "Invalid route group $prefix ($name)"
         return
     }
@@ -91,53 +74,29 @@ pub fn Router.form(mut router: Router, pattern: str, name: str) {
 priv fn nested_path(router: Router, path: str) -> str {
     if router.base.is_empty() || !path.starts_with("/") { return path.clone() }
     if path == "/" { return router.base.clone() }
+    if path.starts_with("/?") { return "${router.base}${path[1..]}" }
     "${router.base}$path"
 }
 
-/// Register a named route. This first grammar accepts literals, whole-segment
-/// :parameters and a terminal *rest. Reject unsupported syntax before listening.
+/// Register an origin-form pattern. Optional groups, affixes, variables,
+/// terminal wildcards and search constraints share one compiled declaration.
 pub fn Router.add(mut router: Router, method: str, path: str, action: str) {
     if router.problem.len() > 0 { return }
     let pattern = nested_path(router, path)
     let name = "${router.scope}$action"
-    if !valid_method(method) || action.len() == 0 || !pattern.starts_with("/") ||
-        pattern.contains("?") || pattern.contains("#") || pattern.contains("(") ||
-        pattern.contains(")") {
+    if !valid_method(method) || action.is_empty() || router.index.source_bytes + pattern.len() > 16_777_216 {
         router.problem = "Invalid route $method $pattern ($name)"
         return
     }
-    let raw = pattern.split_views("/")
-    let rank = ""
-    let parts: Vec<Segment> = []
-    let keys: Vec<str> = []
-    for i in 1..raw.len() {
-        let part = raw[i]
-        if part.starts_with(":") || part.starts_with("*") {
-            let rest = part.starts_with("*")
-            let key = part[1..].clone()
-            if key.len() == 0 || key.contains("*") || key.contains(":") ||
-                (rest && i + 1 != raw.len()) || keys.contains(key) {
-                router.problem = "Invalid capture $part in $pattern"
-                return
-            }
-            keys.push(key.clone())
-            if rest {
-                rank.push("1")
-                parts.push(.Rest(key))
-            } else {
-                rank.push("2")
-                parts.push(.Param(key))
-            }
-        } else {
-            if part.contains("*") || part.contains(":") {
-                router.problem = "Unsupported pattern $pattern"
-                return
-            }
-            rank.push("3")
-            parts.push(.Literal(part.to_owned()))
-        }
+    let .Some(program) = compile_route(pattern) else {
+        router.problem = "Invalid route pattern $pattern ($name)"
+        return
     }
-    router.routes.push(Route { method: method.clone(), name, parts, rank })
+    router.index.source_bytes += pattern.len()
+    let id = router.routes.len() + 1
+    if router.index.names.lookup(name).is_none() { let _ = router.index.names.put(name.clone(), id) }
+    let previous = index_route(mut router.index, program, id)
+    router.routes.push(Route { method: method.clone(), name, program, previous })
 }
 
 /// The file path comes exclusively from the trusted application manifest.
@@ -155,32 +114,76 @@ pub fn Router.validate(router: Router) -> Result<(), str> {
     if router.problem.len() > 0 { .Err(router.problem.clone()) } else { .Ok(()) }
 }
 
-// Blood's HTTP router accepts encoded slashes only in explicit parameter
-// slots. Register each shape once, using positional names so overlapping
-// routes agree. Plasma still selects the method and decodes the raw values.
+// The Blood worker accepts encoded slashes only in named placeholder
+// segments. Preserve regular literal segments, generalise mixed captures
+// and leave final validation to the route program. Non-encoded requests
+// also have the ordinary wildcard worker lane.
 fn Router.worker_patterns(router: Router) -> Vec<str> {
     let patterns: Vec<str> = []
+    let seen: Set<str> = []
     for route in router.routes {
-        let path = ""
-        let captures: u64 = 0
-        let named = false
-        for part in route.parts {
-            path.push("/")
-            match part {
-                .Literal(s) => std.url.encode_component(mut path, s),
-                .Param(_) => {
-                    path.push("{p$captures}")
-                    captures += 1
-                    named = true
-                },
-                .Rest(_) => {
-                    path.push("*rest")
-                    captures += 1
-                },
+        let program = route.program
+        let named = for token in program.tokens {
+            if token.op == .Capture { break true }
+        } else { false }
+        if !named { continue }
+        // Walk distinct branch choices without expanding a power set. For
+        // example ten nested groups have eleven possible paths. Only the
+        // worker's encoded-slash lanes need this bounded registration pass.
+        let omitted: Vec<u64> = []
+        for _ in 0..256 {
+            let path = ""
+            let part = ""
+            let captures: u64 = 0
+            let cursor: u64 = 0
+            let next: u64 = 0
+            let prefix: u64 = 0
+            let variable = false
+            let rest = false
+            let i: u64 = 0
+            while i < program.tokens.len() {
+                let token = program.tokens[i]
+                match token.op {
+                    .Open => {
+                        if cursor < omitted.len() && omitted[cursor] == i {
+                            cursor += 1
+                            i = token.jump
+                            continue
+                        }
+                        next = i
+                        prefix = cursor
+                    },
+                    .Close => {},
+                    .Slash => {
+                        path.push(part)
+                        part = ""
+                        path.push("/")
+                        variable = false
+                    },
+                    .Text => {
+                        if !variable { part.push(token.text.replace("*", "%2A")) }
+                    },
+                    .Capture => {
+                        if !variable {
+                            part = "{p$captures}"
+                            captures += 1
+                            variable = true
+                        }
+                    },
+                    .Rest => { part = "*rest"; rest = true },
+                }
+                i += 1
             }
+            path.push(part)
+            if captures > 0 && captures <= 16 && !(captures == 16 && rest) &&
+                safe_route_path(path) && !seen.contains(path) {
+                seen.insert(path.clone())
+                patterns.push(move path)
+            }
+            if next == 0 { break }
+            omitted.truncate(prefix)
+            omitted.push(next)
         }
-        // Larger patterns still use the ordinary wildcard worker route.
-        if named && captures <= 16 && !patterns.contains(path) { patterns.push(move path) }
     }
     patterns
 }
@@ -192,65 +195,18 @@ fn lookup(params: [Param], name: str) -> Option<str> {
     .None
 }
 
-/// Reverse a named route, encoding parameter slashes as data. A rest
-/// parameter can span several segments.
-pub fn Router.href(router: Router, name: str, params: [Param]) -> Option<str> {
-    for route in router.routes {
-        if route.name != name { continue }
-        let path = ""
-        for segment in route.parts {
-            path.push("/")
-            match segment {
-                .Literal(s) => path.push(s),
-                .Param(k) => {
-                    let v = lookup(params, k)?
-                    if v == "" || v == "." || v == ".." { return .None }
-                    std.url.encode_component(mut path, v)
-                },
-                .Rest(k) => {
-                    let v = lookup(params, k)?
-                    let xs = v.split_views("/")
-                    for i in 0..xs.len() {
-                        if xs[i] == "." || xs[i] == ".." { return .None }
-                        if i > 0 { path.push("/") }
-                        std.url.encode_component(mut path, xs[i])
-                    }
-                },
-            }
-        }
-        return .Some(path)
-    }
-    .None
+/// Supply ordered search pairs separately from the path variables.
+/// Required query values are appended only when absent.
+pub fn Router.href(router: Router, name: str, params: [Param], search: Vec<Param> = []) -> Option<str> {
+    let .Some(id) = router.index.names.lookup(name) else { return .None }
+    route_link(router.routes[id - 1].program, params, search)
 }
 
-/// Generate redirects from the same route map used to match requests.
-pub fn Router.redirect(router: Router, name: str, params: [Param], status: u16 = 302) -> Response {
-    let .Some(path) = router.href(name, params) else { return error(500, "Cannot build redirect") }
+/// Generate local redirects from the same route map used to match requests.
+pub fn Router.redirect(router: Router, name: str, params: [Param], status: u16 = 302,
+                       search: Vec<Param> = []) -> Response {
+    let .Some(path) = router.href(name, params, search) else { return error(500, "Cannot build redirect") }
     plasma.redirect(path, status)
-}
-
-priv fn captures(route: Route, parts: Vec<str>) -> Option<Vec<Param>> {
-    if parts.len() < route.parts.len() { return .None }
-    let params: Vec<Param> = []
-    for i in 0..route.parts.len() {
-        match route.parts[i] {
-            .Literal(s) => if parts[i] != s { return .None },
-            .Param(k) => {
-                if parts[i].len() == 0 { return .None }
-                params.push(Param { name: k.clone(), value: parts[i].clone() })
-            },
-            .Rest(k) => {
-                let value = parts[i].clone()
-                for j in (i + 1)..parts.len() {
-                    value.push("/")
-                    value.push(parts[j])
-                }
-                params.push(Param { name: k.clone(), value })
-                return .Some(params)
-            },
-        }
-    }
-    if route.parts.len() == parts.len() { .Some(params) } else { .None }
 }
 
 priv fn missing(path: str) -> Response { text("Not Found: $path", 404) }
@@ -288,29 +244,21 @@ priv fn resolve(router: Router, mut req: Request, mut strip: bool) -> Option<Res
         strip = req.method == "HEAD"
         return .Some(development_response(router, req.path))
     }
-    let .Some(parts) = decode_path(req.path) else { return unmatched(router, mut req) }
-    let best = ""
-    let fallback = false
-    let allowed: Vec<str> = []
-    for route in router.routes {
-        let .Some(params) = captures(route, parts) else { continue }
-        let via_get = req.method == "HEAD" && route.method == "GET"
-        if route.method != req.method && route.method != "ANY" && !via_get {
-            if !allowed.contains(route.method) { allowed.push(route.method.clone()) }
-            continue
-        }
-        if route.rank > best || (route.rank == best && fallback && !via_get) {
-            best = route.rank.clone()
-            req.route = route.name.clone()
-            req.params = params
-            fallback = via_get
-        }
+    if !req.path.starts_with("/") { return unmatched(router, mut req) }
+    if req.path.len() + req.query_string.len() > 65_536 { return .Some(text("URI Too Long", 414)) }
+    let .Some(path) = normal_route_path(req.path) else { return unmatched(router, mut req) }
+    let selection = Selection {}
+    if !scan_routes(router, req.method, path, req.query_string, mut selection) {
+        return .Some(text("Route match limit exceeded", 400))
     }
-    if best.len() > 0 {
-        strip = fallback
+    if selection.winner > 0 {
+        if !bind_winner(router.routes[selection.winner - 1], path, selection.winning, mut req) {
+            return unmatched(router, mut req)
+        }
+        strip = selection.fallback
         return .None
     }
-    if allowed.len() > 0 { return .Some(denied(req.method, allowed)) }
+    if !selection.allowed.is_empty() { return .Some(denied(req.method, selection.allowed)) }
     for asset in router.assets {
         if req.path == asset.path {
             strip = req.method == "HEAD"
