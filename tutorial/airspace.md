@@ -79,7 +79,7 @@ On the globe, toggle **Major airports** and **Airport links** separately. The bl
 
 ## Connect the live fleet
 
-This step adds the HTTP client and SQLite. Fetch the newly required package before starting.
+This step adds the HTTP client and SQLite. Fetch the new packages before starting.
 
 ```sh
 plasma lesson 3

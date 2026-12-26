@@ -22,6 +22,12 @@ Open the printed address. By default it’s [127.0.0.1 on port 8055](http://127.
 
 Playback needs WebAssembly SIMD, a worker and offscreen canvas support. Use HTTP so the browser can load the worker and renderer. The tutorial apps and the CLI work without a WebAssembly linker.
 
+## Play the global replay
+
+Open `/globe/#tour` to watch a UTC day in one minute. Reduced motion starts the tour paused. The site uses the same renderer and eight compressed track files as `plasma new sky --airspace`. Test a saved segment with `/globe/#flight/2026-12-25/UAL2112.127/52200000`. Each link opens independently, with the clock paused.
+
+The static globe loads only local files. It has no live upstream, persistent recordings or shared controls. For the full app, use [the eight lessons](../tutorial/airspace.md). Keep the [data notes and ODbL](../tutorial/airspace/data/README.md) and imagery credits in the deployment.
+
 ## Run beside Cirrus
 
 Start [Cirrus](../README.md#get-started) on its default port. In a second terminal at the checkout root, run
@@ -51,7 +57,7 @@ The [agent guide](docs.md#working-with-agents) lives at `/docs/working-with-agen
 
 The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. The [framework guide and tutorials](web/reader.html) share [the page layout](web/section.html) with the rest of the site. The [site builder](host/pages.blood) gives each chapter a URL. The [CLI reader](../tutorial/reader/standalone.blood) embeds the same layout, styles, fonts, licences and controls in `bin/tutorial.html` for Cirrus and `bin/airspace.html` for Airspace. Each app serves its own file at `/tutorial`. Lesson links use local headings so the same file also works offline.
 
-Keep the eight Airspace lesson headings in [airspace.md](../tutorial/airspace.md) in order. To include a screenshot, add a Markdown image on its own line with a blank line on either side, such as `![Flights crossing the Atlantic](airspace/screens/atlantic.jpg)`. Place the JPEG under `tutorial/airspace/screens/`. File names can contain lower-case letters, digits and hyphens. The reader embeds each capture directly in the full guide and the relevant lesson. The hosted Airspace pages link to the examples guide even if a companion Cirrus server is configured.
+Keep the eight Airspace lesson headings in [airspace.md](../tutorial/airspace.md) in order. To include a screenshot, add a Markdown image on its own line with a blank line on either side, such as `![Flights crossing the Atlantic](airspace/screens/atlantic.jpg)`. Place the JPEG under `tutorial/airspace/screens/`. File names can contain lower-case letters, digits and hyphens. The reader embeds each capture directly in the full guide and the relevant lesson. The hosted Airspace pages link to `/globe/`. Flight links in the native guide open at the application root. The static book adds the `/globe/` prefix.
 
 Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. Until the preview ships, keep the public download on v0.1.0-alpha.1 with Blood 0.0.22. At publication, update the quick start, framework guide, `llms.txt` and the public version constants in `tests/landing.py` together. The landing test checks release links separately from the local CLI and compiler versions.
 
@@ -61,7 +67,7 @@ At startup the worker times a small sample of the background. If it consistently
 
 ## Static hosting
 
-For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide and both tutorials. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. No application server or database is needed. The local companion links stay hidden.
+For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide and both tutorials. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. Serve `globe/data/tracks-*.gz` as `application/gzip` without setting `Content-Encoding`. The browser checks the compressed length and inflates the bytes itself. No application server or database is needed. The local companion links stay hidden.
 
 Use a clean directory for deployments. The local Blood host serves only registered paths. A general static host may serve everything it finds in the upload.
 

@@ -1,6 +1,6 @@
 ---
 name: plasma-start
-description: Set up a new Plasma web app in Blood, choose a starter or Cirrus lesson, run the local server, and verify the native build.
+description: Set up a new Plasma web app in Blood, choose a starter or tutorial lesson, run the local server, and verify the native build.
 license: MIT
 ---
 
@@ -10,11 +10,9 @@ Check for `plasma.json` first. In an existing app, read its `entry`, `binary` an
 
 ## Obtain the CLI
 
-Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.23. A first build needs Git, a C toolchain and access to pinned packages. If Plasma is missing, build it in a separate checkout. Use an existing compatible checkout when available.
+Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.23. A first build needs Git, a C toolchain and access to pinned packages. For Airspace, use a local v0.1.0-alpha.2 source checkout. Run the build commands below inside that checkout. The published v0.1.0-alpha.1 release uses Blood 0.0.22.
 
 ```sh
-git clone https://github.com/plasmaframework/plasma.git
-cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
@@ -31,14 +29,15 @@ The resulting `bin/plasma` carries its own starters and skills. Use its absolute
 - `plasma new harbour --stream` demonstrates streamed frames and a hydrated trip note.
 - `plasma new library --albums` builds a SQLite editor with conflict checks.
 - `plasma new parcel --uploads` inspects multipart submissions without saving them.
+- `plasma new sky --airspace` creates the global flight explorer. Add `--lesson 1` to start the eight lessons. The complete app has a one-minute tour at `/#tour`, a guide at `/tutorial` and one shared playback room. Use `AIRSPACE_OFFLINE=1` for local tests and dedicated SQLite files.
 - `plasma new cirrus --weather` creates the finished example. Add `--lesson 1` to begin the tutorial. Advance one step at a time using `plasma lesson 2` and so on from the app root. Review any conflicting changes before continuing.
 
 Choose a new directory. The generator refuses even an empty existing directory. For an older app, `plasma skills install` adds missing guidance without replacing local edits.
 
 ## Verify the first change
 
-Enter the app directory, inspect `AGENTS.md` and run `blood pkg fetch` before `plasma test`. Fetch again at Cirrus lesson five when the lock gains SQLite. Make the requested change and cover a successful request and a failure. Run `plasma test` again, then `plasma build`. The binary is `bin/app` or `bin/weather`. Start it from the project root so assets resolve.
+Enter the app directory, inspect `AGENTS.md` and run `blood pkg fetch` before `plasma test`. Fetch again at Airspace lesson three or Cirrus lesson five for SQLite. Make the requested change and cover a successful request and a failure. Run `plasma test` again, then `plasma build`. Read `plasma.json` for the binary name. Start it from the project root so assets resolve. Airspace lesson eight embeds its registered assets for standalone use.
 
 For interactive work use `plasma dev`, open `http://127.0.0.1:8055/` and refresh after edits. If the port is busy, choose another with `--port 8056`. A failed rebuild leaves the last working server up, so inspect the compiler output. Stop only servers you started for tests. Report the working URL, command results and remaining limitations.
 
-Plasma and Blood are pre-alpha. Use disposable data. A local preview is not a production deployment.
+Plasma is a developer alpha and Blood is pre-alpha. Use disposable data. A local preview is not a production deployment.

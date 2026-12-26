@@ -12,7 +12,7 @@ Run `plasma new hello` in a separate directory. Enter the generated hello projec
 
 ## Starter apps
 
-- `plasma new sky --airspace` builds a global flight tracker in the local preview. Add `--lesson 1` to start with a globe. Run `blood pkg fetch` once inside the new project, then use `plasma lesson N` to advance one step at a time. Fetch again after lesson three adds SQLite.
+- `plasma new sky --airspace` builds a global flight tracker in the local preview. Add `--lesson 1` to start with a globe. Run `blood pkg fetch` once inside the new project, then use `plasma lesson N` to advance one step at a time. Fetch again when lesson three adds the HTTP client and SQLite.
 - `plasma new harbour --stream` shows deferred frames, enhanced navigation, hydration and hot updates.
 - `plasma new parcel --uploads` inspects buffered multipart submissions.
 - `plasma new library --albums` edits SQLite records with HTML forms and revision checks.
@@ -20,7 +20,7 @@ Run `plasma new hello` in a separate directory. Enter the generated hello projec
 
 ## Agent Skills
 
-- [plasma-start](/skills/plasma-start/SKILL.md) covers setup, local development, builds and the weather tutorial.
+- [plasma-start](/skills/plasma-start/SKILL.md) covers setup, local development, builds and both illustrated tutorials.
 - [plasma-routes](/skills/plasma-routes/SKILL.md) covers handlers, HTML, JSON, form actions, middleware and tests.
 - [plasma-data](/skills/plasma-data/SKILL.md) covers fake HTTP responses, bound SQL values and transactions.
 
@@ -29,8 +29,9 @@ Run `plasma new hello` in a separate directory. Enter the generated hello projec
 - [Working with agents](/docs/working-with-agents/)
 - [Framework guide](/docs/)
 - [Starter walkthroughs](/docs/examples/)
-- [Full guide in Markdown](https://raw.githubusercontent.com/plasmaframework/plasma/main/site/docs.md)
+- [Published guide in Markdown](https://raw.githubusercontent.com/plasmaframework/plasma/main/site/docs.md)
 - [Explore the static replay](/globe/)
 - [Build Airspace in eight lessons](/airspace/)
+- [Play the one-minute global replay](/globe/#tour)
 - [Cirrus weather tutorial](/tutorial/)
 - [Record collection editor](https://github.com/plasmaframework/album-editor/blob/main/TUTORIAL.md)

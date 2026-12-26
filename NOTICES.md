@@ -14,9 +14,17 @@ Keep the applicable notices with redistributed builds. The static site includes 
 
 Weather data by [Open-Meteo](https://open-meteo.com/), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The forecast snapshot is indexed by city. The Sydney archive adapts ERA5 data from the Copernicus Climate Change Service into compressed CSV and SQLite. See the [data notes](data/README.md) for the sources, dates, transformations and credits. Preserve attribution and indicate further changes. The [service terms](https://open-meteo.com/en/terms) apply to live requests. The free API is for non-commercial use.
 
+## Airspace data and imagery
+
+Flight data © [ADSB.lol contributors](https://www.adsb.lol/docs/open-data/historical), adapted under the [Open Database Licence 1.0](tutorial/airspace/data/LICENSE-ODbL.txt). The [data notes](tutorial/airspace/data/README.md) describe the source day, filters, interpolation, inferred links, download paths and binary format. The replay, inferred connections and local flight recordings are shared under this licence. Airport coordinates come from [OurAirports](https://ourairports.com/data/) in the public domain.
+
+Earth imagery courtesy of NASA Earth Observatory. Reto Stöckli created the December 2004 Blue Marble and Joshua Stevens the 2016 Black Marble using Suomi NPP VIIRS data. The app reprojects and shades both images. See the [complete credits](tutorial/airspace/public/credits.txt). Screenshots in `tutorial/airspace/screens/` show the same sources.
+
+Device pairing uses [Project Nayuki’s QR Code generator 1.8.0](https://www.nayuki.io/page/qr-code-generator-library) under the MIT licence. Its copyright and permission notice appear in [the local module](tutorial/airspace/public/qr.js).
+
 ## Fonts
 
-The site and the standalone Cirrus tutorial use two families under the SIL Open Font License 1.1. The tutorial embeds both licences under **Licences**. Keep the corresponding notices with the fonts.
+The site, Airspace and both standalone tutorials use two families under the SIL Open Font License 1.1. Each tutorial embeds both licences under **Licences**. Keep the corresponding notices with the fonts.
 
 - `mono.woff` is DM Mono, copyright 2020 The DM Mono Project Authors. [Licence](site/web/assets/OFL-dm-mono.txt)
 - `space.woff` and `bold.woff` are Space Grotesk, copyright 2020 The Space Grotesk Project Authors. [Licence](site/web/assets/OFL-space-grotesk.txt)

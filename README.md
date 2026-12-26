@@ -2,17 +2,19 @@
 
 A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](https://docs.remix.run/) as its design reference. Define named routes, return HTML or JSON, and test the same request handler in memory or over HTTP.
 
-[Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1)
+[Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Airspace tutorial](tutorial/airspace.md) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1)
 
 > **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.23/.github/SECURITY.md). Use disposable data and keep this out of production.
 
 ## Get started
 
-Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
+This checkout contains the **v0.1.0-alpha.2 developer preview**. Build from source to try Airspace, parallel loaders, event channels and optimistic updates. Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
 
-**Use a prebuilt CLI.** Download the unsigned ARM64 archive for Apple silicon or Linux with glibc and the accompanying `SHA256SUMS`. Compare its SHA-256 digest using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract to an empty directory, add that directory to PATH and run `plasma --version`. Expect `0.1.0-alpha.1`. Keep the licences with the executable.
+The published [v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) uses [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and includes Cirrus. Download the unsigned ARM64 archive for Apple silicon or Linux with glibc and the accompanying `SHA256SUMS`. Compare its SHA-256 digest using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract to an empty directory, add that directory to PATH and run `plasma --version`. Expect `0.1.0-alpha.1`. Keep the licences with the executable.
 
-**Build from source.** Start in the root of this checkout.
+### Build the preview
+
+Start in the root of this checkout.
 
 ```sh
 blood --version
@@ -20,10 +22,10 @@ blood pkg fetch
 (cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
 export PATH="$PWD/bin:$PATH"
-plasma --help
+plasma --version
 ```
 
-This builds a native CLI and the illustrated guide. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
+Expect `0.1.0-alpha.2`. This builds a native CLI and two illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
 
 ### Start a small app
 
@@ -41,6 +43,27 @@ Open [the greeting](http://127.0.0.1:8055/hello/Sydney), edit `app/main.blood` a
 The default port is **8055**, because it spells **BOSS** if you squint. This concludes the technical justification.
 
 The [framework guide](site/docs.md) includes runnable examples for routes, forms, middleware, HTTP and SQLite. [Working with agents](site/docs.md#working-with-agents) includes a first prompt.
+
+### Fly around Earth in a minute
+
+[Airspace](tutorial/airspace.md) replays 25 December 2026 UTC using 1,237,756 sampled positions from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical). The globe, Earth imagery, flight data and eight lessons are in the CLI.
+
+```sh
+cd "$(mktemp -d)"
+plasma new sky --airspace
+cd sky
+blood pkg fetch
+plasma test
+plasma dev
+```
+
+Open [the one-minute tour](http://127.0.0.1:8055/#tour) or the [tutorial](http://127.0.0.1:8055/tutorial). Press Play if your browser prefers reduced motion. Switch on **Light trails**, search for `UAL2112`, then choose **Share flight** to reopen that segment at the same time. To start from scratch, run `plasma new sky --airspace --lesson 1` in a fresh folder, then `plasma lesson 2` inside `sky`. Fetch packages again at lesson three.
+
+Use **Pair devices** to share the camera and playback clock. For a phone on trusted Wi-Fi start with `HOST=0.0.0.0 plasma dev` and visit the computer’s LAN address on both devices. There’s one room per server with no sign-in. Everyone who can reach it can change the view and read the recordings.
+
+**Live** requests a global snapshot of 19 airliner types. The [keyless feed](https://www.adsb.lol/docs/open-data/api) has a shared IP allowance. The server waits at least four minutes between attempts and keeps the last twelve snapshots in SQLite. Set `AIRSPACE_OFFLINE=1` to disable upstream requests. Use dedicated `AIRSPACE_FEED_DB` and `AIRSPACE_DB` files for snapshots and playback. The replay works offline. Gaps in reception, interpolation and inferred airport labels make this unsuitable for navigation or flight planning.
+
+Stop the dev server and run `plasma build`. Copy `bin/airspace` to a writable directory on a matching machine and start it there. The final lesson embeds the complete replay and guide. Local room history and recordings stay in the original directory. Keep the [data credits and open licence](tutorial/airspace/data/README.md) with the app.
 
 ### Build Cirrus
 
@@ -116,6 +139,7 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 - [Runtime](runtime/routes.blood) matches methods and paths, builds links and serves registered files. The starters use `plasma.WorkerApp` for bounded concurrency. The serial `plasma.App` layer remains available. `Router.fetch` and [the HTTP server](runtime/transport.blood) use the same dispatcher.
 - [Forms](runtime/forms.blood) decode URL-encoded fields and keep rejected values for redisplay. Group related routes, pair a GET page with its POST action and redirect to a named route after a save. [Middleware](runtime/middleware.blood) can share typed state within one request.
 - [HTML](runtime/html.blood) escapes text and keeps trusted markup explicit. [Cirrus](cirrus/controller.blood) maps requests to [forecast](cirrus/forecast.blood) and [journal](cirrus/notes.blood) actions.
+- [Parallel loaders](LOADERS.md) combine independent reads with per-source deadlines and bounded caching. [Event channels](EVENTS.md) let browsers reconnect, replay missed updates and recover from gaps. [Optimistic actions](ACTIONS.md) update a control immediately and reconcile rejected or conflicting writes.
 - [CLI](cli/main.blood) creates projects, watches Blood sources, runs tests and builds standalone applications. [Plasma ’88](site/README.md) is a separate site with a Blood renderer compiled to WebAssembly.
 
 ## Current limits

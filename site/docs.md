@@ -122,6 +122,12 @@ Use `form.get` for the first value and `form.all` for repeated names. The `requi
 
 For a page and action with independent route names, use `routes.form_routes("/", plasma.FormRoutes { page: "home", action: "inspect" })`. The [Parcel starter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.1/tutorial/uploads/main.blood.in) uses this pair for a file inspector.
 
+### Show an edit immediately
+
+For a shared control, return `plasma.action_snapshot(revision, state)` from a read route. Serve `plasma.actions_script()` as JavaScript and import `createActions` in the browser. Its optimistic callback predicts the next view while a POST is pending. Supply a component’s abort signal or dispose the store when the control goes away.
+
+Check access in the handler, then use `req.action_revision()` to read the submitted version. Compare and write in the same transaction. Increment the revision on success. Return the current snapshot with status 409 if another browser won the race, or 422 for invalid fields. The store can then restore confirmed state and apply the remaining edits in order. In Airspace, try pausing a paired globe while offline.
+
 ### Inspect multipart uploads
 
 Run `plasma new parcel --uploads`, enter `parcel`, then run `blood pkg fetch` and `plasma dev`. Choose one to three sample files. Submit an empty file, then try one larger than 128 KiB to see a 413 response. The form works without JavaScript.
@@ -176,6 +182,12 @@ The live client uses `plasma.client.Live`. Construct a request with `plasma.clie
 
 The default timeout is 60 seconds and the response limit is 8 MiB. Override `timeout_ms` and `max_response_bytes` on the request. For repeatable tests, provide `plasma.client.Fake` and register the responses you expect.
 
+### Load independent sources together
+
+`plasma.client.fetch_all` accepts multiple HTTP requests. For a mix of local and remote reads, implement `plasma.Loader` and provide an application-owned `plasma.LoadCache`. Give each `plasma.Load` a server-defined key and deadline. Pass the request’s cancellation callback to `cache.load_all(jobs, cancelled, 3)` to run up to three at once. Results stay in input order. Use `load_each` for a serial callback as each result arrives.
+
+A positive `ttl_ms` allows concurrent callers to share a successful read. Keep private responses out of a shared cache. Cancellation is cooperative, so bound network time and check for cancellation between operations. In Airspace lesson two the day, airports and connection index fail independently. Losing an index still leaves the other layers usable.
+
 ## SQLite
 
 Use `plasma.sqlite.Database.open` with a private path or `":memory:"`. Close the connection with `defer` and bind values with `?` placeholders. Use `execute` for one statement, `one` for an optional row and `query` for a list of rows. A transaction callback commits when it returns `.Ok` and rolls back on `.Err`.
@@ -221,6 +233,12 @@ Use `HOST` and `PORT` to choose the listening address. The default is `127.0.0.1
 ### Concurrent requests
 
 `plasma.serve_concurrent` uses a bounded pool so a slow lookup can leave another worker free to answer a request. The default limit is 32 requests in flight. A full pool returns 503. Check `cancelled()` after a wait and before expensive work. Disconnecting cannot undo a completed write.
+
+### Keep several browsers up to date
+
+Provide `plasma.Events.Memory(plasma.EventOptions {})` and run `plasma.serve_live`. Return `plasma.event_stream(req, "board")` from an authorised GET route. After committing a change and releasing any lock, publish a small snapshot with `plasma.Events.publish`. An idle listener keeps a cursor into the shared history and leaves request workers available.
+
+On the browser, connect with `EventSource`. Apply newer revisions and ignore duplicates. On reconnect the browser sends the last event ID. If its history is gone, the server sends `reset`. Load a fresh snapshot on `open` and `reset` to catch up. Close the stream when the component leaves the page. Airspace lesson seven uses this pattern for its shared playback controls.
 
 ## Working with agents
 

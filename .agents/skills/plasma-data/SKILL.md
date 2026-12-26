@@ -43,4 +43,6 @@ test "only save a successful reply" {
 }
 ```
 
+For mixed sources, provide `plasma.Loader` and use `plasma.LoadCache` with server-defined keys. Test one slow or failing source alongside a working one. Bound HTTP waits and check cancellation. Keep authenticated results out of a shared cache unless access is isolated. In Airspace use `AIRSPACE_OFFLINE=1`, `AIRSPACE_DB` and `AIRSPACE_FEED_DB` with fresh files outside the public directories.
+
 Use isolated fixtures for write tests. For a real app, also test the error branch and read the saved value back after reopening. The [package guide](https://github.com/plasmaframework/plasma/blob/main/PACKAGES.md) covers concurrent requests and rollback.

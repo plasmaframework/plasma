@@ -56,6 +56,30 @@ python -B tests/browser.py --app "$work/cirrus" --binary "$work/cirrus/bin/weath
 
 Use `--engine chromium` for a focused browser run. The [site checks](site/README.md#check-the-site) cover the intro and the static reader. The site build requires `wasm-ld`.
 
+## Test the global flight explorer
+
+Build the CLI first. These checks use the committed [replay](tutorial/airspace/data/README.md), temporary databases and a local replacement for the live provider. Leave public feeds out of automated tests.
+
+```sh
+export PATH="$PWD/bin:$PATH"
+python -B tests/events.py
+python -B tests/loaders.py
+python -B tests/airspace_feed.py --browsers
+python -B tests/airspace.py --screens
+node --test framework/parity/airspace.test.mjs
+
+flight=$(mktemp -d)
+(cd "$flight" && plasma new sky --airspace && cd sky && blood pkg fetch && plasma build)
+python -B tests/airspace.py --app "$flight/sky"
+python -B tests/airspace_room.py "$flight/sky" --browsers
+python -B tests/airspace_browser.py "$flight/sky"
+python -B tests/airspace_tour.py "$flight/sky"
+```
+
+`--screens` opens every lesson in Chromium and checks the result against a fresh project. The standalone checks start with an empty PATH and no source files. The browser suite uses three engines for desktop and phone controls, repeated callsigns, incomplete downloads, recovery without WebGL and a rejected edit. The real-time tour checks separate observers and a late join over a full minute. Add `--engine firefox` or `--engine webkit` to that last command to repeat it.
+
+Use [the event guide](EVENTS.md), [loader guide](LOADERS.md) and [optimistic action guide](ACTIONS.md) for the corresponding framework checks. The action comparison below uses the locked development dependencies. The [preparation script](tools/prepare-airspace.py) is for rebuilding the observation files. A normal build does not download the source archive.
+
 ## Compare with Remix
 
 Install Node 24 with npm for these optional comparisons. Keep the dependencies in [framework/parity](framework/parity/package.json). The reference imports Remix 3.5.0 and pins the matching UI package to 0.16.0. It uses the same saved forecasts and page templates as Cirrus. It has its own request handling, queries and data model.
@@ -63,6 +87,7 @@ Install Node 24 with npm for these optional comparisons. Keep the dependencies i
 ```sh
 npm ci --prefix framework/parity --include=dev --ignore-scripts
 python -B tests/actions.py
+python -B tests/actions_live.py
 python -B tests/chains.py
 python -B tests/uploads.py
 python -B tests/streams.py
@@ -72,7 +97,7 @@ python -B tests/weather.py --remix
 
 The action comparison runs 24 requests through Remix 3.5.0 and a generated Plasma app over HTTP. It compares named routes, redirects, custom unmatched responses, repeated form fields, validation failures and the order of middleware calls. In the malformed `/%ZZ` case, both in-memory routers can use the default handler. Blood’s HTTP parser rejects the request with 400 before dispatch. The other 23 requests match. The package comparison exercises Fetch and the Remix SQLite adapter. The Cirrus comparison checks eleven requests, including invalid inputs. It compares JSON, the main element, the exact remaining HTML differences, static assets and journal behaviour. Pass `--reference PATH` to `tests/weather.py` to add a full-document comparison with an independently supplied native Cirrus executable.
 
-The chain comparison checks 21 requests in memory and over HTTP. The upload suite compares 42 form submissions, including one-byte chunks, and tests the script-free Parcel workflow. The streaming suite checks wire framing, cancellation, overload, deferred results and the Harbour browser example.
+The live action comparison checks conditional updates, conflicts and rejected form data against the pinned reference. Optimistic rollback and delivery order are also checked against the Plasma browser store. The chain comparison checks 21 requests in memory and over HTTP. The upload suite compares 42 form submissions, including one-byte chunks, and tests the script-free Parcel workflow. The streaming suite checks wire framing, cancellation, overload, deferred results and the Harbour browser example.
 
 A passing example establishes only the paths it exercises. Record remaining differences when adding a comparison. Never import a development reference from the runtime, generated project or website.
 

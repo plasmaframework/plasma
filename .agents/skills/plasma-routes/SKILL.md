@@ -36,3 +36,7 @@ Run `plasma test`. For dynamic routes, read `req.param("id")` and `req.query("q"
 - Inside a matched handler, wrap per-request state with `plasma.Context.new` and `through`. Use `with_form` with `plasma.FormOptions { strict: true }` to return 415 for unsupported media types. The current reader handles URL-encoded text only.
 
 Test the result, status, Location header and rejected writes. Check the form in a browser as well as in memory. See the [framework examples](https://github.com/plasmaframework/plasma/blob/main/site/docs.md#forms-and-actions) for complete form and middleware tests.
+
+## Share a control
+
+For a small shared record, authorise the request, validate `req.action_revision()` and compare the revision inside the write transaction. Return `plasma.action_snapshot` with status 409 on a conflict. Publish the new revision through `plasma.Events` only after committing. Test a stale write, an interrupted event stream and two browsers receiving the same revision. Keep a snapshot route for initial reads and gaps. Never use a channel name or a QR code as proof of access.

@@ -1,5 +1,5 @@
 /// Build and serve an explicit list of public site files.
-/// The CLI and generated weather projects never need the film or the linker.
+/// The CLI and its generated projects do not require the intro or a Wasm linker.
 namespace showcase
 
 const ROOT: str = "site/out"
