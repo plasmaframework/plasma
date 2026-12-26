@@ -111,9 +111,20 @@ def exercise(browser,site,broken):
                 # first part must never be mistaken for a playable midnight.
                 page.add_init_script("window.Worker=class{constructor(){throw Error('No workers')}}")
                 data.release.set()
+            else:
+                page.add_init_script("""window.Worker=class extends Worker {
+                    constructor(...args) {
+                        super(...args)
+                        this.addEventListener('message',({data})=>{
+                            if (data.index===0 && data.buffer instanceof ArrayBuffer)
+                                document.documentElement.dataset.openedInWorker='yes'
+                        })
+                    }
+                }""")
             page.goto(base+'#tour',wait_until='domcontentloaded')
             if broken:
                 expect(page.locator('#tourRegion')).to_have_text('Europe',timeout=20000)
+                expect(page.locator('html')).to_have_attribute('data-opened-in-worker','yes')
                 expect(page.locator('#tourCount')).to_have_text(re.compile(r'[1-9][0-9,]*'))
                 expect(page.locator('#earth')).to_have_attribute('data-renderer',re.compile('webgl|canvas'))
                 expect(page.locator('#scope')).to_have_text('Loading tracks')
@@ -148,6 +159,9 @@ def exercise(browser,site,broken):
             expect(page.locator('#callsign')).to_have_text('UAL2441')
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
             assert not errors,errors
+    except BaseException:
+        print('Replay requests',data.first,'page errors',errors,flush=True)
+        raise
     finally:
         page.close()
 

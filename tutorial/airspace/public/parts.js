@@ -35,21 +35,31 @@ export async function unpack(bytes) {
   return read(stream,LIMIT,false)
 }
 
-export async function download(index,size) {
+export async function download(index,size,signal) {
+  signal?.throwIfAborted()
   const controller=new AbortController()
+  const cancel=()=>controller.abort()
+  signal?.addEventListener('abort',cancel,{once:true})
   const timer=setTimeout(()=>controller.abort(),45000)
   try {
     const url=new URL(`../data/tracks-${index}.gz?v=2`,import.meta.url)
     const res=await fetch(url,{signal:controller.signal})
     if (!res.ok || !res.body) throw Error('Missing observations')
     return await read(res.body,size,true)
-  } finally { clearTimeout(timer) }
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort',cancel)
+  }
 }
 
 // On an active tour, network reads and inflation continue even while the
 // main thread paints. Only validated, bounded buffers cross the worker port.
 if (typeof WorkerGlobalScope!=='undefined' && self instanceof WorkerGlobalScope) {
   self.onmessage=async ({data:{index,size}})=>{
+    if (typeof DecompressionStream!=='function' || typeof fetch!=='function') {
+      self.postMessage({index,unsupported:true})
+      return
+    }
     try {
       const buffer=await unpack(await download(index,size))
       self.postMessage({index,buffer},[buffer])

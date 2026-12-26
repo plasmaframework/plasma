@@ -144,9 +144,13 @@ export class Replay {
     return DAY
   }
 
-  active(time) {
+  active(time, target=[]) {
     const bin = this.bins[Math.floor(time / BIN)] || []
-    return bin.filter(r => r.start <= time && time <= r.end)
+    target.length=0
+    for (const row of bin) {
+      if (row.start <= time && time <= row.end) target.push(row)
+    }
+    return target
   }
 
   find(token, time) {
@@ -216,22 +220,25 @@ export function partRows(day, index, buffer) {
 // The UI remains usable without module workers, for example with a more
 // restrictive hosting policy. Only worker startup/transport failures fall
 // back to the page. An unavailable data file needs an explicit retry.
-function reader(background, local) {
+function reader(background, local, signal) {
   let worker
   const pending=new Map()
-  function close() {
+  function stop() {
     worker?.terminate()
     worker=null
-    for (const {resolve,timer} of pending.values()) {
+    for (const {resolve,reject,timer} of pending.values()) {
       clearTimeout(timer)
-      resolve(null)
+      if (signal.aborted) reject(signal.reason)
+      else resolve(null)
     }
     pending.clear()
   }
+  signal.addEventListener('abort',stop,{once:true})
   if (background && globalThis.Worker) {
     try {
       worker=new Worker(new URL('./parts.js',import.meta.url),{type:'module'})
-      worker.onmessage=({data:{index,error,buffer}})=>{
+      worker.onmessage=({data:{index,error,buffer,unsupported}})=>{
+        if (unsupported) { stop(); return }
         const job=pending.get(index)
         if (!job) return
         pending.delete(index)
@@ -239,40 +246,47 @@ function reader(background, local) {
         if (error) job.reject(Error(error))
         else job.resolve(buffer)
       }
-      worker.onerror=event=>{event.preventDefault();close()}
-      worker.onmessageerror=close
-    } catch { close() }
+      worker.onerror=event=>{event.preventDefault();stop()}
+      worker.onmessageerror=stop
+    } catch { stop() }
   }
   async function part(index,size) {
     if (worker) {
       const buffer=await new Promise((resolve,reject)=>{
-        pending.set(index,{resolve,reject,timer:setTimeout(close,50000)})
-        try { worker.postMessage({index,size}) } catch { close() }
+        pending.set(index,{resolve,reject,timer:setTimeout(stop,50000)})
+        try { worker.postMessage({index,size}) } catch { stop() }
       })
       if (buffer) return buffer
     }
-    return local.unpack(await local.download(index,size))
+    return local.unpack(await local.download(index,size,signal))
   }
-  return {part,close}
+  return part
 }
 
 // A tour needs every leg that started before the current UTC time. Give
 // the opening interval and Earth textures priority, then keep three requests
 // in flight. Ordinary exploration starts near the requested observation.
-export async function loadReplay(day, archive, progress, {tour=false,at=0,earth}={}) {
+export async function loadReplay(day, archive, progress, {tour=false,at=0,earth,signal}={}) {
+  signal?.throwIfAborted()
   if (!globalThis.DecompressionStream) throw Error('This browser needs gzip stream support')
   const queue=Array.from({length:day.parts},(_,i)=>i).filter(i=>!archive.loaded.has(i))
   if (!queue.length) return []
   const first=Math.floor(at/WINDOW)
   if (!tour) queue.sort((a,b)=>Math.abs(a-first)-Math.abs(b-first))
   const local=await import('./parts.js')
-  const source=reader(tour,local)
+  signal?.throwIfAborted()
+  const lifetime=new AbortController()
+  const next=reader(tour,local,lifetime.signal)
+  const cancel=()=>lifetime.abort()
+  signal?.addEventListener('abort',cancel,{once:true})
   const failed=[]
   async function publish(index) {
     try {
-      const buffer=await source.part(index,day.bytes[index])
+      const buffer=await next(index,day.bytes[index])
+      lifetime.signal.throwIfAborted()
       archive.add(index,partRows(day,index,buffer))
     } catch (error) {
+      lifetime.signal.throwIfAborted()
       failed.push(index)
       console.warn('Track part unavailable',index,error)
       return
@@ -280,18 +294,31 @@ export async function loadReplay(day, archive, progress, {tour=false,at=0,earth}
     progress(index)
   }
   async function run() {
-    while (queue.length) {
+    while (queue.length && !lifetime.signal.aborted) {
       await publish(queue.shift())
       await new Promise(resolve=>setTimeout(resolve,0))
     }
   }
   try {
     if (tour && queue[0]===0) {
-      await Promise.all([publish(queue.shift()),earth])
+      const cancelled=new Promise((_,reject)=>{
+        lifetime.signal.addEventListener('abort',()=>reject(lifetime.signal.reason),{once:true})
+      })
+      await Promise.race([Promise.all([publish(queue.shift()),earth]),cancelled])
     }
     await Promise.all([run(),run(),run()])
+    lifetime.signal.throwIfAborted()
     return failed
-  } finally { source.close() }
+  } finally {
+    signal?.removeEventListener('abort',cancel)
+    cancel()
+  }
+}
+
+// The round-trip estimate can put a host stamp just ahead of the receiving
+// clock. Starting a tour before midnight would wrap around to the end.
+export function replayTime(state, now) {
+  return state.at+(state.playing?Math.max(0,now-state.stamp)*state.rate:0)
 }
 
 // A private clock holds at the first unobserved interval and resumes from
@@ -299,8 +326,7 @@ export async function loadReplay(day, archive, progress, {tour=false,at=0,earth}
 // coverage on that screen without pausing or writing to the shared room.
 export function advanceTour(state, now, paired) {
   if (state.buffering && !paired) state.stamp=now
-  const elapsed=state.playing ? (now-state.stamp)*state.rate : 0
-  const at=state.at+elapsed
+  const at=replayTime(state,now)
   // A guest can outlive a missing interval's last flight and its hour of
   // trails without a fresh clock message. A local tour must play every hour.
   const through=state.archive.through(state.day,paired?at:state.at)

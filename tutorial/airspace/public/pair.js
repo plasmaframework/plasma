@@ -17,7 +17,7 @@ async function renderQR(target) {
   }
 }
 
-export function pairing(read,apply) {
+export function pairing(read,apply,detach) {
   let store,stream,unsubscribe,joining=false,offset=0
   const dialog=el('shareDialog')
   const link=location.origin+'/#pair'
@@ -105,6 +105,8 @@ export function pairing(read,apply) {
     if (store) return store.submit(read(),{key:'playback'})
   }
   function leave() {
+    // Snapshot the displayed clock while the shared store still owns it.
+    if (store) detach()
     unsubscribe?.()
     unsubscribe=null
     stream?.close()

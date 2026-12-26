@@ -391,6 +391,86 @@ def degraded(page, origin):
     print('Software renderer, corrupt replay recovery and embedded tutorial round trip passed',flush=True)
 
 
+def hold_replay(page, origin, suffix=''):
+    page.add_init_script("""{
+        const original=window.fetch
+        const gate=new Promise(resolve=>window.releaseReplay=resolve)
+        window.reads=0
+        window.fetch=async function(input,opts) {
+            if (String(input).includes('/data/tracks-')) {
+                document.documentElement.dataset.reads=String(++window.reads)
+                await gate
+            }
+            return original.call(this,input,opts)
+        }
+    }""")
+    page.goto(origin+'/?canvas'+suffix,wait_until='domcontentloaded')
+    expect(page.locator('html')).to_have_attribute('data-reads','3',timeout=20000)
+
+
+def waiting_guest(browser, origin):
+    """Detach during a gap without jumping back to the host's start time."""
+    with browser.new_page(viewport={'width':1440,'height':900},reduced_motion='reduce') as host, \
+            browser.new_page(viewport={'width':390,'height':844},has_touch=True,reduced_motion='reduce') as guest:
+        ready(host,origin,'?canvas')
+        host.locator('#share').click()
+        host.locator('#startRoom').click()
+        expect(host.locator('#pairStatus')).to_contain_text('Connected')
+        host.keyboard.press('Escape')
+        hold_replay(guest,origin,'#pair')
+        guest.locator('#joinRoom').tap()
+        expect(guest.locator('#pairStatus')).to_contain_text('Connected')
+        host.locator('#dayRun').click()
+        expect(guest.locator('#tourHud')).to_be_visible()
+        expect(guest.locator('#tourCount')).to_have_text('—')
+        stamp=guest.locator('#now').inner_text()
+        expect(guest.locator('#now')).not_to_have_text(stamp)
+        guest.locator('#share').tap()
+        before=int(guest.locator('#seek').input_value())
+        guest.locator('#leave').tap()
+        expect(guest.locator('#pairStatus')).to_be_hidden()
+        expect(guest.locator('#busy')).to_contain_text('Waiting')
+        guest.wait_for_timeout(750)
+        held=int(guest.locator('#seek').input_value())
+        assert held>=before>0, (before,held)
+        guest.wait_for_timeout(750)
+        assert held==int(guest.locator('#seek').input_value())
+        assert request(origin,'/api/room')['state']['mode']=='tour'
+        guest.evaluate('window.releaseReplay()')
+        expect(guest.locator('#tourCount')).to_have_text(re.compile('[1-9][0-9,]*'),timeout=20000)
+        expect(guest.locator('#seek')).not_to_have_value(str(held))
+        assert int(guest.locator('#seek').input_value())>held
+        print('A guest tracked the host before the first part and left without rewinding',flush=True)
+
+
+def background_replay(page, origin):
+    """Finish the archive in live mode, then return to a playable clock."""
+    hold_replay(page,origin)
+    page.locator('#live').click()
+    expect(page.locator('#live')).to_have_attribute('aria-pressed','true')
+    # Observe the real decoder. Waiting on the network alone can switch
+    # modes before the last inflated part has reached the archive.
+    page.evaluate("""async()=>{
+        const {Replay}=await import('/public/replay.js')
+        const add=Replay.prototype.add
+        Replay.prototype.add=function(...args) {
+            add.apply(this,args)
+            document.documentElement.dataset.loadedParts=String(this.loaded.size)
+        }
+        window.releaseReplay()
+    }""")
+    expect(page.locator('html')).to_have_attribute('data-loaded-parts','12',timeout=30000)
+    page.evaluate('()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))')
+    page.locator('#replay').click()
+    expect(page.locator('#scope')).to_have_text('Global air traffic')
+    expect(page.locator('#total')).to_have_text('4,745')
+    expect(page.locator('#now')).to_have_text('14:30:00')
+    page.locator('#play').click()
+    expect(page.locator('#now')).not_to_have_text('14:30:00')
+    assert page.evaluate('window.reads') == 12
+    print('Background replay completed while viewing live data and played without a second download',flush=True)
+
+
 def check(browser, origin, folder=None):
     desktop=browser.new_page(viewport={'width':1440,'height':900},reduced_motion='reduce')
     mobile=browser.new_page(viewport={'width':390,'height':844},has_touch=True,reduced_motion='reduce')
@@ -412,6 +492,8 @@ def check(browser, origin, folder=None):
         replay_links(desktop,mobile,origin,folder)
         textures(browser,origin,folder)
         degraded(desktop,origin)
+        background_replay(mobile,origin)
+        waiting_guest(browser,origin)
         assert not errors, errors
         assert not unexpected, unexpected
     except BaseException:

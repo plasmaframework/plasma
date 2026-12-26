@@ -4,7 +4,8 @@ import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
-import { Replay, decode, position, fix, distance, checkDay, partRows, advanceTour } from '../../tutorial/airspace/public/replay.js'
+import { Replay, decode, position, fix, distance, checkDay, partRows, advanceTour,
+  loadReplay, replayTime } from '../../tutorial/airspace/public/replay.js'
 import { unpack } from '../../tutorial/airspace/public/parts.js'
 import { view, wrap, sun, unit } from '../../tutorial/airspace/public/earth.js'
 import { segments } from '../../tutorial/airspace/public/exposure.js'
@@ -286,4 +287,93 @@ test('a guest can resume as soon as all missing trails age out, even without a n
   assert.equal(s.buffering,false)
   assert.equal(s.at,0)
   assert.equal(s.stamp,0)
+})
+
+test('future clock estimates start at midnight and drawing reuses only visible legs',()=>{
+  const clock={at:0,playing:true,stamp:1001,rate:1440}
+  assert.equal(replayTime(clock,1000),0)
+  assert.equal(replayTime(clock,1002),1440)
+  const t=52200000
+  const first=archive.active(t)
+  const before=new Set(first)
+  const next=archive.active(t+72000,first)
+  assert.equal(first,next)
+  assert.deepEqual(new Set(next),new Set(archive.rows.filter(r=>r.start<=t+72000 && r.end>=t+72000)))
+  assert.ok(next.some(r=>!before.has(r)))
+  assert.ok([...before].some(r=>r.end<t+72000))
+})
+
+function workerFixture(t, handler, fetchPart) {
+  const worker=Object.getOwnPropertyDescriptor(globalThis,'Worker')
+  const original=globalThis.fetch
+  const log=[]
+  globalThis.Worker=class {
+    postMessage({index}) {
+      log.push(index)
+      handler(this,index)
+    }
+    terminate() { log.push('stop') }
+  }
+  globalThis.fetch=(url,opts)=>{
+    log.push('page')
+    return fetchPart(url,opts)
+  }
+  t.after(()=>{
+    if (worker) Object.defineProperty(globalThis,'Worker',worker)
+    else delete globalThis.Worker
+    globalThis.fetch=original
+  })
+  return log
+}
+
+test('a worker without gzip falls back to a single page fetch and validates it',async t=>{
+  const log=workerFixture(t,(worker,index)=>worker.onmessage({data:{index,unsupported:true}}),
+    ()=>new Response(file('tracks-0.gz')))
+  const replay=new Replay()
+  for (let i=1;i<12;i++) replay.loaded.add(i)
+  assert.deepEqual(await loadReplay(day,replay,()=>{},{tour:true}),[])
+  assert.deepEqual(log,[0,'stop','page'])
+  assert.equal(replay.rows.length,day.counts[0])
+})
+
+test('a failed update cancels pending jobs without publishing or fetching them again',async t=>{
+  const log=workerFixture(t,(worker,index)=>{
+    if (index===1) queueMicrotask(()=>worker.onmessage({data:{index,buffer:raw(1)}}))
+  },()=>{throw Error('Unexpected fallback')})
+  const replay=new Replay()
+  replay.add(0,partRows(day,0,raw(0)))
+  const sent=[]
+  await assert.rejects(loadReplay(day,replay,i=>{
+    sent.push(i)
+    throw Error('Drawing failed')
+  },{tour:true}),/Drawing failed/)
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.deepEqual(log,[1,2,3,'stop'])
+  assert.deepEqual(sent,[1])
+  assert.deepEqual([...replay.loaded],[0,1])
+})
+
+test('cancelling a page interrupts page fetches and a blocked opening renderer',async t=>{
+  const local=new AbortController()
+  const seen=[]
+  const log=workerFixture(t,(worker,index)=>{
+    queueMicrotask(()=>worker.onmessage({data:{index,buffer:raw(index)}}))
+  },(url,{signal})=>new Promise((_,reject)=>{
+    seen.push(signal)
+    signal.addEventListener('abort',()=>reject(signal.reason),{once:true})
+    if (seen.length===3) local.abort()
+  }))
+  const replay=new Replay()
+  await assert.rejects(loadReplay(day,replay,()=>assert.fail('Unexpected update'),{
+    signal:local.signal
+  }),{name:'AbortError'})
+  assert.equal(seen.length,3)
+  assert.ok(seen.every(s=>s.aborted))
+  assert.equal(replay.loaded.size,0)
+  const opening=new AbortController()
+  await assert.rejects(loadReplay(day,replay,()=>opening.abort(),{
+    signal:opening.signal, tour:true, earth:new Promise(()=>{})
+  }),{name:'AbortError'})
+  assert.deepEqual(log,['page','page','page',0,'stop'])
+  assert.deepEqual([...replay.loaded],[0])
 })
