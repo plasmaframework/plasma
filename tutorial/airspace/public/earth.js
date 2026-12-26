@@ -260,7 +260,7 @@ function software(canvas, images) {
 
 async function texture(file) {
   const image = new Image()
-  image.src = '/public/' + file
+  image.src = new URL(file,import.meta.url).href
   await image.decode()
   return image
 }

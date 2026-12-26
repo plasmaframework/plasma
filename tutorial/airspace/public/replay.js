@@ -121,10 +121,28 @@ export class Replay {
   }
 }
 
-export async function world() {
-  const response = await fetch('/api/world')
+const file=name=>new URL('../data/'+name,import.meta.url)
+
+// The static site serves a replay without an application server. Native
+// projects use the parallel loader endpoint and its server-side cache.
+async function indexFiles() {
+  const files=['day','airports','links']
+  const pieces=await Promise.allSettled(files.map(async name=>{
+    const res=await fetch(file(name+'.json'))
+    if (!res.ok) throw Error('Unavailable '+name)
+    return res.json()
+  }))
+  return Object.fromEntries(files.map((key,i)=>[key,pieces[i].value]))
+}
+
+async function serverIndex() {
+  const response=await fetch('/api/world')
   if (!response.ok) throw Error('World index unavailable')
-  const { day, airports, links } = await response.json()
+  return response.json()
+}
+
+export async function world(replayOnly=false) {
+  const {day,airports,links}=await (replayOnly?indexFiles():serverIndex())
   if (day && (!Number.isFinite(day.day) || !Number.isInteger(day.parts) ||
     day.parts < 1 || day.parts > 24 || day.bytes?.length !== day.parts ||
     !Array.isArray(day.timeline) || day.timeline.length !== DAY/BIN))
@@ -133,7 +151,7 @@ export async function world() {
 }
 
 async function shardData(day, index) {
-  const res = await fetch(`/data/tracks-${index}.gz`)
+  const res = await fetch(file('tracks-'+index+'.gz'))
   if (!res.ok || !res.body) throw Error(`Missing observations ${index}`)
   const bytes = await res.arrayBuffer()
   if (bytes.byteLength !== day.bytes[index]) throw Error('Incomplete download')

@@ -106,7 +106,7 @@ fn write(args: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
     std.sys.Fs.write_atomic("../bin/tutorial.html", html) catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("../bin/airspace.html", guide) catch { e => return .Err("$e") }
     if args == ["--site"] {
-        let online = sky.replace("@@link@@", "/docs/examples/").replace("@@action@@", "More examples →")
+        let online = sky.replace("@@link@@", "/globe/").replace("@@action@@", "Explore the globe →")
         std.sys.Fs.write_atomic("../bin/airspace-lessons.html", online) catch { e => return .Err("$e") }
         let docs = std.sys.Fs.read_text("../site/docs.md") catch { _ => return .Err("Cannot read site/docs.md") }
         let manual = web.replace("@@menu@@", "Contents").replace("@@section@@", "Framework docs")

@@ -34,6 +34,15 @@ fn airspace_assets(n: u64) -> Vec<str> {
     paths
 }
 
+/// The static globe displays lesson five without a server or API adapter.
+pub fn airspace_replay_assets() -> Vec<str> {
+    let files: Vec<str> = []
+    for path in airspace_assets(5) {
+        if path != "public/tutorial.html" && path != "public/feed.js" { files.push(path.clone()) }
+    }
+    files
+}
+
 priv fn asset_input(path: str) -> str {
     if path == "public/tutorial.html" { "bin/airspace.html" } else { "tutorial/airspace/$path" }
 }

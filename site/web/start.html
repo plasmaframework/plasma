@@ -3,16 +3,18 @@
     <div class="eyebrow">Quick start</div>
     <h2>Build your first app.</h2>
     <p>
-      Install <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.23">Blood 0.0.23</a>
-      and a native compiler and linker. The commands here use Git to
-      <a href="https://github.com/plasmaframework/plasma">clone Plasma</a>,
-      fetch the locked packages and build the CLI from source.
+      Start in your local Plasma <code>0.1.0-alpha.2</code> checkout.
+      This preview needs <a href="https://github.com/anomalyco/blood/releases/tag/v0.0.23">Blood 0.0.23</a>,
+      Git, a native compiler and a linker. The commands build the CLI from source.
     </p>
     <p>
-      On Apple silicon or ARM64 Linux with glibc, you can also
-      <a href="https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1">download Plasma v0.1.0-alpha.1</a>.
-      The builds are unsigned. Check the archive’s SHA-256, extract it and put its directory on
-      <code>PATH</code>. Start at <code>plasma --version</code> below.
+      For the published version, use Blood 0.0.22.
+      <a href="https://github.com/plasmaframework/plasma">Clone Plasma</a> at tag
+      <code>v0.1.0-alpha.1</code> or
+      <a href="https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1">download Plasma v0.1.0-alpha.1</a>
+      for Apple silicon or ARM64 Linux with glibc. The archives are unsigned.
+      Check the SHA-256, extract the CLI, add its directory to <code>PATH</code>
+      and start at <code>plasma --version</code>.
     </p>
     <p>
       Open <code>http://127.0.0.1:8055/hello/Plasma</code>. Edit
@@ -35,8 +37,7 @@
     </div>
     <pre
       tabindex="0"
-    ><code id="commands">git clone --branch v0.1.0-alpha.1 https://github.com/plasmaframework/plasma.git
-cd plasma
+    ><code id="commands">blood --version
 blood pkg fetch
 (cd tutorial &amp;&amp; blood pkg fetch)
 blood run plasmac.main -- bundle

@@ -4,7 +4,7 @@ The site introduces the Plasma web framework. The 30-second **Plasma — In Bloo
 
 ## Play the intro
 
-Use [Blood 0.0.23](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
+For the local Plasma v0.1.0-alpha.2 preview, use [Blood 0.0.23](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
 
 ```sh
 blood pkg fetch
@@ -18,9 +18,9 @@ Open the printed address. By default it’s [127.0.0.1 on port 8055](http://127.
 - Select **Sound** or press `m` in the player to toggle the music.
 - Use the play button or space bar to pause and resume. Drag the timeline to seek. Press Escape to leave the player.
 - The home screen has a separate motion control. A reduced-motion preference pauses the background on arrival.
-- **Get started** opens the quick start. **Docs** opens the [framework guide](docs.md). The check-in desk below the intro is an interactive browser example. Its guest list resets on reload.
+- **Get started** opens the quick start. **Docs** opens the [framework guide](docs.md). [Airspace](../tutorial/airspace.md) opens from **Explore Plasma** and **Examples**. The check-in desk below the intro is an interactive browser example. Its guest list resets on reload.
 
-Playback needs WebAssembly SIMD, a worker and offscreen canvas support. Use HTTP so the browser can load the worker and renderer. The weather app and the CLI work without a WebAssembly linker.
+Playback needs WebAssembly SIMD, a worker and offscreen canvas support. Use HTTP so the browser can load the worker and renderer. The tutorial apps and the CLI work without a WebAssembly linker.
 
 ## Run beside Cirrus
 
@@ -37,9 +37,9 @@ For a phone review on a trusted network, start both servers with `HOST=0.0.0.0` 
 
 ## Sharing links
 
-Every page has its own address. Paste `/start/`, `/framework/`, `/examples/`, `/docs/forms-and-actions/` or `/tutorial/fetch-forecasts/` after the hostname. The full guides at `/docs/` and `/tutorial/` also support links to headings. Each reading page works without JavaScript.
+Every page has its own address. Paste `/start/`, `/framework/`, `/examples/`, `/docs/forms-and-actions/`, `/airspace/load-the-world-in-parallel/` or `/tutorial/fetch-forecasts/` after the hostname. The full guides at `/docs/`, `/airspace/` and `/tutorial/` also support links to headings. Each reading page works without JavaScript.
 
-Shared links include [Open Graph](https://ogp.me/) metadata and an X large image card. The [site builder](host/preview.blood) renders each page’s title, description and canonical URL into the HTML. The [1200 × 630 preview](web/assets/og-image.png) uses the homepage artwork. Add a description when you add a public page. The offline tutorial and 404 page have no social card.
+Shared links include [Open Graph](https://ogp.me/) metadata and an X large image card. The [site builder](host/preview.blood) renders each page’s title, description and canonical URL into the HTML. The [1200 × 630 preview](web/assets/og-image.png) uses the homepage artwork. Add a description when you add a public page. The offline tutorials and 404 page have no social card.
 
 The check-in desk uses `/framework/?view=json` or `?view=http` for the selected pane. Its sample guest list is local to the page. To share a scene, pause the intro and copy the address, for example `/intro/?t=13&paused=1`.
 
@@ -49,9 +49,11 @@ The [agent guide](docs.md#working-with-agents) lives at `/docs/working-with-agen
 
 ## How it works
 
-The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. The [framework guide and tutorial](web/reader.html) share [the page layout](web/section.html) with the rest of the site. The [site builder](host/pages.blood) gives each chapter a URL. The [CLI reader](../tutorial/reader/standalone.blood) embeds the same layout, styles, fonts, licences and controls in `public/tutorial.html`. Its lesson links use local headings so a single file works offline.
+The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. The [framework guide and tutorials](web/reader.html) share [the page layout](web/section.html) with the rest of the site. The [site builder](host/pages.blood) gives each chapter a URL. The [CLI reader](../tutorial/reader/standalone.blood) embeds the same layout, styles, fonts, licences and controls in `bin/tutorial.html` for Cirrus and `bin/airspace.html` for Airspace. Each app serves its own file at `/tutorial`. Lesson links use local headings so the same file also works offline.
 
-Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. When preparing a new public version, update the release links and source tag in the quick start, framework guide and `llms.txt` together. The landing test checks these against the CLI version.
+Keep the eight Airspace lesson headings in [airspace.md](../tutorial/airspace.md) in order. To include a screenshot, add a Markdown image on its own line with a blank line on either side, such as `![Flights crossing the Atlantic](airspace/screens/atlantic.jpg)`. Place the JPEG under `tutorial/airspace/screens/`. File names can contain lower-case letters, digits and hyphens. The reader embeds each capture directly in the full guide and the relevant lesson. The hosted Airspace pages link to the examples guide even if a companion Cirrus server is configured.
+
+Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. Until the preview ships, keep the public download on v0.1.0-alpha.1 with Blood 0.0.22. At publication, update the quick start, framework guide, `llms.txt` and the public version constants in `tests/landing.py` together. The landing test checks release links separately from the local CLI and compiler versions.
 
 The [worker](web/engine.js) combines the background with [the foreground animation](web/intro.js). The [player](web/page.js), typography, artwork and score are all local. See the [licences and credits](../NOTICES.md).
 
@@ -59,7 +61,7 @@ At startup the worker times a small sample of the background. If it consistently
 
 ## Static hosting
 
-For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide and the illustrated tutorial. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. No application server or database is needed. The local companion links stay hidden.
+For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide and both tutorials. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. No application server or database is needed. The local companion links stay hidden.
 
 Use a clean directory for deployments. The local Blood host serves only registered paths. A general static host may serve everything it finds in the upload.
 

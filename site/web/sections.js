@@ -23,7 +23,7 @@ if ($('#copy')) copy($('#copy'), $('#copy span'), $('#commands'))
 
 if ($('.reader')) {
   const menu = $('.reader details')
-  // Cirrus serves one long page. Keep the return link above the fold on phones.
+  // Each tutorial app serves one long page. Keep the return link above the fold on phones.
   const app = $('#open[href="/"]:not([data-cirrus])')
   if (app && location.protocol === 'file:') app.hidden = true
   else if (app) {

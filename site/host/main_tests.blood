@@ -12,6 +12,9 @@ test "the film only serves named presentation assets" {
             if file.starts_with("skills/") {
                 assert source == ".agents/$file" && file.ends_with("/SKILL.md")
                 assert media == "text/plain; charset=utf-8"
+            } else if file.starts_with("globe/") || file == "assets/airspace.jpg" {
+                assert source.starts_with("tutorial/airspace/")
+                assert !source.contains(".blood") && !source.contains(".sqlite")
             } else {
                 assert source.starts_with("site/web/") || source.starts_with("bin/")
             }
@@ -28,6 +31,9 @@ test "the film only serves named presentation assets" {
         assert r.fetch(plasma.Request.new("GET", "/")).body_text() == "site/web/index.html"
         assert r.fetch(plasma.Request.new("GET", "/docs")).body_text() == "bin/docs.html"
         assert r.fetch(plasma.Request.new("GET", "/tutorial")).body_text() == "bin/lessons.html"
+        assert r.fetch(plasma.Request.new("GET", "/airspace")).body_text() == "bin/airspace-lessons.html"
+        assert r.fetch(plasma.Request.new("GET", "/globe/")).body_text() == "tutorial/airspace/public/index.html"
+        assert r.fetch(plasma.Request.new("GET", "/globe/public/feed.js")).status == 404
         assert r.fetch(plasma.Request.new("GET", "/notices.txt")).body_text() == "bin/notices.txt"
         assert r.fetch(plasma.Request.new("POST", "/")).status == 405
         let missing = r.fetch(plasma.Request.new("GET", "/docs/unknown/"))
@@ -76,6 +82,8 @@ test "clean paths load real pages without a fallback to the home page" {
         assert fallback.header("Content-Type") == .Some(HTML)
         assert r.fetch(plasma.Request.new("GET", "/docs.html")).body_text() == "docs/index.html"
         assert r.fetch(plasma.Request.new("GET", "/tutorial.html")).body_text() == "tutorial/index.html"
+        assert r.fetch(plasma.Request.new("GET", "/airspace.html")).body_text() == "airspace/index.html"
+        assert r.fetch(plasma.Request.new("GET", "/airspace/wrong/")).status == 404
     }
 }
 

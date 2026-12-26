@@ -6,7 +6,17 @@ fn sections() -> Vec<(str, str)> {
     [("framework", "Framework"), ("start", "Quick start"), ("examples", "Examples")]
 }
 
+fn books() -> Vec<(str, str)> {
+    [("docs", "bin/docs.html"), ("tutorial", "bin/lessons.html"), ("airspace", "bin/airspace-lessons.html")]
+}
+
 fn topics(book: str) -> Vec<str> {
+    if book == "airspace" {
+        return [
+            "serve-a-globe", "load-the-world-in-parallel", "connect-the-live-fleet", "animate-flight-paths",
+            "explore-a-flight", "record-and-replay", "share-the-controls", "build-the-standalone-app",
+        ]
+    }
     if book == "docs" {
         return [
             "create-a-project", "routes-and-urls", "html-and-json", "forms-and-actions",
@@ -28,8 +38,7 @@ fn pages() -> Vec<(str, str, str)> {
     for (slug, _) in sections() {
         result.push(("$slug/index.html", "site/web/section.html", HTML))
     }
-    for book in ["docs", "tutorial"] {
-        let path = if book == "docs" { "bin/docs.html" } else { "bin/lessons.html" }
+    for (book, path) in books() {
         result.push(("$book/index.html", path.clone(), HTML))
         for topic in topics(book) {
             result.push(("$book/$topic/index.html", path.clone(), HTML))
@@ -89,6 +98,7 @@ priv fn marketing(file: str, layout: str) -> Result<str, str> needs { std.sys.Fs
 fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
     let list = topics(book)
     let page = source.replace("href=\"../tutorial/weather.md\"", "href=\"/tutorial/\"")
+        .replace("href=\"../tutorial/airspace.md\"", "href=\"/airspace/\"")
         .replace("href=\"../NOTICES.md\"", "href=\"/notices.txt\"")
         .replace("href=\"../.agents/skills/", "href=\"/skills/")
         .replace("href=\"web/llms.txt\"", "href=\"/llms.txt\"")
@@ -105,11 +115,13 @@ fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
             page = page.replace("href=\"$url\"", "href=\"$url\" aria-current=\"page\"")
         }
     }
-    let section = if book == "docs" { "Framework docs" } else { "Weather tutorial" }
-    if file == "$book/index.html" {
-        let title = if book == "docs" { section.clone() } else { "Build Cirrus in Blood" }
-        return .Ok((title, page))
+    let (section, title) = match book {
+        "docs" => ("Framework docs", "Framework docs"),
+        "tutorial" => ("Weather tutorial", "Build Cirrus in Blood"),
+        "airspace" => ("Airspace tutorial", "Build Airspace in Blood"),
+        _ => return .Err("Unknown book $book"),
     }
+    if file == "$book/index.html" { return .Ok((title, page)) }
     if wanted.is_empty() { return .Err("Unknown topic $file") }
     let opening = "<article id=\"article\" tabindex=\"-1\">"
     let marker = "<h2 id=\"$wanted\">"
@@ -135,15 +147,17 @@ fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
 }
 
 fn render_page(file: str, source: str, port: str) -> Result<str, str> needs { std.sys.Fs } {
+    if file == "globe/index.html" { return globe_page(source) }
     if file == "404.html" {
         return frame(file, source, "", false, "Page not found", fragment("missing")?)
     }
-    for book in ["docs", "tutorial"] {
+    for (book, _) in books() {
         if !file.starts_with("$book/") { continue }
         let (title, body) = chapter(book, file, source)?
         let active = if book == "docs" { "docs" } else { "examples" }
         // The full books already carry the pre-alpha notice in their introduction.
         let page = frame(file, fragment("section")?, active, file != "$book/index.html", title, move body)?
+        if book == "airspace" { return .Ok(page) }
         return linked_html(page, port)
     }
     linked_html(marketing(file, source)?, port)

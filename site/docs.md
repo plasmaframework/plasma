@@ -8,15 +8,14 @@ Plasma is a web framework written in [Blood](https://blood-lang.org/). Use the s
 
 ## Create a project
 
-Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
+This guide covers the unpublished local preview of Plasma v0.1.0-alpha.2. Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
 
-You can [download Plasma v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) for Apple silicon or ARM64 Linux with glibc. These archives are unsigned. Check the SHA-256 against the release checksums, extract the matching archive and add the directory containing `plasma` to your `PATH`.
+For the published release, pair Blood 0.0.22 with the [tagged source](https://github.com/plasmaframework/plasma/tree/v0.1.0-alpha.1) or [download Plasma v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) for Apple silicon or ARM64 Linux with glibc. These archives are unsigned. Check the SHA-256 against the release checksums, extract the matching archive and add the directory containing `plasma` to your `PATH`.
 
-To build the CLI from source instead, start in a directory where you keep projects. The CLI and the tutorial reader have separate package locks.
+To build the preview, start in the root of your local Plasma checkout. The CLI and the tutorial reader have separate package locks.
 
 ```sh
-git clone --branch v0.1.0-alpha.1 https://github.com/plasmaframework/plasma.git
-cd plasma
+blood --version
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
@@ -24,7 +23,7 @@ export PATH="$PWD/bin:$PATH"
 cd ..
 ```
 
-Check that `plasma --version` prints `0.1.0-alpha.1`, then create a small app. Each new project records its generator version in `PLASMA_VERSION`. Run `blood pkg fetch` in the app before compiling or testing. Blood verifies the locked packages and needs network access on a fresh machine. With the pinned Git mirror cached, you can use `blood pkg fetch --offline`.
+Check that `plasma --version` prints `0.1.0-alpha.2`, then create a small app. Each new project records its generator version in `PLASMA_VERSION`. Run `blood pkg fetch` in the app before compiling or testing. Blood verifies the locked packages and needs network access on a fresh machine. With the pinned Git mirror cached, you can use `blood pkg fetch --offline`.
 
 ```sh
 plasma --version
@@ -304,6 +303,8 @@ To stream your own page, reserve producers with `plasma.Workers { producers: 2 }
 In each new project, run `blood pkg fetch`, then `plasma dev`. Stop one server before starting the next on the same port.
 
 ### Follow a tutorial
+
+[Build Airspace in eight lessons](../tutorial/airspace.md). Load global aircraft observations in parallel, follow a flight on the globe and share a replay across two browsers. Run `plasma new sky --airspace` to start with the complete app or add `--lesson 1` to begin with the globe.
 
 [Cirrus](https://github.com/plasmaframework/cirrus) uses the HTTP client and SQLite. The [seven-lesson tutorial](../tutorial/weather.md) builds the weather app from a single route through to a journal.
 

@@ -8,6 +8,7 @@ from hashlib import sha256
 from http.client import HTTPConnection
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -60,6 +61,20 @@ def launch(app, binary, *, offline=True):
 def files(app):
     return {file.relative_to(app): file.read_bytes() for base in ('airspace','data','public','runtime','client','sqlite')
             for file in (app/base).rglob('*') if file.is_file() and not file.name.startswith('.')}
+
+
+def guide_code(app):
+    # Compare excerpts as tokens, ignoring indentation introduced by a
+    # surrounding function. Compile the complete files during the lessons.
+    source = (TEMPLATE.parent/'airspace.md').read_text()
+    blocks = re.findall(r'```blood\n(.*?)\n```',source,re.S)
+    assert len(blocks)==5, len(blocks)
+    for name, block in zip(('server','world','feed','feed_store','room'),blocks,strict=True):
+        actual = (app/'airspace'/f'{name}.blood').read_text()
+        assert ' '.join(block.split()) in ' '.join(actual.split()), (name,block)
+    snippets = re.findall(r'```js\n(.*?)\n```',source,re.S)
+    assert len(snippets)==2 and snippets[1] in (app/'public/pair.js').read_text()
+    print('All five Blood excerpts and the playback write match their compiled project',flush=True)
 
 
 def metadata(app, n):
@@ -170,6 +185,7 @@ def build_lesson(app, n, browser=None):
         run(app,'blood','lint','airspace/')
         run(app,CLI,'test')
     if n==8:
+        guide_code(app)
         before = files(app)
         run(app,CLI,'build')
         assert files(app)==before
@@ -269,6 +285,7 @@ if __name__ == '__main__':
     opts=parser.parse_args()
     if opts.app:
         final=opts.app.resolve()
+        guide_code(final)
         standalone(final,final/'bin/airspace')
     elif opts.screens:
         from playwright.sync_api import sync_playwright

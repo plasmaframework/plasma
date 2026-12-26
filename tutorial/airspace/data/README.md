@@ -24,6 +24,9 @@ for part in 0 1 2 3 4 5 6 7; do
 done
 ```
 
+For the static demo, set `base` to the full address of the globe without the
+trailing slash, including `/globe`. The same source data is available there.
+
 The indexes arrive in lesson two and the tracks in lesson four. From lesson six,
 `GET /api/recordings` lists up to twelve local live snapshots. Fetch the original
 filtered JSON with `GET /api/recordings/{id}`. Do not use `/api/live` to read

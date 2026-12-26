@@ -51,6 +51,7 @@
     <div id="vignette" aria-hidden="true"></div>
     <header class="top">
       <h1><img alt="" width="38" height="38" src="/public/mark.svg">Airspace<span>by Plasma</span></h1>
+      <a id="guideLink" class="secondary" hidden href="/tutorial"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg> Build this app</a>
       <nav id="modes" class="switch" aria-label="Data source" hidden>
         <button id="replay" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-replay"/></svg> Replay</button>
         <button id="live" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-live"/></svg> Live</button>
@@ -187,7 +188,8 @@
     <h3>What you’re seeing</h3>
     <p id="dataset">The replay uses sampled ADS-B observations from 25 December 2026. Positions between reports are interpolated. Gaps split tracks. Endpoint codes indicate nearby airports, not scheduled routes.</p>
     <p>The curved blue lines illustrate a sample of likely airport pairs across the day. They use low-altitude observations and may cross gaps in coverage. The orange track follows the selected aircraft. Light trails show the last hour of observed paths, fading with age. The hour starts at midnight for the first part of the day.</p>
-    <p>Live shows the latest available reports for a selection of airliner types. Coverage depends on receivers. It refreshes at most once every four minutes while open. The last 12 snapshots stay on this server. This is an educational visualisation, never a navigation aid.</p>
+    <p id="liveHelp">Live shows the latest available reports for a selection of airliner types. Coverage depends on receivers. It refreshes at most once every four minutes while open. The last 12 snapshots stay on this server. This is an educational visualisation, never a navigation aid.</p>
+    <p id="offlineHelp">This demo runs on saved observations. Build the native app from the tutorial to enable live updates, local recordings and shared controls.</p>
     <h3>Data &amp; imagery</h3>
     <p>Flight data © <a href="https://www.adsb.lol/">ADSB.lol</a> contributors, adapted under the <a href="/data/LICENSE-ODbL.txt">ODbL 1.0</a>. <a href="/data/README.md">Data notes and downloads</a>. Airport locations from <a href="https://ourairports.com/data/">OurAirports</a> (public domain).</p>
     <p>Earth imagery courtesy of NASA Earth Observatory. Blue Marble by Reto Stöckli and Black Marble by Joshua Stevens using Suomi NPP VIIRS data. Daylight is approximate. <a href="/public/credits.txt">Credits and licences</a>.</p>

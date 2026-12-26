@@ -23,6 +23,8 @@ fn inventory() -> Vec<(str, str, str)> {
         let path = "skills/$skill/SKILL.md"
         files.push((path.clone(), ".agents/$path", "text/plain; charset=utf-8"))
     }
+    for asset in globe_files() { files.push(asset.clone()) }
+    files.push(("assets/airspace.jpg", "tutorial/airspace/screens/world.jpg", "image/jpeg"))
     for page in pages() { files.push(page.clone()) }
     for js in ["engine", "intro", "desk", "sections", "connect"] {
         files.push(("$js.js", "site/web/$js.js", SCRIPT))
@@ -54,6 +56,7 @@ fn router() -> plasma.Router {
     }
     routes.asset("/docs.html", "$ROOT/docs/index.html", HTML)
     routes.asset("/tutorial.html", "$ROOT/tutorial/index.html", HTML)
+    routes.asset("/airspace.html", "$ROOT/airspace/index.html", HTML)
     routes
 }
 
@@ -90,6 +93,7 @@ fn linked_html(page: str, port: str) -> Result<str, str> {
 fn notices() -> Result<str, str> needs { std.sys.Fs } {
     let text = "Plasma '88 — In Blood\n\n"
     for path in ["NOTICES.md", "LICENSE", "licenses/blood/LICENSE",
+                 "tutorial/airspace/public/credits.txt", "tutorial/airspace/data/LICENSE-ODbL.txt",
                  "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
                  "site/web/assets/OFL-dm-mono.txt", "site/web/assets/OFL-space-grotesk.txt"] {
         let bytes = std.sys.Fs.read(path) catch { e => return .Err("Cannot read $path ($e)") }

@@ -28,7 +28,10 @@ REPO = 'https://github.com/plasmaframework/plasma'
 VERSIONS = dict(re.findall(r'^const (\w+)_VERSION: str = "([^"]+)"',
                            (BLOOD / 'cli/compiler.blood').read_text(), re.M))
 TAG = 'v' + VERSIONS['PLASMA']
-RELEASE = f'{REPO}/releases/tag/{TAG}'
+# The local preview is ahead of the last public archive.
+PUBLIC_TAG = 'v0.1.0-alpha.1'
+PUBLIC_BLOOD = '0.0.22'
+RELEASE = f'{REPO}/releases/tag/{PUBLIC_TAG}'
 
 
 DOCS = (
@@ -53,6 +56,16 @@ LESSONS = (
     'keep-a-weather-journal',
     'build-and-run',
 )
+AIRSPACE = (
+    'serve-a-globe',
+    'load-the-world-in-parallel',
+    'connect-the-live-fleet',
+    'animate-flight-paths',
+    'explore-a-flight',
+    'record-and-replay',
+    'share-the-controls',
+    'build-the-standalone-app',
+)
 PAGES = (
     '',
     'start/',
@@ -62,8 +75,11 @@ PAGES = (
     'intro/',
     'docs/',
     'tutorial/',
+    'airspace/',
+    'globe/',
     *(f'docs/{slug}/' for slug in DOCS),
     *(f'tutorial/{slug}/' for slug in LESSONS),
+    *(f'airspace/{slug}/' for slug in AIRSPACE),
 )
 
 
@@ -97,7 +113,8 @@ def previews():
         assert preview.canonical == [origin + path], path
         assert meta['og:url'] == origin + path
         assert meta['og:site_name'] == 'Plasma' and meta['og:locale'] == 'en_AU'
-        assert meta['og:type'] in ('website', 'article')
+        reader = path.startswith(('docs/', 'tutorial/', 'airspace/'))
+        assert meta['og:type'] == ('article' if reader else 'website'), path
         assert meta['twitter:card'] == 'summary_large_image'
         for field in ('title', 'description', 'image', 'image:alt'):
             assert meta[f'og:{field}'] == meta[f'twitter:{field}']
@@ -113,7 +130,7 @@ def previews():
     png = (OUT / 'assets/og-image.png').read_bytes()
     assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png) < 5_000_000
     assert struct.unpack('>II', png[16:24]) == (1200, 630)
-    for file in (OUT / '404.html', BLOOD / 'bin/tutorial.html'):
+    for file in (OUT / '404.html', BLOOD / 'bin/tutorial.html', BLOOD / 'bin/airspace.html'):
         preview = Preview(file.read_text())
         assert not preview.canonical
         assert not any(key.startswith(('og:', 'twitter:')) for key in preview.meta)
@@ -151,6 +168,21 @@ def assets():
         assert (OUT / path).read_bytes() == (BLOOD / '.agents' / path).read_bytes()
         assert f'(/{path})' in (OUT / 'llms.txt').read_text()
     expected.update(f'{path}index.html' for path in PAGES)
+    expected.add('assets/airspace.jpg')
+    replay = BLOOD / 'tutorial/airspace'
+    assert (OUT/'assets/airspace.jpg').read_bytes()==(replay/'screens/world.jpg').read_bytes()
+    excluded = {'index.html', 'recordings.js', 'qr.js', 'pair.js', 'feed.js'}
+    for folder in ('public', 'data'):
+        for src in (replay/folder).iterdir():
+            if src.name in excluded or src.name.startswith('.'):
+                continue
+            path='globe/'+src.relative_to(replay).as_posix()
+            expected.add(path)
+            assert (OUT / path).read_bytes()==src.read_bytes(), path
+    standalone = (OUT/'globe/index.html').read_text()
+    assert 'data-replay-only' in standalone and 'href="/airspace/"' in standalone
+    assert '/globe/public/sky.js' in standalone and 'href="/tutorial"' not in standalone
+    assert 'name="cirrus-port"' not in standalone and "connect-src 'self'" in standalone
     actual = {f.relative_to(OUT).as_posix() for f in OUT.rglob('*') if f.is_file()}
     assert actual == expected, actual ^ expected
     assert not any(f.is_symlink() for f in OUT.rglob('*'))
@@ -162,9 +194,16 @@ def assets():
         assert RELEASE in page and 'Blood ' + VERSIONS['BLOOD'] in page, name
         assert 'blood pkg fetch' in page and 'plasma --version' in page, name
         assert '0.0.19' not in page, name
+        assert VERSIONS['PLASMA'] in page and 'Blood ' + PUBLIC_BLOOD in page, name
+    for path in [OUT / page / 'index.html' for page in PAGES] + [OUT / 'llms.txt']:
+        page = path.read_text()
+        if TAG != PUBLIC_TAG:
+            assert f'/{TAG}/' not in page and f'/{TAG}"' not in page and f'/{TAG})' not in page, path
+            assert f'git clone --branch {PUBLIC_TAG}' not in page, path
     for name in ('index.html', 'examples/index.html', 'docs/examples/index.html', 'llms.txt'):
         page = (OUT / name).read_text()
-        for starter in ('harbour --stream', 'parcel --uploads', 'library --albums'):
+        assert '/airspace/' in page, name
+        for starter in ('harbour --stream', 'parcel --uploads', 'library --albums', 'sky --airspace'):
             assert f'plasma new {starter}' in page, (name, starter)
     notices = (OUT / 'notices.txt').read_bytes()
     for original in (
@@ -174,15 +213,30 @@ def assets():
         *sorted((WEB / 'assets').glob('OFL-*.txt')),
     ):
         assert original.read_bytes() in notices, original
-    guide = (BLOOD / 'bin/tutorial.html').read_text()
-    licences = re.search(r'href="data:text/plain;base64,([^"]+)"', guide)
-    assert licences
-    embedded = base64.b64decode(licences[1], validate=True)
-    for original in (BLOOD / 'LICENSE', *sorted((WEB / 'assets').glob('OFL-*.txt'))):
-        assert original.read_bytes() in embedded, original
-    for name in ('space.woff', 'bold.woff', 'mono.woff'):
-        font = (WEB / 'assets' / name).read_bytes()
-        assert 'data:font/woff;base64,' + base64.b64encode(font).decode() in guide
+    for filename in ('tutorial.html', 'airspace.html'):
+        guide = (BLOOD / 'bin' / filename).read_text()
+        licences = re.search(r'href="data:text/plain;base64,([^"]+)"', guide)
+        assert licences
+        embedded = base64.b64decode(licences[1], validate=True)
+        for original in (BLOOD / 'LICENSE', *sorted((WEB / 'assets').glob('OFL-*.txt'))):
+            assert original.read_bytes() in embedded, original
+        for name in ('space.woff', 'bold.woff', 'mono.woff'):
+            font = (WEB / 'assets' / name).read_bytes()
+            assert 'data:font/woff;base64,' + base64.b64encode(font).decode() in guide
+    airspace = (BLOOD / 'bin/airspace.html').read_text()
+    assert 'href="/" id="open">Open Airspace' in airspace
+    assert 'href="#serve-a-globe">Quick start' in airspace
+    assert 'Open Cirrus' not in airspace and '#getting-started' not in airspace
+    assert 'href="/airspace/' not in airspace and 'src="airspace/' not in airspace
+    for slug in AIRSPACE:
+        assert airspace.count(f'href="#{slug}"') >= 2
+    # Markdown captures stay byte-identical in both editions.
+    source = (BLOOD / 'tutorial/airspace.md').read_text()
+    hosted = (OUT / 'airspace/index.html').read_text()
+    for filename in re.findall(r'!\[[^\n]*?\]\((airspace/screens/[a-z0-9-]+\.jpg)\)', source):
+        raw = (BLOOD / 'tutorial' / filename).read_bytes()
+        data = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode()
+        assert data in hosted and data in airspace, filename
     assert (OUT / 'assets/effect.wasm').read_bytes() == (BLOOD / 'bin/effect.wasm').read_bytes()
     for name in ('index.html', 'intro.js', 'desk.js', 'engine.js'):
         content = (OUT / name).read_text().lower()
@@ -191,11 +245,15 @@ def assets():
     film = (OUT / 'intro.js').read_text()
     for title in ("'IN BLOOD'", "'ROUTES'", "'HTML'", "'NATIVE'", "'plasma build'"):
         assert title in film
+    intro = (OUT / 'index.html').read_text().split('<section id="examples">')[0]
+    # An optional companion build names Cirrus once in its connection metadata.
+    port = re.search(r'<meta name="cirrus-port" content="([1-9][0-9]{0,4})">(?=<script defer src="/connect.js"></script></head>)', intro)
+    if port:
+        assert int(port[1]) <= 65535
+        intro = intro.replace(port[0], '', 1)
     for term in ('cirrus', 'weather', 'forecast', 'cities', '7,305', 'lessons'):
         assert term not in film.lower()
-        assert (
-            term not in (OUT / 'index.html').read_text().split('<section id="examples">')[0].lower()
-        )
+        assert term not in intro.lower()
 
 
 @contextmanager
@@ -387,15 +445,24 @@ def player(page):
     expect(page.locator('#notice')).to_be_empty()
 
 
-def compare_readers(browser, site):
+def compare_readers(browser, site, book):
     """Compare the distributed single file to the website in the same engine."""
     standalone = browser.new_page(offline=True, java_script_enabled=False)
     try:
-        standalone.goto((BLOOD / 'bin/tutorial.html').as_uri())
+        standalone.goto((BLOOD / 'bin' / f'{book}.html').as_uri())
+        assert site.locator('article').inner_text() == standalone.locator('article').inner_text()
+        for page in (site, standalone):
+            captures = page.locator('article img')
+            assert captures.evaluate_all('els => els.every(el => el.complete && el.naturalWidth && el.alt)')
+            if book == 'tutorial':
+                assert captures.count() == 5
+            elif book == 'airspace':
+                assert captures.count() == 5
         inspect = """() => {
           const selectors = ['body', 'header .brand', 'header nav a', 'header nav [aria-current]',
               '.eyebrow', 'article h1', 'article h2', 'article p', 'article blockquote', 'article img',
               'article pre code', 'aside .panel', 'aside nav a', '.reader details', 'footer']
+          if (!document.querySelector('article img')) selectors.splice(selectors.indexOf('article img'), 1)
           return selectors.map(query => {
             const el = document.querySelector(query)
             const s = getComputedStyle(el)
@@ -457,15 +524,27 @@ def permalinks(browser, base):
         assert offline.evaluate('document.documentElement.scrollWidth <= innerWidth'), path
         if path == 'framework/':
             framework = frame()
-        if path == 'tutorial/':
-            compare_readers(browser, offline)
-        if path.startswith(('docs/', 'tutorial/')):
+        if path in ('tutorial/', 'airspace/'):
+            compare_readers(browser, offline, path[:-1])
+        if path.startswith(('docs/', 'tutorial/', 'airspace/')):
             assert frame() == framework, path
             current = '/docs/' if path.startswith('docs/') else '/examples/'
             expect(offline.locator('header nav a[aria-current]')).to_have_attribute('href', current)
             expect(offline.locator('header .brand')).to_have_attribute('href', '/')
             expect(offline.locator('article h1')).to_be_in_viewport()
             assert 'Do not use in production' in offline.locator('main').inner_text()
+        if path.startswith('airspace/'):
+            expect(offline.locator('[data-cirrus], meta[name=cirrus-port]')).to_have_count(0)
+            expect(offline.locator('#open')).to_have_attribute('href', '/globe/')
+            if path != 'airspace/':
+                index = AIRSPACE.index(path.split('/')[1])
+                next_page = offline.locator('article .next a')
+                if index + 1 < len(AIRSPACE):
+                    expect(next_page).to_have_attribute('href', f'/airspace/{AIRSPACE[index + 1]}/')
+                else:
+                    expect(next_page).to_have_count(0)
+                expect(offline.locator('article h2')).to_have_count(0)
+                expect(offline.locator('a.eyebrow')).to_have_attribute('href', '/airspace/')
         if path.count('/') == 2:
             slug = path.split('/')[1]
             expect(offline.locator('article h1')).to_have_attribute('id', slug)
@@ -478,7 +557,7 @@ def permalinks(browser, base):
     offline.goto('/404.html')
     expect(offline.locator('main h1')).to_have_text('Page not found.')
     expect(offline.get_by_role('link', name='Read the docs')).to_have_attribute('href', '/docs/')
-    for path in ('/docs/does-not-exist/', '/tutorial/does-not-exist/'):
+    for path in ('/docs/does-not-exist/', '/tutorial/does-not-exist/', '/airspace/does-not-exist/'):
         assert offline.goto(path).status == 404
     offline.close()
 
@@ -556,8 +635,69 @@ def permalinks(browser, base):
     expect(page.locator(':target')).to_have_text('HTML and JSON')
     page.goto('/tutorial/#compare-cities')
     expect(page.locator(':target')).to_have_text('Compare cities')
+    page.goto('/airspace/#record-and-replay')
+    expect(page.locator(':target')).to_have_text('Record and replay')
+    page.goto('/examples/')
+    page.locator('a[href="/airspace/serve-a-globe/"]').click()
+    expect(page.locator('article h1')).to_have_text('Serve a globe')
+    page.locator('article .next a').click()
+    expect(page.locator('article h1')).to_have_text('Load the world in parallel')
+    page.locator('summary').click()
+    page.locator('details a[href="/airspace/share-the-controls/"]').click()
+    expect(page.locator('article h1')).to_have_text('Share the controls')
+    page.reload()
+    expect(page.locator('article h1')).to_have_text('Share the controls')
+    page.locator('a.eyebrow').click()
+    page.wait_for_url('**/airspace/')
+    page.goto('/guide/')
+    page.locator('#guide a[href="/airspace/"]').click()
+    expect(page.locator('article h1')).to_have_text('Build Airspace in Blood')
+    # The app return link is suppressed when the same file opens from disk.
+    local = browser.new_page(offline=True, viewport={'width': 320, 'height': 640})
+    local.on('pageerror', lambda error: errors.append(str(error)))
+    local.goto((BLOOD / 'bin/airspace.html').as_uri())
+    expect(local.locator('#open')).to_be_hidden()
+    local.locator('summary').click()
+    local.locator('details a[href="#explore-a-flight"]').click()
+    expect(local.locator(':target')).to_have_text('Explore a flight')
+    assert local.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    local.close()
     assert not errors, errors
     page.close()
+
+
+def static_replay(browser, base):
+    """Only the data and rendering code ship on the companion-free host."""
+    for width, height in ((360,800), (1366,768)):
+        page=browser.new_page(base_url=base, reduced_motion='reduce', viewport={'width':width,'height':height})
+        errors, failed, urls = [], [], []
+        page.on('pageerror', lambda e: errors.append(str(e)))
+        page.on('response', lambda r: failed.append(r.url) if r.status >= 400 else None)
+        page.on('request',lambda req: urls.append(req.url))
+        try:
+            page.goto('/examples/')
+            card=page.locator('.airspace-image img')
+            card.scroll_into_view_if_needed()
+            expect(card).to_be_visible()
+            page.locator('.watch[href="/globe/#tour"]').click()
+            page.wait_for_url('**/globe/#tour')
+            expect(page.locator('#tourRegion')).to_have_text('Europe', timeout=30000)
+            expect(page.locator('#play')).to_have_attribute('aria-label','Play replay')
+            page.locator('#dayRun').click()
+            expect(page.locator('#callsign')).to_have_text('UAL2441')
+            expect(page.locator('#total')).to_have_text('4,745')
+            expect(page.locator('#earth[data-renderer]')).to_have_count(1)
+            expect(page.locator('#follow')).to_have_text('Follow flight')
+            for name in ('live','saved','share'):
+                expect(page.locator('#'+name)).to_be_hidden()
+            assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+            assert len([url for url in urls if '/data/tracks-' in url]) == 8
+            assert not any('/api/' in url or not url.startswith((base+'/', 'data:', 'blob:')) for url in urls),urls
+            page.locator('#guideLink').click()
+            expect(page.locator('article h1')).to_have_text('Build Airspace in Blood')
+            assert not errors and not failed,(errors,failed)
+        finally:
+            page.close()
 
 
 def journey(browser, base, reference=None):
@@ -631,15 +771,14 @@ def journey(browser, base, reference=None):
     repo = REPO
     expect(page.get_by_role('link', name='GitHub', exact=False)).to_have_attribute('href', repo)
     expect(page.get_by_role('link', name='clone Plasma')).to_have_attribute('href', repo)
-    expect(page.locator('#start').get_by_role('link', name=f'download Plasma {TAG}')).to_have_attribute(
+    expect(page.locator('#start').get_by_role('link', name=f'download Plasma {PUBLIC_TAG}')).to_have_attribute(
         'href', RELEASE
     )
     expect(page.locator('#explore')).to_contain_text(TAG)
     expect(page.get_by_role('link', name='Licences')).to_have_attribute('href', '/notices.txt')
     commands = page.locator('#commands').inner_text().splitlines()
     assert commands == [
-        f'git clone --branch {TAG} {repo}.git',
-        'cd plasma',
+        'blood --version',
         'blood pkg fetch',
         '(cd tutorial && blood pkg fetch)',
         'blood run plasmac.main -- bundle',
@@ -654,6 +793,7 @@ def journey(browser, base, reference=None):
     ]
     assert '--weather' not in ' '.join(commands)
     expect(page.locator('#examples a[href="/tutorial/"]:visible').first).to_be_visible()
+    expect(page.locator('#examples a[href="/airspace/"]')).to_be_visible()
     expect(
         page.locator('#examples a[href="https://github.com/plasmaframework/cirrus"]')
     ).to_be_visible()
@@ -719,6 +859,15 @@ def journey(browser, base, reference=None):
     assert urlsplit(page.url).path == '/docs/forms-and-actions/'
     page.go_back()
     expect(page.locator('article h1')).to_have_text('Plasma for Blood')
+    page.locator('article a[href="/airspace/"]').click()
+    expect(page.locator('article h1')).to_have_text('Build Airspace in Blood')
+    expect(page.locator('article h2')).to_have_count(8)
+    assert page.locator('article h2').evaluate_all('els=>els.map(el=>el.id)') == list(AIRSPACE)
+    assert page.locator('aside nav a').evaluate_all('links=>links.map(a=>a.pathname)') == [
+        f'/airspace/{slug}/' for slug in AIRSPACE
+    ]
+    page.go_back()
+    expect(page.locator('article h1')).to_have_text('Plasma for Blood')
     page.locator('article a[href="/tutorial/"]').click()
     expect(page.locator('article h1')).to_have_text('Build Cirrus in Blood')
     expect(page.locator('article h2')).to_have_count(8)
@@ -736,6 +885,7 @@ def journey(browser, base, reference=None):
     assert not outside, outside
     page.close()
     permalinks(browser, base)
+    static_replay(browser, base)
     return info
 
 

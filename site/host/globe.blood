@@ -1,0 +1,58 @@
+/// A static replay uses the same catalogue as the native app. Deliberately
+/// omit the live client, room, recordings and the separate offline book.
+namespace showcase
+
+fn globe_files() -> Vec<(str, str, str)> {
+    let files: Vec<(str, str, str)> = []
+    for path in plasmac.airspace_replay_assets() {
+        let file = if path == "public/index.html" { "globe/index.html" } else { "globe/$path" }
+        let media = if path.ends_with(".js") { SCRIPT }
+            else if path.ends_with(".html") { HTML }
+            else if path.ends_with(".gz") { "application/gzip" }
+            else if path.ends_with(".json") { "application/json" }
+            else if path.ends_with(".jpg") { "image/jpeg" }
+            else if path.ends_with(".woff") { "font/woff" }
+            else if path.ends_with(".svg") { "image/svg+xml" }
+            else if path.ends_with(".css") { "text/css; charset=utf-8" }
+            else { "text/plain; charset=utf-8" }
+        files.push((file, "tutorial/airspace/$path", media))
+    }
+    files
+}
+
+fn globe_page(source: str) -> Result<str, str> needs { std.sys.Fs } {
+    let marker = "<html lang=\"en-AU\">"
+    if !source.contains(marker) || !source.contains("id=\"guideLink\"") || !source.contains("</head>") {
+        return .Err("Cannot locate Airspace’s replay template")
+    }
+    let card = preview("globe/index.html", "Airspace · Global flight explorer")?
+    let csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; object-src 'none'\">"
+    .Ok(source.replace(marker, "<html lang=\"en-AU\" data-replay-only>")
+        .replace("<head>", "<head>\n  $csp")
+        .replace("</head>", "  $card\n</head>")
+        .replace("\"/public/", "\"/globe/public/")
+        .replace("\"/data/", "\"/globe/data/")
+        .replace("href=\"/tutorial\"", "href=\"/airspace/\""))
+}
+
+test "static replay contains exactly the visual resources, with no live adapter" {
+    let names: Vec<str> = []
+    for (file, source, media) in globe_files() {
+        assert !file.contains("..") && !file.contains("sqlite")
+        assert source.starts_with("tutorial/airspace/public/") || source.starts_with("tutorial/airspace/data/")
+        if file.ends_with(".gz") { assert media == "application/gzip" }
+        if file.ends_with(".js") { assert media == SCRIPT }
+        names.push(file.clone())
+    }
+    for file in ["index.html", "public/flight.js", "public/exposure.js", "data/day.json",
+                 "data/README.md", "data/LICENSE-ODbL.txt", "public/credits.txt"] {
+        assert names.contains("globe/$file")
+    }
+    for i in 0..8 { assert names.contains("globe/data/tracks-$i.gz") }
+    for name in ["feed.js", "qr.js", "recordings.js", "pair.js", "tutorial.html"] {
+        assert !names.contains("globe/public/$name")
+    }
+    provide { std.sys.MemFs } {
+        assert globe_page("<head></head>").is_err()
+    }
+}

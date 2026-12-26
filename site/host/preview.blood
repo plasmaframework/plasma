@@ -10,8 +10,8 @@ priv fn description(path: str) -> Result<str, str> {
         "/intro/" => "Watch the Plasma ’88 intro, from the first route to a native build.",
         "/guide/" => "Explore Plasma’s routes, form actions, middleware, HTTP client and SQLite packages.",
         "/framework/" => "Follow a request through Plasma. Try the check-in desk and inspect the HTML, JSON and HTTP responses.",
-        "/start/" => "Download the ARM64 developer alpha or build Plasma from source with Blood 0.0.23. Run your first route on port 8055.",
-        "/examples/" => "Try a streaming ferry board, inspect uploads and edit records in SQLite. Follow the Cirrus and Sleeve tutorials.",
+        "/start/" => "Build the local Plasma alpha with Blood 0.0.23 and run your first route on port 8055. Find the earlier ARM64 release for Blood 0.0.22.",
+        "/examples/" => "Track flights around the globe in Airspace. Try a ferry board, inspect uploads and follow the Cirrus and Sleeve tutorials.",
         "/docs/" => "Learn how to build a Plasma app in Blood, from your first handler to a tested native server.",
         "/docs/create-a-project/" => "Create a Plasma project, run the development server and find the files that define your app.",
         "/docs/routes-and-urls/" => "Match a request, read route parameters and build URLs from named routes in Blood.",
@@ -23,6 +23,16 @@ priv fn description(path: str) -> Result<str, str> {
         "/docs/testing-and-builds/" => "Test handlers in memory and compile a native Plasma executable.",
         "/docs/working-with-agents/" => "Start a Plasma app with a coding agent. Find the bundled skills for routes, forms, HTTP and SQLite.",
         "/docs/examples/" => "Try Plasma’s native starters. Stream a timetable, hydrate a trip note and edit CSS or a component without losing the draft.",
+        "/globe/" => "Spin a globe with 1.2 million observed positions. Replay 24 hours of air traffic in a minute and follow a flight across the world.",
+        "/airspace/" => "Build Airspace in eight lessons. Track flights on a globe, replay a recording and share the controls with another browser.",
+        "/airspace/serve-a-globe/" => "Start an Airspace project in Blood and serve your first interactive globe with Plasma.",
+        "/airspace/load-the-world-in-parallel/" => "Load aircraft observations in parallel and bring them together on a single globe.",
+        "/airspace/connect-the-live-fleet/" => "Use server-sent events to keep the aircraft on your globe up to date.",
+        "/airspace/animate-flight-paths/" => "Animate aircraft between reported positions and draw their paths on the globe.",
+        "/airspace/explore-a-flight/" => "Select an aircraft and follow its progress across the world in Airspace.",
+        "/airspace/record-and-replay/" => "Record aircraft observations and travel back through the flight history in Airspace.",
+        "/airspace/share-the-controls/" => "Choose a flight or change the replay time and see a second browser follow along.",
+        "/airspace/build-the-standalone-app/" => "Test Airspace and compile a standalone native server with Plasma and Blood.",
         "/tutorial/" => "Build a weather app in seven lessons with Plasma, Blood, live forecasts and a SQLite journal.",
         "/tutorial/getting-started/" => "Set up the Plasma CLI and run the finished Cirrus app before starting the lessons.",
         "/tutorial/serve-sydney/" => "Create a single route in Blood, serve a page for Sydney and test it in memory.",
@@ -47,6 +57,10 @@ fn preview(file: str, title: str) -> Result<str, str> needs { std.sys.Fs } {
     fields.text("description", description(path)?)
     fields.text("image", "$ORIGIN/$PREVIEW_IMAGE")
     fields.text("alt", "The Plasma wordmark above a neon grid and the line “A full-stack web framework in Blood”.")
-    fields.text("type", if path.starts_with("/docs/") || path.starts_with("/tutorial/") { "article" } else { "website" })
+    let article = false
+    for (book, _) in books() {
+        if path.starts_with("/$book/") { article = true }
+    }
+    fields.text("type", if article { "article" } else { "website" })
     fields.render(fragment("preview")?.trim().replace("\n", "\n    "))
 }

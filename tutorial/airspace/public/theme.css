@@ -1,6 +1,6 @@
-@font-face{font-family:Space;src:url('/public/space.woff') format('woff');font-weight:400 599;font-display:swap}
-@font-face{font-family:Space;src:url('/public/bold.woff') format('woff');font-weight:600 850;font-display:swap}
-@font-face{font-family:'DM Mono';src:url('/public/mono.woff') format('woff');font-display:swap}
+@font-face{font-family:Space;src:url('./space.woff') format('woff');font-weight:400 599;font-display:swap}
+@font-face{font-family:Space;src:url('./bold.woff') format('woff');font-weight:600 850;font-display:swap}
+@font-face{font-family:'DM Mono';src:url('./mono.woff') format('woff');font-display:swap}
 :root {
   color-scheme:dark;
   --ice:#7bdcff; --orange:#ff873d; --pale:#eff6ff; --muted:#9fb3c8; --dim:#829ab4;
@@ -74,6 +74,9 @@ svg.icon{display:block;flex:none;width:19px;height:19px;fill:none;stroke:current
 .top img{margin-right:10px;margin-top:-2px}
 .top h1 span{color:var(--dim);letter-spacing:0;text-transform:none;font-size:13px;font-weight:430;margin-left:15px;padding:4px 0 4px 15px;border-left:1px solid var(--edge)}
 .utils{display:flex;gap:10px;align-items:center}
+html:not([data-replay-only]) #offlineHelp,html[data-replay-only] #liveHelp{display:none}
+#guideLink{color:#ffe0c4;font-size:14px;font-weight:500;position:absolute;left:50%;transform:translateX(-50%);border-color:#ff9d565e}
+#guideLink .icon{color:var(--orange)}
 #share{min-height:37px;font-weight:500;font-size:13px;padding:0 13px;color:#d4e6fb;margin-right:4px}
 #share .icon{width:16px}
 #share.on{color:var(--ice);border-color:#5dcfff77}
@@ -306,6 +309,8 @@ noscript article{position:fixed;inset:0;padding:10%;line-height:1.7;background:v
   .utils{gap:3px}
   #share{border:0;background:none;width:36px;color:#b6cbe1;margin:0}
   #share .icon,.utils .iconBtn .icon{width:20px;height:20px}
+  #guideLink{left:auto;transform:none;top:calc(100% + 16px);right:var(--margin);padding:0 10px;gap:6px;font-size:12px}
+  #sky.tour #guideLink{display:none}
   .switch{top:calc(100% + 16px);left:auto;right:var(--margin);transform:none;padding:3px}
   .switch button{font-size:12px;gap:6px;min-height:32px;min-width:72px;padding:0 10px}
   .switch .icon{width:15px;height:15px}
@@ -441,6 +446,7 @@ noscript article{position:fixed;inset:0;padding:10%;line-height:1.7;background:v
 }
 @media(max-height:590px) and (orientation:landscape){
   :root{--margin:12px;--top:49px;--base:22px;--bar:56px}
+  #guideLink{left:50%;right:auto;transform:translateX(-50%);top:6px;min-height:36px}
   .switch{position:absolute;top:50%;left:50%;right:auto;transform:translate(-50%,-50%);padding:2px}
   .switch button{min-height:28px}
   #sky #bounds,#sky.selected.liveMode #bounds,#sky.selected #bounds,#sky.early #bounds{left:145px;right:161px;top:calc(var(--top) + 11px);bottom:calc(var(--bar) + var(--base) + 13px)}

@@ -2,6 +2,7 @@ import {scene} from './controls.js'
 import {HOME,clamp,wrap} from './earth.js'
 import {el,on,show,text,date,format,coordinate,menu,playback,busy,note,pressed} from './hud.js'
 
+const replayOnly=document.documentElement.hasAttribute('data-replay-only')
 const DAY = 86400000, START = 52200000
 const sunrise = Date.UTC(2026,11,25)
 const localTime = t => ((t%DAY)+DAY)%DAY
@@ -342,7 +343,7 @@ async function load() {
   loadingWorld=state.loading=true
   if (state.mode==='replay') busy('Opening the world index…')
   try {
-    const {day,airports,links}=await data.world()
+    const {day,airports,links}=await data.world(replayOnly)
     routes=links.length && Object.keys(airports).length?connections(links,airports):null
     state.day=day
     state.airports=airports
@@ -379,8 +380,11 @@ async function load() {
 }
 
 async function run() {
-  const lessonReq=await fetch('/api/lesson')
-  state.lesson=await lessonReq.json()
+  if (replayOnly) state.lesson=5
+  else {
+    const lessonReq=await fetch('/api/lesson')
+    state.lesson=await lessonReq.json()
+  }
   const n=state.lesson
   el('sky').classList.toggle('early',n<4)
   globe=scene({
@@ -397,6 +401,10 @@ async function run() {
   globe.settings(settings)
   menu(n,globe,settings,commit,interrupt)
   on('home',()=>{interrupt();globe.fly(HOME);commit()})
+  if (replayOnly) {
+    show('lesson',false)
+    show('guideLink',true)
+  }
   if (n===1) {busy('');return}
   data=await import('./replay.js')
   const {Traffic}=await import('./planes.js')
@@ -408,7 +416,7 @@ async function run() {
   traffic=new Traffic()
   state.archive=new data.Replay()
   show('overview',true)
-  if (n>=3) {
+  if (n>=3 && !replayOnly) {
     const {feed}=await import('./feed.js')
     source=feed(accept,unavailable)
     show('modes',true)
@@ -457,6 +465,10 @@ async function run() {
     }
   })
   await load()
+  if (n>=4 && state.archive.loaded.size && location.hash==='#tour' && !pair?.active()) {
+    cinematic(true)
+    change(0,!reduced,1440)
+  }
 }
 
 run().catch(error=>{

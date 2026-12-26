@@ -112,6 +112,13 @@
   flex: 1;
   font-weight: 700;
 }
+.guide-list p a {
+  font-weight: bold;
+  color: var(--cyan);
+}
+.guide-list p a:hover {
+  text-decoration: underline;
+}
 .guide-list li a:hover {
   color: var(--cyan);
 }
@@ -170,6 +177,36 @@ section#examples {
   grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
   gap: 2rem;
   margin-top: 2rem;
+}
+.airspace-demo {
+  display: grid;
+  grid-column: 1 / -1;
+  grid-template-columns: minmax(15rem, 53%) 1fr;
+  align-items: center;
+  gap: clamp(1rem, 4vw, 3rem);
+  border-bottom: 1px solid var(--edge);
+  padding-bottom: 1.5rem;
+}
+.airspace-demo code {
+  display: inline-block;
+  max-width: 100%;
+}
+.examples a.airspace-image {
+  display: block;
+  margin: 0;
+  padding: 0;
+}
+.airspace-image img {
+  display: block;
+  height: auto;
+  width: 100%;
+  border: 1px solid #5b92bf60;
+  border-radius: 12px;
+}
+.airspace-image:hover img { border-color: var(--cyan) }
+.examples .watch { color: #ffa16d }
+@media (max-width: 760px) {
+  .airspace-demo { grid-template-columns: 1fr }
 }
 .examples h3 {
   font-size: 1.65rem;
@@ -312,7 +349,7 @@ section#examples {
   display: flex;
   justify-content: space-between;
   margin-top: 1.75rem;
-  font: 0.875rem var(--mono);
+  font: 0.875rem/1.125rem var(--mono);
   color: #b4abc9;
 }
 .reader .related a,
@@ -364,6 +401,10 @@ section#examples {
   max-width: 100%;
   height: auto;
   margin: 2rem 0;
+}
+.reader article img[alt^="Airspace on a phone"] {
+  max-width: min(100%, 320px);
+  margin-inline: auto;
 }
 .reader article ul {
   list-style: disc;
