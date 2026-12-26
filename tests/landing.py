@@ -156,6 +156,10 @@ def check_screenshots():
             assert raw == (OUT / target).read_bytes(), name
             ref = f'src="/{target}"'
             assert full.count(ref) == 1 and ref not in offline, name
+            if book == 'airspace':
+                tag = next(tag for tag in re.findall(r'<img [^>]+>', full) if ref in tag)
+                assert ('loading="lazy"' in tag) == (name != photos[0]), name
+                assert 'style="width:100%"' in tag, name
             # The cover precedes the lesson headings and appears only in the full book.
             assert sum(text.count(ref) for text in chapters) == int(name != photos[0]), name
             expected.add(target)
@@ -720,8 +724,35 @@ def permalinks(browser, base):
     page.close()
 
 
+def lazy_screenshots(browser, base):
+    """Check the actual load boundary and reserved layout in a fresh tab."""
+    page=browser.new_page(base_url=base,viewport={'width':390,'height':844})
+    photos=[]
+    page.on('request',lambda r:photos.append(urlsplit(r.url).path) if '/assets/airspace' in r.url else None)
+    try:
+        page.goto('/airspace/')
+        page.evaluate('document.fonts.ready')
+        shots=page.locator('article img[data-ui]')
+        assert shots.count()==5
+        boxes='nodes=>nodes.map(n=>[n.offsetTop,n.offsetWidth,n.offsetHeight])'
+        before=shots.evaluate_all(boxes)
+        assert all(w>0 and h>0 for _,w,h in before)
+        assert photos==['/assets/airspace.jpg'],photos
+        for shot in shots.all():
+            shot.evaluate('el=>el.scrollIntoView({block:"center",behavior:"instant"})')
+            page.wait_for_function('src=>Array.from(document.images).some(el=>el.src===src && el.naturalWidth>0)',
+                                   arg=shot.evaluate('el=>el.src'))
+            shot.evaluate('el=>el.decode()')
+        assert len(set(photos))==len(photos)==5,photos
+        assert shots.evaluate_all(boxes)==before
+        print('The cover loads first. Four deferred screenshots keep their space on scroll.',flush=True)
+    finally:
+        page.close()
+
+
 def static_replay(browser, base):
     """Only the data and rendering code ship on the companion-free host."""
+    lazy_screenshots(browser,base)
     for width, height in ((360,800), (1366,768)):
         page=browser.new_page(base_url=base, reduced_motion='reduce', viewport={'width':width,'height':height})
         errors, failed, urls = [], [], []
@@ -763,7 +794,8 @@ def static_replay(browser, base):
             for name in ('live','saved','share'):
                 expect(page.locator('#'+name)).to_be_hidden()
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
-            assert len([url for url in urls if '/data/tracks-' in url]) == 8
+            tracks=[urlsplit(url).path for url in urls if '/data/tracks-' in url]
+            assert sorted(tracks) == sorted(f'/globe/data/tracks-{i}.gz' for i in range(12)), tracks
             assert not any('/api/' in url or not url.startswith((base+'/', 'data:', 'blob:')) for url in urls),urls
             page.locator('#guideLink').click()
             expect(page.locator('article h1')).to_have_text('Build Airspace in Blood')

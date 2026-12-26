@@ -1,13 +1,16 @@
 // Development-only data and projection checks, independent of the Blood host.
 import { strict as assert } from 'node:assert'
+import { createHash } from 'node:crypto'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
-import { Replay, decode, position, fix, distance } from '../../tutorial/airspace/public/replay.js'
+import { Replay, decode, position, fix, distance, checkDay, partRows, advanceTour } from '../../tutorial/airspace/public/replay.js'
+import { unpack } from '../../tutorial/airspace/public/parts.js'
 import { view, wrap, sun, unit } from '../../tutorial/airspace/public/earth.js'
 import { segments } from '../../tutorial/airspace/public/exposure.js'
 import { featuredFlights } from '../../tutorial/airspace/public/flight.js'
 import { orbit } from '../../tutorial/airspace/public/orbit.js'
+import { gzipSync } from 'node:zlib'
 
 const file = name => readFileSync(new URL('../../tutorial/airspace/data/'+name,import.meta.url))
 const read = name => JSON.parse(file(name))
@@ -26,17 +29,33 @@ function raw(index) {
 test('all sampled tracks agree with the UTC manifest and its histogram',()=>{
   assert.equal(new Date(day.day).toISOString(),'2026-12-25T00:00:00.000Z')
   assert.equal(day.observed,60897820)
-  assert.equal(day.parts,8)
+  assert.equal(day.format,'PAS2')
+  assert.equal(day.parts,12)
   for(let i=0;i<day.parts;i++) {
     const buf=raw(i)
     const batch=decode(buf,i)
+    assert.ok(batch.every(row => Math.floor(row.start/7200000)===i))
+    assert.equal(batch.length,day.counts[i])
+    assert.equal(batch.reduce((n,row)=>n+row.n,0),day.samples[i])
+    assert.equal(Math.max(...batch.map(r=>r.end)),day.last[i])
+    assert.ok(new Set(batch.map(r=>r.id)).size===batch.length)
     archive.add(i,batch)
     archive.add(i,batch)
   }
   assert.equal(archive.rows.length,day.legs)
   assert.equal(archive.fixes,day.fixes)
   assert.equal(archive.lookup.size,day.callsigns)
-  assert.equal(archive.loaded.size,8)
+  assert.equal(archive.loaded.size,12)
+  // Original alpha.2 data, canonicalised as u32 ID + unchanged record in ID order.
+  // Verify every previously linkable leg, including repeated callsigns.
+  const records=createHash('sha256')
+  for (const row of archive.rows.toSorted((a,b)=>a.id-b.id)) {
+    const id=Buffer.alloc(4)
+    id.writeUInt32LE(row.id)
+    records.update(id)
+    records.update(Buffer.from(row.view.buffer,row.offset-20,20+row.n*9))
+  }
+  assert.equal(records.digest('hex'),'1294e718390375d347468fada45e80d4cae284f296b2e0ccd0f63a84ca483e8b')
   assert.equal(day.timeline.length,288)
   assert.deepEqual(day.timeline.map((_,i)=>archive.active(i*300000).length),day.timeline)
   assert.equal(archive.active(52200000).length,4745)
@@ -76,13 +95,15 @@ test('binary decoder rejects incomplete, reordered and unknown observations',()=
   const original=raw(0)
   assert.throws(()=>decode(original.slice(0,7),0))
   assert.throws(()=>decode(original.slice(0,-1),0))
-  for (const [offset,n] of [[0,0],[4,0],[8,255],[26,0]]) {
+  assert.throws(()=>decode(original,1),/part/)
+  const row=decode(original,0)[0]
+  for (const [offset,n] of [[0,0],[4,0],[8,255],[12,0xffffffff],[row.offset-2,0]]) {
     const bad=original.slice(0)
     new DataView(bad).setUint32(offset,n,true)
     assert.throws(()=>decode(bad,0))
   }
   const bad=original.slice(0)
-  new DataView(bad).setUint16(37,0,true)
+  new DataView(bad).setUint16(row.offset+9,0,true)
   assert.throws(()=>decode(bad,0),/Unordered/)
   const extra=new Uint8Array(original.byteLength+1)
   extra.set(new Uint8Array(original))
@@ -184,4 +205,85 @@ test('replay links distinguish callsigns repeated across a day, even after scrub
   for (const token of ['UAL2112.', 'UAL2112.0127','UAL2112.128','AA.127','UAL2112.127.1','UAL2112.127e0']) {
     assert.equal(archive.find(token,52200000),null)
   }
+})
+
+test('mixed archives, invalid manifests and overlapping identities fail before publication', async()=>{
+  checkDay(day)
+  for (const patch of [{format:'PAS1'},{date:'2026-12-24'},{day:day.day+1},{parts:0},{last:[]},{counts:[0]},
+        {samples:day.counts,fixes:day.legs}, {bytes:[...day.bytes,1]},
+        {timeline:[...day.timeline.slice(1),-1]}, {samples:day.samples.map(n=>n-1)}]) {
+    assert.throws(()=>checkDay({...day,...patch}),/index/)
+  }
+  const first=raw(0)
+  const rows=partRows(day,0,first)
+  assert.throws(()=>partRows({...day,counts:day.samples},0,first),/differs/)
+  const damaged=first.slice(0)
+  new DataView(damaged).setUint16(rows[0].offset,3600,true)
+  assert.throws(()=>decode(damaged,0),/outside/)
+  const duplicate=first.slice(0)
+  new DataView(duplicate).setUint8(rows[0].offset+rows[0].n*9,0)
+  assert.throws(()=>decode(duplicate,0),/Duplicate/)
+  const replay=new Replay()
+  replay.add(0,rows)
+  const next=partRows(day,1,raw(1))
+  next.at(-1).id=rows[0].id
+  assert.throws(()=>replay.add(1,next),/Duplicate/)
+  assert.equal(replay.loaded.size,1)
+  assert.equal(replay.rows.length,day.counts[0])
+  assert.deepEqual(await unpack(file('tracks-0.gz')),first)
+  await assert.rejects(unpack(gzipSync(Buffer.alloc(4194305))),/too large/)
+  await assert.rejects(unpack(file('tracks-0.gz').subarray(0,128)))
+})
+
+test('a private tour waits at the first gap, then resumes without skipping time',()=>{
+  const replay=new Replay()
+  const s={archive:replay,day,at:0,stamp:0,playing:true,rate:1440}
+  replay.add(0,partRows(day,0,raw(0)))
+  replay.add(2,partRows(day,2,raw(2)))
+  assert.equal(advanceTour(s,4600,false),false)
+  assert.equal(s.buffering,false)
+  assert.equal(advanceTour(s,15100,false),false)
+  assert.equal(s.at,7200000)
+  assert.equal(s.buffering,true)
+  assert.equal(advanceTour(s,65100,false),false)
+  assert.equal(s.at,7200000)
+  replay.add(1,partRows(day,1,raw(1)))
+  assert.equal(advanceTour(s,68000,false),false)
+  assert.equal(s.buffering,false)
+  assert.equal(s.at,7200000)
+  assert.equal(s.stamp,68000)
+  assert.equal(replay.through(day,s.at),21600000)
+  s.playing=false
+  assert.equal(advanceTour(s,90000,false),false)
+  assert.equal(s.at,7200000)
+})
+
+test('a delayed display never changes the shared time and respects long overlapping legs',()=>{
+  const replay=new Replay()
+  const s={archive:replay,day,at:0,stamp:0,playing:true,rate:1440}
+  replay.add(1,partRows(day,1,raw(1)))
+  assert.equal(replay.through(day,8000000),0)
+  assert.equal(advanceTour(s,5500,true),false)
+  assert.equal(s.buffering,true)
+  assert.equal(s.at,0)
+  assert.equal(s.stamp,0)
+  replay.add(0,partRows(day,0,raw(0)))
+  assert.equal(advanceTour(s,6200,true),false)
+  assert.equal(s.buffering,false)
+  assert.equal(s.stamp,0)
+  assert.equal(advanceTour(s,60000,true),true)
+})
+
+test('a guest can resume as soon as all missing trails age out, even without a new host message',()=>{
+  const replay=new Replay()
+  const s={archive:replay,day,at:0,stamp:0,playing:true,rate:1440}
+  for (let i=1;i<5;i++) replay.add(i,partRows(day,i,raw(i)))
+  const until=day.last[0]+3600000
+  assert.ok(until<5*7200000)
+  assert.equal(advanceTour(s,Math.floor(until/1440),true),false)
+  assert.equal(s.buffering,true)
+  assert.equal(advanceTour(s,Math.floor(until/1440)+1,true),false)
+  assert.equal(s.buffering,false)
+  assert.equal(s.at,0)
+  assert.equal(s.stamp,0)
 })

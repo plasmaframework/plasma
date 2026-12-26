@@ -24,7 +24,7 @@ Playback needs WebAssembly SIMD, a worker and offscreen canvas support. Use HTTP
 
 ## Play the global replay
 
-Open `/globe/#tour` to watch a UTC day in one minute. Reduced motion starts the tour paused. The site uses the same renderer and eight compressed track files as `plasma new sky --airspace`. Test a saved segment with `/globe/#flight/2026-12-25/UAL2112.127/52200000`. Each link opens independently, with the clock paused.
+Open `/globe/#tour` to watch a UTC day in one minute. Reduced motion starts the tour paused. The site uses the same renderer and twelve two-hour track files as `plasma new sky --airspace`. Test a saved segment with `/globe/#flight/2026-12-25/UAL2112.127/52200000`. Each link opens independently, with the clock paused.
 
 The static globe loads only local files. It has no live upstream, persistent recordings or shared controls. For the full app, use [the eight lessons](../tutorial/airspace.md). Keep the [data notes and ODbL](../tutorial/airspace/data/README.md) and imagery credits in the deployment.
 

@@ -48,7 +48,8 @@ test "static replay contains exactly the visual resources, with no live adapter"
                  "data/README.md", "data/LICENSE-ODbL.txt", "public/credits.txt"] {
         assert names.contains("globe/$file")
     }
-    for i in 0..8 { assert names.contains("globe/data/tracks-$i.gz") }
+    assert names.contains("globe/public/parts.js")
+    for i in 0..12 { assert names.contains("globe/data/tracks-$i.gz") }
     for name in ["feed.js", "qr.js", "recordings.js", "pair.js", "tutorial.html"] {
         assert !names.contains("globe/public/$name")
     }

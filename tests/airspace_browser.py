@@ -345,7 +345,8 @@ def textures(browser,origin,folder):
 
 
 def degraded(page, origin):
-    bad='**/data/tracks-4.gz'
+    # UAL2441 starts in the 12:00 UTC part and keeps its original link ID.
+    bad='**/data/tracks-6.gz*'
     page.route(bad,lambda route:route.fulfill(status=200,body=b'not gzip'))
     page.goto(origin+'/?canvas#flight/2026-12-25/UAL2441.401789/52200000')
     expect(page.locator('#earth')).to_have_attribute('data-renderer','canvas',timeout=30000)
@@ -362,7 +363,7 @@ def degraded(page, origin):
     page.locator('#paths').click()
     expect(page.locator('#traceLegend')).to_be_visible()
     # A missing parallel source keeps the replay. A retry needs only
-    # the small world index, not the eight already validated track files.
+    # the small world index. All twelve track files have been validated.
     index='**/api/world'
     def partial(route):
         response=route.fetch()

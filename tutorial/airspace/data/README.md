@@ -19,7 +19,7 @@ base=http://127.0.0.1:8055
 for file in day.json airports.json links.json LICENSE-ODbL.txt; do
   curl -fS "$base/data/$file" -o "$file"
 done
-for part in 0 1 2 3 4 5 6 7; do
+for part in 0 1 2 3 4 5 6 7 8 9 10 11; do
   curl -fS "$base/data/tracks-$part.gz" -o "tracks-$part.gz"
 done
 ```
@@ -62,15 +62,31 @@ scheduled flights.
 - `airports.json` maps 4,010 IATA codes to municipality or name, country code,
   latitude and longitude. Locations come from [OurAirports](https://ourairports.com/data/),
   released to the public domain. The airfield data may change.
-- `day.json` gives UTC midnight in milliseconds, compressed byte counts and
-  counts of active segments at 288 five-minute ticks. Aircraft positions,
+- `day.json` gives UTC midnight in milliseconds and counts of active segments
+  at 288 five-minute ticks. Each of the twelve parts spans two hours. Its
+  `bytes`, `counts`, `samples` and `last` entries give compressed bytes,
+  segments, observations and the latest observation time in milliseconds
+  after midnight. A segment belongs to the part containing its first fix
+  and retains its entire path, even when it finishes hours later. Aircraft positions,
   altitudes, ground speeds and tracks between samples are interpolated for
   display. Live and saved snapshots use only reported positions.
 
 ## Binary format
 
-Each shard is one gzip member with little-endian payload. Read four ASCII bytes
-`PAS1` and an unsigned 32-bit record count. Each record starts with 20 bytes.
+Each part is one gzip member with a little-endian payload. Read four ASCII bytes
+`PAS2`, an unsigned 32-bit record count, an unsigned 16-bit part index starting
+at zero and an unsigned 16-bit total number of parts. Reject a file over 4 MiB
+at either side of decompression.
+
+The records within a part are sorted by their original segment numbers.
+Start the previous number at zero for each file. Read one byte and add it
+to the previous number. A value of 255 means read the next unsigned 32-bit
+number as the absolute segment number instead. This keeps links from alpha.2
+valid when records move between files. The original number is the CRC32 of
+the ASCII callsign modulo eight, multiplied by 100,000, plus the zero-based
+record number in that bucket in source order.
+
+After the number, each record has a 20-byte header.
 The callsign, aircraft type, first and last airport codes are zero-padded ASCII
 fields of 8, 4, 3 and 3 bytes. An unsigned 16-bit count follows. Each of the
 record's samples occupies nine bytes, in this order.

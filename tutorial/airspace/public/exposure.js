@@ -118,12 +118,12 @@ export class Exposure {
     if (stamp===this.#stamp) return this
     this.#stamp=stamp
     for (const [index,slice] of this.#parts) {
-      if (index>=first && index<=last && slice.version===archive.loaded.size) continue
+      if (index>=first && index<=last && slice.version===archive.bins[index].length) continue
       if (slice.buffer) this.#gl.deleteBuffer(slice.buffer)
       this.#parts.delete(index)
     }
     for (let i=first;i<=last;i++) {
-      if (!this.#parts.has(i)) this.#parts.set(i,{data:segments(archive,i),version:archive.loaded.size})
+      if (!this.#parts.has(i)) this.#parts.set(i,{data:segments(archive,i),version:archive.bins[i].length})
     }
     return this
   }

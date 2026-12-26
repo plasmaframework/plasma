@@ -80,7 +80,10 @@ def sky(project, lesson, guides):
     actual.remove('public/tutorial.html')
     for name in actual:
         same(project, name, template / name)
-    assert len([n for n in actual if n.startswith('data/tracks-')]) == (8 if lesson >= 4 else 0)
+    assert {n for n in actual if n.startswith('data/tracks-')} == {
+        f'data/tracks-{i}.gz' for i in range(12 if lesson >= 4 else 0)
+    }
+    assert ('public/parts.js' in actual) == (lesson >= 4)
     for first, path in [(2, 'public/replay.js'), (3, 'public/feed.js'),
                         (4, 'public/exposure.js'), (5, 'public/flight.js'),
                         (6, 'public/recordings.js'), (7, 'public/qr.js'), (7, 'public/pair.js')]:

@@ -170,7 +170,7 @@ export function scene({frame,interrupt,commit,hover,pick,fail}) {
     interrupt,commit,hover,pick
   }
   pointerInput(canvas,controls)
-  earth(el('earth'),fail).then(renderer => { draw = renderer; dirty = true }).catch(fail)
+  controls.ready=earth(el('earth'),fail).then(renderer => { draw = renderer; dirty = true }).catch(fail)
 
   function next(now) {
     requestAnimationFrame(next)

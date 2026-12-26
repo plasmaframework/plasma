@@ -26,7 +26,8 @@ fn airspace_assets(n: u64) -> Vec<str> {
     if n >= 3 { paths.push("public/feed.js") }
     if n >= 4 {
         paths.push("public/exposure.js")
-        for i in 0..8 { paths.push("data/tracks-$i.gz") }
+        paths.push("public/parts.js")
+        for i in 0..12 { paths.push("data/tracks-$i.gz") }
     }
     if n >= 5 { paths.push("public/flight.js") }
     if n >= 6 { paths.push("public/recordings.js") }

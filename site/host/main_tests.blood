@@ -119,4 +119,10 @@ test "only the site's named screenshots replace inline images in the hosted page
     assert link_screenshots(move one, []).is_err()
     assert link_screenshots("src=\"data:image/jpeg;base64,YWJj", images).is_err()
     assert link_screenshots("src=\"data:image/jpeg;base64,YWJjZA==\"", images).is_err()
+    let book: Vec<(str, str)> = [("assets/airspace.jpg", "YWJj"), ("assets/airspace-mobile.jpg", "eHl6")]
+    let .Ok(cover) = link_screenshots("<img src=\"data:image/jpeg;base64,YWJj\">", book) else { assert false; return }
+    assert !cover.contains("loading=") && cover.contains("width=\"1440\" height=\"900\"")
+    let .Ok(phone) = link_screenshots(two.clone(), book) else { assert false; return }
+    assert phone.contains("loading=\"lazy\"") && phone.contains("width=\"390\" height=\"844\"")
+    assert phone.contains("width:100%")
 }

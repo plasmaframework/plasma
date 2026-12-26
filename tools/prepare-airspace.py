@@ -29,7 +29,11 @@ TYPES = set(('A20N A21N A318 A319 A320 A321 A332 A333 A339 A343 A346 A359 A35K A
              'E195 E75L E75S AT76 DH8D').split())
 HEADER = struct.Struct('<8s4s3s3sH')
 FIX = struct.Struct('<HhhBBB')
-BUCKETS = 8
+# Keep the original eight callsign buckets for stable links. Send the records
+# in UTC order instead, so a tour needs just the first two hours to begin.
+ID_BUCKETS = 8
+WINDOWS = 12
+WINDOW_TICKS = 43_200 // WINDOWS
 CALLSIGN = re.compile(r'[A-Z]{3}[0-9][A-Z0-9]{0,4}\Z')
 
 
@@ -195,12 +199,33 @@ def pack_fix(point):
                     round(alt/200), round(speed/4), round(heading*256/360) % 256)
 
 
+def pack_window(index, records):
+    if not 0 < len(records) <= 50_000:
+        raise ValueError('Invalid replay part size')
+    payload = bytearray(struct.pack('<4sIHH', b'PAS2', len(records), index, WINDOWS))
+    previous = 0
+    for identity, record in sorted(records):
+        delta = identity - previous
+        if delta < 255:
+            payload.append(delta)
+        else:
+            payload.extend(struct.pack('<BI', 255, identity))
+        previous = identity
+        payload.extend(record)
+    compressed = gzip.compress(payload, compresslevel=9, mtime=0)
+    if max(len(payload), len(compressed)) > 4_194_304:
+        raise ValueError('Part exceeds portable input limit')
+    return compressed
+
+
 def build(source, dest):
     for name, digest in PARTS.items():
         verify(source/name, digest)
     verify(source/'airports.csv', AIRPORTS)
     table, cells = airports(source/'airports.csv')
-    streams = [bytearray() for _ in range(BUCKETS)]
+    windows = [[] for _ in range(WINDOWS)]
+    samples = [0]*WINDOWS
+    last = [0]*WINDOWS
     counts = Counter()
     links = Counter()
     timeline = [0]*288
@@ -242,11 +267,18 @@ def build(source, dest):
                     if start == end:
                         start = end = ''
                     endpoints += bool(start and end)
-                    bucket = zlib.crc32(call.encode()) % BUCKETS
-                    stream = streams[bucket]
-                    stream.extend(HEADER.pack(call.encode(), kind.encode(), start.encode(), end.encode(), len(points)))
+                    bucket = zlib.crc32(call.encode()) % ID_BUCKETS
+                    if counts[bucket] >= 100_000:
+                        raise ValueError('Stable segment number exhausted')
+                    identity = bucket*100_000 + counts[bucket]
+                    record = bytearray(HEADER.pack(call.encode(), kind.encode(), start.encode(), end.encode(), len(points)))
                     for point in points:
-                        stream.extend(pack_fix(point))
+                        record.extend(pack_fix(point))
+                    # Never split a leg that crosses a window boundary.
+                    index = int(points[0][0]/2)//WINDOW_TICKS
+                    windows[index].append((identity,record))
+                    samples[index] += len(points)
+                    last[index] = max(last[index], int(points[-1][0]/2)*2000)
                     counts[bucket] += 1
                     totals += len(points)
                     callsigns.add(call)
@@ -266,14 +298,12 @@ def build(source, dest):
     write('airports.json', table)
     write('links.json', [[a,b,n] for (a,b),n in sorted(links.items())])
     sizes = []
-    for i, stream in enumerate(streams):
-        payload = struct.pack('<4sI', b'PAS1', counts[i]) + stream
-        compressed = gzip.compress(payload, compresslevel=9, mtime=0)
-        if len(compressed) > 4_194_304:
-            raise ValueError('Part exceeds portable input limit')
+    for i, records in enumerate(windows):
+        compressed = pack_window(i, records)
         (dest/f'tracks-{i}.gz').write_bytes(compressed)
         sizes.append(len(compressed))
-    stats = dict(date='2026-12-25', day=EPOCH*1000, parts=BUCKETS, bytes=sizes,
+    stats = dict(date='2026-12-25', day=EPOCH*1000, format='PAS2', parts=WINDOWS, bytes=sizes,
+                 counts=list(map(len,windows)), samples=samples, last=last,
                  legs=sum(counts.values()), callsigns=len(callsigns), fixes=totals,
                  airports=len(table), paired=endpoints, links=len(links), observed=observations, timeline=timeline)
     write('day.json', stats)

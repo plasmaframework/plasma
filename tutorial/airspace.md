@@ -112,7 +112,7 @@ In `airspace/feed_positions.blood`, look for the new position records. They incl
 
 ## Animate flight paths
 
-Add the eight compressed replay parts. This step and the next can run entirely offline.
+Add the twelve compressed replay parts. This step and the next can run entirely offline.
 
 ```sh
 plasma lesson 4
@@ -125,7 +125,9 @@ Set the playback speed to **60×**. One second now moves the replay forward by a
 
 The screenshot shows the finished app. The shared-view indicator arrives in lesson seven. Open the app with `/#tour` to start the orbit directly. With reduced motion enabled, press Play when you are ready.
 
-The archive covers 25 December 2026 in UTC. `public/replay.js` downloads at most three parts at a time, inflates each with `DecompressionStream` and indexes its segments in five-minute bins. The server sends `application/gzip` without an extra content encoding. The browser explicitly decompresses each file once.
+The archive covers 25 December 2026 in UTC. Each part holds the full paths of flights first observed in a two-hour interval. With `/#tour` the browser loads the midnight interval and the Earth images first. Once they are ready, the camera starts in Europe while the remaining parts load in the background. The same flight keeps its original link when it crosses into the next interval.
+
+Open `public/replay.js` and find `loadReplay`. Up to three downloads run together. A tour uses `public/parts.js` in a worker, with a fallback in the page if workers are unavailable. The server sends `application/gzip` without an extra content encoding. `DecompressionStream` inflates each part once. The decoder checks the interval, record count and sample count before adding the tracks to five-minute bins.
 
 Open `position` in that module. It uses binary search to find the observations either side of the clock. The following calculation takes the short way across the international date line.
 
@@ -141,7 +143,7 @@ Run the snippet in the browser console. The midpoint is −180°, on the interna
 
 ![One hour of observed tracks over Europe in the focus view](airspace/screens/trails.jpg)
 
-**Test a partial download.** Move one `data/tracks-*.gz` file aside while the server is stopped. Restart, disable the browser cache in developer tools and reload. The other parts still render. Restore the file and choose **Retry**. See `data/README.md` for the exact binary format and source archive.
+**Test a partial download.** With the development server stopped, move `data/tracks-1.gz` outside the app. Restart, disable the browser cache in developer tools and open `/#tour`. The private tour waits at 02:00 UTC. Restore the file and choose **Retry**. Playback continues from that time and keeps the parts that succeeded. A paired screen waits for complete coverage while the shared clock continues. See `data/README.md` for the binary format and source archive.
 
 ## Explore a flight
 

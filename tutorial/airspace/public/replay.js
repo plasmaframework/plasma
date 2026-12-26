@@ -3,6 +3,9 @@ import { clamp, wrap } from './earth.js'
 export const DAY = 86400000
 const BIN = 300000
 const STEP = 9
+const PARTS = 12
+const WINDOW = DAY / PARTS
+const LIMIT = 4194304
 const stamp = (r, i) => r.view.getUint16(r.offset + i*STEP, true) * 2000
 
 function ascii(view, p, length) {
@@ -18,22 +21,39 @@ function ascii(view, p, length) {
 
 export function decode(buffer, shard) {
   const view = new DataView(buffer)
-  if (view.byteLength < 8 || ascii(view,0,4) !== 'PAS1') throw Error('Unknown replay format')
+  if (view.byteLength < 12 || view.byteLength > LIMIT || ascii(view,0,4) !== 'PAS2')
+    throw Error('Unknown replay format')
+  if (view.getUint16(8,true)!==shard || shard>=PARTS || view.getUint16(10,true)!==PARTS)
+    throw Error('Wrong replay part')
   const count = view.getUint32(4,true)
   if (!count || count > 50000) throw Error('Unexpected number of tracks')
   const rows = []
-  let offset = 8
+  let offset = 12, id = 0
   for (let i = 0; i < count; i++) {
+    if (offset>=view.byteLength) throw Error('Missing segment number')
+    const delta=view.getUint8(offset++)
+    if (delta===255) {
+      if (offset+4>view.byteLength) throw Error('Incomplete segment number')
+      const absolute=view.getUint32(offset,true)
+      if (absolute-id<255) throw Error('Invalid segment number')
+      id=absolute
+      offset+=4
+    } else {
+      if (i && !delta) throw Error('Duplicate segment number')
+      id+=delta
+    }
+    if (id>=800000) throw Error('Invalid segment number')
     if (offset + 20 > view.byteLength) throw Error('Incomplete track header')
     const n = view.getUint16(offset+18, true)
     if (n < 2 || offset + 20 + n*STEP > view.byteLength) throw Error('Incomplete observations')
-    const r = { id: shard*100000 + i, view, offset: offset+20, n,
+    const r = { id, view, offset: offset+20, n,
       flight: ascii(view,offset,8), type: ascii(view,offset+8,4),
       from: ascii(view,offset+12,3), to: ascii(view,offset+15,3),
       start: 0, end: 0 }
     r.start = stamp(r, 0)
     r.end = stamp(r, n-1)
     if (!r.flight || !r.type || r.end >= DAY) throw Error('Invalid track record')
+    if (Math.floor(r.start/WINDOW)!==shard) throw Error('Track starts outside replay part')
     let last = r.start
     for (let j=1; j<n; j++) {
       const time = stamp(r, j)
@@ -93,11 +113,18 @@ export class Replay {
   lookup = new Map()
   loaded = new Set()
   fixes = 0
+  // Stable IDs belong to the original eight callsign buckets. Check the
+  // complete batch before publishing any of it, including after a retry.
+  #seen = new Uint8Array(800000/8)
 
   add(shard, rows) {
     if (this.loaded.has(shard)) return
+    for (const {id} of rows) {
+      if (this.#seen[id>>3] & (1<<(id&7))) throw Error('Duplicate segment number')
+    }
     this.loaded.add(shard)
     for (const r of rows) {
+      this.#seen[r.id>>3] |= 1<<(r.id&7)
       this.fixes += r.n
       this.rows.push(r)
       for (let j = Math.floor(r.start / BIN); j <= Math.floor(r.end / BIN); j++) this.bins[j].push(r)
@@ -105,6 +132,16 @@ export class Replay {
       if (!legs) this.lookup.set(r.flight, legs = [])
       legs.push(r)
     }
+  }
+
+  // A part owns the full tracks starting in its two-hour interval. A long
+  // flight from a previous interval may still be visible after a seek.
+  through(day, at) {
+    if (this.loaded.size===PARTS) return DAY
+    for (let i=0; i<PARTS; ++i) {
+      if (!this.loaded.has(i) && day.last[i]>=at-3600000) return i*WINDOW
+    }
+    return DAY
   }
 
   active(time) {
@@ -119,7 +156,7 @@ export class Replay {
     if (segment !== undefined) return options.find(r => String(r.id) === segment) || null
     const delta = r => Math.max(r.start-time, time-r.end, 0)
     return options.reduce((best,r) => delta(r) < delta(best) ||
-      delta(r) === delta(best) && r.n > best.n ? r : best)
+      delta(r) === delta(best) && (r.n > best.n || r.n===best.n && r.id<best.id) ? r : best)
   }
 }
 
@@ -145,56 +182,136 @@ async function serverIndex() {
 
 export async function world(replayOnly=false) {
   const {day,airports,links}=await (replayOnly?indexFiles():serverIndex())
-  if (day && (!Number.isFinite(day.day) || !Number.isInteger(day.parts) ||
-    day.parts < 1 || day.parts > 24 || day.bytes?.length !== day.parts ||
-    !Array.isArray(day.timeline) || day.timeline.length !== DAY/BIN))
-    throw Error('Invalid replay index')
+  if (day) checkDay(day)
   return { day, airports: airports || {}, links: Array.isArray(links) ? links : [] }
 }
 
-async function shardData(day, index) {
-  const res = await fetch(file('tracks-'+index+'.gz'))
-  if (!res.ok || !res.body) throw Error(`Missing observations ${index}`)
-  const bytes = await res.arrayBuffer()
-  if (bytes.byteLength !== day.bytes[index]) throw Error('Incomplete download')
-  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
-  const reader = stream.getReader()
-  const chunks = []
-  let length = 0
-  for (;;) {
-    const {value, done} = await reader.read()
-    if (done) break
-    length += value.byteLength
-    if (length > 4194304) {
-      await reader.cancel()
-      throw Error('Unpacked track limit exceeded')
-    }
-    chunks.push(value)
-  }
-  return decode(await new Blob(chunks).arrayBuffer(), index)
+export function checkDay(day) {
+  const list=(values,n,max)=>Array.isArray(values) && values.length===n &&
+    values.every(x=>Number.isInteger(x) && x>=0 && x<=max)
+  const sum=series=>series.reduce((a,b)=>a+b,0)
+  if (day.format!=='PAS2' || !Number.isSafeInteger(day.day) || day.day%DAY!==0 ||
+      typeof day.date!=='string' || !/^\d{4}-\d\d-\d\d$/.test(day.date) ||
+      Date.parse(day.date+'T00:00:00Z')!==day.day || day.parts!==PARTS ||
+      !list(day.bytes,PARTS,LIMIT) || day.bytes.includes(0) ||
+      !list(day.counts,PARTS,50000) || day.counts.includes(0) || sum(day.counts)!==day.legs ||
+      !list(day.samples,PARTS,Math.floor(LIMIT/STEP)) || sum(day.samples)!==day.fixes ||
+      day.samples.some((n,i)=>n<2*day.counts[i] || 12+21*day.counts[i]+n*STEP>LIMIT) ||
+      !list(day.last,PARTS,DAY-1) || day.last.some((v,i)=>v<i*WINDOW) ||
+      !list(day.timeline,DAY/BIN,day.legs)) throw Error('Invalid replay index')
 }
 
-// Bound browser-side work too. Publish each independently valid batch and
-// retry only the missing parts. A failed part is never counted as coverage.
-export async function loadReplay(day, archive, progress) {
-  if (!globalThis.DecompressionStream) throw Error('This browser needs gzip stream support')
-  const queue = Array.from({length: day.parts},(_,i) => i).filter(i => !archive.loaded.has(i))
-  queue.sort((a,b) => Number(b===4)-Number(a===4))
-  const failed = []
-  async function worker() {
-    while (queue.length) {
-      const index = queue.shift()
-      let rows
-      try { rows = await shardData(day,index) } catch (e) {
-        failed.push(index)
-        console.warn('Track part unavailable', index, e)
-        continue
+export function partRows(day, index, buffer) {
+  const rows=decode(buffer,index)
+  let samples=0, last=0
+  for (const row of rows) {
+    samples+=row.n
+    last=Math.max(last,row.end)
+  }
+  if (rows.length!==day.counts[index] || samples!==day.samples[index] || last!==day.last[index])
+    throw Error('Track part differs from index')
+  return rows
+}
+
+// The UI remains usable without module workers, for example with a more
+// restrictive hosting policy. Only worker startup/transport failures fall
+// back to the page. An unavailable data file needs an explicit retry.
+function reader(background, local) {
+  let worker
+  const pending=new Map()
+  function close() {
+    worker?.terminate()
+    worker=null
+    for (const {resolve,timer} of pending.values()) {
+      clearTimeout(timer)
+      resolve(null)
+    }
+    pending.clear()
+  }
+  if (background && globalThis.Worker) {
+    try {
+      worker=new Worker(new URL('./parts.js',import.meta.url),{type:'module'})
+      worker.onmessage=({data:{index,error,buffer}})=>{
+        const job=pending.get(index)
+        if (!job) return
+        pending.delete(index)
+        clearTimeout(job.timer)
+        if (error) job.reject(Error(error))
+        else job.resolve(buffer)
       }
-      archive.add(index,rows)
-      progress()
-      await new Promise(resolve => setTimeout(resolve,0))
+      worker.onerror=event=>{event.preventDefault();close()}
+      worker.onmessageerror=close
+    } catch { close() }
+  }
+  async function part(index,size) {
+    if (worker) {
+      const buffer=await new Promise((resolve,reject)=>{
+        pending.set(index,{resolve,reject,timer:setTimeout(close,50000)})
+        try { worker.postMessage({index,size}) } catch { close() }
+      })
+      if (buffer) return buffer
+    }
+    return local.unpack(await local.download(index,size))
+  }
+  return {part,close}
+}
+
+// A tour needs every leg that started before the current UTC time. Give
+// the opening interval and Earth textures priority, then keep three requests
+// in flight. Ordinary exploration starts near the requested observation.
+export async function loadReplay(day, archive, progress, {tour=false,at=0,earth}={}) {
+  if (!globalThis.DecompressionStream) throw Error('This browser needs gzip stream support')
+  const queue=Array.from({length:day.parts},(_,i)=>i).filter(i=>!archive.loaded.has(i))
+  if (!queue.length) return []
+  const first=Math.floor(at/WINDOW)
+  if (!tour) queue.sort((a,b)=>Math.abs(a-first)-Math.abs(b-first))
+  const local=await import('./parts.js')
+  const source=reader(tour,local)
+  const failed=[]
+  async function publish(index) {
+    try {
+      const buffer=await source.part(index,day.bytes[index])
+      archive.add(index,partRows(day,index,buffer))
+    } catch (error) {
+      failed.push(index)
+      console.warn('Track part unavailable',index,error)
+      return
+    }
+    progress(index)
+  }
+  async function run() {
+    while (queue.length) {
+      await publish(queue.shift())
+      await new Promise(resolve=>setTimeout(resolve,0))
     }
   }
-  await Promise.all([worker(),worker(),worker()])
-  return failed
+  try {
+    if (tour && queue[0]===0) {
+      await Promise.all([publish(queue.shift()),earth])
+    }
+    await Promise.all([run(),run(),run()])
+    return failed
+  } finally { source.close() }
+}
+
+// A private clock holds at the first unobserved interval and resumes from
+// there. A paired display must follow the host's clock. Suppress incomplete
+// coverage on that screen without pausing or writing to the shared room.
+export function advanceTour(state, now, paired) {
+  if (state.buffering && !paired) state.stamp=now
+  const elapsed=state.playing ? (now-state.stamp)*state.rate : 0
+  const at=state.at+elapsed
+  // A guest can outlive a missing interval's last flight and its hour of
+  // trails without a fresh clock message. A local tour must play every hour.
+  const through=state.archive.through(state.day,paired?at:state.at)
+  state.buffering=false
+  if (at>=DAY && (paired || through===DAY)) return true
+  if (at>=through) {
+    if (!paired) {
+      state.at=Math.max(state.at,through)
+      state.stamp=now
+    }
+    state.buffering=true
+  }
+  return false
 }

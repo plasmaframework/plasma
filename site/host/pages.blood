@@ -159,13 +159,16 @@ fn link_screenshots(move page: str, images: Vec<(str, str)>) -> Result<str, str>
         let url = for (file, data) in images {
             if data == rest[0..end] { break file.clone() }
         } else { return .Err("Screenshot missing from the site inventory") }
-        // Cirrus already supplies dimensions. Reserve the Airspace image
-        // area before the JPEG arrives. Automatic width keeps the intrinsic
-        // sizing of the inline book once the browser knows the natural size.
-        if url == "assets/airspace-mobile.jpg" {
-            result.push("width=\"390\" height=\"844\" style=\"width:auto\" ")
-        } else if url.starts_with("assets/airspace") {
-            result.push("width=\"1440\" height=\"900\" style=\"width:auto\" ")
+        // Load the cover immediately. The long book reserves each later
+        // screenshot's aspect ratio before it scrolls into the viewport.
+        if url.starts_with("assets/airspace") {
+            if url != "assets/airspace.jpg" { result.push("loading=\"lazy\" decoding=\"async\" ") }
+            if url == "assets/airspace-mobile.jpg" {
+                result.push("width=\"390\" height=\"844\" ")
+            } else {
+                result.push("width=\"1440\" height=\"900\" ")
+            }
+            result.push("style=\"width:100%\" ")
         }
         result.push("src=\"/$url")
         result.push(rest[end..])

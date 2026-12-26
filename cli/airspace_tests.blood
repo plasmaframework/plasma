@@ -44,7 +44,9 @@ test "every Airspace source, public asset and replay input is listed" {
             assert paths.contains("data/day.json") == (i >= 2)
             assert paths.contains("public/feed.js") == (i >= 3)
             assert paths.contains("public/exposure.js") == (i >= 4)
-            assert paths.contains("data/tracks-7.gz") == (i >= 4)
+            assert paths.contains("public/parts.js") == (i >= 4)
+            for j in 0..12 { assert paths.contains("data/tracks-$j.gz") == (i >= 4) }
+            assert !paths.contains("data/tracks-12.gz")
             assert paths.contains("public/flight.js") == (i >= 5)
             assert paths.contains("public/recordings.js") == (i >= 6)
             assert paths.contains("public/qr.js") == (i >= 7)

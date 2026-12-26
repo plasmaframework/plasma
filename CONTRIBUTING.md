@@ -67,6 +67,7 @@ python -B tests/events.py
 python -B tests/loaders.py
 python -B tests/airspace_feed.py --browsers
 python -B tests/airspace.py --screens
+python -B tests/airspace_delivery.py
 node --test framework/parity/airspace.test.mjs
 
 flight=$(mktemp -d)

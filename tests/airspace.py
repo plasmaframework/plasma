@@ -81,7 +81,8 @@ def metadata(app, n):
     assert json.loads((app / 'plasma.json').read_text()) == dict(entry='airspace.main', binary='airspace', lesson=n)
     assert (app / 'PLASMA_VERSION').read_text().strip() == '0.1.0-alpha.2'
     assert (app / 'client').exists() == (n>=3) and (app / 'sqlite').exists() == (n>=3)
-    for name, lesson in [('data/airports.json',2),('public/feed.js',3),('data/tracks-7.gz',4),('public/exposure.js',4),
+    for name, lesson in [('data/airports.json',2),('public/feed.js',3),('data/tracks-11.gz',4),('public/exposure.js',4),
+                         ('public/parts.js',4),
                          ('public/flight.js',5),('public/recordings.js',6),('public/pair.js',7),
                          ('airspace/application_tests.blood',8)]:
         assert (app / name).is_file() == (n >= lesson), (name,n)

@@ -12,19 +12,21 @@ const settings = {lighting:0,grid:true,lightTrails:false,aircraft:true,links:tru
 const state = {
   lesson:1, mode:'replay', tour:false, at:START, stamp:Date.now(), rate:60, playing:!reduced,
   current:null, follow:false, day:null, airports:{}, archive:null, rows:[],
-  snapshot:null, loading:true, floor:0, mapProblem:''
+  snapshot:null, loading:true, buffering:false, floor:0, mapProblem:''
 }
 let globe, exposure, traffic, data, finder, player, source, pair, routes, orbit, connections
 let lastRows=-Infinity, lastHud=-Infinity, lastFloor=0, selection=initialFlight, started=false
-let pendingReplay=false
+let pendingReplay=false, pendingTour=false, earthReady=false
 let snapRows=[], liveProblem='', collecting=false, loadingWorld=false
 
 function clock(now=Date.now()) {
-  const delta = state.playing && started ? now-state.stamp : 0
+  const delta = state.playing && started && (!state.buffering || pair?.active()) ? now-state.stamp : 0
   return localTime(state.at+delta*state.rate)
 }
 
 function change(at,playing=state.playing,rate=state.rate) {
+  if (state.buffering) busy('')
+  state.buffering=false
   state.at=localTime(at)
   state.playing=playing
   state.rate=rate
@@ -65,6 +67,7 @@ function endTour() {
 }
 
 function tour() {
+  pendingTour=pendingReplay=false
   if (state.tour) endTour()
   else {
     cinematic(true)
@@ -84,6 +87,7 @@ function read() {
 }
 
 function shared(s) {
+  pendingTour=pendingReplay=false
   const inTour=s.mode==='tour'
   const target=inTour?'replay':s.mode
   if (state.mode!==target) mode(target)
@@ -122,7 +126,7 @@ function clear() {
 
 function choose(r,move=false) {
   if (!r) return
-  pendingReplay=false
+  pendingReplay=pendingTour=false
   state.follow=false
   state.current=r
   selection=r.view ? r.flight+"."+r.id : r.flight
@@ -170,6 +174,10 @@ function mode(name) {
     return
   }
   source?.stop()
+  if (!replay) {
+    pendingReplay=pendingTour=false
+    cinematic(false)
+  }
   if (state.mode==='replay') change(clock())
   state.mode=name
   snapRows=[]
@@ -243,7 +251,14 @@ function liveSummary(utc) {
 }
 
 function frame(now) {
-  if (state.tour && state.playing && state.at+(Date.now()-state.stamp)*state.rate>=DAY) endTour()
+  if (state.tour && state.day) {
+    const waiting=state.buffering
+    if (data.advanceTour(state,Date.now(),pair?.active())) endTour()
+    if (waiting!==state.buffering) {
+      busy(state.buffering?'Waiting for the next part of the replay…':'')
+      lastRows=lastHud=-Infinity
+    }
+  }
   const replay=state.mode==='replay', at=clock()
   const camera=state.tour?orbit(at/DAY):null
   const r=state.current
@@ -253,12 +268,13 @@ function frame(now) {
   const refreshEvery=Math.max(65,Math.min(450,10000/state.rate))
   if (lastFloor!==settings.floor || lastRows===-Infinity ||
       replay && state.playing && started && now-lastRows>refreshEvery) {
-    refreshRows(at)
+    if (state.buffering) state.rows=[]
+    else refreshRows(at)
     if (lastFloor!==settings.floor) finder?.reset()
     lastFloor=settings.floor
     lastRows=now
   }
-  settings.exposure=replay && !state.loading && exposure && (settings.lightTrails || state.tour)
+  settings.exposure=replay && !state.buffering && (!state.loading || state.tour) && exposure && (settings.lightTrails || state.tour)
     ? exposure.read(state.archive,at,state.floor):null
   if (state.follow && r && !active) state.follow=false
   if (now-lastHud>=80) {
@@ -270,7 +286,7 @@ function frame(now) {
     const indexOnly=replay && state.lesson<4
     if (camera) {
       text('tourRegion',camera.region)
-      text('tourCount',format(state.rows.length))
+      text('tourCount',state.buffering?'—':format(state.rows.length))
     }
     show('exposureKey',state.tour && !!settings.exposure)
     show('traceLegend',!!settings.exposure)
@@ -289,8 +305,8 @@ function frame(now) {
   }
   const locked=state.follow && active
   return {
-    utc:utc||Date.now(),running:replay&&state.playing&&started,
-    moving:(locked || state.tour) && state.playing && replay,
+    utc:utc||Date.now(),running:replay&&state.playing&&started&&!state.buffering,
+    moving:(locked || state.tour) && state.playing && replay && !state.buffering,
     camera:camera || (locked?{lat:location.lat,lon:location.lon,zoom:globe.get().zoom}:null),
     paint(ctx,v) {
       if (!traffic) return
@@ -313,12 +329,15 @@ async function collect() {
         started=true
         if (!pair?.active()) state.stamp=Date.now()
       }
-      if (state.archive.loaded.size>0) busy('')
+      if (pendingTour) openTour()
+      if (pendingReplay) openReplay()
+      if (!state.buffering && !pendingTour) busy('')
       lastRows=lastHud=-Infinity
       globe.redraw()
-    })
+    },{tour:pendingTour || state.tour,at:clock(),earth:globe.ready})
     if (failed.length>0 && state.mode==='replay') {
-      note(`${failed.length} replay part(s) unavailable. Showing partial coverage.`,collect)
+      const count=failed.length
+      note(`${count} replay ${count===1?'part':'parts'} unavailable. Retry for full coverage.`,collect)
     } else if (!failed.length) {
       if (state.archive.rows.length!==state.day.legs || state.archive.fixes!==state.day.fixes)
         throw Error('The local data does not match this day')
@@ -330,8 +349,8 @@ async function collect() {
     state.loading=collecting=false
     if (state.mode==='replay') {
       started=true
-      busy('')
-      refreshRows(clock())
+      if (!state.buffering) busy('')
+      if (!state.buffering) refreshRows(clock())
       finder?.reset()
       if (!state.current && selection && !pair?.active() && state.archive.loaded.size===state.day.parts) selection=''
       show('playback',true)
@@ -385,10 +404,15 @@ async function load() {
 
 // Direct links and history navigation use the same playback rules.
 function openTour() {
-  pendingReplay=false
+  pendingReplay=pendingTour=false
   if (pair?.active()) { note('Leave the shared view to open the tour.'); return }
-  if (!state.archive.loaded.size) return
+  if (!state.archive.loaded.has(0) || !earthReady) {
+    pendingTour=true
+    if (state.mode!=='replay') mode('replay')
+    return
+  }
   if (state.mode!=='replay') mode('replay')
+  busy('')
   cinematic(true)
   change(0,!reduced,1440)
 }
@@ -396,7 +420,7 @@ function openTour() {
 // A link identifies one observed segment, even when its callsign flew
 // another leg later on the same day. Opening it never starts a live request.
 function openReplay() {
-  pendingReplay=false
+  pendingTour=pendingReplay=false
   if (!location.hash.startsWith('#flight/')) return
   if (pair?.active()) { note('Leave the shared view to open a flight link.'); return }
   const fields=/^#flight\/(\d{4}-\d{2}-\d{2})\/([A-Z0-9]{1,8}\.(?:0|[1-9]\d{0,6}))\/(0|[1-9]\d{0,7})$/.exec(location.hash)
@@ -443,13 +467,15 @@ async function run() {
     show('guideLink',true)
   }
   if (n===1) {busy('');return}
-  data=await import('./replay.js')
-  const {Traffic}=await import('./planes.js')
+  const [replay, {Traffic}, paths, orbitModule, search] = await Promise.all([
+    import('./replay.js'), import('./planes.js'), n>=4 && import('./exposure.js'),
+    import('./orbit.js'), n>=5 && import('./flight.js')
+  ])
+  data=replay
   if (n>=4) {
-    const {Exposure}=await import('./exposure.js')
-    exposure=new Exposure()
+    exposure=new paths.Exposure()
   }
-  ;({orbit,connections}=await import('./orbit.js'))
+  ;({orbit,connections}=orbitModule)
   traffic=new Traffic()
   state.archive=new data.Replay()
   show('overview',true)
@@ -465,8 +491,7 @@ async function run() {
   }
   player=playback(state,clock,change,commit,tour)
   if (n>=5) {
-    const {explorer}=await import('./flight.js')
-    finder=explorer(state,{
+    finder=search.explorer(state,{
       choose,follow,restart,close:()=>{clear();commit()},currentTime:clock,redraw:globe.redraw
     })
   } else selection=''
@@ -505,12 +530,19 @@ async function run() {
     pendingReplay=location.hash.startsWith('#flight/')
     if (pendingReplay) selection=''
   }
-  if (n>=4) window.addEventListener('hashchange',()=>{
-    if (location.hash==='#tour') openTour()
-    else if (n>=5) openReplay()
-  })
+  if (n>=4) {
+    pendingTour=location.hash==='#tour'
+    globe.ready.then(()=>{
+      earthReady=true
+      if (pendingTour) openTour()
+    })
+    window.addEventListener('hashchange',()=>{
+      if (location.hash==='#tour') openTour()
+      else if (n>=5) openReplay()
+      else pendingTour=false
+    })
+  }
   await load()
-  if (n>=4 && location.hash==='#tour') openTour()
 }
 
 run().catch(error=>{
