@@ -1,0 +1,88 @@
+namespace plasmac
+
+fn airspace_project(n: u64) -> Project {
+    Project { entry: "airspace.main", binary: "airspace", lesson: n }
+}
+
+fn airspace(n: u64) -> Starter {
+    Starter { lesson: n, client: n >= 3, sqlite: n >= 3, example: .Airspace }
+}
+
+/// The router and the standalone compiler use exactly the same allow-list.
+/// No recursive asset walk can accidentally publish a recording or a secret.
+fn airspace_assets(n: u64) -> Vec<str> {
+    let paths = [
+        "public/index.html", "public/tutorial.html", "public/mark.svg", "public/theme.css",
+        "public/earth.js", "public/sky.js", "public/controls.js", "public/hud.js",
+        "public/space.woff", "public/bold.woff", "public/mono.woff",
+        "public/day.jpg", "public/night.jpg", "public/credits.txt",
+        "public/OFL-dm-mono.txt", "public/OFL-space-grotesk.txt",
+        "data/README.md", "data/LICENSE-ODbL.txt",
+    ]
+    if n >= 2 {
+        for path in ["data/day.json", "data/airports.json", "data/links.json",
+                     "public/replay.js", "public/planes.js", "public/orbit.js"] { paths.push(path.clone()) }
+    }
+    if n >= 3 { paths.push("public/feed.js") }
+    if n >= 4 { for i in 0..8 { paths.push("data/tracks-$i.gz") } }
+    if n >= 5 { paths.push("public/flight.js") }
+    if n >= 6 { paths.push("public/recordings.js") }
+    if n >= 7 { paths.push("public/pair.js"); paths.push("public/qr.js") }
+    paths
+}
+
+priv fn asset_input(path: str) -> str {
+    if path == "public/tutorial.html" { "bin/airspace.html" } else { "tutorial/airspace/$path" }
+}
+
+fn airspace_inputs() -> Vec<str> {
+    let paths = ["tutorial/airspace.md"]
+    for name in ["package", "server", "assets", "first", "atlas", "world", "world_tests",
+                 "main", "connected", "shared", "feed", "feed_positions", "feed_store", "feed_tests",
+                 "room", "room_tests", "application_tests"] {
+        paths.push("tutorial/airspace/airspace/$name.blood.in")
+    }
+    for path in airspace_assets(8) { paths.push(asset_input(path)) }
+    paths
+}
+
+fn airspace_files(mut files: Vec<File>, n: u64) -> Result<(), str> needs { std.sys.Fs } {
+    // The rendered reader contains the screenshots. Keep generated Markdown
+    // usable without any dangling source-tree image references.
+    let guide = text_input("tutorial/airspace.md")?
+    let readme = ""
+    for line in std.text.lines(guide) {
+        if line.starts_with("![") && line.contains("](airspace/screens/") {
+            readme.push("[View the screenshot in the offline guide](public/tutorial.html)\n")
+        } else { readme.push(line); readme.push("\n") }
+    }
+    add_text(mut files, "README.md", readme)
+    let assets = airspace_assets(n)
+    for path in assets { include(mut files, path, asset_input(path))? }
+    let list = std.json.encode_pretty(assets)
+    let code = "namespace airspace\n\nconst LESSON: u64 = $n\n\nfn catalogue() -> Vec<str> {\n    $list\n}\n"
+    add_text(mut files, "airspace/catalogue.blood", code)
+    let modules: Vec<str> = ["server", "assets"]
+    if n >= 2 { modules.push("world"); modules.push("world_tests") }
+    if n >= 3 {
+        for name in ["feed", "feed_positions", "feed_store", "feed_tests"] { modules.push(name.clone()) }
+        let host = if n < 7 { "connected" } else { "shared" }
+        include(mut files, "airspace/host.blood", "tutorial/airspace/airspace/$host.blood.in")?
+    }
+    if n >= 7 { modules.push("room"); modules.push("room_tests") }
+    if n == 8 { modules.push("application_tests") }
+    for name in modules {
+        include(mut files, "airspace/$name.blood", "tutorial/airspace/airspace/$name.blood.in")?
+    }
+    let entry = if n == 1 { "first" } else if n == 2 { "atlas" } else { "main" }
+    include(mut files, "airspace/main.blood", "tutorial/airspace/airspace/$entry.blood.in")
+}
+
+fn advance_airspace(current: u64, next: u64) -> Result<(), str> needs { std.sys.Fs } {
+    if current == 0 || next != current + 1 || next > 8 {
+        return .Err("Only the next Airspace lesson can be applied. Use new --airspace --lesson N for a fresh copy.")
+    }
+    let old = project_files(airspace(current))?
+    let files = project_files(airspace(next))?
+    apply_files(old, files)
+}

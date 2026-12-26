@@ -1,4 +1,4 @@
-/// Build the file served by Cirrus from the same page and assets as the website.
+/// Build each app’s offline guide from the same page and assets as the website.
 /// Once built it can be opened from disk without either server.
 namespace reader
 
@@ -37,7 +37,7 @@ priv fn licences() -> Result<str, str> needs { std.sys.Fs } {
     .Ok(std.enc.base64_str(text, .Standard))
 }
 
-fn standalone(lessons: str) -> Result<str, str> needs { std.sys.Fs } {
+fn standalone(lessons: str, title: str = "Build Cirrus in Blood", first: str = "getting-started") -> Result<str, str> needs { std.sys.Fs } {
     let frame = web_text("section.html")?
     let mark = inline_asset("mark.svg", "image/svg+xml")?
     let css = styles()?
@@ -46,13 +46,13 @@ fn standalone(lessons: str) -> Result<str, str> needs { std.sys.Fs } {
     let notices = licences()?
     // The app has no marketing routes. Keep lessons in this document and
     // point framework links at the corresponding published source guides.
-    let page = frame.replace("@@title@@", "Build Cirrus in Blood")
+    let page = frame.replace("@@title@@", title)
         .replace("    @@preview@@\n", "")
         .replace("/mark.svg", mark)
         .replace("href=\"/\"", "href=\"#article\"")
         .replace("href=\"/docs/\"", "href=\"$REPO/blob/main/site/docs.md\"")
         .replace("href=\"/framework/\"", "href=\"$REPO\"")
-        .replace("href=\"/start/\"", "href=\"#getting-started\"")
+        .replace("href=\"/start/\"", "href=\"#$first\"")
         .replace("href=\"/examples/\"", "href=\"$REPO/blob/main/site/docs.md#examples\" aria-current=\"page\"")
         .replace("href=\"/notices.txt\"", "download=\"licences.txt\" href=\"data:text/plain;base64,$notices\"")
         .replace("      @@warning@@\n", "")

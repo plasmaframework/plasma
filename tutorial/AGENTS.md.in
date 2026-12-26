@@ -1,6 +1,6 @@
 # Working on this Plasma app
 
-Read `plasma.json` for the entry point, binary name and lesson. The app lives in `app/` or `cirrus/`. Inspect its `package.blood` and `workspace.blood` for available packages. Keep app logic in the entry package. Use the Plasma APIs supplied with this project.
+Read `plasma.json` for the entry point, binary name and lesson. The app lives in `app/`, `airspace/` or `cirrus/`. Inspect its `package.blood` and `workspace.blood` for available packages. Keep app logic in the entry package. Use the Plasma APIs supplied with this project.
 
 ## Start here
 

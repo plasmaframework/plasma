@@ -1,0 +1,70 @@
+namespace airspace
+
+fn router() -> plasma.Router {
+    let routes = plasma.Router.new()
+    routes.add("GET", "/", "public/index.html")
+    routes.add("GET", "/tutorial", "public/tutorial.html")
+    routes.add("GET", "/api/lesson", "lesson")
+    if LESSON >= 2 { routes.add("GET", "/api/world", "world") }
+    if LESSON >= 3 {
+        routes.add("GET", "/api/live", "live")
+        routes.add("GET", "/api/events", "events")
+    }
+    if LESSON >= 6 {
+        routes.add("GET", "/api/recordings", "recordings")
+        routes.add("GET", "/api/recordings/:id", "recording")
+    }
+    if LESSON >= 7 {
+        routes.add("GET", "/api/room", "room")
+        routes.add("POST", "/api/room", "control")
+        routes.add("GET", "/plasma-actions.js", "actions")
+    }
+    // A matched name, never an untrusted capture, is the exact source key.
+    for path in catalogue() {
+        routes.add("GET", "/$path", path)
+        if path.ends_with(".js") || path.ends_with(".css") || path == "public/index.html" {
+            routes.watch_template(path)
+        }
+    }
+    routes
+}
+
+priv fn media(path: str) -> str {
+    if path.ends_with(".js") { return "text/javascript; charset=utf-8" }
+    if path.ends_with(".css") { return "text/css; charset=utf-8" }
+    if path.ends_with(".html") { return "text/html; charset=utf-8" }
+    if path.ends_with(".jpg") { return "image/jpeg" }
+    if path.ends_with(".woff") { return "font/woff" }
+    if path.ends_with(".gz") { return "application/gzip" }
+    if path.ends_with(".json") { return "application/json" }
+    if path.ends_with(".svg") { return "image/svg+xml" }
+    "text/plain; charset=utf-8"
+}
+
+fn page(key: str) -> plasma.Response needs { std.sys.Fs } {
+    if key == "lesson" { return plasma.json(LESSON) }
+    if !catalogue().contains(key) { return plasma.error(404, "Unknown asset") }
+    let .Some(body) = read_asset(key) else { return plasma.error(404, "Missing asset") }
+    let reply = plasma.bytes(move body, media(key))
+    let _ = reply.set_header("X-Content-Type-Options", "nosniff")
+    // Firefox and WebKit send Origin: null on same-origin form POSTs
+    // under no-referrer. Keep the referrer local and require a real origin.
+    let _ = reply.set_header("Referrer-Policy", "same-origin")
+    if key == "public/index.html" {
+        let _ = reply.set_header("Content-Security-Policy",
+            "default-src 'self'; img-src 'self' data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'")
+    }
+    if key.ends_with(".gz") || key.ends_with(".jpg") || key.ends_with(".woff") {
+        let _ = reply.set_header("Cache-Control", "private, max-age=3600")
+    } else {
+        let _ = reply.set_header("Cache-Control", "no-cache")
+    }
+    reply
+}
+
+fn report(result: Result<(), str>) -> u8 needs { std.sys.Stdio } {
+    match result {
+        .Ok(_) => 0,
+        .Err(e) => { std.sys.Stdio.eprintln("Airspace · $e"); 1 },
+    }
+}

@@ -1,0 +1,43 @@
+namespace airspace
+
+// A bad airport index must not suppress the flight tracks. Validate before
+// sharing bytes. Avoid parsing a large catalogue on every new browser session.
+layer Sources: plasma.Loader needs { std.sys.Fs } {
+    fn load(key: str, cancelled: || -> bool) -> Result<Vec<u8>, str> {
+        if cancelled() { return .Err("Cancelled") }
+        let path = match key {
+            "day" => "data/day.json",
+            "airports" => "data/airports.json",
+            "links" => "data/links.json",
+            _ => return .Err("Unknown source"),
+        }
+        let .Some(bytes) = read_asset(path) else { return .Err("Missing source") }
+        if bytes.len() > 524_288 || cancelled() { return .Err("Unavailable") }
+        let value = std.json.Value.parse_bytes(bytes.view_of()) ?? { return .Err("Invalid JSON") }
+        if key == "links" {
+            if !value.is_array() { return .Err("Expected a list") }
+        } else if !value.is_object() { return .Err("Expected an object") }
+        .Ok(move bytes)
+    }
+}
+
+priv fn part(row: Result<Vec<u8>, plasma.LoadError>) -> str {
+    match row {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes.view_of()),
+        .Err(_) => "null",
+    }
+}
+
+fn world(cache: plasma.LoadCache, cancelled: || -> bool) -> plasma.Response
+    needs { plasma.Loader, std.sys.Clock, std.tasks.Tasks } {
+    let jobs = [
+        plasma.Load { key: "day", ttl_ms: 60_000, timeout_ms: 2000 },
+        plasma.Load { key: "airports", ttl_ms: 60_000, timeout_ms: 2000 },
+        plasma.Load { key: "links", ttl_ms: 60_000, timeout_ms: 2000 },
+    ]
+    let rows = cache.load_all(jobs, cancelled, 3)
+    let body = "{\"day\":${part(rows[0])},\"airports\":${part(rows[1])},\"links\":${part(rows[2])}}"
+    let res = plasma.bytes(std.bytes.of_str(body), "application/json")
+    let _ = res.set_header("Cache-Control", "no-store")
+    res
+}

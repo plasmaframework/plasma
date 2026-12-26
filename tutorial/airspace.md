@@ -1,0 +1,200 @@
+# Build Airspace in Blood
+
+Turn a day of radio reports into a globe you can spin, search and fly around in a minute. Then put the controls on a second screen. Plasma serves the page, loads the observations, saves live snapshots in SQLite and synchronises the two browsers. The browser draws Earth and the aircraft.
+
+> **Developer alpha.** This tutorial uses the local Plasma v0.1.0-alpha.2 preview with Blood 0.0.23. Do not use in production. Never use this educational visualisation for navigation or flight planning.
+
+The archive works without an API key or an internet connection. Its 1,237,756 sampled positions come from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical) contributors under the [Open Database Licence](https://opendatacommons.org/licenses/odbl/1-0/). Airport locations are from [OurAirports](https://ourairports.com/data/). NASA Earth Observatory supplied the Blue Marble and Black Marble imagery.
+
+To go straight to the finished project, use `plasma new sky --airspace`. To build it in eight steps, start below. The published alpha.1 CLI predates this starter.
+
+## Serve a globe
+
+Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native C toolchain. If you already have the preview CLI, check `plasma --version` for `0.1.0-alpha.2`. Otherwise build it from the root of the local Plasma preview checkout.
+
+```sh
+blood pkg fetch
+(cd tutorial && blood pkg fetch)
+blood run plasmac.main -- bundle
+export PATH="$PWD/bin:$PATH"
+cd ..
+```
+
+Choose a new folder name. Keep the project outside the framework checkout. Run these commands in the same terminal.
+
+```sh
+plasma new sky --airspace --lesson 1
+cd sky
+blood pkg fetch
+plasma dev
+```
+
+Open `http://127.0.0.1:8055/` and drag across the Pacific. The day and night maps should meet without a seam. Open **Map layers** and change **Lighting** to **Night lights**. Use the coordinate button to move to Europe. The bright patches are a historical satellite composite, not a live image.
+
+Open `airspace/main.blood`. A `plasma.WorkerApp` gets the matched request. It sends its registered route name to `page`. Look in `airspace/server.blood` for the first two routes.
+
+```blood
+routes.add("GET", "/", "public/index.html")
+routes.add("GET", "/tutorial", "public/tutorial.html")
+```
+
+The named keys come from a closed catalogue. Open `/public/earth.js`, then try `/airspace/main.blood`. Only the first is a public asset. The same boundary will keep both databases private.
+
+The two canvases share a projection. In `public/earth.js`, `view` rotates a position into the camera’s east, north and forward axes. A negative forward value puts a flight behind the planet. The WebGL shader performs the inverse operation to sample the maps. Add `?canvas` to the app URL to try the software renderer.
+
+**Try an edit.** Change the longitude in `HOME` in `public/earth.js` to `135`. Save and press **Reset globe** after the page reloads. Put it back to follow the remaining examples. Open `/tutorial` at any stage for this guide.
+
+## Load the world in parallel
+
+Stop the server with Ctrl+C before each new lesson. From the project root, advance one step.
+
+```sh
+plasma lesson 2
+plasma test
+plasma dev
+```
+
+Open `/api/world`. The day manifest, airport index and inferred links are independent files. In `airspace/world.blood` the `Sources` layer maps three known keys to files, bounds each read and checks its JSON shape. The following batch belongs to `world`.
+
+```blood
+let jobs = [
+    plasma.Load { key: "day", ttl_ms: 60_000, timeout_ms: 2000 },
+    plasma.Load { key: "airports", ttl_ms: 60_000, timeout_ms: 2000 },
+    plasma.Load { key: "links", ttl_ms: 60_000, timeout_ms: 2000 },
+]
+let rows = cache.load_all(jobs, cancelled, 3)
+```
+
+The last argument allows three concurrent jobs. Results stay in the order you requested them. The deadline includes time spent queued. A positive TTL lets concurrent visitors share a successful read for up to a minute. Failed reads can retry immediately. Keep viewer-specific data out of a shared cache.
+
+On the globe, toggle **Major airports** and **Airport links** separately. The blue arcs are a sample of airport pairs inferred from low reports on the same aircraft over the day. They can cross gaps in radio coverage. Their height is a drawing choice.
+
+**Break one source.** Stop the server, move `data/links.json` to `data/links.saved` and restart. The airport index still works. The response has `"links":null`. Restore the filename and reload. See `airspace/world_tests.blood` for the malformed and cancelled cases.
+
+## Connect the live fleet
+
+This step adds the HTTP client and SQLite. Fetch the newly required package before starting.
+
+```sh
+plasma lesson 3
+blood pkg fetch
+plasma test
+plasma dev
+```
+
+Choose **Live**. The browser asks your server for `/api/live`. The first eligible request makes one HTTPS query for 19 airliner types around the world. The response is a timestamped snapshot. Between refreshes the markers stay at the reported positions.
+
+Follow the request through `airspace/feed.blood`. A shared in-flight request serves concurrent readers. A SQLite transaction reserves the next refresh before the network call. Failed requests still consume the window. A response asking us to wait longer can extend it. Keep one persistent `AIRSPACE_FEED_DB` across restarts.
+
+The [keyless service](https://www.adsb.lol/docs/open-data/api) permits 500 requests per IP per day at the time of writing. Airspace waits at least four minutes between attempts. Other software behind the same address shares that allowance. Coverage depends on volunteer receivers and the aircraft filter.
+
+In `airspace/feed_positions.blood`, look for the new position records. They include a callsign, model, latitude, longitude, barometric altitude in feet, ground speed in knots, ground track and report age. Registrations and raw transponder IDs are omitted. Callsigns can repeat.
+
+**Try a failure.** Restart with `AIRSPACE_OFFLINE=1 plasma dev` and select **Live**. You should see that live updates are disabled. The airport layer is still available. Stop and restart normally when you want network access again.
+
+## Animate flight paths
+
+Add the eight compressed replay parts. This step and the next can run entirely offline.
+
+```sh
+plasma lesson 4
+plasma dev
+```
+
+Set the playback speed to **60×**. One second now moves the replay forward by a minute. Select **Day in 60s** to make a single trip around Earth in one minute. Pause halfway through and drag the timeline to see the night side move.
+
+The archive covers 25 December 2026 in UTC. `public/replay.js` downloads at most three parts at a time, inflates each with `DecompressionStream` and indexes its segments in five-minute bins. The server sends `application/gzip` without an extra content encoding. The browser explicitly decompresses each file once.
+
+Open `position` in that module. It uses binary search to find the observations either side of the clock. The following calculation takes the short way across the international date line.
+
+```js
+const wrap = x => ((x + 180) % 360 + 360) % 360 - 180
+const longitude = (a, b, t) => wrap(a + t * wrap(b - a))
+console.log(longitude(179, -179, 0.5))
+```
+
+Run the snippet in the browser console. The midpoint is −180°, not Greenwich. The same principle applies to a turn across north. The archive splits long gaps and never extrapolates a position beyond a segment. The 98,082 segments are neither unique aircraft nor an airline schedule.
+
+**Test a partial download.** Move one `data/tracks-*.gz` file aside while the server is stopped. Restart, disable the browser cache in developer tools and reload. The other parts still render. Restore the file and choose **Retry**. See `data/README.md` for the exact binary format and source archive.
+
+## Explore a flight
+
+Add search, selection and following.
+
+```sh
+plasma lesson 5
+plasma dev
+```
+
+Press `/` or tap the magnifier. Enter `UAL2441`. This replay segment starts near Boston around 12:40 UTC and ends near San Francisco around 18:54 UTC. Choose **Replay this flight** or **Follow flight**. On a phone, tap the flight heading to expand the altitude profile.
+
+The orange line is the observed track so far. The dashed line is the remainder of the recorded segment. The nearest-airport hints are based on location and altitude. They can be wrong. A dash means there was no suitable nearby endpoint.
+
+Look at `public/planes.js`. The markers use `view.project` and `view.bearing` so a northbound aircraft still points north after the globe rotates. One larger jet per occupied screen cell keeps busy corridors legible. Smaller positions remain selectable.
+
+Try `LHR`, a city name, or `A320`. A clock symbol means a match is outside the current time. Choosing it jumps to that part of the day. Dragging the globe releases the camera from a followed aircraft. The layer menu also lets you filter by altitude.
+
+**Check the distinction.** In **Live**, choose a flight. You see one reported position, without an invented destination or future path. Switch back to **Replay** for historical tracks.
+
+## Record and replay
+
+Expose the saved snapshots without polling the upstream service.
+
+```sh
+plasma lesson 6
+plasma dev
+```
+
+Select **Live**. After a successful refresh choose **Recordings**. Open the newest entry. Check the captured UTC time, then return to **Live**. Only live reads can start another upstream request.
+
+The default file is `airspace-feed.sqlite` in the working directory. `airspace/feed_store.blood` stores up to twelve distinct snapshots. Saving a snapshot and pruning older ones happen in one transaction. The four-minute refresh window survives restarts. Use a dedicated path outside the public directories.
+
+Open `/api/recordings`. The list contains an ID, timestamp and count per recording. Append an ID to `/api/recordings/` for that snapshot’s JSON. Try `/api/recordings/000`. It should return 404. The handler checks the ID and binds the lookup value.
+
+**Test without a feed.** After saving a snapshot, stop and restart with `AIRSPACE_OFFLINE=1 plasma dev`. Open **Recordings** from the Live panel. The saved entry remains readable. If no live request has succeeded yet, the list explains how to capture one. Recordings are local views and opening one leaves a shared room.
+
+## Share the controls
+
+Use two tabs first. Then try a phone and a desktop on the same trusted Wi-Fi.
+
+```sh
+plasma lesson 7
+plasma test
+HOST=0.0.0.0 PORT=8055 plasma dev
+```
+
+Binding to all interfaces makes the service reachable on the network. Use only a trusted network. Airspace has one shared view per server and no account system. Anyone who can reach the server can change that view. The QR code is a convenience, not a credential.
+
+Open the machine’s LAN address on the desktop, for example `http://192.168.1.20:8055/` with your own address substituted. Choose **Pair devices**, then **Share my view**. Scan the QR code on the phone and select **Join current view**. If you use a loopback address the QR code works only on that same computer.
+
+The QR image is generated locally. `public/pair.js` reads `/api/room`, estimates the difference between device and server clocks and sends deliberate changes through `createActions`. Each command has the last known revision. Airspace applies it immediately on the sending screen and reconciles against the server reply.
+
+In `airspace/room.blood` the server checks the origin, control header and form. The revision check and write share a SQLite transaction. A stale update gets HTTP 409 with the winning state. The room keeps the latest 64 revisions in `airspace-room.sqlite`. Set `AIRSPACE_DB` to choose a different dedicated file.
+
+After a commit, `plasma.Events.publish` sends the new snapshot on the `airspace` channel. The browser listens to `/api/events`. It can resume from its last event ID or fetch a current snapshot when the server no longer has that cursor. Each device advances the clock locally between changes.
+
+**Try it.** Pause from the phone, select a different flight on the desktop and scrub from the phone. Start **Day in 60s** and watch the other screen move. Reopen one browser and join again. Leave the shared view to explore independently. Stop the LAN server when you finish.
+
+## Build the standalone app
+
+The last step adds application-level checks and switches the build to an embedded release executable.
+
+```sh
+plasma lesson 8
+plasma test
+plasma build
+```
+
+The CLI stages a private copy of the Blood packages and embeds each listed asset, including the offline guide, fonts, Earth imagery and track data. It does not package local recordings or room history. `plasma dev` continues to read your editable files.
+
+Try starting with only the binary in a fresh writable directory.
+
+```sh
+demo=$(mktemp -d)
+cp bin/airspace "$demo/"
+(cd "$demo" && AIRSPACE_OFFLINE=1 PORT=8056 ./airspace)
+```
+
+Open `http://127.0.0.1:8056/`. Try the replay, search and `/tutorial`. No Node, Bun, Blood installation, remote map tiles or CDN is required on the destination machine. Use the same operating system and architecture you built for. The executable creates its own two SQLite files in the new working directory.
+
+**Make it yours.** Add a new region in `public/hud.js` or change the route colours in `public/planes.js`. Verify it with `plasma dev`, then rebuild. Preserve the credits and open data terms when sharing a modified example. The licence, format and complete derived data are accessible from **About Airspace**.

@@ -36,3 +36,37 @@ test "a missing screenshot position, duplicate position or lost lesson fails the
         assert guide("", text.replace("## Serve Sydney", "### Serve Sydney")) is .Err(_)
     }
 }
+
+test "the Airspace guide carries eight chapters, a first lesson and its own app link" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text("airspace.md")?
+        let layout = std.sys.Fs.read_text("../site/web/reader.html")?
+        let .Ok(page) = airspace_page(layout, source) else { assert false; return }
+        let linked = page.replace("@@link@@", "/").replace("@@action@@", "Open Airspace ↗")
+        let .Ok(html) = standalone(linked, "Build Airspace in Blood", "serve-a-globe") else { assert false; return }
+        assert html.contains("<title>Build Airspace in Blood · Plasma</title>")
+        assert html.contains("href=\"/\" id=\"open\">Open Airspace ↗</a>")
+        assert html.contains("href=\"#serve-a-globe\">Quick start</a>")
+        assert html.contains("Do not use in production")
+        assert !html.contains("Open Cirrus") && !html.contains("href=\"#getting-started\"")
+        assert !html.contains("src=\"/") && !html.contains("src=\"airspace/")
+        assert html.split_views("<h2 id=").len() == 9
+        assert html.split_views("<a href=\"#load-the-world-in-parallel\">").len() == 3
+        assert airspace_page(layout, source.replace("## Serve a globe", "### Serve a globe")).is_err()
+        assert airspace_page(layout, source.replace("# Build Airspace in Blood", "# Unexpected title")).is_err()
+    }
+}
+
+test "Airspace embeds local JPEGs, keeps Markdown alt text escaped and rejects invalid paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("airspace/screens")?
+        std.sys.write_text("airspace/screens/path-1.jpg", "photo")?
+        let layout = "@@article@@"
+        let source = "# Build Airspace in Blood\n\n![A & \"B\"](airspace/screens/path-1.jpg)\n\n## A\n\n## B\n\n## C\n\n## D\n\n## E\n\n## F\n\n## G\n\n## H\n"
+        let .Ok(html) = airspace_page(layout, source) else { assert false; return }
+        assert html.contains("<img data-ui src=\"data:image/jpeg;base64,cGhvdG8=\" alt=\"A &amp; &quot;B&quot;\">")
+        for path in ["airspace/screens/missing.jpg", "airspace/screens/../other.jpg", "https://example.org/world.jpg", "screens/world.jpg"] {
+            assert airspace_page(layout, source.replace("airspace/screens/path-1.jpg", path)).is_err()
+        }
+    }
+}

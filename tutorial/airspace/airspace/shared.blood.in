@@ -1,0 +1,24 @@
+namespace airspace
+
+layer Airspace(move cache: plasma.LoadCache): plasma.WorkerApp
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, plasma.Loader, Feed, Room, plasma.Events } {
+    defer plasma.LoadCache.close(move cache)
+
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        match req.route {
+            "room" | "control" => Room.handle(req),
+            "actions" => plasma.actions_script(),
+            _ => respond_common(cache, req, cancelled),
+        }
+    }
+}
+
+fn host(options: plasma.ServerOptions) -> Result<(), str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
+            std.tasks.Tasks, plasma.Loader, Feed, plasma.Events } {
+    let path = std.sys.Env.var("AIRSPACE_DB") ?? "airspace-room.sqlite"
+    let db = open_room(path)?
+    provide { SharedRoom(move db), Airspace(plasma.LoadCache.new()) } {
+        plasma.serve_live(router(), "Airspace", options.host, options.port)
+    }
+}

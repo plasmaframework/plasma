@@ -1,0 +1,18 @@
+namespace airspace
+
+layer Atlas(move cache: plasma.LoadCache): plasma.WorkerApp
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, plasma.Loader } {
+    defer plasma.LoadCache.close(move cache)
+
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "world" { return world(cache, cancelled) }
+        page(req.route)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Sources, Atlas(plasma.LoadCache.new()) } {
+        let .Ok(options) = plasma.ServerOptions.from_env() else { return report(.Err("Check HOST and PORT")) }
+        report(plasma.serve_concurrent(router(), "Airspace", options.host, options.port))
+    }
+}

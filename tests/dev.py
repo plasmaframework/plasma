@@ -224,7 +224,7 @@ def check(cli, root, defaults):
     app = root / 'hello'
     help_text = subprocess.check_output([command, '--help'], cwd=root, text=True, timeout=30)
     assert '127.0.0.1:8055' in help_text and '[--client] [--sqlite]' in help_text
-    release = '0.1.0-alpha.1'
+    release = '0.1.0-alpha.2'
     assert f'Plasma {release} · developer alpha' in help_text and 'pre-alpha' in help_text
     for flag in ('-v', '--version'):
         output = subprocess.check_output([command, flag], cwd=root, env={'PATH': ''}, timeout=30)

@@ -1,0 +1,18 @@
+namespace airspace
+
+layer Airspace(move cache: plasma.LoadCache): plasma.WorkerApp
+    needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks, plasma.Loader, Feed, plasma.Events } {
+    defer plasma.LoadCache.close(move cache)
+
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        respond_common(cache, req, cancelled)
+    }
+}
+
+fn host(options: plasma.ServerOptions) -> Result<(), str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
+            std.tasks.Tasks, plasma.Loader, Feed, plasma.Events } {
+    provide { Airspace(plasma.LoadCache.new()) } {
+        plasma.serve_live(router(), "Airspace", options.host, options.port)
+    }
+}

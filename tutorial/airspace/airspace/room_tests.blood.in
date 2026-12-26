@@ -1,0 +1,169 @@
+namespace airspace
+
+priv const CONTROL: str = "revision=0&mode=replay&at=86399999&rate=3600&playing=false&selected=QF1&lat=-90&lon=180&zoom=1.5&follow=true"
+
+priv fn control(body: str) -> plasma.Request {
+    let req = plasma.Request.new("POST", "/api/room")
+    req.route = "control"
+    req.set_header("Content-Type", "application/x-www-form-urlencoded;charset=UTF-8")
+    req.set_header("X-Airspace-Control", "1")
+    req.set_body(body)
+    req
+}
+
+priv fn room_read() -> plasma.Response needs { Room } {
+    let req = plasma.Request.new("GET", "/api/room")
+    req.route = "room"
+    Room.handle(req)
+}
+
+@derive(std.Show)
+priv struct RoomError { message: str }
+
+priv fn test_store(path: str) -> std.sync.Mutex<plasma.sqlite.Database>
+    needs { std.sys.Clock, std.sys.Fs } fails { RoomError } {
+    match open_room(path) {
+        .Ok(store) => move store,
+        .Err(message) => fail RoomError { message },
+    }
+}
+
+test "only committed playback changes advance the clock and notify listeners" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.Events.Memory(plasma.EventOptions {}) } {
+        let store = test_store(":memory:")?
+        provide { SharedRoom(move store) } {
+            let cursor = plasma.Events.cursor("airspace")
+            let first = room_read()
+            assert first.status == 200 && first.header("Cache-Control") == .Some("no-store")
+            let initial = std.json.decode<plasma.ActionSnapshot<Playback>>(first.body_text())?
+            assert initial.revision == 0 && initial.state.stamp == 0
+            assert initial.state.mode == "replay" && initial.state.at == 52_200_000 && initial.state.rate == 60
+            assert initial.state.playing && initial.state.selected == "" && !initial.state.follow
+            assert initial.state.lat == 32.0 && initial.state.lon == 5.0 && initial.state.zoom == 1.0
+            std.sys.Clock.Test.advance(std.time.millis(12_345))
+            assert room_read().body_text() == first.body_text()
+            assert plasma.Events.read("airspace", cursor).is_none()
+
+            let reply = Room.handle(control(CONTROL))
+            assert reply.status == 200
+            let saved = std.json.decode<plasma.ActionSnapshot<Playback>>(reply.body_text())?
+            assert saved.revision == 1 && saved.state.stamp == 12_345 && !saved.state.playing
+            assert saved.state.selected == "QF1" && saved.state.at == 86_399_999 && saved.state.rate == 3600
+            assert saved.state.lat == -90.0 && saved.state.lon == 180.0 && saved.state.zoom == 1.5 && saved.state.follow
+            let pushed = plasma.Events.read("airspace", cursor).get()?
+            assert pushed.event == "playback" && pushed.data == reply.body_text()
+            std.sys.Clock.Test.advance(std.time.seconds(1))
+            let stale = Room.handle(control(CONTROL.replace("QF1", "BA123")))
+            assert stale.status == 409 && stale.body_text() == pushed.data
+            assert room_read().body_text() == pushed.data && plasma.Events.read("airspace", pushed.id).is_none()
+        }
+    }
+}
+
+test "malformed controls neither persist nor broadcast" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
+        let store = test_store(":memory:")?
+        provide { SharedRoom(move store) } {
+            let first = room_read().body_text()
+            let cursor = plasma.Events.cursor("airspace")
+            for (key, value) in [
+                ("revision=0", "revision=0&revision=0"), ("revision=0", "revision=-1"),
+                ("mode=replay", "mode=offline"), ("rate=3600", "rate=20"), ("rate=3600", "rate=60.0"),
+                ("at=86399999", "at=86400000"), ("at=86399999", "at=1e3"), ("playing=false", "playing=1"),
+                ("follow=true", "follow=True"), ("selected=QF1", "lat=0"), ("selected=QF1", "selected=qf1"),
+                ("selected=QF1", "selected=123456789"), ("selected=QF1", "selected=%FF"), ("selected=QF1", "selected=QF+1"),
+                ("lat=-90", "lat=-90.001"), ("lat=-90", "lat=NaN"), ("lon=180", "lon=180.01"),
+                ("lon=180", "lon=1e400"), ("zoom=1.5", "zoom=24.001"), ("zoom=1.5", "zoom=0"),
+                ("zoom=1.5", "zoom=10&stamp=0"),
+            ] {
+                let body = CONTROL.replace(key, value)
+                assert Room.handle(control(body)).status == 422
+            }
+            for (name, value) in [
+                ("Origin", "https://other.example"), ("Sec-Fetch-Site", "same-site"),
+                ("X-Airspace-Control", "0"),
+            ] {
+                let req = control(CONTROL)
+                req.set_header(name, value)
+                assert Room.handle(req).status == 403
+            }
+            let json = control(CONTROL)
+            json.set_header("Content-Type", "application/json")
+            assert Room.handle(json).status == 415
+            assert Room.handle(control(std.text.repeat("a", 2049))).status == 413
+            assert room_read().body_text() == first
+            assert plasma.Events.read("airspace", cursor).is_none()
+        }
+    }
+}
+
+test "playback journal is bounded, durable and never reuses trimmed revisions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
+        let path = "playback.sqlite"
+        let store = test_store(path)?
+        provide { SharedRoom(move store) } {
+            for revision in 0..66 {
+                let body = CONTROL.replace("revision=0", "revision=$revision")
+                assert Room.handle(control(body)).status == 200
+            }
+        }
+        let reopened = test_store(path)?
+        provide { SharedRoom(move reopened) } {
+            let stale = Room.handle(control(CONTROL))
+            assert stale.status == 409 && stale.body_text() == room_read().body_text()
+            assert std.json.decode<plasma.ActionSnapshot<Playback>>(stale.body_text())?.revision == 66
+        }
+        let .Ok(db) = plasma.sqlite.Database.open(path) else { assert false; return }
+        defer plasma.sqlite.Database.close(move db)
+        let .Ok(rows) = db.query("SELECT revision FROM airspace_playback ORDER BY revision", []) else { assert false; return }
+        assert rows.len() == 64 && rows[0].values[0].as_i64() == .Some(3)
+    }
+}
+
+test "failed playback writes never reach the event stream" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.Events.Memory(plasma.EventOptions {}) } {
+        let store = test_store(":memory:")?
+        let sql = "CREATE TRIGGER reject_write BEFORE INSERT ON airspace_playback BEGIN SELECT RAISE(ABORT, 'read only'); END"
+        let installed = std.sync.Mutex.with<plasma.sqlite.Database, bool>(store) { mut db =>
+            db.execute(sql, []).is_ok()
+        }
+        provide { SharedRoom(move store) } {
+            assert installed
+            let cursor = plasma.Events.cursor("airspace")
+            let first = room_read().body_text()
+            assert Room.handle(control(CONTROL)).status == 503
+            assert room_read().body_text() == first
+            assert plasma.Events.read("airspace", cursor).is_none()
+        }
+    }
+}
+
+test "a damaged journal never gets overwritten on startup" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let path = "broken.sqlite"
+        let store = test_store(path)?
+        let db = std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store)
+        let result = db.execute("UPDATE airspace_playback SET state='broken'", [])
+        plasma.sqlite.Database.close(move db)
+        assert result is .Ok(1)
+        match open_room(path) {
+            .Ok(unexpected) => {
+                plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move unexpected))
+                assert false
+            },
+            .Err(_) => {},
+        }
+        let .Ok(raw) = plasma.sqlite.Database.open(path) else { assert false; return }
+        defer plasma.sqlite.Database.close(move raw)
+        let .Ok(.Some(row)) = raw.one("SELECT state FROM airspace_playback", []) else { assert false; return }
+        assert row.values[0].as_str() == .Some("broken")
+    }
+}
+
+test "tour playback needs the full day speed and releases the selected flight" {
+    let command = "revision=4&mode=tour&at=2000&rate=1440&playing=true&selected=&lat=47&lon=5&zoom=1&follow=false"
+    assert playback_command(control(command)).is_some()
+    for (key, value) in [("rate=1440","rate=60"),("selected=","selected=ABC123"),("follow=false","follow=true")] {
+        assert playback_command(control(command.replace(key, value))).is_none()
+    }
+}

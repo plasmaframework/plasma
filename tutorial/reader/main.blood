@@ -61,15 +61,53 @@ fn lesson_page(web: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
     guide(lessons, source)
 }
 
+/// Let Markdown escape the alt text. Only inline explicitly local JPEGs,
+/// keeping both the offline reader and its shared pages self-contained.
+fn airspace_page(web: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
+    let lessons = web.replace("@@menu@@", "Lessons").replace("@@section@@", "Airspace tutorial")
+    let page = document(lessons, source, [], 8)?
+    if page.split_views("<h1 ").len() != 2 || !page.contains("<h1 id=\"build-airspace-in-blood\">Build Airspace in Blood</h1>") {
+        return .Err("Expected one title, Build Airspace in Blood")
+    }
+    let images = page.split_views("<img src=\"")
+    let result = images[0].to_owned()
+    let prefix = "airspace/screens/"
+    for i in 1..images.len() {
+        let rest = images[i]
+        let end = rest.find("\"") ?? { return .Err("Unclosed Airspace image path") }
+        let file = rest[0..end].clone()
+        if !file.starts_with(prefix) || !file.ends_with(".jpg") || file.len() <= prefix.len() + 4 {
+            return .Err("Expected airspace/screens/name.jpg, got $file")
+        }
+        for c in file[prefix.len()..file.len() - 4].chars() {
+            if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
+                return .Err("Invalid Airspace image path $file")
+            }
+        }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 4 * 1024 * 1024) catch { e => return .Err("Cannot read $file ($e)") }
+        let data = std.enc.base64_str(bytes, .Standard)
+        result.push("<img data-ui src=\"data:image/jpeg;base64,$data")
+        result.push(rest[end..])
+    }
+    .Ok(move result)
+}
+
 fn write(args: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
     if !args.is_empty() && args != ["--site"] { return .Err("Use reader.main with optional --site") }
     let source = std.sys.Fs.read_text("weather.md") catch { _ => return .Err("Cannot read weather.md") }
     let web = web_text("reader.html")?
     let article = lesson_page(web, source)?
     let html = standalone(article)?
+    let airspace = std.sys.Fs.read_text("airspace.md") catch { _ => return .Err("Cannot read airspace.md") }
+    let sky = airspace_page(web, airspace)?
+    let offline = sky.replace("@@link@@", "/").replace("@@action@@", "Open Airspace ↗")
+    let guide = standalone(offline, "Build Airspace in Blood", "serve-a-globe")?
     std.sys.Fs.make_dir_all("../bin") catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("../bin/tutorial.html", html) catch { e => return .Err("$e") }
+    std.sys.Fs.write_atomic("../bin/airspace.html", guide) catch { e => return .Err("$e") }
     if args == ["--site"] {
+        let online = sky.replace("@@link@@", "/docs/examples/").replace("@@action@@", "More examples →")
+        std.sys.Fs.write_atomic("../bin/airspace-lessons.html", online) catch { e => return .Err("$e") }
         let docs = std.sys.Fs.read_text("../site/docs.md") catch { _ => return .Err("Cannot read site/docs.md") }
         let manual = web.replace("@@menu@@", "Contents").replace("@@section@@", "Framework docs")
             .replace("@@link@@", "https://github.com/plasmaframework/plasma").replace("@@action@@", "GitHub ↗")

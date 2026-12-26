@@ -6,6 +6,8 @@ const HELP: str = """
   plasma new DIR --albums                Create a server-rendered SQLite album editor
   plasma new DIR --stream                Stream a ferry board and CSV download
   plasma new DIR --uploads               Inspect multipart file uploads
+  plasma new DIR --airspace              Create Airspace, the global flight explorer
+  plasma new DIR --airspace --lesson N   Start at Airspace lesson 1 to 8
   plasma new DIR --weather               Create the complete Cirrus app
   plasma new DIR --weather --lesson N    Start at weather lesson 1 to 7
   plasma lesson N                        Apply the next lesson from the app directory
@@ -17,13 +19,13 @@ const HELP: str = """
   plasma build                           Build the standalone server under bin/
 """
 
-fn parse_lesson(text: str) -> Result<u64, str> {
+fn parse_lesson(text: str, limit: u64 = 7) -> Result<u64, str> {
     let n = std.num.parse_u64(text) ?? 0
-    if n < 1 || n > 7 { .Err("Choose lesson 1 to 7") } else { .Ok(n) }
+    if n < 1 || n > limit { .Err("Choose lesson 1 to $limit") } else { .Ok(n) }
 }
 
 fn new_starter(args: Vec<str>) -> Result<Starter, str> {
-    let usage = "Usage · plasma new DIR [--client] [--sqlite] or plasma new DIR --albums or --stream or --uploads or --weather [--lesson N]"
+    let usage = "Usage · plasma new DIR [--client] [--sqlite] or plasma new DIR --albums or --stream or --uploads or --weather [--lesson N] or --airspace [--lesson N]"
     if args.len() == 3 && args[2] == "--uploads" {
         return .Ok(Starter { lesson: 0, client: false, sqlite: false, example: .Uploads })
     }
@@ -32,6 +34,11 @@ fn new_starter(args: Vec<str>) -> Result<Starter, str> {
     }
     if args.len() == 3 && args[2] == "--albums" {
         return .Ok(Starter { lesson: 0, client: false, sqlite: true, example: .Albums })
+    }
+    if args.len() >= 3 && args[2] == "--airspace" {
+        if args.len() == 3 { return .Ok(airspace(8)) }
+        if args.len() == 5 && args[3] == "--lesson" { return .Ok(airspace(parse_lesson(args[4], 8)?)) }
+        return .Err(usage)
     }
     if args.len() >= 3 && args[2] == "--weather" {
         if args.len() == 3 { return .Ok(starter(7)) }
@@ -68,6 +75,7 @@ fn invoke(args: Vec<str>) -> Result<u8, str>
         let lesson = plan.lesson
         generate(args[1], plan)?
         let what = match plan.example {
+            .Airspace => "Airspace · lesson $lesson of 8",
             .Uploads => "Parcel",
             .Albums => "Albums",
             .Stream => "Harbour",
@@ -80,6 +88,13 @@ fn invoke(args: Vec<str>) -> Result<u8, str>
     }
     if args[0] == "lesson" && args.len() == 2 {
         let p = load_project()?
+        if p.entry == "airspace.main" {
+            let n = parse_lesson(args[1], 8)?
+            advance_airspace(p.lesson, n)?
+            let fetch = if n == 3 { "Run blood pkg fetch for SQLite before restarting.\n" } else { "" }
+            std.sys.Stdio.write_out("Airspace · lesson $n of 8\n$fetch") catch { e => return .Err("$e") }
+            return .Ok(0)
+        }
         let n = parse_lesson(args[1])?
         advance(p.lesson, n)?
         let fetch = if n == 5 { "Run blood pkg fetch for SQLite before restarting.\n" } else { "" }
@@ -101,6 +116,7 @@ fn invoke(args: Vec<str>) -> Result<u8, str>
     }
     if args[0] == "build" && args.len() == 1 {
         let p = load_project()?
+        if p == airspace_project(8) { return build_airspace() }
         std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
         return .Ok(compiler(["build", p.entry.clone(), "-o", "bin/${p.binary}"], ""))
     }

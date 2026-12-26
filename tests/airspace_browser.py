@@ -1,0 +1,293 @@
+"""End-to-end checks for the Airspace UI. No public API requests."""
+import argparse
+from pathlib import Path
+import re
+import shutil
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from airspace import launch
+from server import request
+
+
+def capture(page, folder, name):
+    if folder:
+        folder.mkdir(exist_ok=True, parents=True)
+        page.screenshot(path=folder/f'{name}.jpg',quality=88)
+
+
+def ready(page, origin, suffix=''):
+    page.goto(origin + '/' + suffix, wait_until='load')
+    expect(page.locator('#earth[data-renderer]')).to_have_count(1, timeout=30000)
+    expect(page.locator('#scope')).to_have_text('Global air traffic', timeout=30000)
+    expect(page.locator('#callsign')).to_have_text('UAL2441', timeout=15000)
+    expect(page.locator('#total')).to_have_text('4,745')
+    expect(page.locator('#now')).to_have_text('14:30:00')
+    expect(page.locator('#play')).to_have_attribute('aria-label','Play replay')
+    page.evaluate('document.fonts.ready')
+    assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+
+
+def seek(page,seconds):
+    page.locator('#seek').evaluate(
+        """(slider,seconds)=>{
+            slider.value=seconds
+            slider.dispatchEvent(new Event('input',{bubbles:true}))
+            slider.dispatchEvent(new Event('change',{bubbles:true}))
+        }""",seconds)
+
+
+def local_checks(page, origin, folder):
+    ready(page,origin)
+    expect(page.locator('#origin')).to_have_text('Boston')
+    expect(page.locator('#destination')).to_have_text('San Francisco')
+    assert page.locator('#destination').evaluate('el=>el.scrollWidth<=el.clientWidth+1')
+    expect(page.locator('#alt')).to_have_text('28,000')
+    expect(page.locator('#speed')).to_have_text('420')
+    expect(page.locator('#length')).to_have_text('4,577 km')
+    capture(page,folder,'world')
+    page.locator('#follow').click()
+    expect(page.locator('#follow')).to_have_attribute('aria-pressed','true')
+    expect(page.locator('#camera')).to_contain_text('42.5°N')
+    capture(page,folder,'details')
+    page.locator('#traffic').press('ArrowLeft')
+    expect(page.locator('#follow')).to_have_attribute('aria-pressed','false')
+    page.locator('#home').click()
+    expect(page.locator('#camera')).to_have_text('30.0°N 93.0°W')
+    page.locator('#plus').click()
+    expect(page.locator('#minus')).to_be_enabled()
+    page.locator('#minus').click()
+    expect(page.locator('#minus')).to_be_disabled()
+    page.mouse.move(700,467)
+    page.mouse.down()
+    page.mouse.move(875,435,steps=5)
+    page.mouse.up()
+    expect(page.locator('#camera')).not_to_have_text('30.0°N 93.0°W')
+    page.locator('#regions').click()
+    page.locator('#destinations button').filter(has_text='Europe').click()
+    expect(page.locator('#camera')).to_contain_text('47.0°N')
+    page.locator('#layers').click()
+    page.locator('#lighting').select_option('-1')
+    page.locator('#hubs').check()
+    page.locator('#grid').uncheck()
+    page.locator('#links').uncheck()
+    page.locator('#floor').select_option('35000')
+    page.locator('#layerDialog .primary').click()
+    expect(page.locator('#unit')).to_have_text('filtered')
+    assert 0<int(page.locator('#total').inner_text().replace(',',''))<4745
+    page.locator('#layers').click()
+    page.locator('#lighting').select_option('0')
+    page.locator('#floor').select_option('0')
+    page.locator('#hubs').uncheck()
+    page.locator('#grid').check()
+    page.locator('#links').check()
+    page.keyboard.press('Escape')
+    page.locator('#home').click()
+    expect(page.locator('#total')).to_have_text('4,745')
+    page.locator('#closeDetail').click()
+    expect(page.locator('#detail')).to_be_hidden()
+    # In the full-globe view three observations fall within a single CSS
+    # pixel here. Zoom until every engine can target the exact one.
+    for _ in range(3):
+        page.locator('#plus').click()
+    expect(page.locator('#minus')).to_be_enabled()
+    # Use the measured position of UAL2441 near Lake Michigan, projected at 14:30 UTC.
+    pt=page.locator('#bounds').evaluate("""node=>{
+      const b=node.getBoundingClientRect(),r=Math.min(b.width,b.height)/2*1.55**3
+      const p=42.493302*Math.PI/180,l=6.473107*Math.PI/180
+      return [b.left+b.width/2+r*Math.cos(p)*Math.sin(l),
+        b.top+b.height/2-r*(Math.sin(p)*Math.cos(Math.PI/6)-.5*Math.cos(p)*Math.cos(l))]
+    }""")
+    page.mouse.move(*map(round,pt))
+    expect(page.locator('#traffic')).to_have_class(re.compile(r'\bhit\b'))
+    page.mouse.click(*map(round,pt))
+    expect(page.locator('#detail')).to_be_visible()
+    expect(page.locator('#callsign')).to_have_text('UAL2441')
+    page.locator('#home').click()
+    page.locator('#theatre').click()
+    expect(page.locator('#overview')).to_be_hidden()
+    page.keyboard.press('Escape')
+    expect(page.locator('#overview')).to_be_visible()
+    seek(page,3600)
+    expect(page.locator('#now')).to_have_text('01:00:00')
+    expect(page.locator('#follow')).to_have_text('Jump to flight')
+    page.keyboard.press('/')
+    expect(page.locator('#search')).to_be_focused()
+    page.locator('#search').fill('invalid12345678')
+    expect(page.locator('#noMatches')).to_be_visible()
+    page.locator('#search').fill('LHR')
+    expect(page.locator('.flightRow').first).to_be_visible()
+    page.locator('#search').fill('UAL2441')
+    page.locator('#search').press('Enter')
+    expect(page.locator('#follow')).to_have_text('Follow flight')
+    page.locator('#startLeg').click()
+    expect(page.locator('#play')).to_have_attribute('aria-label','Pause replay')
+    expect(page.locator('#follow')).to_have_attribute('aria-pressed','true')
+    page.locator('#play').click()
+    page.locator('#rate').select_option('300')
+    expect(page.locator('#rateText')).to_have_text('300×')
+    page.locator('#info').click()
+    expect(page.locator('#dataset')).to_contain_text('1,237,756')
+    page.locator('#aboutDialog [data-close]').click()
+    page.locator('#live').click()
+    expect(page.locator('#liveMessage')).to_contain_text('disabled')
+    expect(page.locator('#total')).to_have_text('0')
+    page.locator('#saved').click()
+    expect(page.locator('#recordings')).to_contain_text('No snapshots')
+    page.keyboard.press('Escape')
+    page.locator('#replay').click()
+    expect(page.locator('#total')).not_to_have_text('0')
+    print('Globe, picking, movement, coverage, filters, profile, search, offline and recordings passed',flush=True)
+
+
+def pair_checks(host, phone, origin, folder):
+    ready(host,origin)
+    ready(phone,origin,'#pair')
+    expect(phone.locator('#shareDialog')).to_be_visible()
+    phone.keyboard.press('Escape')
+    capture(phone,folder,'mobile')
+    phone.locator('#toggleDetail').tap()
+    expect(phone.locator('#chart')).to_be_visible()
+    phone.locator('#toggleDetail').tap()
+    phone.locator('#openSearch').tap()
+    phone.locator('#search').fill('JBU133')
+    phone.locator('#list button').first.tap()
+    expect(phone.locator('#callsign')).to_have_text('JBU133')
+    host.locator('#share').click()
+    host.locator('#startRoom').click()
+    expect(host.locator('#pairedPanel')).to_be_visible()
+    expect(host.locator('#pairStatus')).to_contain_text('Connected')
+    expect(host.locator('#link')).to_have_value(origin+'/#pair')
+    expect(host.locator('#code')).to_be_visible()
+    expect(host.locator('#roomMessage')).to_have_text('')
+    assert host.locator('#code').evaluate('node=>node.width>280')
+    if folder:
+        host.locator('#code').screenshot(path=folder/'pair.png')
+        (folder/'address.txt').write_text(origin+'/#pair')
+    host.keyboard.press('Escape')
+    phone.locator('#share').tap()
+    phone.locator('#joinRoom').tap()
+    expect(phone.locator('#shareDialog')).to_be_hidden()
+    expect(phone.locator('#callsign')).to_have_text('UAL2441')
+    seek(phone,54000)
+    expect(host.locator('#now')).to_have_text('15:00:00')
+    host.locator('#rate').select_option('120')
+    expect(phone.locator('#rateText')).to_have_text('120×')
+    phone.locator('#openSearch').tap()
+    phone.locator('#search').fill('JBU133')
+    phone.locator('#list button').first.tap()
+    expect(host.locator('#callsign')).to_have_text('JBU133')
+    host.locator('#follow').click()
+    expect(phone.locator('#follow')).to_have_attribute('aria-pressed','true')
+    assert request(origin,'/api/room')['state']['follow'] is True
+    # A rejected update must undo the optimistic local prediction and leave
+    # the peer and SQLite journal unchanged.
+    def reject(route):
+        if route.request.method=='POST':
+            route.fulfill(status=422,json={'error':'Rejected in test'})
+        else:
+            route.continue_()
+    phone.route('**/api/room',reject)
+    phone.locator('#play').tap()
+    expect(phone.locator('#notice')).to_contain_text('Restored')
+    expect(phone.locator('#play')).to_have_attribute('aria-label','Play replay')
+    expect(host.locator('#play')).to_have_attribute('aria-label','Play replay')
+    phone.unroute('**/api/room',reject)
+    phone.locator('#dayRun').tap()
+    expect(host.locator('#tourHud')).to_be_visible()
+    expect(phone.locator('#tourHud')).to_be_visible()
+    host.locator('#play').click()
+    expect(phone.locator('#play')).to_have_attribute('aria-label','Play replay')
+    seek(phone,28800)
+    expect(host.locator('#now')).to_have_text('08:00:00')
+    expect(host.locator('#tourRegion')).to_have_text('South-East Asia')
+    expect(phone.locator('#tourRegion')).to_have_text('South-East Asia')
+    capture(host,folder,'tour')
+    phone.locator('#dayRun').tap()
+    expect(host.locator('#tourHud')).to_be_hidden()
+    expect(host.locator('#callsign')).to_have_text('UAL2441')
+    phone.locator('#share').tap()
+    phone.locator('#leave').tap()
+    expect(phone.locator('#pairStatus')).to_be_hidden()
+    seek(host,36000)
+    expect(host.locator('#pairStatus')).to_contain_text('Connected')
+    expect(host.locator('#now')).to_have_text('10:00:00')
+    expect(phone.locator('#now')).to_have_text('14:30:00')
+    host.locator('#share').click()
+    host.locator('#leave').click()
+    print('Two real screens, pairing, optimistic rollback, follow, tour, seeking and leaving passed',flush=True)
+
+
+def degraded(page, origin):
+    bad='**/data/tracks-4.gz'
+    page.route(bad,lambda route:route.fulfill(status=200,body=b'not gzip'))
+    page.goto(origin+'/?canvas')
+    expect(page.locator('#earth')).to_have_attribute('data-renderer','canvas',timeout=30000)
+    expect(page.locator('#scope')).to_have_text('Partial coverage',timeout=30000)
+    assert 0<int(page.locator('#total').inner_text().replace(',',''))<4745
+    page.unroute(bad)
+    page.locator('#retry').click()
+    expect(page.locator('#scope')).to_have_text('Global air traffic',timeout=30000)
+    expect(page.locator('#total')).to_have_text('4,745')
+    expect(page.locator('#callsign')).to_have_text('UAL2441')
+    page.goto(origin+'/tutorial')
+    expect(page.locator('#open')).to_have_attribute('href','/')
+    expect(page.locator('article h2')).to_have_count(8)
+    page.locator('#open').click()
+    expect(page.locator('#total')).to_have_text('4,745',timeout=30000)
+    print('Software renderer, corrupt replay recovery and embedded tutorial round trip passed',flush=True)
+
+
+def check(browser, origin, folder=None):
+    desktop=browser.new_page(viewport={'width':1440,'height':900},reduced_motion='reduce')
+    mobile=browser.new_page(viewport={'width':390,'height':844},has_touch=True,reduced_motion='reduce')
+    errors=[]
+    unexpected=[]
+    actions=[]
+    def record(response):
+        if response.url==origin+'/api/room' and response.request.method=='POST':
+            actions.append((response.status, response.request.post_data, response.request.headers.get('sec-fetch-site')))
+    for page in (desktop,mobile):
+        page.set_default_timeout(9000)
+        page.on('response',record)
+        page.on('pageerror',lambda error: errors.append(error.stack))
+        page.on('request',lambda req: unexpected.append(req.url) if urlsplit(req.url).scheme in ('http','https') and
+                not req.url.startswith(origin+'/') else None)
+    try:
+        local_checks(desktop,origin,folder)
+        pair_checks(desktop,mobile,origin,folder)
+        degraded(desktop,origin)
+        assert not errors, errors
+        assert not unexpected, unexpected
+    except BaseException:
+        print('Room submissions',actions,flush=True)
+        print('Browser errors',errors,'external requests',unexpected,flush=True)
+        capture(desktop,folder,'failure')
+        capture(mobile,folder,'failure-phone')
+        raise
+    finally:
+        desktop.close()
+        mobile.close()
+
+
+if __name__ == '__main__':
+    parser=argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('app',type=Path)
+    parser.add_argument('--binary',type=Path,help='Development server binary. Default runs the standalone build alone.')
+    parser.add_argument('--engine',choices=['chromium','firefox','webkit'],action='append')
+    parser.add_argument('--captures',type=Path)
+    args=parser.parse_args()
+    expect.set_options(timeout=12000)
+    with TemporaryDirectory(prefix='airspace-browser-') as temp, sync_playwright() as playwright:
+        if args.binary:
+            app=args.app.resolve()
+            binary=args.binary.resolve()
+        else:
+            app=Path(temp)
+            binary=Path(shutil.copy2(args.app/'bin/airspace',app/'airspace'))
+        for engine in args.engine or ['chromium','firefox','webkit']:
+            print('Testing',engine,flush=True)
+            with launch(app,binary) as base, getattr(playwright,engine).launch() as agent:
+                check(agent,base,args.captures/engine if args.captures else None)

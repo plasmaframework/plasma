@@ -1,0 +1,115 @@
+namespace airspace
+
+const REFRESH_MS: i64 = 240_000
+
+@derive(Copy)
+struct FeedState {
+    due: i64,
+    failed: bool,
+}
+
+@derive(std.Json)
+priv struct Recording {
+    id: str,
+    asOf: i64,
+    count: i64,
+}
+
+@derive(std.Json)
+priv struct Catalogue {
+    recordings: Vec<Recording>,
+}
+
+fn feed_state(mut db: plasma.sqlite.Database) -> Result<FeedState, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(row) = db.one("SELECT next_ms,failed FROM flight_state WHERE id=1", [])?
+        else { return .Err("Missing feed state") }
+    let due = row.values[0].as_i64() ?? -1
+    let failed = row.values[1].as_i64() ?? -1
+    if due < 0 || (failed != 0 && failed != 1) { return .Err("Invalid feed state") }
+    .Ok(FeedState { due, failed: failed == 1 })
+}
+
+priv fn initialise_feed(mut db: plasma.sqlite.Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let tables = db.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name", [])?
+    if tables.is_empty() {
+        let _ = db.execute("CREATE TABLE flight_state(id INTEGER PRIMARY KEY CHECK(id=1),next_ms INTEGER NOT NULL,failed INTEGER NOT NULL)", [])?
+        let _ = db.execute("INSERT INTO flight_state(id,next_ms,failed) VALUES(1,0,0)", [])?
+        let _ = db.execute("CREATE TABLE flight_recordings(as_of INTEGER PRIMARY KEY,amount INTEGER NOT NULL,aircraft TEXT NOT NULL)", [])?
+    } else if tables.len() != 2 || tables[0].values[0].as_str() != .Some("flight_recordings") ||
+              tables[1].values[0].as_str() != .Some("flight_state") {
+        return .Err("Choose a separate SQLite file for the airliner feed")
+    }
+    let _ = feed_state(mut db)?
+    let _ = db.one("SELECT as_of,amount,aircraft FROM flight_recordings LIMIT 1", [])?
+    .Ok(())
+}
+
+pub fn open_feed(path: str) -> Result<plasma.sqlite.Database, str> needs { std.sys.Fs, std.sys.Clock } {
+    let db = plasma.sqlite.Database.open(path)?
+    let setup: Result<(), str> = db.transaction_immediate() { mut tx => initialise_feed(mut tx) }
+    if setup is .Err(message) {
+        plasma.sqlite.Database.close(move db)
+        return .Err(message.clone())
+    }
+    .Ok(move db)
+}
+
+// Reserve the attempt durably before doing any network I/O. If two processes
+// share the file, at most one can change the row. A crash leaves the fence up.
+fn reserve_feed(mut db: plasma.sqlite.Database, now: i64) -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    if feed_state(mut db)?.due > now { return .Ok(false) }
+    let changed = db.execute("UPDATE flight_state SET next_ms=?,failed=1 WHERE id=1 AND next_ms<=?",
+        [.Int(now + REFRESH_MS), .Int(now)])?
+    .Ok(changed == 1)
+}
+
+fn recording(mut db: plasma.sqlite.Database, stamp: Option<i64>)
+    -> Result<Option<Fleet>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let row = match stamp {
+        .Some(id) => db.one("SELECT as_of,amount,aircraft FROM flight_recordings WHERE as_of=?", [.Int(id)])?,
+        .None => db.one("SELECT as_of,amount,aircraft FROM flight_recordings ORDER BY as_of DESC LIMIT 1", [])?,
+    }
+    let .Some(record) = row else { return .Ok(.None) }
+    let time = record.values[0].as_i64() ?? 0
+    let count = record.values[1].as_i64() ?? 0
+    let body = record.values[2].as_str() ?? ""
+    if time <= 0 || count <= 0 || !body.starts_with("[") || !body.ends_with("]") {
+        return .Err("Invalid recording")
+    }
+    .Ok(.Some(Fleet { time, count, body }))
+}
+
+fn list_recordings(mut db: plasma.sqlite.Database) -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let rows = db.query("SELECT as_of,amount FROM flight_recordings ORDER BY as_of DESC LIMIT 12", [])?
+    let recordings: Vec<Recording> = []
+    for row in rows {
+        let time = row.values[0].as_i64() ?? 0
+        let count = row.values[1].as_i64() ?? 0
+        if time <= 0 || count <= 0 { return .Err("Invalid recording") }
+        recordings.push(Recording { id: "$time", asOf: time, count })
+    }
+    .Ok(plasma.json(Catalogue { recordings }))
+}
+
+priv fn save_fleet(mut db: plasma.sqlite.Database, frame: Fleet)
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    let latest = db.one("SELECT as_of FROM flight_recordings ORDER BY as_of DESC LIMIT 1", [])?
+    if latest is .Some(last) && (last.values[0].as_i64() ?? 0) >= frame.time { return .Ok(false) }
+    let _ = db.execute("INSERT INTO flight_recordings(as_of,amount,aircraft) VALUES(?,?,?)",
+        [.Int(frame.time), .Int(frame.count), .Text(frame.body.clone())])?
+    let _ = db.execute("DELETE FROM flight_recordings WHERE as_of NOT IN (SELECT as_of FROM flight_recordings ORDER BY as_of DESC LIMIT 12)", [])?
+    let _ = db.execute("UPDATE flight_state SET failed=0 WHERE id=1", [])?
+    .Ok(true)
+}
+
+fn finish_feed(mut db: plasma.sqlite.Database, retry_at: i64, snapshot: Option<Fleet>)
+    -> Result<Option<i64>, str> needs { std.sys.Fs, std.sys.Clock } {
+    // Retain the upstream wait even if saving the body fails or rolls back.
+    if retry_at > 0 {
+        let _ = db.execute("UPDATE flight_state SET next_ms=? WHERE id=1 AND next_ms<?",
+            [.Int(retry_at), .Int(retry_at)])?
+    }
+    let .Some(frame) = snapshot else { return .Ok(.None) }
+    let saved: bool = db.transaction_immediate() { mut tx => save_fleet(mut tx, frame) }?
+    .Ok(if saved { .Some(frame.time) } else { .None })
+}

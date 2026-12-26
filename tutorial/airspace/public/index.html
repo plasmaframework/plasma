@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#040b17">
+  <title>Airspace · Global flight explorer</title>
+  <link rel="icon" href="/public/mark.svg" type="image/svg+xml">
+  <link rel="preload" href="/public/space.woff" as="font" type="font/woff" crossorigin>
+  <link rel="preload" href="/public/mono.woff" as="font" type="font/woff" crossorigin>
+  <link rel="preload" href="/public/day.jpg" as="image">
+  <link rel="preload" href="/public/night.jpg" as="image">
+  <link rel="stylesheet" href="/public/theme.css">
+  <script type="module" src="/public/sky.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="sprites">
+    <symbol id="i-replay" viewBox="0 0 24 24"><path d="M3.5 10a8.5 8.5 0 1 1 1 6M3.5 4.5V10h5.7M12 7.5V12l3 2"/></symbol>
+    <symbol id="i-live" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M8.3 8.2a5.5 5.5 0 0 0 0 7.6M15.7 8.2a5.5 5.5 0 0 1 0 7.6M5.5 5.4a9.4 9.4 0 0 0 0 13.2M18.5 5.4a9.4 9.4 0 0 1 0 13.2"/></symbol>
+    <symbol id="i-pair" viewBox="0 0 24 24"><rect x="3" y="3" width="6.3" height="6.3" rx=".8"/><rect x="14.7" y="3" width="6.3" height="6.3" rx=".8"/><rect x="3" y="14.7" width="6.3" height="6.3" rx=".8"/><path d="M14.7 14.7h2.6v3h-2.6v3M21 14.7v1M21 20h-2.7"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M3.5 9V4h5M15.5 4h5v5M20.5 15v5h-5M8.5 20h-5v-5"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5V8"/></symbol>
+    <symbol id="i-close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+    <symbol id="i-find" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.9"/><path d="m16 16 5 5"/></symbol>
+    <symbol id="i-radar" viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-9-9M17 12a5 5 0 1 1-5-5M12 12l8-8"/><circle cx="12" cy="12" r="1"/></symbol>
+    <symbol id="i-flight" viewBox="0 0 24 24"><path stroke-width="1.1" fill="currentColor" d="M12 1.8c1 .3 1.3 2 1.3 3.5l.1 4 8.2 5.1v1.9l-8.3-2.5-.4 5.4 2.7 2v1.2L12 21.3l-3.6 1.1v-1.2l2.7-2-.4-5.4-8.3 2.5v-1.9l8.2-5.1.1-4C10.7 3.8 11 2.1 12 1.8Z"/></symbol>
+    <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.1"/><ellipse cx="12" cy="12" rx="4.3" ry="9.1"/><path d="M3 12h18"/></symbol>
+    <symbol id="i-target" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7.3"/><circle cx="12" cy="12" r="2.4"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="i-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+    <symbol id="i-layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12.3l10 5 10-5M2 16.5l10 5 10-5"/></symbol>
+    <symbol id="i-pause" viewBox="0 0 24 24"><path fill="currentColor" d="M6.9 4.6h3v14.8h-3zM14.1 4.6h3v14.8h-3z"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path fill="currentColor" d="M7 4.3 19.1 12 7 19.7Z"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-fast" viewBox="0 0 24 24"><path d="M3 5.7 12 12l-9 6.3zm9 0 9 6.3-9 6.3z"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M4.5 12h15M14 6.5l5.5 5.5-5.5 5.5"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M3 5c4-2 6-2 9 .5C15 3 17 3 21 5v14c-4-2-6-2-9-.5-3-2.5-5-2.5-9-.5zM12 5.5v13"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2.2"/><path d="M15 5V3H3v13h2"/></symbol>
+    <symbol id="i-history" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="8" ry="3"/><path d="M4 5.5v13a8 3 0 0 0 16 0v-13M4 12a8 3 0 0 0 16 0"/></symbol>
+    <symbol id="i-cursor" viewBox="0 0 24 24"><path d="m21 3-7 18-3-8-8-3z"/></symbol>
+    <symbol id="i-time" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 6v6l4 2.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="m5 12 5 5L20 6"/></symbol>
+    <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M17 8.5h4V4.4M3 10a9 9 0 0 1 17.6-2M7 15.5H3v4.2M21 14a9 9 0 0 1-17.6 2"/></symbol>
+  </svg>
+  <main id="sky" aria-label="Airspace flight explorer">
+    <div id="bounds" aria-hidden="true"></div>
+    <canvas id="stars" aria-hidden="true"></canvas>
+    <canvas id="earth" aria-hidden="true"></canvas>
+    <canvas id="traffic" tabindex="0" role="application" aria-label="Interactive globe. Drag to rotate, scroll or pinch to zoom, tap a flight. Use arrow keys, plus, minus and Home, or search by callsign."></canvas>
+    <header class="top">
+      <h1><img alt="" width="38" height="38" src="/public/mark.svg">Airspace<span>by Plasma</span></h1>
+      <nav id="modes" class="switch" aria-label="Data source" hidden>
+        <button id="replay" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-replay"/></svg> Replay</button>
+        <button id="live" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-live"/></svg> Live</button>
+      </nav>
+      <div class="utils">
+        <button class="iconBtn mobile" id="openSearch" aria-label="Search flights" hidden><svg class="icon" aria-hidden="true"><use href="#i-find"/></svg></button>
+        <button id="share" class="secondary" aria-label="Pair devices" hidden><svg class="icon" aria-hidden="true"><use href="#i-pair"/></svg> <span>Pair devices</span></button>
+        <button class="iconBtn" id="info" aria-label="About Airspace" title="About and data sources"><svg class="icon" aria-hidden="true"><use href="#i-info"/></svg></button>
+        <button class="iconBtn" id="full" aria-label="Enter full screen" title="Full screen" hidden><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg></button>
+      </div>
+    </header>
+
+    <section id="tourHud" hidden aria-label="World tour">
+      <div class="eyebrow"><i class="pulse"></i>24 hours in 60 seconds</div>
+      <h2 id="tourRegion"></h2>
+      <p><b id="tourCount"></b> flights worldwide</p>
+      <button class="secondary" id="endTour"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg> End tour</button>
+    </section>
+    <section id="overview" hidden aria-label="Current observations">
+      <div class="summary">
+        <span class="eyebrow"><i class="pulse"></i><span id="scope">Global air traffic</span></span>
+        <div class="number"><strong id="total">—</strong><span id="unit">flights</span></div>
+      </div>
+      <div id="explorer" hidden>
+        <div class="searchBox">
+          <svg class="icon" aria-hidden="true"><use href="#i-find"/></svg>
+          <input id="search" type="search" aria-label="Search by flight, aircraft type or airport" placeholder="Flight, type or airport" autocomplete="off" autocorrect="off" spellcheck="false">
+          <kbd id="shortcut">/</kbd>
+          <button class="iconBtn" id="clear" aria-label="Clear search" hidden><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+          <button class="iconBtn mobile" id="closeSearch" aria-label="Close flight search"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+        </div>
+        <div id="results">
+          <div class="subhead"><h2 id="matches">Featured flights</h2>
+            <button id="shuffle" class="iconBtn" aria-label="Show other flights" title="Show other flights"><svg class="icon" aria-hidden="true"><use href="#i-rotate"/></svg></button>
+          </div>
+          <div id="list"></div>
+          <p id="noMatches" hidden>No matching observations</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="detail" hidden aria-labelledby="callsign" class="glass">
+      <div class="handle"></div>
+      <div class="flightHead">
+        <div class="flightMark"><svg class="icon" aria-hidden="true"><use href="#i-flight"/></svg></div>
+        <div class="identity"><h2 id="callsign"></h2><span id="aircraft"></span></div>
+        <button id="toggleDetail" class="iconBtn mobile" aria-expanded="false" aria-label="Toggle flight details"><svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg></button>
+        <button id="closeDetail" class="iconBtn" aria-label="Deselect flight"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+      <div id="route">
+        <div class="place"><strong id="from"></strong><span id="origin"></span></div>
+        <div id="progress" aria-hidden="true"><i></i><svg class="icon" aria-hidden="true"><use href="#i-flight"/></svg></div>
+        <div class="place"><strong id="to"></strong><span id="destination"></span></div>
+      </div>
+      <div class="detailsBody">
+        <div id="routeCaption" class="caption"></div>
+        <div class="instruments">
+          <div><span>Altitude</span><div><b id="alt"></b> ft</div></div>
+          <div><span>Speed</span><div><b id="speed"></b> kt</div></div>
+          <div><span>Track</span><div><b id="heading"></b>°</div></div>
+        </div>
+        <div id="profile">
+          <div class="subhead"><h3>Altitude profile</h3><span id="length"></span></div>
+          <svg id="chart" viewBox="0 0 270 58" preserveAspectRatio="none" role="img" aria-label="Observed altitude over time">
+            <defs><linearGradient id="fade" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#ff802b" stop-opacity=".35"/>
+              <stop offset="1" stop-color="#ff802b" stop-opacity=".01"/>
+            </linearGradient></defs>
+            <path d="M0 10H270M0 32H270M0 54H270" stroke="#88b3da33" stroke-dasharray="3 4"/>
+            <path id="shade" fill="url(#fade)"/>
+            <path id="curve" fill="none" stroke="#ff8b42" stroke-width="1.6" vector-effect="non-scaling-stroke"/>
+            <path id="hairline" stroke="#f9b379" stroke-width="1"/>
+            <circle id="knob" r="3.4" fill="#ffa354" stroke="#fff3de" stroke-width="1.3"/>
+          </svg>
+          <div class="times"><time id="begin"></time><time id="finish"></time></div>
+        </div>
+        <div id="coordinates"></div>
+      </div>
+      <div class="detailActions">
+        <button class="primary" id="follow" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-target"/></svg> <span>Follow flight</span></button>
+        <button class="secondary" id="startLeg" title="Replay this flight" aria-label="Replay this flight"><svg class="icon" aria-hidden="true"><use href="#i-replay"/></svg></button>
+      </div>
+    </section>
+    <section id="tools" aria-label="Globe controls">
+      <button id="layers" aria-label="Map layers" title="Map layers"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></button>
+      <button id="home" aria-label="Reset globe" title="Reset globe"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></button>
+      <div class="zoom">
+        <button id="plus" aria-label="Zoom in" title="Zoom in"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg></button>
+        <button id="minus" aria-label="Zoom out" title="Zoom out"><svg class="icon" aria-hidden="true"><use href="#i-minus"/></svg></button>
+      </div>
+    </section>
+    <section id="location">
+      <button id="regions" title="Jump to a region"><svg class="icon" aria-hidden="true"><use href="#i-cursor"/></svg> <span id="camera">World</span> <svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg></button>
+      <button id="theatre" class="secondary" title="Hide panels for an unobstructed view" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg> <span>Focus</span></button>
+    </section>
+
+    <div id="busy" role="status"><i></i><span>Preparing Earth…</span></div>
+    <div id="status" role="status" hidden><span id="notice"></span><button id="retry" hidden>Retry</button></div>
+    <div id="pairStatus" hidden></div>
+    <section id="playback" class="glass" aria-label="UTC playback" hidden>
+      <button id="play" aria-label="Pause replay"><svg class="icon" aria-hidden="true"><use href="#i-pause"/></svg></button>
+      <div class="clock"><div><time id="now">14:30:00</time><small>UTC</small></div><time id="date"></time></div>
+      <div id="scrub">
+        <canvas id="activity" aria-hidden="true"></canvas>
+        <div id="indicator"></div>
+        <div class="marks" aria-hidden="true"><span>00:00</span><span>03:00</span><span>06:00</span><span>09:00</span><span>12:00</span><span>15:00</span><span>18:00</span><span>21:00</span><span>24:00</span></div>
+        <input type="range" id="seek" aria-label="Replay time, UTC" min="0" max="86399" step="1" value="52200">
+        <output id="peek" hidden></output>
+      </div>
+      <div class="transport">
+        <label id="rateLabel" class="secondary"><span id="rateText">60×</span><svg class="icon" aria-hidden="true"><use href="#i-chev"/></svg>
+          <select id="rate" aria-label="Playback speed">
+            <option value="1">1× · Real time</option><option value="10">10×</option><option value="60" selected>60×</option>
+            <option value="120">120×</option><option value="300">300×</option><option value="600">600×</option>
+            <option value="1440">1,440× · Day in a minute</option><option value="3600">3,600×</option>
+          </select>
+        </label>
+        <button id="dayRun" class="secondary" title="Play 24 hours in 60 seconds" aria-label="Play 24 hours in 60 seconds" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-fast"/></svg> <span>Day in 60s</span></button>
+      </div>
+      <div id="liveMessage" hidden></div>
+      <button class="secondary" id="saved" title="Recorded snapshots" aria-label="Recorded snapshots" hidden><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg> <span>Recordings</span></button>
+    </section>
+    <footer>
+      <span id="legend"><i></i><span>Observed flights</span><i></i><span>Selected track</span><span id="linkLegend">Airport links</span></span>
+      <span id="method">Drag to rotate · Scroll to zoom</span>
+      <span class="sources"><a href="https://www.adsb.lol/" rel="noopener noreferrer" target="_blank">ADSB.lol</a> · <a href="/data/LICENSE-ODbL.txt" target="_blank">ODbL</a> · <button id="credits">NASA &amp; sources</button></span>
+    </footer>
+    <aside id="lesson" hidden><a href="/tutorial"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg> <span></span> <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a></aside>
+  </main>
+  <dialog id="aboutDialog">
+    <div class="dialogHead"><h2>About Airspace</h2><button class="iconBtn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <p>Explore a UTC day of airline traffic in 3D. Drag the globe, pinch or scroll to zoom and select an aircraft. Use the arrow keys on the globe, <kbd>/</kbd> to search and Space to play or pause.</p>
+    <h3>What you’re seeing</h3>
+    <p id="dataset">The replay uses sampled ADS-B observations from 25 December 2026. Positions between reports are interpolated. Gaps split tracks. Endpoint codes indicate nearby airports, not scheduled routes.</p>
+    <p>The curved blue lines illustrate a sample of likely airport pairs across the day. They use low-altitude observations and may cross gaps in coverage. Only the highlighted track follows the selected aircraft’s sampled positions.</p>
+    <p>Live shows the latest available reports for a selection of airliner types. Coverage depends on receivers. It refreshes at most once every four minutes while open. The last 12 snapshots stay on this server. This is an educational visualisation, never a navigation aid.</p>
+    <h3>Data &amp; imagery</h3>
+    <p>Flight data © <a href="https://www.adsb.lol/">ADSB.lol</a> contributors, adapted under the <a href="/data/LICENSE-ODbL.txt">ODbL 1.0</a>. <a href="/data/README.md">Data notes and downloads</a>. Airport locations from <a href="https://ourairports.com/data/">OurAirports</a> (public domain).</p>
+    <p>Earth imagery courtesy of NASA Earth Observatory. Blue Marble by Reto Stöckli and Black Marble by Joshua Stevens using Suomi NPP VIIRS data. Daylight is approximate. <a href="/public/credits.txt">Credits and licences</a>.</p>
+    <a class="primary" href="/tutorial"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg> Build Airspace in Blood <svg class="icon" aria-hidden="true"><use href="#i-arrow"/></svg></a>
+  </dialog>
+  <dialog id="layerDialog">
+    <div class="dialogHead"><h2>Map layers</h2><button class="iconBtn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div class="options">
+      <label>Lighting<select id="lighting"><option value="0">Day &amp; night</option><option value="1">Daylight</option><option value="-1">Night lights</option></select></label>
+      <label>Coordinate grid<input type="checkbox" id="grid" checked></label>
+      <label data-stage="2">Major airports<input type="checkbox" id="hubs"></label>
+      <label data-stage="2">Airport links · Replay day<input type="checkbox" id="links" checked></label>
+      <label data-stage="3">Aircraft<input type="checkbox" id="aircraftLayer" checked></label>
+      <label data-stage="3">Direction trails<input type="checkbox" id="trails" checked></label>
+      <label data-stage="3">Minimum altitude<select id="floor"><option value="0">All flights</option><option value="10000">10,000 ft</option><option value="25000">25,000 ft</option><option value="35000">35,000 ft</option></select></label>
+    </div>
+    <button class="primary" data-close>Done</button>
+  </dialog>
+  <dialog id="regionDialog">
+    <div class="dialogHead"><h2>Explore Earth</h2><button class="iconBtn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div id="destinations"></div>
+  </dialog>
+  <dialog id="savedDialog">
+    <div class="dialogHead"><h2>Recorded snapshots</h2><button class="iconBtn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <p>Open a previous live snapshot. Up to 12 are saved on this server. Recordings are viewed locally.</p>
+    <div id="recordings"></div>
+  </dialog>
+  <dialog id="shareDialog">
+    <div class="dialogHead"><h2>Pair devices</h2><button class="iconBtn" data-close aria-label="Close"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div id="joinPanel">
+      <p>Share playback, flight selection and globe position across devices. Both screens can control the view.</p>
+      <p>Use a trusted local network. Anyone who can reach this server can change the single shared view. There is no sign-in. Joining a live view can refresh the feed.</p>
+      <button class="primary" id="startRoom"><svg class="icon" aria-hidden="true"><use href="#i-pair"/></svg> Share my view</button>
+      <button class="secondary" id="joinRoom">Join current view</button>
+    </div>
+    <div id="pairedPanel" hidden>
+      <p id="pairPrompt">Scan on another device on the same Wi-Fi and join the shared view.</p>
+      <canvas id="code" width="280" height="280" aria-label="QR code for this Airspace server"></canvas>
+      <div class="pairLink"><input readonly id="link" aria-label="Pairing link"><button class="secondary" id="copy" aria-label="Copy link"><svg class="icon" aria-hidden="true"><use href="#i-copy"/></svg></button></div>
+      <p>Anyone on this server can control the shared view. Use a trusted network.</p>
+      <button class="secondary" id="leave">Leave shared view</button>
+    </div>
+    <p role="status" id="roomMessage"></p>
+  </dialog>
+  <noscript><article><h1>Airspace</h1>Enable JavaScript for the interactive globe. The <a href="/tutorial">tutorial</a>, <a href="/data/README.md">flight data</a> and <a href="/data/LICENSE-ODbL.txt">licence</a> are available without it.</article></noscript>
+</body>
+</html>

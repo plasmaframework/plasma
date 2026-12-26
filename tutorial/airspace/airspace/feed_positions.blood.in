@@ -1,0 +1,85 @@
+namespace airspace
+
+const FLEET_URL: str = "https://api.adsb.lol/v2/type/A320,A321,A20N,A21N,B738,B38M,B77W,B788,B789,A359,A388,A332,A333,A319,B763,B744,B748,E190,BCS3"
+const FLEET_MAX_BYTES: u64 = 8_388_608
+
+// Build new records from a narrow field list. Raw messages, registrations and
+// transponder identifiers never reach the archive, event log or response.
+@derive(std.Json)
+priv struct Position {
+    flight: str,
+    type: str,
+    lat: f64,
+    lon: f64,
+    alt: i64,
+    speed: f64,
+    track: f64,
+    age: f64,
+}
+
+struct Fleet {
+    time: i64,
+    count: i64,
+    body: str,
+}
+
+priv fn commercial(flight: str, model: str) -> bool {
+    if flight.len() < 4 || flight.len() > 8 { return false }
+    for i in 0..flight.len() {
+        let c = flight.byte(i)
+        if i >= 3 && std.text.is_ascii_digit(c) { continue }
+        if !std.text.is_ascii_upper(c) || i == 3 { return false }
+    }
+    match model {
+        "A320" | "A321" | "A20N" | "A21N" | "B738" | "B38M" | "B77W" | "B788" | "B789" |
+        "A359" | "A388" | "A332" | "A333" | "A319" | "B763" | "B744" | "B748" | "E190" | "BCS3" => true,
+        _ => false,
+    }
+}
+
+priv fn number(row: std.json.DocNode, field: str, low: f64, high: f64) -> Option<f64> {
+    let .Some(node) = row.get(field) else { return .None }
+    let .Some(n) = node.as_f64() else { return .None }
+    if !n.is_finite() || n < low || n > high { return .None }
+    .Some(n)
+}
+
+priv fn position(row: std.json.DocNode) -> Option<Position> {
+    if !row.is_object() { return .None }
+    if row.get("dbFlags") is .Some(flags) && flags.as_i64() != .Some(0) { return .None }
+    let .Some(name) = row.get("flight") else { return .None }
+    let .Some(model) = row.get("t") else { return .None }
+    let flight = (name.as_str() ?? "").trim()
+    let kind = model.as_str() ?? ""
+    if !commercial(flight, kind) { return .None }
+    if row.get("r") is .Some(reg) && (reg.as_str() ?? "").replace("-", "") == flight { return .None }
+    let .Some(lat) = number(row, "lat", -90.0, 90.0) else { return .None }
+    let .Some(lon) = number(row, "lon", -180.0, 180.0) else { return .None }
+    let .Some(altitude) = row.get("alt_baro") else { return .None }
+    let .Some(alt) = altitude.as_i64() else { return .None }
+    if alt < -1500 || alt > 60_000 { return .None }
+    let .Some(speed) = number(row, "gs", 40.0, 900.0) else { return .None }
+    let .Some(track) = number(row, "track", 0.0, 360.0) else { return .None }
+    if track == 360.0 { return .None }
+    let .Some(age) = number(row, "seen_pos", 0.0, 60.0) else { return .None }
+    .Some(Position { flight, type: kind, lat, lon, alt, speed, track, age })
+}
+
+fn positions(raw: [u8], now: i64) -> Option<Fleet> {
+    if raw.len() > FLEET_MAX_BYTES { return .None }
+    let options = std.json.ParseOptions { max_depth: 16, surrogates: .Reject }
+    let .Ok(doc) = try std.json.Doc.parse_bytes_with(raw, options) else { return .None }
+    let root = doc.root()
+    let .Some(stamp) = root.get("now") else { return .None }
+    let .Some(time) = stamp.as_i64() else { return .None }
+    if time <= 0 || time < now - 180_000 || time > now + 30_000 { return .None }
+    let .Some(list) = root.get("ac") else { return .None }
+    if !list.is_array() || list.len() > 25_000 { return .None }
+    let values: Vec<Position> = []
+    let rows = list.elems()
+    while rows.next(list) is .Some(row) {
+        if position(row) is .Some(item) { values.push(move item) }
+    }
+    if values.is_empty() { return .None }
+    .Some(Fleet { time, count: values.len().to_i64(), body: std.json.encode(values) })
+}

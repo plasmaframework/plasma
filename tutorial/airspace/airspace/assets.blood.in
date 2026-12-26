@@ -1,0 +1,7 @@
+namespace airspace
+
+// Replaced in a private source copy for the standalone build.
+fn read_asset(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let input = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? { return .None }
+    .Some(input.into_vec())
+}

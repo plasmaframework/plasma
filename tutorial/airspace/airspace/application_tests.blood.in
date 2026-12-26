@@ -1,0 +1,30 @@
+namespace airspace
+
+test "the final catalogue has a complete source tree and no room files" {
+    provide { std.sys.SystemFs } {
+        assert LESSON == 8
+        assert router().validate().is_ok()
+        let paths = catalogue()
+        assert paths.contains("public/tutorial.html")
+        assert paths.contains("public/pair.js")
+        assert !paths.contains("airspace-room.sqlite") && !paths.contains("airspace-feed.sqlite")
+        for path in paths {
+            assert path.starts_with("public/") || path.starts_with("data/")
+            let .Some(bytes) = read_asset(path) else { assert false; return }
+            assert !bytes.is_empty()
+        }
+        let html = page("public/index.html")
+        assert html.header("Content-Type").get()?.starts_with("text/html")
+        assert html.header("Content-Security-Policy").get()?.contains("connect-src 'self'")
+        assert html.header("Referrer-Policy") == .Some("same-origin")
+        assert html.body_text().contains("id=\"traffic\"")
+        for i in 0..8 {
+            let response = page("data/tracks-$i.gz")
+            assert response.header("Content-Type") == .Some("application/gzip")
+            assert response.header("Content-Encoding").is_none()
+            let decoded = std.compress.gzip.decompress(response.body, 4_194_304)?
+            assert decoded.len() > 8
+            assert std.text.from_utf8_lossy(decoded[0..4]) == "PAS1"
+        }
+    }
+}

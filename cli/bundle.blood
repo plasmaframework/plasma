@@ -46,7 +46,7 @@ fn packed_source(root: str) -> Result<str, str> needs { std.sys.Fs } {
 /// Embedded projects carry the finished reader and never run these commands.
 fn prepare(args: Vec<str>) -> Result<Option<u8>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let pack = args.len() == 1 && args[0] == "bundle"
-    if !pack && !(args.len() >= 3 && args[0] == "new" && args[2] == "--weather") { return .Ok(.None) }
+    if !pack && !(args.len() >= 3 && args[0] == "new" && (args[2] == "--weather" || args[2] == "--airspace")) { return .Ok(.None) }
     // Markdown rendering is a build-time tool with its own lock. Generated
     // applications and the compiled CLI have no dependency on the reader.
     let reader = compiler(["run", "reader.main"], "tutorial")

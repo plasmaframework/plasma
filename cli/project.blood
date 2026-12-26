@@ -15,7 +15,7 @@ fn project(lesson: u64) -> Project {
 }
 
 @derive(std.Eq, Copy)
-enum Example { Default, Albums, Stream, Uploads }
+enum Example { Default, Albums, Stream, Uploads, Airspace }
 
 /// The generic starter can opt into either package. Cirrus introduces each
 /// dependency at the lesson that first needs it.
@@ -36,6 +36,7 @@ fn load_project() -> Result<Project, str> needs { std.sys.Fs } {
         _ => return .Err("Run this command in a generated Plasma project.")
     }
     let p = std.json.decode_bytes<Project>(bytes.view_of()) catch { _ => return .Err("Invalid plasma.json") }
+    if p.lesson >= 1 && p.lesson <= 8 && p == airspace_project(p.lesson) { return .Ok(p) }
     if p.lesson > 7 || p != project(p.lesson) { return .Err("Unrecognised Plasma project") }
     .Ok(p)
 }
@@ -76,6 +77,7 @@ fn inputs() -> Vec<str> {
         "tutorial/uploads/main.blood.in", "tutorial/uploads/parcel.css", "tutorial/uploads/README.md",
         "tutorial/weather.md", "tutorial/hello.md", "tutorial/AGENTS.md.in", "bin/tutorial.html",
     ]
+    for path in airspace_inputs() { files.push(path.clone()) }
     for (name, _) in skills() { files.push(skill_path(name)) }
     files
 }
@@ -148,10 +150,9 @@ fn weather_files(mut files: Vec<File>, n: u64) -> Result<(), str> needs { std.sy
     .Ok(())
 }
 
-/// Derive both starters from the same capability declarations as the working
-/// app. The app depends only on Plasma packages, never directly on a driver.
+/// Derive each starter from the same capability declarations as its app.
 fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std.sys.Fs } {
-    let app = if plan.lesson == 0 { "app" } else { "cirrus" }
+    let app = if plan.example is .Airspace { "airspace" } else if plan.lesson == 0 { "app" } else { "cirrus" }
     let source_workspace = text_input("workspace.blood")?
     let start = source_workspace.find("members: [") ?? { return .Err("Missing workspace members") }
     let end = source_workspace.find_from("]", start) ?? { return .Err("Invalid workspace members") }
@@ -162,9 +163,12 @@ fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std
     workspace.push("\"$app\"")
     workspace.push(source_workspace[end..])
     add_text(mut files, "workspace.blood", workspace)
-    let source = text_input("cirrus/package.blood")?
+    let source = if plan.example is .Airspace {
+        text_input("tutorial/airspace/airspace/package.blood.in")?
+    } else { text_input("cirrus/package.blood")? }
     let manifest = ""
     for line in std.text.lines(source) {
+        if !plan.client && line.contains("\"http\"") { continue }
         if !plan.client && line.contains("\"plasma.client\"") { continue }
         if !plan.sqlite && line.contains("\"plasma.sqlite\"") { continue }
         manifest.push(line)
@@ -198,7 +202,9 @@ fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
         before.push(lock[end + 7..])
         lock = move before
     }
-    if plan.example is .Uploads {
+    if plan.example is .Airspace {
+        airspace_files(mut files, n)?
+    } else if plan.example is .Uploads {
         include(mut files, "app/main.blood", "tutorial/uploads/main.blood.in")?
         include(mut files, "public/parcel.css", "tutorial/uploads/parcel.css")?
         include(mut files, "README.md", "tutorial/uploads/README.md")?
@@ -220,7 +226,8 @@ fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
     }
     add_text(mut files, "package.lock", lock)
     add_text(mut files, "PLASMA_VERSION", "$PLASMA_VERSION\n")
-    let meta = std.json.encode_pretty(project(n))
+    let info = if plan.example is .Airspace { airspace_project(n) } else { project(n) }
+    let meta = std.json.encode_pretty(info)
     add_text(mut files, "plasma.json", "$meta\n")
     .Ok(move files)
 }

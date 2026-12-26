@@ -1,0 +1,261 @@
+namespace airspace
+
+priv fn example(stamp: i64) -> str {
+    "{\"now\":$stamp,\"ac\":[{\"flight\":\"ABC123  \",\"t\":\"B789\",\"hex\":\"deface\",\"r\":\"N000XY\",\"lat\":34.7,\"lon\":-176.5,\"alt_baro\":33125,\"track\":90.4,\"gs\":536.3,\"seen_pos\":2.25}]}"
+}
+
+test "positions select fresh airliners and omit identifying fields" {
+    let raw = example(1_790_000_000_000)
+    let .Some(frame) = positions(raw, 1_790_000_010_000) else { assert false; return }
+    assert frame.time == 1_790_000_000_000 && frame.count == 1
+    assert frame.body.contains("ABC123") && frame.body.contains("B789")
+    assert !frame.body.contains("deface") && !frame.body.contains("N000XY")
+    let parsed = std.json.Doc.parse(frame.body)?
+    let row = parsed.root().at(0).get()?
+    assert row.len() == 8
+    assert row.get("flight").get()?.as_str() == .Some("ABC123")
+    assert row.get("type").get()?.as_str() == .Some("B789")
+    assert row.get("lat").get()?.as_f64() == .Some(34.7)
+    assert row.get("lon").get()?.as_f64() == .Some(-176.5)
+    assert row.get("alt").get()?.as_i64() == .Some(33125)
+    assert row.get("track").get()?.as_f64() == .Some(90.4)
+    assert row.get("speed").get()?.as_f64() == .Some(536.3)
+    assert row.get("age").get()?.as_f64() == .Some(2.25)
+}
+
+test "malformed, stale, private and implausible aircraft cannot enter the feed" {
+    let now: i64 = 1_790_000_000_000
+    let raw = example(now)
+    for bad in ["", "{}", "[]", "not json", "{\"ac\":[]}", example(0), example(now - 180_001), example(now + 30_001),
+        raw.replace("ABC123", "A1B23"), raw.replace("ABC123", "abc123"), raw.replace("ABC123", "ABCDEF"),
+        raw.replace("ABC123", "ABC123456"), raw.replace("ABC123", "ABC<23"), raw.replace("B789", "b789"),
+        raw.replace("B789", "C172"), raw.replace("N000XY", "ABC-123"), raw.replace("34.7", "90.01"),
+        raw.replace("-176.5", "-180.01"), raw.replace("34.7", "1e9999"), raw.replace("34.7", "\"34.7\""),
+        raw.replace("33125", "\"ground\""), raw.replace("33125", "61000"), raw.replace("90.4", "360"),
+        raw.replace("90.4", "-0.01"), raw.replace("536.3", "-2"), raw.replace("536.3", "901"),
+        raw.replace("2.25", "60.01"), raw.replace("2.25", "-0.01"), raw.replace("seen_pos", "seen"),
+        raw.replace("\"hex\"", "\"dbFlags\":8,\"hex\""), raw.replace("\"hex\"", "\"dbFlags\":1,\"hex\"")] {
+        assert positions(bad, now).is_none()
+    }
+    for lat in ["-90", "90"] {
+        for lon in ["-180", "180"] {
+            let edge = raw.replace("34.7", lat).replace("-176.5", lon).replace("2.25", "60")
+            let mixed = edge.replace("[{", "[null,[],{\"t\":\"B789\"},{")
+            assert positions(mixed, now).get()?.count == 1
+        }
+    }
+}
+
+priv fn call_feed(route: str) -> plasma.Response needs { Feed } {
+    let req = plasma.Request.new("GET", "/api/$route")
+    req.route = route.clone()
+    Feed.handle(req, || -> bool { false })
+}
+
+test "enabled requests share one update, one persisted recording and one timestamp event" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
+        let .Ok(db) = open_feed(":memory:") else { assert false; return }
+        std.sys.Clock.Test.advance(std.time.seconds(1_000))
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let cursor = plasma.Events.cursor("airspace")
+        plasma.client.Stub.on(.Get, FLEET_URL, 200, example(now))
+        provide { FlightFeed(std.sync.Mutex.new<plasma.sqlite.Database>(move db), true) } {
+            assert call_feed("recordings").body_text() == "{\"recordings\":[]}"
+            assert plasma.client.Stub.request_count() == 0
+            let res = call_feed("live")
+            assert res.status == 200
+            assert res.header("Cache-Control") == .Some("no-store")
+            let body = res.body_text()
+            let next = now + 240_000
+            assert body.contains("\"stale\":false") && body.contains("\"nextRefresh\":$next")
+            assert body.contains("ABC123") && !body.contains("deface")
+            assert call_feed("live").body_text() == body
+            assert plasma.client.Stub.request_count() == 1
+            let event = plasma.Events.read("airspace", cursor).get()?
+            assert event.event == "fleet" && event.data == "$now"
+            assert plasma.Events.read("airspace", event.id).is_none()
+            let recordings = call_feed("recordings")
+            assert recordings.status == 200
+            assert recordings.body_text().contains("\"id\":\"$now\"")
+            assert recordings.body_text().contains("\"count\":1")
+        }
+    }
+}
+
+test "no network for disabled, cancelled, speculative, or cross-site reads" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.client.Fake, plasma.Events.None } {
+        for enabled in [false, true] {
+            let .Ok(db) = open_feed(":memory:") else { assert false; return }
+            provide { FlightFeed(std.sync.Mutex.new<plasma.sqlite.Database>(move db), enabled) } {
+                let req = plasma.Request.new("GET", "/api/live")
+                req.route = "live"
+                assert Feed.handle(req, || -> bool { true }).status == 503
+                if !enabled {
+                    let offline = call_feed("live")
+                    assert offline.status == 503 && offline.body_text().contains("\"nextRefresh\":null")
+                }
+                req.method = "HEAD"
+                assert Feed.handle(req, || -> bool { false }).status == 503
+                req.method = "GET"
+                req.set_header("Sec-Purpose", "prefetch")
+                assert Feed.handle(req, || -> bool { false }).status == 503
+                req.set_header("Sec-Purpose", "")
+                req.set_header("Sec-Fetch-Site", "cross-site")
+                assert Feed.handle(req, || -> bool { false }).status == 503
+                assert call_feed("recordings").status == 200
+                assert call_feed("recording").status == 404
+                assert plasma.client.Stub.request_count() == 0
+            }
+        }
+    }
+}
+
+test "Retry-After accepts seconds and HTTP dates without wrapping into the past" {
+    let at = std.time.parse_rfc3339("2026-12-25T12:00:00Z")?
+    let next = at.ns / 1_000_000 + 600_000
+    assert retry_time("600", at) == next
+    assert retry_time(" Fri, 25 Dec 2026 12:10:00 GMT ", at) == next
+    assert retry_time("999999999999999999999999", at) > next
+    for bad in ["-20", "", "not a date", "1,2", "5.2"] {
+        assert retry_time(bad, at) == 0
+    }
+}
+
+test "failed responses hold the durable retry fence without publishing or leaking details" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_000))
+        let cursor = plasma.Events.cursor("airspace")
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let response = plasma.client.Response { status: 429, body: std.bytes.of_str("Private failure details") }
+        response.headers.set("Retry-After", "900")?
+        plasma.client.Stub.reply(.Get, FLEET_URL, response)
+        for elapsed in [0i64, 300, 599, 1] {
+            std.sys.Clock.Test.advance(std.time.seconds(elapsed))
+            let .Ok(db) = open_feed("flight.sqlite") else { assert false; return }
+            provide { FlightFeed(std.sync.Mutex.new<plasma.sqlite.Database>(move db), true) } {
+                let res = call_feed("live")
+                let body = res.body_text()
+                let next = now + 900_000
+                assert res.status == 503 && !body.contains("Private")
+                assert body.contains("\"aircraft\":[]") && body.contains("\"stale\":true")
+                if elapsed != 1 { assert body.contains("\"nextRefresh\":$next") }
+                let calls: u64 = if elapsed == 1 { 2 } else { 1 }
+                assert plasma.client.Stub.request_count() == calls
+                assert call_feed("recordings").body_text() == "{\"recordings\":[]}"
+            }
+        }
+        assert plasma.Events.read("airspace", cursor).is_none()
+    }
+}
+
+test "a transport timeout, a bad body or a redirect preserves the last usable snapshot" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.Events.Memory(plasma.EventOptions {}) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_000))
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let cursor = plasma.Events.cursor("airspace")
+        for status in [200u16, 0, 302, 500, 200] {
+            let .Ok(db) = open_feed("last.sqlite") else { assert false; return }
+            provide { plasma.client.Fake, FlightFeed(std.sync.Mutex.new<plasma.sqlite.Database>(move db), true) } {
+                let success = std.sys.Clock.wall().ns / 1_000_000 == now
+                if status == 0 { plasma.client.Stub.timeout(.Get, FLEET_URL) }
+                else {
+                    let text = if success || status != 200 { example(now) } else { "not JSON" }
+                    plasma.client.Stub.on(.Get, FLEET_URL, status, text)
+                }
+                let reply = call_feed("live")
+                let body = reply.body_text()
+                let stale = !success
+                assert reply.status == 200 && body.contains("\"stale\":$stale")
+                assert body.contains("\"asOf\":$now") && body.contains("ABC123")
+                assert call_feed("live").body_text() == body
+                assert plasma.client.Stub.request_count() == 1
+                assert plasma.client.Stub.requests()[0].url == FLEET_URL
+                let req = plasma.Request.new("GET", "/api/recordings/$now")
+                req.route = "recording"
+                req.params.push(plasma.Param { name: "id", value: "$now" })
+                let copy = Feed.handle(req, || -> bool { false })
+                assert copy.status == 200 && copy.body_text().contains("ABC123") && !copy.body_text().contains("stale")
+                for id in ["0", "-1", "3", "0$now", "1 OR 1=1"] {
+                    req.params[0].value = id.clone()
+                    assert Feed.handle(req, || -> bool { false }).status == 404
+                }
+                std.sys.Clock.Test.advance(std.time.seconds(240))
+            }
+        }
+        let event = plasma.Events.read("airspace", cursor).get()?
+        assert event.data == "$now" && plasma.Events.read("airspace", event.id).is_none()
+    }
+}
+
+test "only twelve most recent distinct recordings survive a restart, newest first" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.Events.None } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_000))
+        let first = std.sys.Clock.wall().ns / 1_000_000
+        for _ in 0..15 {
+            let stamp = std.sys.Clock.wall().ns / 1_000_000
+            let .Ok(db) = open_feed("history.sqlite") else { assert false; return }
+            provide { plasma.client.Fake, FlightFeed(std.sync.Mutex.new<plasma.sqlite.Database>(move db), true) } {
+                plasma.client.Stub.on(.Get, FLEET_URL, 200, example(stamp))
+                assert call_feed("live").status == 200 && plasma.client.Stub.request_count() == 1
+            }
+            std.sys.Clock.Test.advance(std.time.seconds(240))
+        }
+        let .Ok(db) = open_feed("history.sqlite") else { assert false; return }
+        defer plasma.sqlite.Database.close(move db)
+        let .Ok(res) = list_recordings(mut db) else { assert false; return }
+        let .Ok(all) = db.query("SELECT as_of FROM flight_recordings", []) else { assert false; return }
+        assert all.len() == 12
+        let doc = std.json.Doc.parse(res.body_text())?
+        let list = doc.root().get("recordings").get()?
+        assert list.len() == 12
+        for i in 0..12 {
+            let row = list.at(i).get()?
+            let stamp = first + (14 - i.to_i64()) * 240_000
+            assert row.get("asOf").get()?.as_i64() == .Some(stamp)
+            assert row.get("id").get()?.as_str() == .Some("$stamp")
+        }
+        assert recording(mut db, .Some(first)) is .Ok(.None)
+    }
+}
+
+test "a rolled back refresh keeps the prior recording and the committed quota fence" {
+    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1_000))
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let older = now - REFRESH_MS
+        let .Ok(db) = open_feed(":memory:") else { assert false; return }
+        assert reserve_feed(mut db, older) is .Ok(true)
+        assert finish_feed(mut db, 0, positions(example(older), older)) is .Ok(.Some(_))
+        // Inject a write constraint without affecting the quota table or readback.
+        assert db.execute("CREATE UNIQUE INDEX simulate_failure ON flight_recordings(amount)", []).is_ok()
+        let cursor = plasma.Events.cursor("airspace")
+        plasma.client.Stub.on(.Get, FLEET_URL, 200, example(now))
+        provide { FlightFeed(std.sync.Mutex.new<plasma.sqlite.Database>(move db), true) } {
+            let res = call_feed("live")
+            assert res.status == 200
+            let body = res.body_text()
+            assert body.contains("\"asOf\":$older") && body.contains("\"stale\":true")
+            assert call_feed("live").body_text() == body && plasma.client.Stub.request_count() == 1
+            assert plasma.Events.read("airspace", cursor).is_none()
+        }
+    }
+}
+
+test "a different SQLite database is left alone" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let .Ok(db) = plasma.sqlite.Database.open("other.sqlite") else { assert false; return }
+        assert db.execute("CREATE TABLE other(id INTEGER PRIMARY KEY)", []).is_ok()
+        plasma.sqlite.Database.close(move db)
+        if open_feed("other.sqlite") is .Ok(unexpected) {
+            plasma.sqlite.Database.close(move unexpected)
+            assert false
+        }
+        let .Ok(reopened) = plasma.sqlite.Database.open("other.sqlite") else { assert false; return }
+        defer plasma.sqlite.Database.close(move reopened)
+        let .Ok(rows) = reopened.query("SELECT name FROM sqlite_schema WHERE type='table'", []) else {
+            assert false
+            return
+        }
+        assert rows.len() == 1 && rows[0].values[0].as_str() == .Some("other")
+    }
+}

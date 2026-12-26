@@ -1,0 +1,36 @@
+namespace airspace
+
+test "the parallel index preserves usable reads, rejects malformed sources and retries" {
+    provide { std.sys.MemFs, std.sys.Clock.Live, std.tasks.PoolTasks, Sources } {
+        let cache = plasma.LoadCache.new()
+        defer cache.close()
+        std.sys.Fs.make_dir_all("data")?
+        std.sys.write_text("data/day.json", "{\"parts\":8}")?
+        std.sys.write_text("data/airports.json", "false")?
+        std.sys.write_text("data/links.json", "[")?
+        let first = world(cache, || -> bool { false })
+        assert first.status == 200
+        let parsed = std.json.Value.parse(first.body_text())?
+        assert parsed.get_view("day").get()?.get_view("parts").get()?.as_u64() == .Some(8)
+        assert parsed.get_view("airports").get()? is .Null
+        assert parsed.get_view("links").get()? is .Null
+        std.sys.write_text("data/airports.json", "{}")?
+        std.sys.write_text("data/links.json", "[]")?
+        let second = std.json.Value.parse(world(cache, || -> bool { false }).body_text())?
+        assert second.get_view("airports").get()?.is_object() && second.get_view("links").get()?.is_array()
+        assert plasma.Loader.load("data/day.json", || -> bool { false }).is_err()
+        let cancelled = world(cache, || -> bool { true })
+        assert cancelled.body_text() == "{\"day\":null,\"airports\":null,\"links\":null}"
+    }
+}
+
+test "private files and links are not web assets" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("public")?
+        std.sys.write_text("airspace-room.sqlite", "secret")?
+        std.sys.Fs.symlink("../airspace-room.sqlite", "public/day.jpg")?
+        assert page("public/day.jpg").status == 404
+        assert page("airspace-room.sqlite").status == 404
+        assert page("public/../airspace-room.sqlite").status == 404
+    }
+}

@@ -1,0 +1,201 @@
+namespace airspace
+
+// One shared playback clock per server. The local globe is independent until
+// a visitor joins. Only deliberate changes cross the wire, never render ticks.
+@derive(std.Json)
+struct Playback {
+    mode: str,
+    at: u64,
+    rate: u64,
+    playing: bool,
+    stamp: i64,
+    selected: str,
+    lat: f64,
+    lon: f64,
+    zoom: f64,
+    follow: bool,
+}
+
+priv const JOURNAL_SIZE: u64 = 64
+priv const MAX_REVISION: u64 = 9_007_199_254_740_991
+priv const CREATE_JOURNAL: str = """
+CREATE TABLE airspace_playback (
+    revision INTEGER PRIMARY KEY NOT NULL CHECK(revision BETWEEN 0 AND 9007199254740991),
+    state TEXT NOT NULL
+)
+"""
+
+priv fn valid_playback(state: Playback) -> bool {
+    if state.mode == "tour" {
+        if state.rate != 1440 || state.follow || !state.selected.is_empty() { return false }
+    } else if state.mode != "replay" && state.mode != "live" { return false }
+    if state.stamp < 0 || state.stamp > MAX_REVISION.to_i64() || state.at >= 86_400_000 { return false }
+    match state.rate {
+        1 | 10 | 60 | 120 | 300 | 600 | 1440 | 3600 => {},
+        _ => return false,
+    }
+    if state.selected.len() > 8 { return false }
+    for c in state.selected.chars() {
+        if !(c >= 'A' && c <= 'Z' || c >= '0' && c <= '9') { return false }
+    }
+    state.lat >= -90.0 && state.lat <= 90.0 && state.lon >= -180.0 && state.lon <= 180.0 &&
+        state.zoom >= 1.0 && state.zoom <= 24.0
+}
+
+priv fn playback_flag(value: str) -> Option<bool> {
+    match value {
+        "true" => .Some(true),
+        "false" => .Some(false),
+        _ => .None,
+    }
+}
+
+priv fn playback_integer(raw: str) -> Option<u64> {
+    if raw.is_empty() { return .None }
+    for c in raw.chars() {
+        if c < '0' || c > '9' { return .None }
+    }
+    try std.num.parse_u64(raw)
+}
+
+priv fn playback_number(raw: str) -> Option<f64> {
+    if raw.is_empty() || raw.len() > 32 || raw.trim() != raw { return .None }
+    let value = std.json.decode<f64>(raw) catch { std.json.Bad { .. } => return .None }
+    if !std.f64.is_finite(value) { return .None }
+    .Some(value)
+}
+
+priv fn playback_command(req: plasma.Request) -> Option<plasma.ActionSnapshot<Playback>> {
+    let revision = req.action_revision()?
+    let form = req.form_data()
+    // All ten fields are mandatory, including the empty callsign used to
+    // clear a selection. This also excludes duplicate or additional keys.
+    if form.entries.len() != 10 { return .None }
+    let state = Playback {
+        mode: form.get("mode")?,
+        at: playback_integer(form.get("at")?)?,
+        rate: playback_integer(form.get("rate")?)?,
+        playing: playback_flag(form.get("playing")?)?,
+        stamp: 0,
+        selected: form.get("selected")?,
+        lat: playback_number(form.get("lat")?)?,
+        lon: playback_number(form.get("lon")?)?,
+        zoom: playback_number(form.get("zoom")?)?,
+        follow: playback_flag(form.get("follow")?)?,
+    }
+    if !valid_playback(state) { return .None }
+    .Some(plasma.ActionSnapshot<Playback> { revision, state })
+}
+
+priv fn current_playback(mut db: plasma.sqlite.Database) -> Result<plasma.ActionSnapshot<Playback>, str>
+    needs { std.sys.Clock, std.sys.Fs } {
+    let query = "SELECT revision, state FROM airspace_playback ORDER BY revision DESC LIMIT 1"
+    let .Some(row) = db.one(query, [])? else { return .Err("Missing playback state") }
+    let .Some(number) = row.values[0].as_i64() else { return .Err("Missing playback revision") }
+    let .Some(text) = row.values[1].as_str() else { return .Err("Missing playback data") }
+    let state = std.json.decode<Playback>(text) catch { _ => return .Err("Invalid playback data") }
+    if number < 0 || number > MAX_REVISION.to_i64() || !valid_playback(state) {
+        return .Err("Invalid playback state")
+    }
+    .Ok(plasma.ActionSnapshot<Playback> { revision: number.to_u64(), state })
+}
+
+priv fn record_playback(mut db: plasma.sqlite.Database, revision: u64, mut state: Playback)
+    -> Result<(), str> needs { std.sys.Clock, std.sys.Fs } {
+    state.stamp = std.sys.Clock.wall().ns / 1_000_000
+    if state.stamp < 0 { return .Err("Expected a clock after the Unix epoch") }
+    let saved = db.execute("INSERT INTO airspace_playback(revision,state) VALUES (?,?)",
+        [.Int(revision.to_i64()), .Text(std.json.encode(state))])?
+    if saved != 1 { return .Err("Could not save playback") }
+    if revision >= JOURNAL_SIZE {
+        let _ = db.execute("DELETE FROM airspace_playback WHERE revision<=?",
+            [.Int((revision - JOURNAL_SIZE).to_i64())])?
+    }
+    .Ok(())
+}
+
+priv fn initialise_room(mut db: plasma.sqlite.Database) -> Result<(), str> needs { std.sys.Clock, std.sys.Fs } {
+    let tables = db.query("SELECT name FROM sqlite_schema WHERE type='table'", [])?
+    if tables.is_empty() {
+        let _ = db.execute(CREATE_JOURNAL, [])?
+        let initial = Playback {
+            mode: "replay", at: 52_200_000, rate: 60, playing: true, stamp: 0,
+            selected: "", lat: 32.0, lon: 5.0, zoom: 1.0, follow: false,
+        }
+        record_playback(mut db, 0, mut initial)?
+    }
+    // Never replace an incompatible or damaged journal with fresh state.
+    let _ = current_playback(mut db)?
+    .Ok(())
+}
+
+pub fn open_room(path: str) -> Result<std.sync.Mutex<plasma.sqlite.Database>, str> needs { std.sys.Clock, std.sys.Fs } {
+    let db = plasma.sqlite.Database.open(path)?
+    let result = db.transaction_immediate() { mut tx => initialise_room(mut tx) }
+    if result is .Err(message) {
+        plasma.sqlite.Database.close(move db)
+        return .Err(message.clone())
+    }
+    .Ok(std.sync.Mutex.new<plasma.sqlite.Database>(move db))
+}
+
+priv fn write_playback(mut db: plasma.sqlite.Database, command: plasma.ActionSnapshot<Playback>)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    let current = current_playback(mut db)?
+    if current.revision != command.revision {
+        return .Ok(plasma.action_snapshot(current.revision, current.state, 409))
+    }
+    if current.revision == MAX_REVISION { return .Err("Playback revision exhausted") }
+    let state = command.state.clone()
+    let revision = current.revision + 1
+    record_playback(mut db, revision, mut state)?
+    .Ok(plasma.action_snapshot(revision, state))
+}
+
+pub shareable service Room {
+    fn handle(req: plasma.Request) -> plasma.Response
+}
+
+priv fn close_room(move store: std.sync.Mutex<plasma.sqlite.Database>) needs { std.sys.Fs } {
+    plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store))
+}
+
+pub layer SharedRoom(move store: std.sync.Mutex<plasma.sqlite.Database>): Room needs { plasma.Events, std.sys.Clock, std.sys.Fs } {
+    defer close_room(move store)
+
+    fn handle(req: plasma.Request) -> plasma.Response {
+        if req.cross_site() { return plasma.error(403, "Expected the same origin") }
+        if req.method == "GET" || req.method == "HEAD" {
+            let result = std.sync.Mutex.with<plasma.sqlite.Database, Result<plasma.ActionSnapshot<Playback>, str>>(store) {
+                mut conn => current_playback(mut conn)
+            }
+            let .Ok(record) = result else { return plasma.error(503, "Playback unavailable") }
+            let data = plasma.action_snapshot(record.revision, record.state)
+            let stamp = std.sys.Clock.wall().ns / 1_000_000
+            let _ = data.set_header("X-Airspace-Time", "$stamp")
+            return data
+        }
+        if req.method != "POST" || req.original_method() != "POST" {
+            return plasma.error(405, "Expected GET or POST")
+        }
+        if req.headers("X-Airspace-Control").len() != 1 || req.header("X-Airspace-Control") != .Some("1") ||
+            (req.header("Sec-Fetch-Site") ?? "same-origin") != "same-origin" {
+            return plasma.error(403, "Expected same-origin playback controls")
+        }
+        if !req.has_media_type("application/x-www-form-urlencoded") {
+            return plasma.error(415, "Expected a URL-encoded form")
+        }
+        if req.body.len() > 2048 { return plasma.error(413, "Playback command too large") }
+        let .Some(command) = playback_command(req) else { return plasma.error(422, "Invalid playback command") }
+        let result = std.sync.Mutex.with<plasma.sqlite.Database, Result<plasma.Response, str>>(store) { mut conn =>
+            conn.transaction_immediate() { mut tx => write_playback(mut tx, command) }
+        }
+        let .Ok(reply) = result else { return plasma.error(503, "Playback unavailable") }
+        // The committed journal remains authoritative. Notify listeners only
+        // after releasing the database mutex and never on a stale revision.
+        if reply.status == 200 {
+            let _ = plasma.Events.publish("airspace", "playback", reply.body_text())
+        }
+        move reply
+    }
+}

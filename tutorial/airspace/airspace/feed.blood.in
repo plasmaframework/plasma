@@ -1,0 +1,145 @@
+/// ADSB.lol airliner snapshots. Only an explicit live read can contact the
+/// upstream. Browsing the recordings reads our local archive exclusively.
+namespace airspace
+
+pub shareable service Feed {
+    fn handle(req: plasma.Request, cancelled: || -> bool) -> plasma.Response
+}
+
+priv struct LiveReply {
+    body: str,
+    status: u16,
+}
+
+priv fn feed_time() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+fn retry_time(header: str, now: std.time.Timestamp) -> i64 {
+    let value = header.trim()
+    if value.is_empty() { return 0 }
+    let digits = true
+    let bytes: [u8] = value
+    for c in bytes { if !std.text.is_ascii_digit(c) { digits = false; break } }
+    if digits {
+        let seconds = std.num.parse_i64(value) ?? std.i64.MAX
+        let target = std.i64.saturating_add(now.ns / 1_000_000, std.i64.saturating_mul(seconds, 1000))
+        return std.num.min<i64>(target, 253_402_300_799_999)
+    }
+    let .Some(stamp) = http.parse_date_at(value, now) else { return 0 }
+    stamp.ns / 1_000_000
+}
+
+priv fn unavailable(next: Option<i64>, message: str) -> LiveReply {
+    let due = std.json.encode(next)
+    let error = std.json.encode(message)
+    let body = "{\"asOf\":null,\"aircraft\":[],\"stale\":true,\"nextRefresh\":$due,\"error\":$error}"
+    LiveReply { body, status: 503 }
+}
+
+priv fn current_feed(mut db: plasma.sqlite.Database)
+    -> Result<LiveReply, str> needs { std.sys.Fs, std.sys.Clock } {
+    let state = feed_state(mut db)?
+    let .Some(frame) = recording(mut db, .None)? else {
+        return .Ok(unavailable(.Some(state.due), "The live feed is unavailable"))
+    }
+    let time = frame.time
+    let due = state.due
+    let rows = frame.body
+    let now = feed_time()
+    let stale = state.failed || time < now - 300_000 || time > now + 30_000
+    let body = "{\"asOf\":$time,\"aircraft\":$rows,\"stale\":$stale,\"nextRefresh\":$due}"
+    .Ok(LiveReply { body, status: 200 })
+}
+
+priv fn refresh(store: std.sync.Mutex<plasma.sqlite.Database>) -> Result<LiveReply, str>
+    needs { std.sys.Fs, std.sys.Clock, plasma.client.Client, plasma.Events } {
+    let reserved = std.sync.Mutex.with<plasma.sqlite.Database, Result<bool, str>>(store) { mut db =>
+        reserve_feed(mut db, feed_time())
+    }?
+    if reserved {
+        // Once an upstream read is charged, keep the result even if the
+        // initiating browser goes away. No database lock spans this call.
+        let request = plasma.client.Request.get(FLEET_URL)
+        request.timeout_ms = 15_000
+        request.max_response_bytes = FLEET_MAX_BYTES
+        if plasma.client.fetch(request) is .Ok(res) {
+            let now = std.sys.Clock.wall()
+            let retry_at = retry_time(res.headers.get("Retry-After") ?? "", now)
+            let frame: Option<Fleet> = if res.status == 200 { positions(res.bytes(), now.ns / 1_000_000) } else { .None }
+            let saved = std.sync.Mutex.with<plasma.sqlite.Database, Result<Option<i64>, str>>(store) { mut db =>
+                finish_feed(mut db, retry_at, frame)
+            }
+            // A rolled-back write leaves the reserve transaction intact.
+            // Read the last committed snapshot with its stale flag below.
+            if saved is .Ok(.Some(stamp)) {
+                let _ = plasma.Events.publish("airspace", "fleet", "$stamp")
+            }
+        }
+    }
+    std.sync.Mutex.with<plasma.sqlite.Database, Result<LiveReply, str>>(store) { mut db =>
+        current_feed(mut db)
+    }
+}
+
+priv fn play_recording(mut db: plasma.sqlite.Database, raw: str)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let id = std.num.parse_i64(raw) ?? 0
+    if id <= 0 || "$id" != raw { return .Ok(plasma.error(404, "Recording not found")) }
+    let .Some(frame) = recording(mut db, .Some(id))? else {
+        return .Ok(plasma.error(404, "Recording not found"))
+    }
+    let rows = frame.body
+    let body = "{\"asOf\":$id,\"aircraft\":$rows}"
+    .Ok(plasma.bytes(std.bytes.of_str(body), "application/json"))
+}
+
+priv fn close_feed(move store: std.sync.Mutex<plasma.sqlite.Database>) needs { std.sys.Fs } {
+    plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store))
+}
+
+priv fn fresh_flight() -> std.sync.SingleFlight<u8, LiveReply, str> {
+    std.sync.SingleFlight.new<u8, LiveReply, str>()
+}
+
+priv fn close_flight(move flight: std.sync.SingleFlight<u8, LiveReply, str>) {
+    flight.release()
+}
+
+priv fn explicit_request(req: plasma.Request) -> bool {
+    if req.method != "GET" { return false }
+    if (req.header("Sec-Fetch-Site") ?? "same-origin") != "same-origin" { return false }
+    for name in ["Sec-Purpose", "Purpose"] {
+        if (req.header(name) ?? "").ascii_lower_str().contains("prefetch") { return false }
+    }
+    true
+}
+
+pub layer FlightFeed(move store: std.sync.Mutex<plasma.sqlite.Database>, enabled: bool): Feed
+    needs { std.sys.Fs, std.sys.Clock, plasma.client.Client, plasma.Events } {
+    let flight: std.sync.SingleFlight<u8, LiveReply, str> = fresh_flight()
+    defer close_feed(move store)
+    defer close_flight(move flight)
+
+    fn handle(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        let response = if req.route == "live" {
+            let data = if !enabled {
+                unavailable(.None, "Live updates are disabled")
+            } else if !explicit_request(req) || cancelled() {
+                unavailable(.None, "Live request skipped")
+            } else {
+                let result = try { flight.run_cloned(0u8) { => refresh(store) }? } catch {
+                    _ => .Err("Live request cancelled")
+                }
+                match move result { .Ok(value) => move value, .Err(_) => unavailable(.None, "The live feed is unavailable") }
+            }
+            plasma.bytes(std.bytes.of_str(data.body), "application/json", data.status)
+        } else {
+            let result = std.sync.Mutex.with<plasma.sqlite.Database, Result<plasma.Response, str>>(store) { mut archive =>
+                if req.route == "recordings" { list_recordings(mut archive) }
+                else { play_recording(mut archive, req.param("id") ?? "") }
+            }
+            match move result { .Ok(value) => move value, .Err(_) => plasma.error(503, "The recordings are unavailable") }
+        }
+        let _ = response.set_header("Cache-Control", "no-store")
+        response
+    }
+}
