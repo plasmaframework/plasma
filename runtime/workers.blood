@@ -145,7 +145,7 @@ pub fn serve_concurrent(router: Router, name: str, host: str, port: u16, workers
 /// Use the same worker pool with a request-local middleware chain.
 pub fn serve_pipeline(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
     -> Result<(), str> needs { Pipeline, WorkerApp, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
-    provide { Events.None } { serve_live_pipeline(router, name, host, port, workers) }
+    provide { Events.None } { run_workers(router, name, host, port, workers, Events.options()) }
 }
 
 /// Serve live event channels alongside all ordinary concurrent routes.
@@ -157,6 +157,13 @@ pub fn serve_live(router: Router, name: str, host: str, port: u16, workers: Work
 /// Serve live event channels with a request-local middleware chain.
 pub fn serve_live_pipeline(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
     -> Result<(), str> needs { Pipeline, WorkerApp, Events, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
+    let events = Events.options()
+    events.validate()?
+    run_workers(router, name, host, port, workers, events)
+}
+
+priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Workers, events: EventOptions)
+    -> Result<(), str> needs { Pipeline, WorkerApp, Events, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
     router.validate()?
     workers.validate()?
     let limit = http.WorkerPool.max_workers()
@@ -166,8 +173,6 @@ pub fn serve_live_pipeline(router: Router, name: str, host: str, port: u16, work
     let count = if workers.count == 0 && workers.producers > 0 {
         std.num.min<u64>(4, std.num.min<u64>(limit - workers.producers, workers.max_in_flight))
     } else { workers.count }
-    let events = Events.options()
-    if events.subscribers > 0 { events.validate()? }
     let config = http.ServerConfig {
         tick_ms: if events.subscribers > 0 { .Some(events.heartbeat_ms) } else { .None },
         addr: bind_address(host)?, port, max_conns: 512, drain_ms: 1500,

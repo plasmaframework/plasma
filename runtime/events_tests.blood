@@ -79,3 +79,17 @@ test "event listeners wait without consuming a producer or missing idle wake-ups
         assert wire.to_str()? == "id: $latest\ndata: line 1\ndata: line 2\ndata: id: spoof\n\n"
     }
 }
+
+priv layer NoEventHandler: WorkerApp {
+    fn respond(_req: Request, _cancelled: || -> bool) -> Response { text("unused") }
+}
+
+test "only an ordinary server can disable events with zero subscribers" {
+    provide { std.sys.Host, std.tasks.PoolTasks, Events.Memory(EventOptions { subscribers: 0 }), NoEventHandler } {
+        // The invalid bind address also guarantees no socket is opened on a regression.
+        let live = serve_live(Router.new(), "Events", "invalid", 0)
+        assert live is .Err(reason) && reason.contains("subscribers")
+        let plain = serve_concurrent(Router.new(), "Plain", "invalid", 0)
+        assert plain is .Err(reason) && reason.contains("IPv4")
+    }
+}
