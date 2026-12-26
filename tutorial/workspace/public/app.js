@@ -263,8 +263,12 @@ class Workspace {
           }
           if (session && !this.index.visible(this.id) && session.status === 'saved') {
             await this.go(this.index.home?.id || '', { replace: true })
-          } else if (!session && this.id && this.index.visible(this.id)) {
+          } else if (!session && this.index.visible(this.id)) {
             await this.go(this.id, { replace: true })
+          } else if (!session && !this.id && !previous.home && this.index.home) {
+            // The first visible page may have been restored from Trash or
+            // created by another editor while this window was empty.
+            await this.go(this.index.home.id, { replace: true })
           } else if (!equal(pages, previous.items)) {
             this.renderNav()
             if (this.state) {
@@ -304,26 +308,42 @@ class Workspace {
   }
 
   async go(id, { focusTitle = false, replace = false, pop = false } = {}) {
+    // Returning to the visible page also supersedes any outstanding load.
+    const ticket = ++this.target
+    const path = id ? pageUrl(id) : '/'
+    const commitPath = () => {
+      if (!pop && (location.pathname !== path || replace))
+        history[replace ? 'replaceState' : 'pushState'](null, '', path)
+    }
     if (small()) this.toggleSidebar(false)
     closeMenu()
     if (id === this.id && this.session) {
+      commitPath()
       if (focusTitle) this.focusTitle()
       else scroll.scrollTop = 0
       return true
     }
-    const ticket = ++this.target
     const refused = () => {
+      if (ticket !== this.target) return false
       if (pop) history.replaceState(null, '', this.id ? pageUrl(this.id) : '/')
       toast('Save or resolve your changes before leaving this page.', 'error')
       return false
     }
-    if (!await this.flush()) return refused()
-    if (id && !this.index.find(id)) await this.refresh()
     let snapshot
-    if (id && this.index.visible(id)) snapshot = await this.load(id)
-    if (ticket !== this.target) return false
-    // The user could still have typed in the old page while loading this one.
-    if (this.session && this.session.status !== 'saved' && !await this.flush()) return refused()
+    try {
+      if (!await this.flush()) return refused()
+      if (ticket !== this.target) return false
+      if (id && !this.index.find(id)) await this.refresh()
+      if (ticket !== this.target) return false
+      if (id && this.index.visible(id)) snapshot = await this.load(id)
+      if (ticket !== this.target) return false
+      // The user could still have typed in the old page while loading this one.
+      if (this.session && this.session.status !== 'saved' && !await this.flush()) return refused()
+    } catch (error) {
+      if (ticket !== this.target) return false
+      if (pop) history.replaceState(null, '', this.id ? pageUrl(this.id) : '/')
+      throw error
+    }
     if (ticket !== this.target) return false
     this.closePanel()
     this.editor?.destroy()
@@ -334,8 +354,7 @@ class Workspace {
     this.state = null
     this.revision = 0
     this.discussion = 0
-    const path = id ? pageUrl(id) : '/'
-    if (!pop && (location.pathname !== path || replace)) history[replace ? 'replaceState' : 'pushState'](null, '', path)
+    commitPath()
     if (snapshot) {
       this.startDraft(snapshot)
       const parents = this.index.ancestors(id)
@@ -682,13 +701,9 @@ class Workspace {
       this.syncSidebar()
       this.measureTitle()
     })
-    window.addEventListener('popstate', guard(async () => {
+    window.addEventListener('popstate', guard(() => {
       const path = pageId(location.pathname) || this.index.home?.id || ''
-      try { await this.go(path, { pop: true }) }
-      catch (error) {
-        history.replaceState(null, '', this.id ? pageUrl(this.id) : '/')
-        throw error
-      }
+      return this.go(path, { pop: true })
     }))
     window.addEventListener('beforeunload', event => {
       if (this.session && this.session.status !== 'saved') {

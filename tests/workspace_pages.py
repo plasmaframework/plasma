@@ -269,7 +269,65 @@ def journey(page, origin, phone):
     print(device, 'nested pages, template, search, move, duplication, trash and restore passed.', flush=True)
 
 
+def pending_navigation(page, origin):
+    """A late page fetch must never move the editor away from the last chosen link."""
+    page.goto(origin + '/p/notes')
+    tree = page.get_by_role('navigation', name='Pages')
+    title = page.get_by_role('textbox', name='Page title')
+    library = tree.get_by_role('link', name='Design library', exact=True)
+    notes = tree.get_by_role('link', name='Weekly notes', exact=True)
+    expect(title).to_have_value('Weekly notes')
+    library.click()
+    expect(title).to_have_value('Design library')
+
+    held = []
+    endpoint = origin + '/api/pages/notes'
+    page.route(endpoint, lambda route: held.append(route))
+
+    def finish_late(*, invalid=False):
+        with page.expect_response(endpoint) as reply:
+            route, = held
+            held.clear()
+            if invalid:
+                route.fulfill(status=200, content_type='application/json', body='null')
+            else:
+                route.continue_()
+        assert reply.value.status == 200
+        reply.value.finished()
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        assert title.input_value() == 'Design library'
+        assert page.url == origin + '/p/library'
+        expect(page.locator('.notice.error')).to_have_count(0)
+
+    with page.expect_request(endpoint):
+        page.go_back()
+    expect(page).to_have_url(origin + '/p/notes')
+    page.go_forward()
+    expect(page).to_have_url(origin + '/p/library')
+    finish_late()
+
+    # Changing our mind via the sidebar also cancels the previous intent.
+    with page.expect_request(endpoint):
+        notes.click()
+    library.click()
+    finish_late()
+    with page.expect_request(endpoint):
+        page.go_back()
+    expect(page).to_have_url(origin + '/p/notes')
+    library.click()
+    finish_late(invalid=True)
+
+    page.unroute(endpoint)
+    notes.click()
+    expect(title).to_have_value('Weekly notes')
+    expect(page).to_have_url(origin + '/p/notes')
+
+
 def check(browser, origin):
+    with browser.new_context() as context:
+        context.set_default_timeout(6500)
+        pending_navigation(context.new_page(), origin)
+        print('Back, Forward and repeated links superseded late page replies.', flush=True)
     for phone in [False, True]:
         viewport = {'width': 390, 'height': 844} if phone else {'width': 1366, 'height': 920}
         context = browser.new_context(viewport=viewport, has_touch=phone,

@@ -17,7 +17,7 @@ The route compiler indexes literal paths and eligible prefixes. It holds capture
 
 ## Checks specific to Plasma
 
-- [Folio](FOLIO.md) uses the editor, revision and event APIs in a generated application. [The browser and HTTP checks](tests/workspace.py) include simultaneous edits, local recovery, page moves, live discussions, table and board views, transfers, uploads and restart persistence. These application results are separate from the Remix reference counts.
+- [Folio](FOLIO.md) uses the editor, revision and event APIs in a generated application. [The browser and HTTP checks](tests/workspace.py) include simultaneous edits, selections during remote edits, local recovery, late history responses, restoring the last page, live discussions, table and board views, multiline transfers, uploads and restart persistence. These application results are separate from the Remix reference counts.
 
 - [Editing](EDITING.md) combines a typed conditional write, bounded SQLite history, browser drafts and server-sent events. The integration test races two writes and covers explicit conflict choices in all three browsers, reload recovery and a restart. These features have their own contracts.
 - **Harbour** exercises a fare update during a pending timetable, Back and Forward across two boards, a preserved trip note, a failed GET with no second attempt, and the full board without JavaScript. Frame lifecycle tests cover replacement, cancellation and restoration of an interrupted lazy read.

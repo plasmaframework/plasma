@@ -84,6 +84,31 @@ test('Markdown import bounds cover UTF-8 size, expanded runs, block count and ne
   }
 })
 
+test('Markdown counts runs across blocks, including one run for a long code fence', () => {
+  const code = 'print("Hello, world")\n'.repeat(800).trimEnd()
+  const page = parseMarkdown(title + '~~~python\n' + code + '\n~~~\n')
+  assert.equal(page.blocks.length, 1)
+  assert.equal(page.blocks[0].runs.length, 1)
+  assert.equal(text(page.blocks[0]), code)
+  assert.deepEqual(content(parseMarkdown(pageMarkdown(page))), content(page))
+
+  // Both paragraphs fit the per-block guard. Together their 16,000 runs
+  // reach the encoded size check. A further run hits the document limit.
+  const paragraph = '**x** y '.repeat(4000)
+  const full = paragraph + '\n\n' + paragraph
+  assert.throws(() => parseMarkdown(full), /Split this page or simplify/)
+  assert.throws(() => parseMarkdown(full + '\n\nlast'), /Reduce the amount of formatting/)
+})
+
+test('CSV preserves a multiline cell at the 512-byte UTF-8 boundary', () => {
+  const value = 'é'.repeat(255) + '\r\n'
+  const csv = '"Name","Notes"\r\n"Tide","' + value + '"\r\n'
+  const table = parseCSV(csv)
+  assert.equal(table.rows[0].values[0].value, value)
+  assert.equal(tableCSV(table, table.rows), csv)
+  assert.throws(() => parseCSV(csv.replace('é', '日')), /512 bytes/)
+})
+
 test('CSV reads BOM, escaped quotes, CRLF, Unicode, embedded newlines and blanks', () => {
   const csv = '\ufeffName,Stage,Done,Due,Cost,Ticket,Note\r\n' +
     '"Oak, quay",New,true,2028-02-29,-4.5,0042,"Say ""hi""\r\nthen go"\r\n' +

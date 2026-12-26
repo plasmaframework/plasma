@@ -247,6 +247,16 @@ export function share(app) {
     btn('link', 'Copy link', () => { close(); return copyText(url) }, 'primary', 'Copy link')))
 }
 
+// The sidebar index can lag a successful save. Use the active draft’s
+// acknowledged values and pin the revision before asking for confirmation.
+async function savedPage(app, id) {
+  if (id !== app.id || !app.session) return app.index.find(id)
+  const session = app.session
+  if (!await app.flush() || app.session !== session)
+    throw new Error('Save or resolve your changes before continuing.')
+  return { ...app.state, revision: app.revision }
+}
+
 export function more(app, anchor, id) {
   const p = app.index.find(id)
   if (!p) return
@@ -268,8 +278,10 @@ export function more(app, anchor, id) {
   contents.push(item('star', starred ? 'Remove from favourites' : 'Add to favourites', () => app.pin(id)),
     item('link', 'Copy link', () => copyText(wholeLink(id))),
     item('pencil', 'Rename', async () => {
-      const value = await ask('Rename page', 'Title', (active || p).title, { validate: checkTitle })
-      if (value !== null) await app.mutate(id, state => { state.title = value }, active ? app.revision : p.revision)
+      const before = await savedPage(app, id)
+      const value = await ask('Rename page', 'Title', before.title, { validate: checkTitle })
+      if (value !== null && value !== before.title)
+        await app.mutate(id, state => { state.title = value }, before.revision)
     }),
     item('file-plus', 'New subpage', () => app.add(id)),
     item('layout-template', 'Add from template', () => chooseTemplate(app, id)),
@@ -303,7 +315,7 @@ async function movePage(app, id) {
 // Persist one rank so that rearranging a page never rewrites its neighbours.
 // The server rechecks the complete parent chain in the save transaction.
 export async function placePage(app, id, parent, position) {
-  const current = app.index.find(id)
+  const current = await savedPage(app, id)
   if (!current || parent === id || app.index.ancestors(parent).some(p => p.id === id))
     throw new Error('A page cannot sit inside itself.')
   const peers = app.index.children(parent).filter(page => page.id !== id)
@@ -359,7 +371,7 @@ async function duplicate(app, id) {
 }
 
 async function removePage(app, id) {
-  const item = app.index.find(id)
+  const item = await savedPage(app, id)
   if (!await confirmChoice('Move “' + nameOf(item) + '” to the trash?',
     'This hides the page and its subpages. Restore it from Trash at any time.', 'Move to trash', true)) return
   await app.mutate(id, page => { page.trashed = true }, item.revision)

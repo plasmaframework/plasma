@@ -176,6 +176,87 @@ def imports(page, origin, data, markdown):
     return copy_url, page.url
 
 
+def multiline_cells(page):
+    original = b'"Name","Notes"\r\n"Tide","Morning\r\nEvening"\r\n"Reef","Clear"\r\n'
+    button(page, 'Import').click()
+    expect(choose_file(page, 'Observations.csv', original)).to_be_hidden()
+    sheet = table(page, 'Observations')
+    cell = sheet.get_by_role('button', name='Notes for Tide')
+    group = page.get_by_role('group', name='Edit Notes')
+    text = group.get_by_role('textbox', name='Notes')
+
+    def export():
+        page.reload()
+        expect(sheet.get_by_role('link')).to_have_count(2)
+        button(page, 'Database options').click()
+        return download(page, 'Export view as CSV', 'Observations.csv')
+
+    cell.click()
+    expect(text).to_have_value('Morning\nEvening')
+    button(group, 'Save').click()
+    expect(group).to_be_hidden()
+    assert export() == original
+
+    cell.click()
+    text.fill('Morning')
+    text.press('Shift+Enter')
+    text.press_sequentially('Sunset')
+    expect(text).to_have_value('Morning\nSunset')
+    text.press('Enter')
+    expect(group).to_be_hidden()
+    edited = original.replace(b'Morning\r\nEvening', b'Morning\nSunset')
+    assert export() == edited
+
+    # A text value cannot be displayed by the native numeric control.
+    # Saving an untouched control must keep the existing value.
+    button(sheet, 'Edit property Notes').click()
+    form = page.get_by_role('dialog', name='Edit property')
+    form.get_by_label('Property type').select_option(label='Number')
+    button(form, 'Save property').click()
+    expect(form).to_be_hidden()
+    cell.click()
+    expect(group.get_by_role('spinbutton')).to_have_value('')
+    button(group, 'Save').click()
+    expect(group).to_be_hidden()
+    assert export() == edited
+
+
+def unchecked_filter(page):
+    sheet = table(page, 'Observations')
+    button(sheet, 'Add property').click()
+    form = page.get_by_role('dialog', name='New property')
+    form.get_by_label('Name', exact=True).fill('Approved')
+    form.get_by_label('Property type').select_option(label='Checkbox')
+    button(form, 'Save property').click()
+    expect(form).to_be_hidden()
+    # Tide has been explicitly unchecked and Reef has never been changed.
+    button(sheet, 'Approved for Tide').click()
+    button(sheet, 'Approved for Tide, true').click()
+    expect(button(sheet, 'Approved for Tide, false')).to_have_attribute('aria-pressed', 'false')
+    expect(button(sheet, 'Approved for Reef')).to_have_attribute('aria-pressed', 'false')
+    button(page, 'Filter').click()
+    filters = page.get_by_role('group', name='Filter rows')
+    filters.get_by_role('combobox', name='Filter property').select_option(label='Approved')
+    filters.get_by_role('combobox', name='Filter value').select_option(label='false')
+    button(filters, 'Apply').click()
+    expect(button(page, 'Remove filter')).to_be_visible()
+    expect(sheet.get_by_role('link')).to_have_text(['Tide', 'Reef'])
+    button(sheet, 'Approved for Reef').click()
+    expect(sheet.get_by_role('link')).to_have_text(['Tide'])
+
+
+def long_code_fence(page):
+    code = b'print("Hello, world")\n' * 800
+    data = b'# Example\n\n~~~python\n' + code + b'~~~\n'
+    button(page, 'Import').click()
+    expect(choose_file(page, 'Example.md', data)).to_be_hidden()
+    title(page, 'Example')
+    page.reload()
+    title(page, 'Example')
+    button(page, 'Page options').click()
+    assert code in download(page, 'Export Markdown', 'Example.md')
+
+
 def persisted_pages(page, origin, copy_url, markdown_url):
     # A fresh profile cannot recover these edits from local drafts.
     page.goto(copy_url)
@@ -222,6 +303,9 @@ def check(browser, origin):
         markdown = board_and_row(page, origin)
         data = export_view(page)
         copy_url, markdown_url = imports(page, origin, data, markdown)
+        multiline_cells(page)
+        unchecked_filter(page)
+        long_code_fence(page)
     with session(browser, origin) as page:
         persisted_pages(page, origin, copy_url, markdown_url)
     print(f'{browser.browser_type.name} Folio tables, board, row properties, CSV and Markdown passed.')

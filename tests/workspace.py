@@ -14,7 +14,7 @@ from playwright.sync_api import sync_playwright
 from server import ROOT, serve
 
 BROWSERS = ('chromium', 'firefox', 'webkit')
-FLOWS = ('editor', 'gestures', 'tables', 'pages', 'sync')
+FLOWS = ('editor', 'gestures', 'tables', 'pages', 'blank', 'sync')
 
 
 def generate(root):
@@ -75,7 +75,7 @@ def check(app, suites, engines):
             browser = getattr(playwright, engine).launch()
             try:
                 for name in flows:
-                    with instance(app) as origin:
+                    with instance(app, empty=name == 'blank') as origin:
                         print('Checking', engine, browser.version, name, flush=True)
                         importlib.import_module('workspace_' + name).check(browser, origin)
                     assert not browser.contexts, (name, 'unclosed contexts')

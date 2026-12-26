@@ -36,6 +36,8 @@ You can also run `blood test` and `blood run app.main` without installing Plasma
 5. Open the same page in a second window and edit a different block. Folio follows saved changes and combines compatible edits. If two edits overlap, compare both versions and keep one or save a separate copy. Select **Version history** to restore an earlier page as a new version.
 6. Choose **Share** to copy a link. On another device the link needs a server address that device can reach. A loopback address works only on the server’s own machine.
 
+In a text property, press Shift Enter to add a line and Enter to save. Leaving the value unchanged keeps its original line endings. Editing a multiline value uses the browser’s line feeds. If another editor removes the block you selected, click where you want to continue before typing.
+
 Use ⌘ on macOS or Ctrl on other platforms.
 
 | Keys | Action |

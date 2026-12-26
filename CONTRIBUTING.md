@@ -69,7 +69,7 @@ node framework/parity/blood-transfers.mjs tutorial/workspace/public/transfers.js
 python -B tests/workspace.py
 ```
 
-Use `--suite native` for the HTTP and storage checks. Use `--engine chromium --suite editor` for focused editing. The other browser groups are `gestures`, `pages`, `tables` and `sync`. The full run generates a project, checks and builds it, then verifies each flow on Chromium, Firefox and WebKit. Use `--app PATH` for an existing disposable build of that same source.
+Use `--suite native` for the HTTP and storage checks. Use `--engine chromium --suite editor` for focused editing. The other browser groups are `gestures`, `pages`, `blank`, `tables` and `sync`. The `blank` group starts without example data and checks two windows as the last page moves to Trash and back. The full run generates a project, checks and builds it, then verifies each flow on Chromium, Firefox and WebKit. Use `--app PATH` for an existing disposable build of that same source.
 
 The [asset tool](tools/workspace-assets/README.md) reproduces the tracked browser files. Keep the application’s asset list, the CLI inventory and licences in sync. The generated [Folio project](tutorial/workspace/README.md) requires no npm installation.
 

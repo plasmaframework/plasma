@@ -44,10 +44,13 @@ function changeView(app, id, changes) {
 export function rowsFor(app, id, state) {
   const settings = viewFor(app, id)
   let rows = app.index.children(id)
-  if (settings.filter && (!settings.field || state.fields.some(c => c.id === settings.field))) {
+  const filterField = state.fields.find(c => c.id === settings.field)
+  if (settings.filter && (!settings.field || filterField)) {
     const needle = settings.filter.toLocaleLowerCase()
     rows = rows.filter(row => {
-      const value = valueOf(row, settings.field || '').toLocaleLowerCase()
+      const raw = valueOf(row, settings.field || '')
+      // A newly added checkbox is unchecked even before its first edit.
+      const value = filterField?.type === 'checkbox' ? String(raw === 'true') : raw.toLocaleLowerCase()
       return settings.exact ? value === needle : value.includes(needle)
     })
   }
@@ -178,17 +181,24 @@ function cellEditor(app, anchor, row, state, property) {
       separator(), item('x', 'Clear value', () => save(''))], { label: property.label })
     return
   }
-  const input = el('input', {
-    type: ['date', 'number', 'url'].includes(property.type) ? property.type : 'text', step: 'any', value: current,
-    placeholder: property.type === 'url' ? 'https://…' : property.label,
-  })
+  const text = property.type === 'text'
+  const input = text
+    ? el('textarea', { rows: 3, placeholder: property.label, 'aria-describedby': 'cell-keys' })
+    : el('input', { type: property.type, step: 'any',
+      placeholder: property.type === 'url' ? 'https://…' : property.label })
+  input.value = current
+  // Textareas normalise line endings. A date or number control can also
+  // start blank after a type change, even when the cell still has data.
+  const initial = input.value
   const submit = el('button', { class: 'btn primary', type: 'submit' }, 'Save')
   const href = property.type === 'url' && safeLink(current)
   const form = el('form', 'menu-form', field(property.label, input),
+    text && el('small', { id: 'cell-keys', class: 'muted' }, 'Enter to save. Shift+Enter for a new line.'),
     href && el('a', { href, target: '_blank', rel: 'noopener noreferrer', class: 'btn' }, svg('external-link', 15), 'Open link'),
     el('div', 'buttons', action('Clear', () => { closeMenu(); return save('') }), submit))
   form.onsubmit = guard(async event => {
     event.preventDefault()
+    if (input.value === initial) { closeMenu(true); return }
     if (property.type === 'url' && input.value && !safeLink(input.value)) throw new Error('Enter a complete web address.')
     submit.disabled = true
     try {
@@ -196,8 +206,13 @@ function cellEditor(app, anchor, row, state, property) {
       if (form.isConnected) closeMenu()
     } finally { submit.disabled = false }
   })
+  if (text) input.onkeydown = event => {
+    if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return
+    event.preventDefault()
+    if (!submit.disabled) form.requestSubmit()
+  }
   menu(anchor, form, { label: 'Edit ' + property.label })
-  if (input.type === 'text') input.select()
+  if (text) input.select()
 }
 
 function valueButton(app, row, state, property, placeholder = '') {

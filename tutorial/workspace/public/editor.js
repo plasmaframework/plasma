@@ -131,6 +131,32 @@ function blockControl(node, getPos, view) {
   return { dom, contentDOM, stopEvent: event => control.contains(event.target) }
 }
 
+// A remote edit can move an entire block. Resolve anchor and head
+// separately by block ID to preserve the direction of the selection.
+function followSelection(selection, tr) {
+  const { doc } = tr
+  if (selection instanceof NodeSelection) {
+    const found = blockAt(doc, selection.node.attrs.id)
+    return found?.node.eq(selection.node) ? NodeSelection.create(doc, found.pos) : null
+  }
+  if (!(selection instanceof TextSelection)) return selection.empty && tr.selection.empty ? tr.selection : null
+  function point(previous) {
+    const found = blockAt(doc, previous.parent.attrs.id)
+    if (!found?.node.isTextblock) return null
+    if (found.node.content.eq(previous.parent.content)) return found.pos + 1 + previous.parentOffset
+    // A change inside the same block can shift its local offsets too.
+    const bias = !selection.empty && previous.pos === selection.to ? -1 : 1
+    const mapped = tr.mapping.map(previous.pos, bias)
+    return doc.resolve(mapped).parent === found.node ? mapped : null
+  }
+  const anchor = point(selection.$anchor)
+  const head = point(selection.$head)
+  if (anchor === null || head === null) return null
+  const next = TextSelection.create(doc, anchor, head)
+  // A new block between the endpoints must not become selected for deletion.
+  return selection.empty || next.content().eq(selection.content()) ? next : null
+}
+
 export function makeEditor(app, host, blocks) {
   const owner = app.id
   let view, hover, dragging, destroyed = false
@@ -748,11 +774,30 @@ export function makeEditor(app, host, blocks) {
     },
     replace(blocks) {
       const doc = fromBlocks(blocks)
-      if (doc.eq(view.state.doc)) return
-      const { from, to } = view.state.selection
-      const next = makeState(blocks)
-      const pos = value => next.doc.resolve(Math.min(value, next.doc.content.size))
-      view.updateState(next.apply(next.tr.setSelection(TextSelection.between(pos(from), pos(to)))))
+      const { state } = view
+      const start = state.doc.content.findDiffStart(doc.content)
+      if (start == null) return
+      // Replace only the changed slice. ProseMirror maps local undo history
+      // through the remote change without making that change undoable.
+      const { a, b } = state.doc.content.findDiffEnd(doc.content)
+      const overlap = Math.max(0, start - Math.min(a, b))
+      const tr = state.tr.replace(start, a + overlap, doc.slice(start, b + overlap))
+      const next = followSelection(state.selection, tr)
+      if (next) {
+        tr.setSelection(next)
+        if (next.empty && state.storedMarks && !view.composing) tr.setStoredMarks(state.storedMarks)
+      } else {
+        // The user's target was removed or rewritten. Stop typing until
+        // they choose where to continue, without selecting a replacement.
+        const at = tr.doc.resolve(tr.mapping.map(state.selection.head))
+        tr.setSelection(TextSelection.between(at, at))
+      }
+      view.updateState(state.apply(closeHistory(tr).setMeta('addToHistory', false)))
+      if (!next && view.hasFocus()) {
+        view.dom.blur()
+        const range = document.getSelection()
+        if (view.dom.contains(range?.anchorNode)) range.removeAllRanges()
+      }
       hideHandles()
       clearInline()
       clearSuggest()

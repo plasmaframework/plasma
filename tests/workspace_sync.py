@@ -220,6 +220,62 @@ def restore(origin, first, second, base, comments):
     assert read(origin, 'notes/comments')['comments'] == comments
 
 
+def selection_sync(origin, first, second):
+    """Remote edits before a selection must never redirect a replacement into another block."""
+    def selection():
+        return second.evaluate("""() => {
+          const s = getSelection()
+          return [s.anchorNode.parentElement.closest('[data-block]').dataset.block,
+                  s.anchorOffset, s.focusOffset, s.toString()]
+        }""")
+
+    def select_backwards():
+        content(second).locator('[data-block]').nth(1).click(position={'x': 5, 'y': 12})
+        for _ in range(6):
+            second.keyboard.press('ArrowRight')
+        for _ in range(5):
+            second.keyboard.press('Shift+ArrowLeft')
+        key, end, start, text = selection()
+        assert end > start and len(text) == 5
+        return key, end, start, text
+
+    key, end, start, text = select_backwards()
+    insert(first, 0, 'Here is the project update for the ')
+    expect(content(second)).to_contain_text('project update')
+    assert selection() == [key, end, start, text]
+    state = read(origin, 'notes')['state']
+    original = state['blocks'][1]
+    assert original['id'] == key
+    second.keyboard.insert_text('Name')
+    expect(content(first)).to_contain_text('Name')
+    saved(second)
+    expected = deepcopy(state)
+    run = expected['blocks'][1]['runs'][0]
+    run['text'] = run['text'][:start] + 'Name' + run['text'][end:]
+    assert read(origin, 'notes')['state'] == expected
+
+    caret = selection()
+    assert caret[0] == key and caret[1] == caret[2]
+    insert(first, 0, 'Revised dates for the ')
+    expect(content(second)).to_contain_text('Revised dates')
+    assert selection() == caret
+    second.keyboard.press('ControlOrMeta+z')
+    expect(content(first)).not_to_contain_text('Name')
+    saved(second)
+    blocks = read(origin, 'notes')['state']['blocks']
+    assert blocks[1] == original and 'Revised dates' in blocks[0]['runs'][0]['text']
+
+    select_backwards()
+    content(first).locator('[data-block]').nth(1).hover()
+    button(first, 'Block actions').click()
+    button(first, 'Delete').click()
+    expect(content(second).locator(f'[data-block="{key}"]')).to_have_count(0)
+    expect(content(second)).not_to_be_focused()
+    second.keyboard.insert_text('Unintended edit')
+    expect(content(second)).not_to_contain_text('Unintended edit')
+    assert read(origin, 'notes')['state']['blocks'] == blocks[:1] + blocks[2:]
+
+
 def drafts(page):
     button(page, 'Workspace settings').click()
     button(dialog(page, 'Settings'), 'Recover local drafts').click()
@@ -290,5 +346,6 @@ def check(browser, origin):
         review_changes(origin, first, second)
         comments = discussion(origin, first, second)
         restore(origin, first, second, base, comments)
+        selection_sync(origin, first, second)
         interrupted(origin, first, second)
     assert not errors, errors

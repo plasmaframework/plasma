@@ -68,9 +68,10 @@ export function parseMarkdown(text) {
   function append(type, runs, depth, checked = false, target = '') {
     if (blocks.length >= 2000) throw new Error('Split the file into pages of up to 2,000 blocks.')
     if (depth > 6) throw new Error('Use up to six levels of indentation.')
-    count += runs.length
+    const entry = block(type, runs, { depth, checked, target })
+    count += entry.runs.length
     if (count > 16000) throw new Error('Reduce the amount of formatting in this file.')
-    blocks.push(block(type, runs, { depth, checked, target }))
+    blocks.push(entry)
   }
   for (const [index, token] of tokens.entries()) {
     switch (token.type) {
