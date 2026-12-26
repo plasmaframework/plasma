@@ -69,6 +69,10 @@ The [request-aware script](FILES.md#built-in-scripts) negotiates gzip and valida
 
 Navigation requires a browser with Navigation API support including `sourceElement`. Unmarked controls, missing or ambiguous targets, downloads, external links, other browsing contexts and documents with a base element keep browser navigation. Back and Forward fetch the remembered destination with GET. Form bodies are never stored in history.
 
+Within one page, a fare change in Harbour leaves the timetable alone, even if the sailings are still arriving. Travel back from a different board and Plasma requests the complete board at the public URL. That restores the wharf, direction and fare together. Keep that URL capable of rendering the full page without the frame headers.
+
+If the browser restores a page from its back–forward cache, an interrupted automatic lazy read can start again when its fallback is visible. Explicit reloads, completed reads and form submissions stay untouched.
+
 ## Handle a POST once
 
 For a marked form, use `method="post"` with the usual controls, CSRF token and submit buttons. URL-encoded, multipart and plain-text requests use the browser’s successful controls. A submit handler that cancels the native event, including an optimistic action, retains control.

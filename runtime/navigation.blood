@@ -39,19 +39,20 @@ priv fn navigation_source() -> str {
     if (!nav?.currentEntry || !window.NavigateEvent || !('sourceElement' in NavigateEvent.prototype) ||
         document.querySelector('base')) return
     const entries = new Map()
-    function remember(state) {
+    function remember(state, owner = state.owner ?? activeView) {
       const entry = nav.currentEntry
       if (!entry) return
       if (!entries.has(entry.key)) {
         entry.addEventListener('dispose', () => entries.delete(entry.key), { once:true })
       }
       // Never keep a form body in a history entry. Traversal is always a GET.
-      entries.set(entry.key, {name:state.name, src:state.src})
+      entries.set(entry.key, {name:state.name, src:state.src, owner})
       topFrame.src = entry.url
     }
     remember({})
     nav.addEventListener('currententrychange', ({ from }) => {
-      if (from && entries.has(from.key) && from.url.split('#')[0] === location.href.split('#')[0]) {
+      if (from && !entries.has(nav.currentEntry?.key) && entries.has(from.key) &&
+          from.url.split('#')[0] === location.href.split('#')[0]) {
         remember(entries.get(from.key))
       }
     })
@@ -127,25 +128,29 @@ priv fn navigation_source() -> str {
         local(url)
         if (state.src != null) state.src = local(state.src).href
       } catch { return }
-      const src = state.src ?? url
-      const frame = state.name == null ? topFrame : findFrame(state.name)
+      // A different page can expose the same frame name. Restore the whole
+      // destination from its public URL before resuming scoped traversals.
+      const restore = event.navigationType === 'traverse' && state.owner !== activeView
+      const src = restore ? url : state.src ?? url
+      const frame = restore || state.name == null ? topFrame : findFrame(state.name)
       if (!frame || frame === topFrame && !view()) return
       const named = frame !== topFrame
+      const owner = state.owner ?? (named ? activeView : Symbol())
       // The browser commits the destination before invoking the handler.
       const referrer = nav.currentEntry?.url
       event.intercept({
         focusReset: named || sources ? 'manual' : 'after-transition',
         scroll: named ? 'manual' : 'after-transition',
         handler: async () => {
-          remember(state)
+          remember(state, owner)
           if (event.signal.aborted) return
           const visit = {
-            element:state.element, submitter:state.submitter, signal:event.signal, referrer,
+            element:state.element, submitter:state.submitter, signal:event.signal, referrer, owner,
             fallback() { if (!event.signal.aborted) location.replace(url) },
             redirect(href) {
               if (named || event.signal.aborted) return
               history.replaceState(history.state, '', href)
-              remember({})
+              remember({}, owner)
             },
           }
           // A native retry is only allowed for an uncommitted top-level GET.

@@ -35,6 +35,7 @@ priv fn frame_client_source() -> str {
     return frame
   }
   const topFrame = createFrame(null)
+  let activeView = Symbol()
   function findFrame(name) {
     if (!validName(name)) return
     const matches = document.querySelectorAll('[data-plasma-frame="' + name + '"][data-plasma-src]')
@@ -194,6 +195,7 @@ priv fn frame_client_source() -> str {
     }
     return input
   }
+  class IncompatibleView extends Error {}
   async function resolveFrame(input, name, signal, referrer) {
     const headers = { Accept:'text/html', 'X-Plasma-Frame':'true' }
     if (name) headers['X-Plasma-Target'] = name
@@ -227,7 +229,9 @@ priv fn frame_client_source() -> str {
         !/^text\/html(?:;|$)/i.test(response.headers.get('content-type') ?? '') ||
         /^\s*attachment\b/i.test(response.headers.get('content-disposition') ?? '')) {
       response.body?.cancel().catch(() => {})
-      throw Error('Failed to resolve frame: ' + response.status + ' ' + response.statusText)
+      const message = 'Failed to resolve frame: ' + response.status + ' ' + response.statusText
+      if (response.status >= 500) throw Error(message)
+      throw new IncompatibleView(message)
     }
     return { body:response.body, redirect:response.redirected ? local(response.url).href : redirect }
   }
@@ -242,7 +246,9 @@ priv fn frame_client_source() -> str {
       controller.abort()
       return signal
     }
-    const abort = () => controller.abort()
+    // A later navigation can target a child of this shell. Once committed,
+    // its remaining stream belongs to the frame until replacement or removal.
+    const abort = () => { if (!visit.committed) controller.abort() }
     visit.signal?.addEventListener('abort', abort, {once:true})
     let finish, fail
     const finished = new Promise((resolve, reject) => { finish = resolve; fail = reject })
@@ -261,7 +267,8 @@ priv fn frame_client_source() -> str {
     } catch (error) {
       if (signal.aborted) return signal
       fail(error)
-      if (!visit.committed && input.method === 'get' && !frame.name && visit.fallback) {
+      if (error instanceof IncompatibleView && !visit.committed &&
+          input.method === 'get' && !frame.name && visit.fallback) {
         visit.fallback()
       } else report(error)
       throw error
@@ -303,11 +310,11 @@ priv fn frame_client_source() -> str {
         const marker = frame.name && buffer.includes(fragmentFlush) ? fragmentFlush : documentFlush
         const cut = buffer.indexOf(marker)
         if (cut < 0 && !final) return
-        if (cut < 0 && !frame.name && !visit.direct) throw Error('Missing document flush')
+        if (cut < 0 && !frame.name && !visit.direct) throw new IncompatibleView('Missing document flush')
         const markup = cut < 0 ? buffer : buffer.slice(0,cut)
         const fragment = frame.name && (marker === fragmentFlush || cut < 0 && !isDocument(markup))
         const doc = parser.parseFromString(fragment ? '<body>' + markup : markup, 'text/html')
-        if (doc.querySelector('base')) throw Error('Unexpected document base')
+        if (doc.querySelector('base')) throw new IncompatibleView('Unexpected document base')
         if (!current()) return
         if (frame.name) {
           const matches = doc.querySelectorAll('[data-plasma-frame="' + frame.name + '"]')
@@ -321,13 +328,16 @@ priv fn frame_client_source() -> str {
         } else {
           const old = view(), incoming = doc.querySelectorAll(viewSelector)
           if (!old || incoming.length !== 1 ||
-              old.dataset.plasmaView !== incoming[0].dataset.plasmaView) throw Error('Different document')
+              old.dataset.plasmaView !== incoming[0].dataset.plasmaView) throw new IncompatibleView('Different document')
           const next = incoming[0]
           frames.index(next, doc)
           superseded = true
           initial.clear()
           replaceRegion([old], next, () => old.replaceWith(next))
-          if (current()) head(doc)
+          if (current()) {
+            activeView = visit.owner ?? Symbol()
+            head(doc)
+          }
         }
         committed = visit.committed = true
         buffer = cut < 0 ? '' : buffer.slice(cut + marker.length)

@@ -188,6 +188,55 @@ def check(app, binary, *, browser=True):
     print('Producer shutdown passed')
 
 
+def fare_during_navigation(browser, origin):
+    page = browser.new_page()
+    page.goto(origin + '/')
+    # Submit as soon as the new shell appears, before its deferred lookups.
+    page.evaluate("""() => {
+      const observer = new MutationObserver(() => {
+        if (!document.title.startsWith('Manly')) return
+        observer.disconnect()
+        window.pendingTimetable = !document.querySelector('table')
+        const button = document.querySelector('button[name=party][value="3"]')
+        button.form.requestSubmit(button)
+      })
+      observer.observe(document.head, {subtree:true, childList:true})
+    }""")
+    page.get_by_text('Reverse route').click()
+    expect(page.locator('.total')).to_have_text('AUD 27.00 for 3 adults')
+    assert page.evaluate('window.pendingTimetable')
+    expect(page.locator('tbody tr')).to_have_count(4)
+    expect(page.locator('.wharf strong')).to_have_text('Wharf 1')
+    expect(page.locator('.wharf')).to_contain_text('Step-free boarding')
+    expect(page.locator('.total')).to_have_text('AUD 27.00 for 3 adults')
+    page.close()
+
+
+def failed_board(browser, origin):
+    page = browser.new_page()
+    requests = []
+
+    def unavailable(route):
+        requests.append(route.request.is_navigation_request())
+        route.fulfill(status=503, content_type='text/html', body='<h1>Unavailable</h1>')
+
+    page.route('**/?from=manly', unavailable)
+    page.goto(origin + '/')
+    page.locator('#draft').fill('Meet at the ferry')
+    page.evaluate("""() => {
+      window.failures = []
+      window.initialBoard = document
+      addEventListener('plasma:error', e => failures.push(e.detail.message))
+    }""")
+    page.get_by_text('Reverse route').click()
+    page.wait_for_function("window.failures?.length || document.querySelector('h1')?.textContent === 'Unavailable'")
+    assert requests == [False], requests
+    assert page.evaluate("window.initialBoard === document && failures.length === 1 && failures[0].includes('503')")
+    expect(page.locator('#draft')).to_have_value('Meet at the ferry')
+    expect(page.locator('.wharf strong')).to_have_text('Wharf 3')
+    page.close()
+
+
 def harbour(app):
     with serve(app, app / 'bin/app', name='Harbour', clean_path=True, check_exit=True) as origin:
         script(origin, '/frames.js')
@@ -243,11 +292,33 @@ def harbour(app):
                             expect(page.locator('.total')).to_have_text('AUD 27.00 for 3 adults')
                             assert page.evaluate("window.timetable === document.querySelector('table')")
                             expect(page.locator('#draft')).to_have_value('Meet at the ferry')
+                            # A fare entry belongs to a specific board. Back from
+                            # another board must restore the whole parent first.
+                            page.get_by_text('Reverse route').click()
+                            expect(page.locator('.wharf strong')).to_have_text('Wharf 3')
+                            for move, direction, header, wharf, price in [
+                                    ('back', 'manly&party=3', 'Manly', 'Wharf 1', 'AUD 27.00 for 3 adults'),
+                                    ('forward', 'quay', 'Circular Quay', 'Wharf 3', 'AUD 9.00 for 1 adult')]:
+                                path = origin + '/?from=' + direction
+                                with page.expect_request(path) as request_info:
+                                    page.evaluate(f'() => navigation.{move}().finished.then(() => null)')
+                                headers = request_info.value.headers
+                                assert headers.get('x-plasma-frame') == 'true' and 'x-plasma-target' not in headers
+                                expect(page).to_have_url(path)
+                                expect(page).to_have_title(re.compile('^' + header + ' to '))
+                                expect(page.locator('.wharf strong')).to_have_text(wharf)
+                                expect(page.locator('input[name=from]').last).to_have_value(direction.split('&')[0])
+                                expect(page.locator('tbody tr')).to_have_count(4)
+                                expect(page.locator('.total')).to_have_text(price)
+                                expect(page.locator('#draft')).to_have_value('Meet at the ferry')
+                                assert page.evaluate('window.initialBoard === document')
                         else:
                             expect(page.locator('script[src]')).to_have_count(0)
                             expect(page.locator('tbody tr')).to_have_count(4)
                         page.close()
-                    print(engine.name, 'Harbour, mobile layout, boarding, targeted fares, history, script-free board and CSV passed')
+                    fare_during_navigation(browser, origin)
+                    failed_board(browser, origin)
+                    print(engine.name, 'Harbour, mobile layout, pending fares, board history, failed GET, script-free board and CSV passed')
                 finally:
                     browser.close()
 
