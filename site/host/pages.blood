@@ -146,6 +146,33 @@ fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
     .Ok(("$title · $section", result))
 }
 
+/// The standalone reader keeps JPEGs inline. Match each hosted image against
+/// the bytes copied by the site builder, preserving the rest of the markup.
+fn link_screenshots(move page: str, images: Vec<(str, str)>) -> Result<str, str> {
+    let prefix = "src=\"data:image/jpeg;base64,"
+    if !page.contains(prefix) { return .Ok(move page) }
+    let parts = page.split_views(prefix)
+    let result = parts[0].to_owned()
+    for i in 1..parts.len() {
+        let rest = parts[i]
+        let end = rest.find("\"") ?? { return .Err("Unclosed screenshot URL") }
+        let url = for (file, data) in images {
+            if data == rest[0..end] { break file.clone() }
+        } else { return .Err("Screenshot missing from the site inventory") }
+        // Cirrus already supplies dimensions. Reserve the Airspace image
+        // area before the JPEG arrives. Automatic width keeps the intrinsic
+        // sizing of the inline book once the browser knows the natural size.
+        if url == "assets/airspace-mobile.jpg" {
+            result.push("width=\"390\" height=\"844\" style=\"width:auto\" ")
+        } else if url.starts_with("assets/airspace") {
+            result.push("width=\"1440\" height=\"900\" style=\"width:auto\" ")
+        }
+        result.push("src=\"/$url")
+        result.push(rest[end..])
+    }
+    .Ok(move result)
+}
+
 fn render_page(file: str, source: str, port: str) -> Result<str, str> needs { std.sys.Fs } {
     if file == "globe/index.html" { return globe_page(source) }
     if file == "404.html" {
@@ -155,7 +182,7 @@ fn render_page(file: str, source: str, port: str) -> Result<str, str> needs { st
         if !file.starts_with("$book/") { continue }
         let (title, body) = chapter(book, file, source)?
         let active = if book == "docs" { "docs" } else { "examples" }
-        // The full books already carry the pre-alpha notice in their introduction.
+        // The full books already carry the alpha notice in their introduction.
         let page = frame(file, fragment("section")?, active, file != "$book/index.html", title, move body)?
         if book == "airspace" { return .Ok(page) }
         return linked_html(page, port)

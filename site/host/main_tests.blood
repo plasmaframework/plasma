@@ -12,7 +12,12 @@ test "the film only serves named presentation assets" {
             if file.starts_with("skills/") {
                 assert source == ".agents/$file" && file.ends_with("/SKILL.md")
                 assert media == "text/plain; charset=utf-8"
-            } else if file.starts_with("globe/") || file == "assets/airspace.jpg" {
+            } else if file.starts_with("assets/") && file.ends_with(".jpg") {
+                let prefix = if file.starts_with("assets/tutorial-") { "tutorial/screens/" }
+                    else { "tutorial/airspace/screens/" }
+                assert media == "image/jpeg" && source.starts_with(prefix) && source.ends_with(".jpg")
+                assert !source.contains(".blood") && !source.contains(".sqlite")
+            } else if file.starts_with("globe/") {
                 assert source.starts_with("tutorial/airspace/")
                 assert !source.contains(".blood") && !source.contains(".sqlite")
             } else {
@@ -100,4 +105,18 @@ test "previews use canonical paths and escaped HTML without inventing missing pa
         assert preview("app.js", "Script").is_err()
         assert preview("404.html", "Not found") == .Ok("<meta name=\"robots\" content=\"noindex\" />")
     }
+}
+
+test "only the site's named screenshots replace inline images in the hosted page" {
+    let images: Vec<(str, str)> = [("assets/first.jpg", "YWJj"), ("assets/second.jpg", "eHl6")]
+    let one = "<img src=\"data:image/jpeg;base64,YWJj\" alt=\"A &amp; B\">"
+    let two = "<img data-ui alt=\"X\" src=\"data:image/jpeg;base64,eHl6\">"
+    let .Ok(html) = link_screenshots("$two$one$two", images) else { assert false; return }
+    let a = "<img src=\"/assets/first.jpg\" alt=\"A &amp; B\">"
+    let b = "<img data-ui alt=\"X\" src=\"/assets/second.jpg\">"
+    assert html == "$b$a$b"
+    assert link_screenshots(html.clone(), images) == .Ok(html.clone())
+    assert link_screenshots(move one, []).is_err()
+    assert link_screenshots("src=\"data:image/jpeg;base64,YWJj", images).is_err()
+    assert link_screenshots("src=\"data:image/jpeg;base64,YWJjZA==\"", images).is_err()
 }

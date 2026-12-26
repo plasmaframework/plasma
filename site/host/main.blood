@@ -24,7 +24,15 @@ fn inventory() -> Vec<(str, str, str)> {
         files.push((path.clone(), ".agents/$path", "text/plain; charset=utf-8"))
     }
     for asset in globe_files() { files.push(asset.clone()) }
-    files.push(("assets/airspace.jpg", "tutorial/airspace/screens/world.jpg", "image/jpeg"))
+    // Copy the screenshots before rendering the books. The cover shares its
+    // URL with Examples so the browser can reuse a single response.
+    for shot in ["world", "tour", "trails", "details", "mobile"] {
+        let name = if shot == "world" { "airspace" } else { "airspace-$shot" }
+        files.push(("assets/$name.jpg", "tutorial/airspace/screens/$shot.jpg", "image/jpeg"))
+    }
+    for shot in ["sydney", "hours", "compare", "archive", "conflict"] {
+        files.push(("assets/tutorial-$shot.jpg", "tutorial/screens/$shot.jpg", "image/jpeg"))
+    }
     for page in pages() { files.push(page.clone()) }
     for js in ["engine", "intro", "desk", "sections", "connect"] {
         files.push(("$js.js", "site/web/$js.js", SCRIPT))
@@ -110,13 +118,26 @@ fn build(port: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.
     std.sys.Fs.write_atomic("bin/notices.txt", notices()?) catch { e => return .Err("$e") }
     compile(["build", "effect.frame", "--release", "--emit", "cdylib", "--target",
              "wasm32-unknown-unknown", "-o", "bin/effect.wasm"], "")?
+    let images: Vec<(str, str)> = []
     for (file, source, media) in inventory() {
-        let data = std.sys.Fs.read(source) catch { e => return .Err("Cannot read $source ($e)") }
+        let screenshot = media == "image/jpeg" && file.starts_with("assets/")
+        let data = if screenshot {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow(source, 4_194_304) catch {
+                e => return .Err("Cannot read $source ($e)")
+            }
+            bytes.into_vec()
+        } else {
+            std.sys.Fs.read(source) catch { e => return .Err("Cannot read $source ($e)") }
+        }
+        if screenshot {
+            images.push((file.clone(), std.enc.base64_str(data, .Standard)))
+        }
         let parent = std.path.parent(file) ?? "."
         std.sys.Fs.make_dir_all("$ROOT/$parent") catch { e => return .Err("$e") }
         if media == HTML {
             let page = std.text.from_utf8(data) catch { _ => return .Err("Invalid HTML in $source") }
-            std.sys.Fs.write_atomic("$ROOT/$file", render_page(file, page, port)?) catch { e => return .Err("$e") }
+            let html = link_screenshots(render_page(file, page, port)?, images)?
+            std.sys.Fs.write_atomic("$ROOT/$file", html) catch { e => return .Err("$e") }
         } else {
             std.sys.Fs.write_atomic("$ROOT/$file", data) catch { e => return .Err("$e") }
         }

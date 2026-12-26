@@ -136,6 +136,36 @@ def previews():
         assert not any(key.startswith(('og:', 'twitter:')) for key in preview.meta)
 
 
+def check_screenshots():
+    expected = set()
+    for book, folder, source, photos in (
+        ('airspace', 'airspace/screens', 'airspace-lessons', ('world', 'tour', 'trails', 'details', 'mobile')),
+        ('tutorial', 'screens', 'lessons', ('sydney', 'hours', 'compare', 'archive', 'conflict')),
+    ):
+        offline = (BLOOD / 'bin' / f'{book}.html').read_text()
+        reader = (BLOOD / 'bin' / f'{source}.html').read_text()
+        full = (OUT / book / 'index.html').read_text()
+        chapters = [f.read_text() for f in (OUT / book).glob('*/index.html')]
+        assert len(chapters) == 8
+        for name in photos:
+            key = 'airspace' if name == 'world' else f'{book}-{name}'
+            target = f'assets/{key}.jpg'
+            raw = (BLOOD / 'tutorial' / folder / f'{name}.jpg').read_bytes()
+            data = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode()
+            assert reader.count(data) == offline.count(data) == 1, name
+            assert raw == (OUT / target).read_bytes(), name
+            ref = f'src="/{target}"'
+            assert full.count(ref) == 1 and ref not in offline, name
+            # The cover precedes the lesson headings and appears only in the full book.
+            assert sum(text.count(ref) for text in chapters) == int(name != photos[0]), name
+            expected.add(target)
+    for doc in OUT.rglob('*.html'):
+        page = doc.read_text()
+        assert 'data:image/jpeg;base64,' not in page, doc
+        assert set(re.findall(r'src="/(assets/[^"]+\.jpg)"', page)) <= expected, doc
+    return expected
+
+
 def assets():
     copied = (
         'mark.svg',
@@ -168,9 +198,10 @@ def assets():
         assert (OUT / path).read_bytes() == (BLOOD / '.agents' / path).read_bytes()
         assert f'(/{path})' in (OUT / 'llms.txt').read_text()
     expected.update(f'{path}index.html' for path in PAGES)
-    expected.add('assets/airspace.jpg')
+    # Served photos have short URLs. The same captures stay inline in the
+    # two immutable downloads and in the reader's inputs to the site builder.
+    expected.update(check_screenshots())
     replay = BLOOD / 'tutorial/airspace'
-    assert (OUT/'assets/airspace.jpg').read_bytes()==(replay/'screens/world.jpg').read_bytes()
     excluded = {'index.html', 'recordings.js', 'qr.js', 'pair.js', 'feed.js'}
     for folder in ('public', 'data'):
         for src in (replay/folder).iterdir():
@@ -242,6 +273,7 @@ def assets():
     # Markdown captures stay byte-identical in both editions.
     source = (BLOOD / 'tutorial/airspace.md').read_text()
     hosted = (OUT / 'airspace/index.html').read_text()
+    reader = (BLOOD / 'bin/airspace-lessons.html').read_text()
     flight_links=re.findall(r'\]\((/#flight/[^)]+)\)',source)
     assert len(flight_links)==2
     for link in flight_links:
@@ -249,7 +281,11 @@ def assets():
     for filename in re.findall(r'!\[[^\n]*?\]\((airspace/screens/[a-z0-9-]+\.jpg)\)', source):
         raw = (BLOOD / 'tutorial' / filename).read_bytes()
         data = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode()
-        assert data in hosted and data in airspace, filename
+        assert data in reader and data in airspace, filename
+        key = Path(filename).stem
+        asset = 'airspace' if key == 'world' else f'airspace-{key}'
+        assert f'src="/assets/{asset}.jpg"' in hosted, filename
+        assert raw == (OUT / 'assets' / f'{asset}.jpg').read_bytes(), filename
     assert (OUT / 'assets/effect.wasm').read_bytes() == (BLOOD / 'bin/effect.wasm').read_bytes()
     for name in ('index.html', 'intro.js', 'desk.js', 'engine.js'):
         content = (OUT / name).read_text().lower()
@@ -467,6 +503,11 @@ def compare_readers(browser, site, book):
         for page in (site, standalone):
             captures = page.locator('article img')
             assert captures.evaluate_all('els => els.every(el => el.complete && el.naturalWidth && el.alt)')
+            if page is site:
+                assert captures.evaluate_all("""els => els.every(el =>
+                    el.src.startsWith(location.origin + '/assets/') &&
+                    Number(el.getAttribute('width')) === el.naturalWidth &&
+                    Number(el.getAttribute('height')) === el.naturalHeight)""")
             if book == 'tutorial':
                 assert captures.count() == 5
             elif book == 'airspace':
