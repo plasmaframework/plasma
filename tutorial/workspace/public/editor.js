@@ -762,10 +762,13 @@ export function makeEditor(app, host, blocks) {
       if (last.type.name === 'paragraph' && !last.content.size) focus(true)
       else insertLine(last.attrs.id)
     },
-    refresh() {
+    refresh(affected) {
       if (!valid()) return
-      for (const link of $$('[data-type="page"], [data-type="database"]', view.dom)) fillLink(link)
+      for (const link of $$('[data-type="page"], [data-type="database"]', view.dom)) {
+        if (!affected || affected.has(link.dataset.target)) fillLink(link)
+      }
       for (const link of $$('.internal-link', view.dom)) {
+        if (affected && !affected.has(link.dataset.page)) continue
         const old = $('.page-icon', link)
         const next = pageIcon(app.index.find(link.dataset.page), 16)
         next.contentEditable = 'false'

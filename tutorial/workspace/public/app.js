@@ -9,6 +9,26 @@ import * as tools from './dialogs.js'
 
 const endpoint = id => '/api/pages/' + id
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+const treeFields = ['parent', 'rank', 'title', 'kind', 'icon', 'trashed']
+function indexChanges(before, after) {
+  const affected = new Set()
+  let navigation = false
+  for (const page of after.items) {
+    const prior = before.find(page.id)
+    if (prior?.revision === page.revision && before.visible(page.id) === after.visible(page.id)) continue
+    if (!prior || treeFields.some(key => page[key] !== prior[key])) navigation = true
+    affected.add(page.id)
+    // A row can leave one linked collection and enter another.
+    if (prior?.parent) affected.add(prior.parent)
+    if (page.parent) affected.add(page.parent)
+  }
+  for (const page of before.items) if (!after.find(page.id)) {
+    navigation = true
+    affected.add(page.id)
+    if (page.parent) affected.add(page.parent)
+  }
+  return { affected, navigation }
+}
 const defaults = {
   name: 'Guest', spaceName: 'Tide Studio', theme: 'light', collapsed: false,
   stars: ['brief', 'cove'], open: [], views: {}, recents: [],
@@ -259,7 +279,8 @@ class Workspace {
           const meta = this.index.find(this.id)
           if (session && meta && meta.revision > this.revision) {
             const data = await this.load(this.id)
-            if (session === this.session) session.draft.receive(data)
+            if (session !== this.session) continue
+            session.draft.receive(data)
           }
           if (session && !this.index.visible(this.id) && session.status === 'saved') {
             await this.go(this.index.home?.id || '', { replace: true })
@@ -269,10 +290,11 @@ class Workspace {
             // The first visible page may have been restored from Trash or
             // created by another editor while this window was empty.
             await this.go(this.index.home.id, { replace: true })
-          } else if (!equal(pages, previous.items)) {
-            this.renderNav()
-            if (this.state) {
-              this.refreshTables()
+          } else {
+            const { affected, navigation } = indexChanges(previous, this.index)
+            if (navigation) this.renderNav({ linksOnly: true })
+            if (this.state && affected.size) {
+              this.refreshTables(affected)
               this.backlinks()
             }
           }
@@ -281,12 +303,13 @@ class Workspace {
     })()
     return this.syncing
   }
-  refreshTables() {
-    this.editor?.refresh()
+  refreshTables(affected) {
+    this.editor?.refresh(affected)
     const table = $('#main-table')
-    if (table) guard(drawTable)(this, table, this.id)
+    if (table && (!affected || affected.has(this.id))) guard(drawTable)(this, table, this.id)
     const host = $('#properties')
-    if (host) guard(drawProperties)(this, host)
+    if (host && (!affected || affected.has(this.id) || affected.has(this.state?.parent)))
+      guard(drawProperties)(this, host)
   }
   connection(online) {
     if (this.online === online) return
@@ -502,7 +525,7 @@ class Workspace {
     if (['icon', 'cover', 'wide', 'font'].some(key => key in changes)) {
       this.identity()
       this.measureTitle()
-      this.renderNav()
+      this.renderNav({ linksOnly: true })
     }
     if (['parent', 'fields', 'values'].some(key => key in changes)) this.refreshTables()
   }
@@ -513,11 +536,9 @@ class Workspace {
     field.style.height = field.scrollHeight + 'px'
   }
 
-  renderNav() {
+  renderNav({ linksOnly = false } = {}) {
     const state = this.state
     this.tree()
-    const collapse = btn('panel-left-open', 'Open sidebar', () => this.toggleSidebar(true), 'open-nav')
-    collapse.setAttribute('aria-controls', 'sidebar')
     const crumbs = el('nav', { class: 'crumbs', 'aria-label': 'Breadcrumbs' })
     for (const parent of this.index.ancestors(this.id)) {
       crumbs.append(pageLink(parent, 'crumb'), el('span', 'crumb-sep', '/'))
@@ -525,6 +546,15 @@ class Workspace {
     const home = this.index.home
     if (state) crumbs.append(el('span', 'page-link current-crumb',
       pageIcon(state, 17), el('span', { id: 'current-title', class: 'ellipsis' }, nameOf(state))))
+    // A background refresh can land between pointerdown and click. Keep
+    // the live buttons and the user's keyboard focus during index updates.
+    if (linksOnly && state) {
+      const previous = $('.crumbs', topbar)
+      if (!previous.isEqualNode(crumbs)) previous.replaceWith(crumbs)
+      return
+    }
+    const collapse = btn('panel-left-open', 'Open sidebar', () => this.toggleSidebar(true), 'open-nav')
+    collapse.setAttribute('aria-controls', 'sidebar')
     const bar = el('div', 'page-actions')
     if (state) {
       const starred = this.prefs.stars.includes(this.id)
@@ -646,7 +676,12 @@ class Workspace {
       item('settings', 'Settings', () => tools.settings(this)))
     const profile = el('button', { type: 'button', class: 'profile', 'aria-label': 'Edit profile',
       onclick: () => tools.settings(this) }, avatar(prefs.name, 26), el('span', 'ellipsis', prefs.name), svg('chevron-up', 15))
-    sidebar.replaceChildren(top, shortcuts, nav, foot, profile)
+    const sections = [top, shortcuts, nav, foot, profile]
+    if (!sidebar.childElementCount) sidebar.append(...sections)
+    else sections.forEach((section, i) => {
+      const previous = sidebar.children[i]
+      if (!previous.isEqualNode(section)) previous.replaceWith(section)
+    })
     nav.scrollTop = previousTop
     this.updateTitle()
   }

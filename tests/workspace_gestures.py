@@ -1,7 +1,40 @@
 """Exercise the drag paths separately from the keyboard and touch menus."""
 from playwright.sync_api import expect
 
-from workspace_store import read
+from workspace_store import read, save
+
+
+def live_controls(page, origin):
+    """Click across an actual save notification, with the pointer already down."""
+    with page.expect_response(origin + '/api/events'):
+        page.goto(origin + '/p/home')
+    tree = page.get_by_role('navigation', name='Pages')
+
+    def update_while_pressed(control, key, title):
+        snapshot = read(origin, key)
+        snapshot['state']['title'] = title
+        control.hover()
+        page.mouse.down()
+        try:
+            save(origin, key, **snapshot)
+            expect(tree.get_by_role('link', name=title, exact=True)).to_be_visible()
+        finally:
+            page.mouse.up()
+
+    # A sidebar rename does not change the projects shown in the linked table.
+    board = page.get_by_role('button', name='Board', exact=True)
+    update_while_pressed(board, 'notes', 'Updated notes')
+    expect(board).to_have_attribute('aria-pressed', 'true')
+    expect(page.get_by_role('region', name='Done', exact=True)).to_be_visible()
+
+    # The toolbar stays mounted and the menu reads the latest page.
+    options = page.get_by_role('button', name='Page options', exact=True)
+    update_while_pressed(options, 'home', 'New studio name')
+    menu = page.get_by_role('group', name='Actions for New studio name')
+    menu.get_by_role('button', name='Rename', exact=True).click()
+    rename = page.get_by_role('dialog', name='Rename page')
+    expect(rename.get_by_role('textbox')).to_have_value('New studio name')
+    rename.get_by_role('button', name='Cancel', exact=True).click()
 
 
 def check(browser, origin):
@@ -68,4 +101,5 @@ def check(browser, origin):
         assert read(origin, 'home')['state']['icon'] == 'emoji-wave'
         page.reload()
         expect(emblem).to_have_text('🌊')
+        live_controls(page, origin)
         assert not failures, failures
