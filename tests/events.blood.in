@@ -1,0 +1,76 @@
+namespace app
+
+layer Demo: plasma.WorkerApp needs { plasma.Events } {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "home" { return plasma.html("<!doctype html><title>Events</title>") }
+        if req.route == "chunk" { return plasma.stream("", "text/plain") }
+        let topic = req.param("topic") ?? ""
+        if req.route == "watch" {
+            let res = plasma.event_stream(req, topic)
+            if topic == "denied" { res.status = 403 }
+            if topic == "rewritten" { let _ = res.set_header("Content-Type", "text/html") }
+            let _ = res.set_header("X-Probe", "intact")
+            return move res
+        }
+        if req.route == "burst" {
+            let body = std.text.repeat("x", 12_000)
+            for _ in 0..500 {
+                if plasma.Events.publish(topic, "data", body) is .Err(_) { return plasma.error(500, "Unexpected refusal") }
+            }
+            return plasma.text("ok")
+        }
+        if req.route == "post" {
+            let body = std.text.from_utf8_lossy(req.body.view_of())
+            let event = req.query("event") ?? "tick"
+            match plasma.Events.publish(topic, event, body) {
+                .Ok(id) => return plasma.text(id),
+                .Err(msg) => return plasma.error(422, msg),
+            }
+        }
+        plasma.error(404, "Unknown route")
+    }
+    fn chunk(_source: str, index: u64, _cancelled: || -> bool) -> plasma.Chunk {
+        if index == 0 { .More(std.bytes.of_str("ok")) } else { .Done }
+    }
+}
+
+// The only activity after connection will be this independent task.
+// It must wake the reactor without an incoming HTTP request.
+fn from_background() needs { plasma.Events, std.sys.Fs } {
+    let wait = std.sync.WaitFlag.new()
+    defer wait.close()
+    for _ in 0..4000 {
+        if std.sys.Fs.exists("send") ?? false {
+            let _ = plasma.Events.publish("background", "tick", "awake")
+            return
+        }
+        let _ = wait.wait_timeout(5_000_000)
+    }
+}
+
+pub fn main() -> u8 {
+    let background = provide { std.sys.Host } { std.sys.Env.var("BACKGROUND") == .Some("1") }
+    let options = plasma.EventOptions {
+        history: 3, channels: 8, subscribers: 4, heartbeat_ms: if background { 15000 } else { 250 },
+    }
+    provide { std.sys.Host, std.tasks.PoolTasks, plasma.Events.Memory(options), Demo } {
+        let router = plasma.Router.new()
+        router.add("GET", "/", "home")
+        router.add("GET", "/chunk", "chunk")
+        router.add("GET", "/watch/:topic", "watch")
+        router.add("POST", "/send/:topic", "post")
+        router.add("POST", "/burst/:topic", "burst")
+        let producers = if std.sys.Env.var("PRODUCERS") == .Some("1") { 1u64 } else { 0u64 }
+        let workers = plasma.Workers { count: 2, max_in_flight: 3, producers }
+        let result = scope {
+            let job = fork { if background { from_background() } }
+            let code = plasma.serve_live(router, "Events", "127.0.0.1", 0, workers)
+            std.tasks.Task.join_ok<()>(move job)
+            code
+        }
+        match result {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

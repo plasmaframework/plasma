@@ -1,0 +1,130 @@
+namespace app
+
+fn wait_for_release(name: str, cancelled: || -> bool) -> bool needs { std.sys.Fs } {
+    let _ = try std.sys.write_text("started-$name", "")
+    let wait = std.sync.WaitFlag.new()
+    defer wait.close()
+    for _ in 0..4000 {
+        if cancelled() {
+            let _ = try std.sys.write_text("cancelled-$name", "")
+            return false
+        }
+        if std.sys.Fs.exists("release-$name") ?? false { return true }
+        let _ = wait.wait_timeout(5_000_000)
+    }
+    false
+}
+
+// All job names come from the fixed lists below, never a client-supplied path.
+layer Sources(move shared: std.sync.Atomic<u64>, move attempts: std.sync.Atomic<u64>): plasma.Loader
+    needs { std.sys.Fs, plasma.client.Client } {
+    fn load(key: str, cancelled: || -> bool) -> Result<Vec<u8>, str> {
+        if key == "missing" { return .Err("Missing source") }
+        if key == "fast" { return .Ok(std.bytes.of_str("ready")) }
+        if key == "catalogue" {
+            let bytes = std.sys.Fs.read_regular_bounded_nofollow("catalogue.txt", 1024) ?? {
+                return .Err("Missing catalogue")
+            }
+            return .Ok(bytes.into_vec())
+        }
+        if key == "feed" {
+            let request = plasma.client.Request.get("https://feed.example/positions")
+            let .Ok(response) = plasma.client.fetch(request) else { return .Err("Feed unavailable") }
+            if !response.ok() { return .Err("Feed failure") }
+            return .Ok(move response.body)
+        }
+        if key == "renew" {
+            let number = attempts.fetch_add(1, .Relaxed) + 1
+            if !wait_for_release("$key-$number", cancelled) { return .Err("Stopped") }
+            return .Ok(std.bytes.of_str("$number"))
+        }
+        if key == "shared" {
+            let number = shared.fetch_add(1, .Relaxed) + 1
+            if !wait_for_release("$key-$number", cancelled) { return .Err("Stopped") }
+            return .Ok(std.bytes.of_str("$number"))
+        }
+        if !wait_for_release(key, cancelled) { return .Err("Stopped") }
+        .Ok(std.bytes.of_str(key))
+    }
+}
+
+fn label(row: Result<Vec<u8>, plasma.LoadError>) -> str {
+    match row {
+        .Ok(data) => std.text.from_utf8_lossy(data.view_of()),
+        .Err(.Failed(reason)) => reason.clone(),
+        .Err(.Cancelled) => "cancelled",
+        .Err(.InvalidKey) => "invalid",
+        .Err(.Timeout) => "timeout",
+    }
+}
+
+layer Application(move cache: plasma.LoadCache): plasma.WorkerApp
+    needs { plasma.Loader, std.sys.Clock, std.tasks.Tasks, std.sys.Fs } {
+    defer plasma.LoadCache.close(move cache)
+
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "ping" { return plasma.text("ok") }
+        if req.route == "dashboard" {
+            let page = plasma.Frames.new()
+            page.deferred("/data", "Loading")
+            return page.fragment()
+        }
+        if req.route == "progress" {
+            let jobs = [
+                plasma.Load { key: "first" }, plasma.Load { key: "second" },
+                plasma.Load { key: "third" }, plasma.Load { key: "missing" },
+            ]
+            let log: Vec<str> = []
+            cache.load_each(jobs, cancelled, 2) { i, move row =>
+                log.push("$i=${label(row)}")
+                let _ = try std.sys.write_text("completed-$i", "")
+            }
+            return plasma.text(std.text.join(log, ","))
+        }
+        let jobs: Vec<plasma.Load> = match req.route {
+            "leader" => [plasma.Load { key: "shared", ttl_ms: 60_000 }],
+            "follower" => [plasma.Load { key: "shared", ttl_ms: 60_000, timeout_ms: 200 }],
+            "renew-now" => [plasma.Load { key: "renew", ttl_ms: 60_000, timeout_ms: 500 }],
+            "renew" => [plasma.Load { key: "renew", ttl_ms: 60_000 }],
+            "deadline" => [plasma.Load { key: "slow", timeout_ms: 300 }, plasma.Load { key: "fast" }],
+            "disconnect" => [plasma.Load { key: "absent" }, plasma.Load { key: "queued" }],
+            "shutdown" => [plasma.Load { key: "end" }],
+            _ => [],
+        }
+        let width: u64 = if req.route == "disconnect" { 1 } else { 2 }
+        let rows = cache.load_all(jobs, cancelled, width)
+        let names: Vec<str> = []
+        for row in rows { names.push(label(row)) }
+        plasma.text(std.text.join(names, ","))
+    }
+
+    fn frame(_src: str, cancelled: || -> bool) -> Result<str, str> {
+        let jobs = [
+            plasma.Load { key: "catalogue" }, plasma.Load { key: "feed" },
+            plasma.Load { key: "missing" },
+        ]
+        let rows = cache.load_all(jobs, cancelled)
+        let source = plasma.escape_html(label(rows[0]))
+        let value = plasma.escape_html(label(rows[1]))
+        let other = if rows[2].is_err() { "offline" } else { "available" }
+        .Ok("<b>$source: $value ($other)</b>")
+    }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, plasma.client.Fake,
+        Sources(std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0)), Application(plasma.LoadCache.new()),
+    } {
+        plasma.client.Stub.on(.Get, "https://feed.example/positions", 200, "<42>")
+        let routes = plasma.Router.new()
+        for route in ["ping", "progress", "leader", "follower", "deadline", "disconnect", "shutdown", "renew", "renew-now", "dashboard"] {
+            routes.add("GET", "/$route", route)
+        }
+        let workers = plasma.Workers { count: 2, max_in_flight: 8, producers: 1 }
+        match plasma.serve_concurrent(routes, "Loaders", "127.0.0.1", 0, workers) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

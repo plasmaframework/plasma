@@ -39,6 +39,7 @@ fn StreamState.step(mut state: StreamState, meta: http.RequestMeta,
     // Cancelled jobs can briefly fill the channel. The next worker wake
     // retries the same index, without dropping or duplicating it.
     match state.plan {
+        .Events { .. } => return .Abort,
         .Bytes(src) => {
             if state.active == 0 {
                 let job = StreamJob { meta, src: src.clone(), index: state.next }
@@ -103,40 +104,59 @@ fn StreamState.complete(mut state: StreamState, frame: bool, move chunk: Chunk, 
     }
 }
 
-priv fn release_streams(move table: std.sync.Mutex<Map<u64, StreamState>>,
+struct StreamTable {
+    streams: Map<u64, StreamState> = Map.new(),
+    events: Map<u64, EventCursor> = Map.new(),
+}
+
+priv fn release_streams(move table: std.sync.Mutex<StreamTable>,
                         move jobs: std.sync.Channel<StreamJob>, move wake: http.ServerHandle) {
     jobs.release()
     wake.release()
-    let _ = std.sync.Mutex.into_inner<Map<u64, StreamState>>(move table)
+    let _ = std.sync.Mutex.into_inner<StreamTable>(move table)
 }
 
-layer StreamQueue(limit: u64, move table: std.sync.Mutex<Map<u64, StreamState>>,
-                  move jobs: std.sync.Channel<StreamJob>, move wake: http.ServerHandle): Streams needs { WorkerApp, Pending } {
+layer StreamQueue(limit: u64, options: EventOptions, move table: std.sync.Mutex<StreamTable>,
+                  move jobs: std.sync.Channel<StreamJob>, move wake: http.ServerHandle): Streams needs { WorkerApp, Pending, Events, std.sys.Clock } {
     defer release_streams(move table, move jobs, move wake)
 
     fn open(meta: http.RequestMeta, move plan: StreamPlan, move shell: Vec<u8>) -> bool {
+        if plan is .Events { channel, cursor } {
+            return std.sync.Mutex.with<StreamTable, bool>(table) { mut pool =>
+                if pool.events.len() >= options.subscribers || Pending.cancelled(meta) { return false }
+                let listener = EventCursor { channel: channel.clone(), cursor: cursor.clone() }
+                let _ = pool.events.put(meta.request_id, move listener)
+                true
+            }
+        }
         let state = StreamState { plan }
         if shell.len() > 0 { state.ready.push_back(move shell) }
-        std.sync.Mutex.with<Map<u64, StreamState>, bool>(table) { mut streams =>
-            if streams.len() >= limit || Pending.cancelled(meta) { return false }
-            let _ = streams.put(meta.request_id, move state)
+        std.sync.Mutex.with<StreamTable, bool>(table) { mut pool =>
+            if pool.streams.len() >= limit || Pending.cancelled(meta) { return false }
+            let _ = pool.streams.put(meta.request_id, move state)
             true
         }
     }
 
     fn pull(meta: http.RequestMeta, mut out: std.bytes.Bytes) -> http.PullStep {
-        std.sync.Mutex.with<Map<u64, StreamState>, http.PullStep>(table) { mut streams =>
-            let .Some(state) = streams.remove(meta.request_id) else { return .Abort }
+        std.sync.Mutex.with<StreamTable, http.PullStep>(table) { mut pool =>
+            if pool.events.remove(meta.request_id) is .Some(listener) {
+                let step = listener.step(options.heartbeat_ms, mut out)
+                let _ = pool.events.put(meta.request_id, move listener)
+                return step
+            }
+            let .Some(state) = pool.streams.remove(meta.request_id) else { return .Abort }
             let step = state.step(meta, jobs, mut out)
-            if step is .Wait || step is .More { let _ = streams.put(meta.request_id, move state) }
+            if step is .Wait || step is .More { let _ = pool.streams.put(meta.request_id, move state) }
             step
         }
     }
 
     fn close(meta: http.RequestMeta) {
-        if limit == 0 { return }
-        std.sync.Mutex.with<Map<u64, StreamState>, ()>(table) { mut streams =>
-            let _ = streams.remove(meta.request_id)
+        if limit == 0 && options.subscribers == 0 { return }
+        std.sync.Mutex.with<StreamTable, ()>(table) { mut pool =>
+            let _ = pool.streams.remove(meta.request_id)
+            let _ = pool.events.remove(meta.request_id)
         }
     }
 
@@ -144,10 +164,10 @@ layer StreamQueue(limit: u64, move table: std.sync.Mutex<Map<u64, StreamState>>,
         while (try jobs.recv()) is .Ok(job) {
             let child = Frames { scope: job.scope }
             let chunk = produce(job, mut child)
-            std.sync.Mutex.with<Map<u64, StreamState>, ()>(table) { mut streams =>
-                let .Some(state) = streams.remove(job.meta.request_id) else { return }
+            std.sync.Mutex.with<StreamTable, ()>(table) { mut pool =>
+                let .Some(state) = pool.streams.remove(job.meta.request_id) else { return }
                 state.complete(!job.id.is_empty(), move chunk, move child)
-                let _ = streams.put(job.meta.request_id, move state)
+                let _ = pool.streams.put(job.meta.request_id, move state)
             }
             wake.wake()
         }
@@ -155,7 +175,7 @@ layer StreamQueue(limit: u64, move table: std.sync.Mutex<Map<u64, StreamState>>,
 
     fn stop() {
         jobs.close()
-        std.sync.Mutex.with<Map<u64, StreamState>, ()>(table) { mut streams => streams.clear() }
+        std.sync.Mutex.with<StreamTable, ()>(table) { mut pool => pool.streams.clear(); pool.events.clear() }
     }
 }
 

@@ -69,13 +69,26 @@ priv layer Active(meta: http.RequestMeta): App needs { WorkerApp, Pending } {
     }
 }
 
-priv layer Work(router: Router, streaming: bool): http.WorkerHandler needs { Pipeline, WorkerApp, Pending, Streams, std.sys.Fs } {
+priv layer Work(router: Router, streaming: bool, events: bool): http.WorkerHandler needs { Pipeline, WorkerApp, Pending, Streams, std.sys.Fs } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if Pending.cancelled(meta) { return .Abort }
         let input = from_wire(req.wire(), req.rx.view_of())
         let res = provide { Active(meta) } { dispatch(router, Pipeline.middleware(), move input, true, || -> bool { Pending.cancelled(meta) }) }
         if res.is_streaming() {
-            if !streaming { return .Reply(reply(error(500, "No stream producers configured"))) }
+            if res.plan is .Some(.Events { .. }) {
+                // Recheck the final response after middleware. A handler or
+                // after-hook can refuse access after constructing a stream.
+                if res.status != 200 {
+                    res.plan = .None
+                    return .Reply(reply(move res))
+                }
+                if !events { return .Reply(reply(error(500, "Use a live event server"))) }
+                if !res.body.is_empty() || res.header("Content-Type") != .Some("text/event-stream") {
+                    return .Reply(reply(error(500, "Invalid event response")))
+                }
+            } else if !streaming {
+                return .Reply(reply(error(500, "No stream producers configured")))
+            }
             return streaming_reply(meta, req.head.method is .Head, move res)
         }
         .Reply(reply(move res))
@@ -132,6 +145,18 @@ pub fn serve_concurrent(router: Router, name: str, host: str, port: u16, workers
 /// Use the same worker pool with a request-local middleware chain.
 pub fn serve_pipeline(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
     -> Result<(), str> needs { Pipeline, WorkerApp, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
+    provide { Events.None } { serve_live_pipeline(router, name, host, port, workers) }
+}
+
+/// Serve live event channels alongside all ordinary concurrent routes.
+pub fn serve_live(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
+    -> Result<(), str> needs { WorkerApp, Events, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
+    provide { Pipeline.Empty } { serve_live_pipeline(router, name, host, port, workers) }
+}
+
+/// Serve live event channels with a request-local middleware chain.
+pub fn serve_live_pipeline(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
+    -> Result<(), str> needs { Pipeline, WorkerApp, Events, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
     router.validate()?
     workers.validate()?
     let limit = http.WorkerPool.max_workers()
@@ -141,7 +166,10 @@ pub fn serve_pipeline(router: Router, name: str, host: str, port: u16, workers: 
     let count = if workers.count == 0 && workers.producers > 0 {
         std.num.min<u64>(4, std.num.min<u64>(limit - workers.producers, workers.max_in_flight))
     } else { workers.count }
+    let events = Events.options()
+    if events.subscribers > 0 { events.validate()? }
     let config = http.ServerConfig {
+        tick_ms: if events.subscribers > 0 { .Some(events.heartbeat_ms) } else { .None },
         addr: bind_address(host)?, port, max_conns: 512, drain_ms: 1500,
         config: http.Config { max_body: router.max_body, read_progress_ms: 10000 },
     }
@@ -156,6 +184,11 @@ pub fn serve_pipeline(router: Router, name: str, host: str, port: u16, workers: 
     defer { let _ = try signals.close() }
     let (server, handle) = http.BoundServer.bind(move config) catch { e => return .Err("Cannot bind $host ($e)") }
     defer handle.release()
+    if !Events.attach(handle) {
+        server.close()
+        return .Err("Event service is in use by another server")
+    }
+    defer Events.detach()
     let bound = server.port()
     std.sys.Stdio.eprintln(WARNING)
     std.sys.Stdio.write_out("$name · http://$host:$bound\n") catch { e => {
@@ -163,11 +196,11 @@ pub fn serve_pipeline(router: Router, name: str, host: str, port: u16, workers: 
         return .Err("$e")
     }}
     let streams = if workers.producers > 0 { workers.max_in_flight } else { 0u64 }
-    let table = std.sync.Mutex.new<Map<u64, StreamState>>(Map.new())
+    let table = std.sync.Mutex.new<StreamTable>(StreamTable {})
     let jobs = std.sync.Channel.new<StreamJob>(std.num.max<u64>(1, streams * MAX_FRAMES))
     provide {
         InFlight(std.sync.Mutex.new<Map<u32, u64>>(Map.new())), http.SseHub.None,
-        StreamQueue(streams, move table, move jobs, handle.share()), Work(server_router(router), streams > 0),
+        StreamQueue(streams, events, move table, move jobs, handle.share()), Work(server_router(router), streams > 0, events.subscribers > 0),
     } {
         scope {
             let task = fork { pool.run() }

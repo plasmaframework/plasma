@@ -1,0 +1,81 @@
+namespace plasma
+
+test "new event streams follow the latest cursor and resume after a known event" {
+    provide { std.sys.Clock.Fixed, Events.Memory(EventOptions { history: 2 }) } {
+        let req = Request.new("GET", "/watch")
+        let response = event_stream(req, "room:1")
+        assert response.status == 200 && response.is_streaming()
+        assert response.header("Content-Type") == .Some("text/event-stream")
+        assert response.header("Cache-Control") == .Some("no-store")
+        assert response.header("X-Accel-Buffering") == .Some("no")
+        let start = Events.cursor("room:1")
+        let .Ok(first) = Events.publish("room:1", "select", "one") else { assert false; return }
+        let .Ok(second) = Events.publish("room:1", "select", "two") else { assert false; return }
+        assert Events.read("room:1", start) == .Some(ServerEvent { id: first.clone(), event: "select", data: "one" })
+        assert Events.read("room:1", first) == .Some(ServerEvent { id: second.clone(), event: "select", data: "two" })
+        assert Events.read("room:1", second).is_none()
+        let .Ok(third) = Events.publish("room:1", "select", "three") else { assert false; return }
+        assert Events.read("room:1", first) == .Some(ServerEvent { id: second.clone(), event: "select", data: "two" })
+        assert Events.read("room:1", start) == .Some(ServerEvent { id: third.clone(), event: "reset", data: "{}" })
+        assert Events.read("room:1", "unknown") == .Some(ServerEvent { id: third.clone(), event: "reset", data: "{}" })
+        assert Events.cursor("room:1") == third
+    }
+}
+
+test "event subscriptions and publications validate their own limits" {
+    let req = Request.new("GET", "/watch")
+    provide { Events.None } {
+        assert event_stream(req, "room").status == 500
+        assert Events.publish("room", "", "message").is_err()
+    }
+    for bad in [
+        EventOptions { history: 0 }, EventOptions { history: 65 }, EventOptions { channels: 0 },
+        EventOptions { channels: 65 }, EventOptions { subscribers: 0 }, EventOptions { subscribers: 257 },
+        EventOptions { heartbeat_ms: 99 }, EventOptions { heartbeat_ms: 60_001 },
+    ] { assert bad.validate().is_err() }
+    provide { std.sys.Clock.Fixed, Events.Memory(EventOptions { channels: 1 }) } {
+        let method = event_stream(Request.new("POST", "/watch"), "room")
+        assert method.status == 405 && method.header("Allow") == .Some("GET, HEAD")
+        assert event_stream(req, "").status == 400
+        assert event_stream(req, "north pole").status == 400
+        let long = Request.new("GET", "/watch")
+        long.set_header("Last-Event-ID", std.text.repeat("x", 129))
+        assert event_stream(long, "room").status == 400
+        for name in ["reset", "open", "error", "a b", "event\nother", std.text.repeat("x", 65)] {
+            assert Events.publish("bad", name, "injected").is_err()
+        }
+        assert Events.publish("bad", "", std.text.repeat("x", 16384)).is_err()
+        assert Events.publish("bad", "", std.text.repeat("\n", 3000)).is_err()
+        assert Events.publish("bad\rname", "", "data").is_err()
+        assert Events.publish("room:1/north-east_0.1", "message", "ok").is_ok()
+        assert Events.publish("room:2", "", "another").is_err()
+        assert Events.publish("room:1/north-east_0.1", "", "again").is_ok()
+    }
+}
+
+test "event listeners wait without consuming a producer or missing idle wake-ups" {
+    provide { std.sys.Clock.Test, Events.Memory(EventOptions { history: 1 }) } {
+        let listener = EventCursor { channel: "room", cursor: Events.cursor("room") }
+        let wire = std.bytes.Bytes.new()
+        assert listener.step(1000, mut wire) is .More
+        assert wire.to_str()? == ": connected\nid: ${listener.cursor}\n\n"
+        wire.clear()
+        assert listener.step(1000, mut wire) is .Wait
+        assert wire.len() == 0
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        assert listener.step(1000, mut wire) is .More
+        assert wire.to_str()? == ": keepalive\n\n"
+        wire.clear()
+        assert Events.publish("room", "tick", "first").is_ok()
+        assert Events.publish("room", "tick", "second").is_ok()
+        let id = Events.cursor("room")
+        assert listener.step(1000, mut wire) is .More
+        assert wire.to_str()? == "event: reset\nid: $id\ndata: {}\n\n"
+        wire.clear()
+        assert listener.step(1000, mut wire) is .Wait
+        assert Events.publish("room", "", "line 1\r\nline 2\rid: spoof").is_ok()
+        let latest = Events.cursor("room")
+        assert listener.step(1000, mut wire) is .More
+        assert wire.to_str()? == "id: $latest\ndata: line 1\ndata: line 2\ndata: id: spoof\n\n"
+    }
+}

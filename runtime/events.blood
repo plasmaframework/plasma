@@ -1,0 +1,224 @@
+/// A bounded, in-process log for Server-Sent Events. One copy per publication,
+/// one cursor per connection. Idle subscribers do not occupy worker threads.
+namespace plasma
+
+@derive(Copy)
+pub struct EventOptions {
+    pub channels: u64 = 32,
+    pub history: u64 = 32,
+    pub subscribers: u64 = 64,
+    pub heartbeat_ms: u64 = 15000,
+}
+
+@derive(std.Eq, std.Show)
+pub struct ServerEvent {
+    pub event: str,
+    pub data: str,
+    pub id: str,
+}
+
+/// Provide Events.Memory alongside WorkerApp to share the same log across
+/// handlers, background tasks and the reactor. The cursor is opaque.
+pub shareable service Events {
+    fn publish(channel: str, event: str, data: str) -> Result<str, str>
+    fn cursor(channel: str) -> str
+    fn read(channel: str, cursor: str) -> Option<ServerEvent>
+    fn options() -> EventOptions
+    // Server lifecycle. Applications normally only publish and subscribe.
+    fn attach(server: http.ServerHandle) -> bool
+    fn detach()
+}
+
+layer Events.None: Events {
+    fn publish(_channel: str, _event: str, _data: str) -> Result<str, str> { .Err("Events disabled") }
+    fn cursor(_channel: str) -> str { "" }
+    fn read(_channel: str, _cursor: str) -> Option<ServerEvent> { .None }
+    fn options() -> EventOptions { EventOptions { subscribers: 0, heartbeat_ms: 0 } }
+    fn attach(_server: http.ServerHandle) -> bool { true }
+    fn detach() {}
+}
+
+priv struct EventHistory {
+    predecessor: str,
+    entries: Vec<ServerEvent> = [],
+}
+
+priv fn event_store() -> std.sync.Mutex<EventStore> needs { std.sys.Clock } {
+    std.sync.Mutex.new<EventStore>(EventStore { epoch: std.sys.Clock.now() })
+}
+
+priv struct EventStore {
+    epoch: u64,
+    topics: Map<str, EventHistory> = Map.new(),
+    serial: u64 = 0,
+    wake: Option<http.ServerHandle> = .None,
+}
+
+priv fn release_event_server(move server: Option<http.ServerHandle>) {
+    if (move server) is .Some(handle) { handle.release() }
+}
+
+priv fn release_event_store(move store: std.sync.Mutex<EventStore>) {
+    let EventStore { wake, .. } = std.sync.Mutex.into_inner<EventStore>(move store)
+    release_event_server(move wake)
+}
+
+priv fn event_token(value: str, topic: bool) -> bool {
+    let bytes: [u8] = value
+    for b in bytes {
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' { continue }
+        if b == '-' || b == '_' || b == '.' || (topic && (b == '/' || b == ':')) { continue }
+        return false
+    }
+    true
+}
+
+priv fn valid_channel(channel: str) -> bool {
+    channel.len() > 0 && channel.len() <= 96 && event_token(channel, true)
+}
+
+priv fn valid_event(event: str, data: str) -> bool {
+    if event.len() > 64 || !event_token(event, false) || event == "reset" || event == "open" || event == "error" { return false }
+    if data.len() > MAX_CHUNK { return false }
+    // The actual wire format expands every line break to another data field.
+    // Reserve space for two 20-digit unsigned integers and a separator.
+    let buf = std.bytes.Bytes.new()
+    http.sse_event(mut buf, event, "00000000000000000000-00000000000000000000", data)
+    buf.len() <= MAX_CHUNK
+}
+
+priv fn EventHistory.last(log: EventHistory) -> str {
+    if log.entries.is_empty() { return log.predecessor.clone() }
+    log.entries[log.entries.len() - 1].id.clone()
+}
+
+priv fn EventHistory.after(log: EventHistory, cursor: str) -> Option<ServerEvent> {
+    if cursor == log.last() { return .None }
+    if cursor == log.predecessor && !log.entries.is_empty() { return .Some(log.entries[0].clone()) }
+    for i in 1..log.entries.len() {
+        if log.entries[i - 1].id == cursor { return .Some(log.entries[i].clone()) }
+    }
+    // A gap, a foreign cursor, or an ID from a previous process cannot be
+    // silently skipped. Rebase at the tip and ask the client for a snapshot.
+    .Some(ServerEvent { id: log.last(), event: "reset", data: "{}" })
+}
+
+pub layer Events.Memory(config: EventOptions): Events needs { std.sys.Clock } {
+    let store: std.sync.Mutex<EventStore> = event_store()
+    defer release_event_store(move store)
+
+    fn options() -> EventOptions { config }
+
+    fn publish(channel: str, event: str, data: str) -> Result<str, str> {
+        if !valid_channel(channel) || !valid_event(event, data) { return .Err("Invalid event") }
+        config.validate()?
+        let (result, wake) = std.sync.Mutex.with<EventStore, (Result<str, str>, Option<http.ServerHandle>)>(store) { mut state =>
+            if state.topics.len() >= config.channels && !state.topics.contains(channel) {
+                return (.Err("Event channel limit reached"), .None)
+            }
+            let log = state.topics.remove(channel) ?? EventHistory { predecessor: "${state.epoch}-0" }
+            if log.entries.len() == config.history {
+                if (try log.entries.remove(0)) is .Ok(old) { log.predecessor = old.id.clone() }
+            }
+            state.serial += 1
+            let id = "${state.epoch}-${state.serial}"
+            log.entries.push(ServerEvent { id: id.clone(), event: event.clone(), data: data.clone() })
+            let _ = state.topics.put(channel.clone(), move log)
+            let handle: Option<http.ServerHandle> = match state.wake {
+                .None => .None,
+                .Some(h) => .Some(h.share()),
+            }
+            (.Ok(id), move handle)
+        }
+        // ServerHandle.wake can take another mutex. Signal only after releasing
+        // the log, then drop the temporary handle even if shutdown won the race.
+        if (move wake) is .Some(handle) {
+            handle.wake()
+            handle.release()
+        }
+        result
+    }
+
+    fn cursor(channel: str) -> str {
+        std.sync.Mutex.with<EventStore, str>(store) { mut state =>
+            if state.topics.get_view_str(channel) is .Some(log) { return log.last() }
+            "${state.epoch}-0"
+        }
+    }
+
+    fn read(channel: str, cursor: str) -> Option<ServerEvent> {
+        std.sync.Mutex.with<EventStore, Option<ServerEvent>>(store) { mut state =>
+            if state.topics.get_view_str(channel) is .Some(log) { return log.after(cursor) }
+            if cursor == "${state.epoch}-0" { return .None }
+            .Some(ServerEvent { id: "${state.epoch}-0", event: "reset", data: "{}" })
+        }
+    }
+
+    fn attach(server: http.ServerHandle) -> bool {
+        let (bound, old) = std.sync.Mutex.with<EventStore, (bool, Option<http.ServerHandle>)>(store) { mut state =>
+            if state.wake.is_some() { return (false, .None) }
+            (true, std.mem.replace(mut state.wake, .Some(server.share())))
+        }
+        release_event_server(move old)
+        bound
+    }
+
+    fn detach() {
+        let handle = std.sync.Mutex.with<EventStore, Option<http.ServerHandle>>(store) { mut state =>
+            std.mem.replace(mut state.wake, .None)
+        }
+        release_event_server(move handle)
+    }
+}
+
+/// Subscribe after Last-Event-ID or, for a first connection, at the latest
+/// event. No subscription is retained by an in-memory Router.fetch.
+pub fn event_stream(req: Request, channel: str) -> Response needs { Events } {
+    if req.method != "GET" && req.method != "HEAD" {
+        let refusal = error(405, "Expected GET or HEAD")
+        let _ = refusal.set_header("Allow", "GET, HEAD")
+        return move refusal
+    }
+    if !valid_channel(channel) { return error(400, "Invalid event channel") }
+    if Events.options().subscribers == 0 { return error(500, "Events disabled") }
+    let ids = req.headers("Last-Event-ID")
+    if ids.len() > 1 || (!ids.is_empty() && ids[0].len() > 128) { return error(400, "Invalid event cursor") }
+    let cursor = if ids.is_empty() || ids[0].is_empty() { Events.cursor(channel) } else { ids[0].clone() }
+    let res = bytes([], "text/event-stream")
+    let _ = res.set_header("Cache-Control", "no-store")
+    let _ = res.set_header("X-Accel-Buffering", "no")
+    res.plan = .Some(.Events { channel: channel.clone(), cursor })
+    res
+}
+
+fn EventOptions.validate(config: EventOptions) -> Result<(), str> {
+    if config.channels == 0 || config.channels > 64 || config.history == 0 || config.history > 64 ||
+        config.subscribers == 0 || config.subscribers > 256 || config.heartbeat_ms < 100 || config.heartbeat_ms > 60_000 {
+        return .Err("Expected 1–64 event channels and records, 1–256 subscribers and a 100–60000 ms heartbeat")
+    }
+    .Ok(())
+}
+
+struct EventCursor {
+    channel: str,
+    cursor: str,
+    last_ns: Option<u64> = .None,
+}
+
+fn EventCursor.step(mut listener: EventCursor, heartbeat_ms: u64, mut out: std.bytes.Bytes)
+    -> http.PullStep needs { Events, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if Events.read(listener.channel, listener.cursor) is .Some(frame) {
+        http.sse_event(mut out, frame.event, frame.id, frame.data)
+        listener.cursor = frame.id.clone()
+    } else if listener.last_ns is .Some(last) {
+        if now >= last && now - last < heartbeat_ms * 1_000_000 { return .Wait }
+        http.sse_keepalive(mut out)
+    } else {
+        // An ID-only event updates the browser cursor without a message.
+        // Always use an ID known to the log, never an arbitrary request value.
+        out.push_str(": connected\nid: ${listener.cursor}\n\n")
+    }
+    listener.last_ns = .Some(now)
+    .More
+}

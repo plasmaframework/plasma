@@ -1,0 +1,183 @@
+namespace plasma
+
+priv layer LoadSamples: Loader {
+    fn load(key: str, cancelled: || -> bool) -> Result<Vec<u8>, str> {
+        if cancelled() { return .Err("Stopped") }
+        if key == "missing" { return .Err("Unknown source") }
+        .Ok(std.bytes.of_str(key))
+    }
+}
+
+test "loaded values stay in submission order alongside independent failures" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, LoadSamples } {
+        let cache = LoadCache.new()
+        defer cache.close()
+        let jobs = [Load { key: "first" }, Load { key: "missing" }, Load { key: "last" }]
+        let values = cache.load_all(jobs, || -> bool { false }, 2)
+        assert values.len() == 3
+        assert values[0] == .Ok(std.bytes.of_str("first"))
+        assert values[1] == .Err(.Failed("Unknown source"))
+        assert values[2] == .Ok(std.bytes.of_str("last"))
+    }
+}
+
+test "loader cancellation and invalid jobs have one explicit result each" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, LoadSamples } {
+        let cache = LoadCache.new()
+        defer cache.close()
+        assert cache.load_all([], || -> bool { false }).is_empty()
+        let jobs = [Load { key: "" }, Load { key: "late", timeout_ms: 0 },
+                    Load { key: "ok" }, Load { key: std.text.repeat("x", 2049) }]
+        let values = cache.load_all(jobs, || -> bool { false }, 0)
+        assert values[0] == .Err(.InvalidKey)
+        assert values[1] == .Err(.Timeout)
+        assert values[2] == .Ok(std.bytes.of_str("ok"))
+        assert values[3] == .Err(.InvalidKey)
+        let cancelled = cache.load_all(jobs, || -> bool { true })
+        assert cancelled.len() == jobs.len()
+        for item in cancelled { assert item == .Err(.Cancelled) }
+    }
+}
+
+priv layer CountingSources(move count: std.sync.Atomic<u64>): Loader {
+    fn load(key: str, _cancelled: || -> bool) -> Result<Vec<u8>, str> {
+        let n = count.fetch_add(1, .Relaxed) + 1
+        if key == "retry" && n == 1 { return .Err("Upstream unavailable") }
+        .Ok(std.bytes.of_str("$n"))
+    }
+}
+
+priv fn sample(cache: LoadCache, key: str, ttl: u64 = 1000) -> str
+    needs { Loader, std.sys.Clock, std.tasks.Tasks } {
+    let replies = cache.load_all([Load { key: key.clone(), ttl_ms: ttl }], || -> bool { false })
+    let .Ok(bytes) = replies[0] else { return "error" }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+test "loader cache honours the shorter TTL, expiry edge, isolation and explicit opt-in" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, CountingSources(std.sync.Atomic.new<u64>(0)) } {
+        let cache = LoadCache.new()
+        defer cache.close()
+        assert sample(cache, "a") == "1"
+        std.sys.Clock.Test.advance(std.time.millis(999))
+        assert sample(cache, "a") == "1"
+        std.sys.Clock.Test.advance(std.time.millis(1))
+        assert sample(cache, "a", 60_000) == "2"
+        std.sys.Clock.Test.advance(std.time.millis(2))
+        assert sample(cache, "a", 1) == "3"
+        assert sample(cache, "a", 0) == "4"
+        assert sample(cache, "a", 0) == "5"
+        let isolated = LoadCache.new()
+        defer isolated.close()
+        assert sample(isolated, "a") == "6"
+    }
+}
+
+test "loader cache retires failures, bounds stored bytes and evicts oldest first" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, CountingSources(std.sync.Atomic.new<u64>(0)) } {
+        let cache = LoadCache.new(2, 8)
+        defer cache.close()
+        assert sample(cache, "retry") == "error"
+        assert sample(cache, "retry") == "2"
+        assert sample(cache, "retry") == "2"
+        assert sample(cache, "a") == "3"
+        assert sample(cache, "b") == "4"
+        assert sample(cache, "a") == "3"
+        assert sample(cache, "retry") == "5"
+        assert sample(cache, "b") == "4"
+        assert sample(cache, "abcdefghi") == "6"
+        assert sample(cache, "abcdefghi") == "7"
+        assert sample(cache, "ab") == "8"
+        assert sample(cache, "b") == "9"
+    }
+}
+
+priv layer TickingSource: Loader needs { std.sys.Clock.TestControl } {
+    fn load(key: str, cancelled: || -> bool) -> Result<Vec<u8>, str> {
+        if key == "slow" { std.sys.Clock.Test.advance(std.time.seconds(1)) }
+        if cancelled() { return .Err("Stopped") }
+        .Ok(std.bytes.of_str(key))
+    }
+}
+
+test "loader timeout includes queueing, skips late work and leaves siblings alone" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, TickingSource } {
+        let cache = LoadCache.new()
+        defer cache.close()
+        let jobs = [
+            Load { key: "slow", timeout_ms: 1000, ttl_ms: 5000 },
+            Load { key: "queued", timeout_ms: 200 },
+            Load { key: "still ready", timeout_ms: 2000 },
+        ]
+        let values = cache.load_all(jobs, || -> bool { false }, 1)
+        assert values[0] == .Err(.Timeout)
+        assert values[1] == .Err(.Timeout)
+        assert values[2] == .Ok(std.bytes.of_str("still ready"))
+        let again = cache.load_all(jobs, || -> bool { false }, 1)
+        assert again[0] == .Err(.Timeout)
+    }
+}
+
+test "loader consumers receive every index once when cancelling a wider batch" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, LoadSamples } {
+        let cache = LoadCache.new()
+        defer cache.close()
+        let jobs = Vec.filled(128, Load { key: "sample" })
+        let seen = Vec.filled(jobs.len(), false)
+        let delivered = std.sync.Atomic.new<u64>(0)
+        let ready: u64 = 0
+        let stopped: u64 = 0
+        cache.load_each(jobs, || -> bool { delivered.load(.Relaxed) > 0 }, 3,
+            |i: u64, move row: Result<Vec<u8>, LoadError>| {
+                if !seen[i] {
+                    seen[i] = true
+                    if row is .Ok(_) { ready += 1 }
+                    if row is .Err(.Cancelled) { stopped += 1 }
+                }
+                let _ = delivered.fetch_add(1, .Relaxed)
+            })
+        assert delivered.load(.Relaxed) == jobs.len()
+        assert ready == 1 && stopped == jobs.len() - 1
+        assert !std.tasks.scope_cancelled()
+    }
+}
+
+test "loader honours a cancelled parent scope and allows a subsequent batch" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, LoadSamples } {
+        let cache = LoadCache.new()
+        defer cache.close()
+        let jobs = [Load { key: "ready" }]
+        let stopped = scope {
+            std.tasks.scope_token().cancel()
+            cache.load_all(jobs, || -> bool { false })
+        }
+        assert stopped[0] == .Err(.Cancelled)
+        let after = cache.load_all(jobs, || -> bool { false })
+        assert after[0] == .Ok(std.bytes.of_str("ready"))
+    }
+}
+
+test "loader payloads stay owned by the caller after the cache changes" {
+    provide { std.sys.Clock.Live, std.tasks.PoolTasks, LoadSamples } {
+        let cache = LoadCache.new(1, 64)
+        let first = Load { key: "first", ttl_ms: std.u64.MAX, timeout_ms: std.u64.MAX }
+        let replies = cache.load_all([first.clone(), first.clone()], || -> bool { false })
+        let later = sample(cache, "second")
+        cache.close()
+        assert later == "second" && replies.len() == 2
+        assert replies[0] == .Ok(std.bytes.of_str("first"))
+        assert replies[1] == .Ok(std.bytes.of_str("first"))
+    }
+}
+
+test "loader refresh that no longer fits cannot re-expose an older saved value" {
+    provide { std.sys.Clock.Test, std.tasks.PoolTasks, CountingSources(std.sync.Atomic.new<u64>(0)) } {
+        let cache = LoadCache.new(1, 2)
+        defer cache.close()
+        assert sample(cache, "a") == "1"
+        for _ in 0..8 { let _ = sample(cache, "uncached", 0) }
+        std.sys.Clock.Test.advance(std.time.millis(2))
+        assert sample(cache, "a", 1) == "10"
+        assert sample(cache, "a") == "11"
+    }
+}

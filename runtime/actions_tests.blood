@@ -1,0 +1,52 @@
+namespace plasma
+
+test "action revisions require a single safe decimal in a URL-encoded POST" {
+    let req = Request.new("post", "/changes")
+    req.set_body("revision=0")
+    assert req.action_revision() is .None
+    req.set_header("Content-Type", "Application/X-Www-Form-Urlencoded; charset=UTF-8")
+    assert req.action_revision() == .Some(0)
+    req.set_body("value=text&revi%73ion=9007199254740991")
+    assert req.action_revision() == .Some(9007199254740991)
+    for body in ["", "revision", "revision=", "revision=2&revision=2", "revision=+2",
+                 "revision=-1", "revision=1e2", "revision=7.5", "revision=1%00",
+                 "revision=9007199254740992", "revision=18446744073709551616"] {
+        req.set_body(body)
+        assert req.action_revision() is .None
+    }
+    req.set_body("revision=2")
+    req.method = "PUT"
+    assert req.action_revision() is .None
+    req.method = "POST"
+    req.original = "PATCH"
+    assert req.action_revision() is .None
+}
+
+test "action revisions refuse browser writes from other origins" {
+    let req = Request.new("POST", "/changes")
+    req.set_body("revision=1")
+    req.set_header("Content-Type", "application/x-www-form-urlencoded")
+    req.set_header("Host", "example.test:8055")
+    req.set_header("Origin", "http://example.test:8056")
+    assert req.action_revision() is .None
+    req.set_header("Origin", "http://example.test:8055")
+    req.set_header("Sec-Fetch-Site", "same-origin")
+    assert req.action_revision() == .Some(1)
+    req.set_header("Sec-Fetch-Site", "same-site")
+    assert req.action_revision() is .None
+    req.set_header("Sec-Fetch-Site", "cross-site")
+    assert req.action_revision() is .None
+}
+
+test "action snapshots use the same JSON shape on success and conflict" {
+    let saved = action_snapshot(42, "line\n\"one\"")
+    assert saved.status == 200 && saved.header("Cache-Control") == .Some("no-store")
+    assert saved.header("Content-Type") == .Some("application/json")
+    assert saved.body_text() == "{\"revision\":42,\"state\":\"line\\n\\\"one\\\"\"}"
+    let state: Vec<u64> = [1, 2]
+    let conflict = action_snapshot(43, state, 409)
+    assert conflict.status == 409
+    assert conflict.body_text() == "{\"revision\":43,\"state\":[1,2]}"
+    assert action_snapshot(9007199254740992, "unsafe").status == 500
+    assert actions_script().header("Content-Type") == .Some("text/javascript; charset=utf-8")
+}

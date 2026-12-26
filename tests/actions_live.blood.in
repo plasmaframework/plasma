@@ -1,0 +1,112 @@
+namespace app
+
+@derive(std.Json)
+struct State {
+    value: str = "Start",
+    changes: u64 = 0,
+}
+
+struct Record {
+    revision: u64 = 0,
+    state: State = State {},
+}
+
+fn page(record: Record) -> plasma.Response {
+    plasma.html("""
+        <!doctype html><meta charset="utf-8"><title>Actions</title>
+        <form method="post" action="/edit">
+          <input type="hidden" name="revision" value="${record.revision}">
+          <input type="hidden" name="action" value="form">
+          <input type="hidden" name="tag" value="a b">
+          <input type="hidden" name="tag" value="a+b">
+          <textarea name="memo" hidden>first&#10;second</textarea>
+          <label>Value <input name="value" required></label>
+          <button name="submit" value="save">Save</button>
+        </form>
+        <output>${plasma.escape_html(record.state.value)}</output>
+        <p role="alert"></p>
+    """)
+}
+
+fn reply(mut record: Record, req: plasma.Request) -> plasma.Response {
+    if req.route == "home" { return page(record) }
+    if req.route == "record" { return plasma.action_snapshot(record.revision, record.state) }
+    if req.route == "push" {
+        let event = plasma.ActionSnapshot<State> { revision: record.revision, state: record.state.clone() }
+        let body = "event: change\ndata: ${std.json.encode(event)}\n\n"
+        return plasma.bytes(std.bytes.of_str(body), "text/event-stream")
+    }
+    let .Some(revision) = req.action_revision() else { return plasma.error(400, "Invalid revision") }
+    let enhanced = req.header("Accept") == .Some("application/json")
+    if enhanced && req.header("X-Custom-Key") != .Some("demo") { return plasma.error(403, "Missing key") }
+    if record.revision != revision { return plasma.action_snapshot(record.revision, record.state, 409) }
+    let form = req.form_data()
+    if form.get("action") == .Some("form") &&
+       (form.get("submit") != .Some("save") || std.text.join(form.get_all("tag"), "|") != "a b|a+b") {
+        return plasma.error(422, "Form controls changed")
+    }
+    if form.has("memo") && form.get("memo") != .Some("first\r\nsecond") {
+        return plasma.error(422, "Changed form line endings")
+    }
+    let value = form.get("value") ?? ""
+    if value.trim().is_empty() { return plasma.error(422, "Enter a value") }
+    if value == "redirect" { return plasma.redirect("/moved", 307) }
+    if value == "markup" { return plasma.html("<p>Not JSON</p>") }
+    if value == "old" { return plasma.action_snapshot(revision, record.state) }
+    if value == "broken" { return plasma.bytes(std.bytes.of_str("{"), "application/json") }
+    record.state.value = value.trim().clone()
+    record.state.changes += 1
+    record.revision += 1
+    if !enhanced { return plasma.redirect("/", 303) }
+    plasma.action_snapshot(record.revision, record.state)
+}
+
+// Hold a request on either side of the atomic commit. Each run uses its own
+// directory. Do not keep the record lock while another request is waiting.
+fn gate(name: str, cancelled: || -> bool) -> bool needs { std.sys.Fs } {
+    let _ = try std.sys.write_text("started-$name", "")
+    let flag = std.sync.WaitFlag.new()
+    defer flag.close()
+    for _ in 0..5000 {
+        if cancelled() { return false }
+        if std.sys.Fs.exists("release-$name") ?? false { return true }
+        let _ = flag.wait_timeout(5_000_000)
+    }
+    false
+}
+
+priv fn close(move records: std.sync.Mutex<Record>) {
+    let _ = std.sync.Mutex.into_inner<Record>(move records)
+}
+
+layer Example(move records: std.sync.Mutex<Record>): plasma.WorkerApp needs { std.sys.Fs } {
+    defer close(move records)
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "module" { return plasma.actions_script() }
+        let wait = req.form_data().get("gate") ?? ""
+        if (wait == "before" || wait == "timeout" || wait == "dispose") && !gate(wait, cancelled) {
+            return plasma.error(503, "Cancelled")
+        }
+        let res = std.sync.Mutex.with<Record, plasma.Response>(records) { mut record =>
+            if cancelled() { return plasma.error(503, "Cancelled") }
+            reply(mut record, req)
+        }
+        if wait == "after" && !gate(wait, cancelled) { return plasma.error(503, "Cancelled") }
+        res
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Example(std.sync.Mutex.new<Record>(Record {})) } {
+        let routes = plasma.Router.new()
+        routes.add("GET", "/", "home")
+        routes.add("GET", "/record", "record")
+        routes.add("GET", "/push", "push")
+        routes.add("GET", "/actions.js", "module")
+        routes.add("POST", "/edit", "edit")
+        match plasma.serve_concurrent(routes, "Actions", "127.0.0.1", 0, plasma.Workers { count: 3 }) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

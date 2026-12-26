@@ -12,6 +12,7 @@ struct FrameSource {
 }
 
 enum StreamPlan {
+    Events { channel: str, cursor: str },
     Bytes(str),
     Frames { sources: Vec<FrameSource>, count: u64 },
 }

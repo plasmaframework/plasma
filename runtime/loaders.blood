@@ -1,0 +1,214 @@
+/// Parallel, application-defined reads. The framework has no built-in
+/// interpretation of keys as SQL, paths or network destinations.
+namespace plasma
+
+pub shareable service Loader {
+    fn load(key: str, cancelled: || -> bool) -> Result<Vec<u8>, str>
+}
+
+/// Timeouts include queueing and waiting for another request. Positive TTLs
+/// opt into sharing. Include every input that can affect the value in the key.
+pub struct Load {
+    pub key: str,
+    pub timeout_ms: u64 = 30_000,
+    pub ttl_ms: u64 = 0,
+}
+
+@derive(std.Eq, std.Show)
+pub enum LoadError { InvalidKey, Cancelled, Timeout, Failed(str) }
+
+priv struct LoadEntry {
+    key: str,
+    bytes: Vec<u8>,
+    stored_ns: u64,
+    ttl_ns: u64,
+}
+
+/// Share one cache within an application's trust boundary. Closing consumes
+/// the cache. Each user of a shared value receives its own byte vector.
+pub struct LoadCache {
+    priv values: std.sync.Mutex<Vec<LoadEntry>>,
+    priv flights: std.sync.SingleFlight<str, Vec<u8>, LoadError>,
+    priv max_entries: u64,
+    priv max_bytes: u64,
+}
+
+pub fn LoadCache.new(max_entries: u64 = 64, max_bytes: u64 = 16_777_216) -> LoadCache {
+    LoadCache {
+        values: std.sync.Mutex.new<Vec<LoadEntry>>([]),
+        flights: std.sync.SingleFlight.new<str, Vec<u8>, LoadError>(),
+        max_entries,
+        max_bytes,
+    }
+}
+
+pub fn LoadCache.close(move cache: LoadCache) {
+    let LoadCache { values, flights, .. } = move cache
+    flights.release()
+    let _ = std.sync.Mutex.into_inner<Vec<LoadEntry>>(move values)
+}
+
+priv fn LoadEntry.fresh(row: LoadEntry, now: u64, ttl_ns: u64) -> bool {
+    now >= row.stored_ns && now - row.stored_ns < std.num.min<u64>(row.ttl_ns, ttl_ns)
+}
+
+priv fn LoadCache.peek(cache: LoadCache, key: str, now: u64, ttl_ns: u64) -> Option<Vec<u8>> {
+    std.sync.Mutex.with<Vec<LoadEntry>, Option<Vec<u8>>>(cache.values) { mut saved =>
+        for row in saved {
+            if row.key == key && row.fresh(now, ttl_ns) { return .Some(row.bytes.clone()) }
+        }
+        .None
+    }
+}
+
+// Evict expired entries first, then the oldest insertions. Count keys as
+// well as payloads. A large value still reaches callers without being saved.
+priv fn LoadCache.remember(cache: LoadCache, key: str, bytes: Vec<u8>, now: u64, ttl_ns: u64) {
+    let size = key.len() + bytes.len()
+    if cache.max_entries == 0 { return }
+    std.sync.Mutex.with<Vec<LoadEntry>, ()>(cache.values) { mut saved =>
+        saved.retain { row => row.key != key && row.fresh(now, row.ttl_ns) }
+        if size > cache.max_bytes { return }
+        let drop = saved.len()
+        let room = cache.max_bytes - size
+        while drop > 0 && saved.len() - drop < cache.max_entries - 1 {
+            let row = saved[drop - 1]
+            let used = row.key.len() + row.bytes.len()
+            if used > room { break }
+            room -= used
+            drop -= 1
+        }
+        saved.drop_front(drop)
+        saved.push(LoadEntry { key: key.clone(), bytes: bytes.clone(), stored_ns: now, ttl_ns })
+    }
+}
+
+priv fn load_stop(deadline: u64) -> Option<LoadError> needs { std.sys.Clock } {
+    if std.tasks.scope_cancelled() { return .Some(.Cancelled) }
+    if std.sys.Clock.now() >= deadline { return .Some(.Timeout) }
+    .None
+}
+
+priv fn LoadCache.read(cache: LoadCache, key: str, deadline: u64, ttl_ns: u64)
+    -> Result<Vec<u8>, LoadError> needs { Loader, std.sys.Clock } {
+    if load_stop(deadline) is .Some(reason) { return .Err(reason) }
+    // Another reader may have populated the cache while we were claiming
+    // the flight. Never hold the mutex while running application code.
+    if ttl_ns > 0 {
+        if cache.peek(key, std.sys.Clock.now(), ttl_ns) is .Some(value) { return .Ok(move value) }
+    }
+    let reply = Loader.load(key, || -> bool { load_stop(deadline).is_some() })
+    if load_stop(deadline) is .Some(reason) { return .Err(reason) }
+    match move reply {
+        .Ok(bytes) => {
+            if ttl_ns > 0 { cache.remember(key, bytes, std.sys.Clock.now(), ttl_ns) }
+            .Ok(move bytes)
+        },
+        .Err(message) => .Err(.Failed(move message)),
+    }
+}
+
+priv fn LoadCache.resolve(cache: LoadCache, job: Load, deadline: u64, ttl: u64)
+    -> Result<Vec<u8>, LoadError> needs { Loader, std.sys.Clock } {
+    if ttl == 0 { return cache.read(job.key, deadline, 0) }
+    loop {
+        if load_stop(deadline) is .Some(reason) { return .Err(reason) }
+        let reply = try {
+            cache.flights.run_cloned(job.key.clone()) { => cache.read(job.key, deadline, ttl) }?
+        } catch { _ => return .Err(.Cancelled) }
+        if load_stop(deadline) is .Some(reason) { return .Err(reason) }
+        // A cancelled or timed-out leader does not own its followers' budgets.
+        if reply is .Err(.Cancelled) || reply is .Err(.Timeout) { continue }
+        return move reply
+    }
+}
+
+priv fn LoadCache.run(cache: LoadCache, job: Load, start: u64)
+    -> Result<Vec<u8>, LoadError> needs { Loader, std.sys.Clock, std.tasks.Tasks } {
+    if job.key.is_empty() || job.key.len() > 2048 { return .Err(.InvalidKey) }
+    let deadline = std.u64.saturating_add(start, std.u64.saturating_mul(job.timeout_ms, 1_000_000))
+    if load_stop(deadline) is .Some(reason) { return .Err(reason) }
+    let ttl = std.u64.saturating_mul(job.ttl_ms, 1_000_000)
+    if ttl > 0 && cache.peek(job.key, std.sys.Clock.now(), ttl) is .Some(value) {
+        if load_stop(deadline) is .Some(reason) { return .Err(reason) }
+        return .Ok(move value)
+    }
+    let now = std.sys.Clock.now()
+    if now >= deadline { return .Err(.Timeout) }
+    if std.tasks.Tasks.width() == 1 { return cache.resolve(job, deadline, ttl) }
+    try {
+        with_timeout(std.time.nanos(deadline - now)) { cache.resolve(job, deadline, ttl) }
+    } catch { _ => .Err(.Timeout) }
+}
+
+priv struct LoadFinished {
+    index: u64,
+    result: Result<Vec<u8>, LoadError>,
+}
+
+// A deterministic or WebAssembly scheduler can run forks inline. It cannot
+// wait on a full output channel until the submission task drains it.
+priv fn LoadCache.next(cache: LoadCache, jobs: [Load], start: u64, ready: std.sync.Channel<LoadFinished>,
+                       stopped: bool, serial: bool, index: u64)
+    -> Result<LoadFinished, std.sync.RecvTimeoutError> needs { Loader, std.sys.Clock, std.tasks.Tasks } {
+    if stopped { return .Ok(LoadFinished { index, result: .Err(.Cancelled) }) }
+    if serial { return .Ok(LoadFinished { index, result: cache.run(jobs[index], start) }) }
+    ready.recv_timeout(5_000_000)
+}
+
+/// Run independent reads with a per-batch concurrency limit of 1 to 32.
+/// Calls to done are serial on the submitting task, in completion order.
+/// Each index receives exactly one outcome, including unstarted jobs.
+pub fn LoadCache.load_each(cache: LoadCache, jobs: [Load], cancelled: || -> bool, max_in_flight: u64,
+                           done: (u64, move Result<Vec<u8>, LoadError>) -> ())
+    needs { Loader, std.sys.Clock, std.tasks.Tasks } {
+    if jobs.len() == 0 { return }
+    let start = std.sys.Clock.now()
+    let width = std.num.min<u64>(jobs.len(), std.num.clamp<u64>(max_in_flight, 1, 32))
+    let ready = std.sync.Channel.new<LoadFinished>(width)
+    defer ready.release()
+    let delivered = Vec.filled(jobs.len(), false)
+    let stopped = cancelled() || std.tasks.scope_cancelled()
+    scope {
+        let serial = std.tasks.Tasks.width() == 1
+        let skip = stopped || serial
+        let task = fork {
+            if !skip {
+                std.tasks.for_n_unordered(jobs.len(), width) { index =>
+                    let result = cache.run(jobs[index], start)
+                    let _ = ready.send(LoadFinished { index, result: move result })
+                }
+            }
+            ready.close()
+        }
+        let next: u64 = 0
+        let pending = jobs.len()
+        while pending > 0 {
+            if !stopped && (cancelled() || std.tasks.scope_cancelled()) {
+                std.tasks.scope_token().cancel()
+                ready.close()
+                stopped = true
+            }
+            if stopped || serial { while delivered[next] { next += 1 } }
+            let .Ok(item) = cache.next(jobs, start, ready, stopped, serial, next) else {
+                if ready.is_closed() && ready.len() == 0 { stopped = true }
+                continue
+            }
+            let LoadFinished { index, result } = move item
+            delivered[index] = true
+            pending -= 1
+            done(index, move result)
+        }
+        std.tasks.Task.join_ok<()>(move task)
+    }
+}
+
+/// Retain all results in submission order, even when some reads fail.
+pub fn LoadCache.load_all(cache: LoadCache, jobs: [Load], cancelled: || -> bool, max_in_flight: u64 = 4)
+    -> Vec<Result<Vec<u8>, LoadError>> needs { Loader, std.sys.Clock, std.tasks.Tasks } {
+    let rows: Vec<Result<Vec<u8>, LoadError>> = Vec.filled(jobs.len(), .Err(.Cancelled))
+    cache.load_each(jobs, cancelled, max_in_flight, |index: u64, move result: Result<Vec<u8>, LoadError>| {
+        rows[index] = move result
+    })
+    rows
+}

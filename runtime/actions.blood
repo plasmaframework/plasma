@@ -1,0 +1,271 @@
+namespace plasma
+
+// Ordinary JSON numbers must round-trip through Number.isSafeInteger.
+priv const MAX_ACTION_REVISION: u64 = 9_007_199_254_740_991
+
+/// Read one conditional revision from a direct HTTP form post. Check
+/// authorisation separately. Compare and update in the same transaction.
+pub fn Request.action_revision(req: Request) -> Option<u64> {
+    if req.method != "POST" || req.original_method() != "POST" ||
+        !req.has_media_type(FORM_TYPE) || req.cross_site() ||
+        (req.header("Sec-Fetch-Site") ?? "same-origin") != "same-origin" {
+        return .None
+    }
+    for name in ["Origin", "Host", "Sec-Fetch-Site", "Content-Type"] {
+        if req.headers(name).len() > 1 { return .None }
+    }
+    let values = req.form_data().get_all("revision")
+    if values.len() != 1 || values[0].is_empty() { return .None }
+    for c in values[0].chars() {
+        if c < '0' || c > '9' { return .None }
+    }
+    let parsed: Option<u64> = try std.num.parse_u64(values[0])
+    if parsed is .Some(value) && value <= MAX_ACTION_REVISION { return parsed }
+    .None
+}
+
+/// A complete authoritative record, also suitable for a server-sent event.
+@derive(std.Json, Copy)
+pub struct ActionSnapshot<T> {
+    pub revision: u64,
+    pub state: T,
+}
+
+/// Return the committed state after a write, or the current state on 409.
+pub fn action_snapshot<T: std.Json + std.Clone>(revision: u64, state: T, status: u16 = 200) -> Response {
+    if revision > MAX_ACTION_REVISION { return error(500, "Revision out of range") }
+    let res = json(ActionSnapshot<T> { revision, state: state.clone() }, status)
+    let _ = res.set_header("Cache-Control", "no-store")
+    res
+}
+
+/// Serve this ES module from a same-origin GET route.
+pub fn actions_script() -> Response {
+    let source = r#"
+// A snapshot is one complete record. Never expose the caller's mutable object.
+function isRecord(value) {
+  return Number.isSafeInteger(value?.revision) && value.revision >= 0 &&
+    Object.hasOwn(value, 'state') && value.state !== undefined
+}
+
+function snapshot(value) {
+  return { revision: value.revision, state: structuredClone(value.state) }
+}
+
+function localURL(path) {
+  const url = new URL(path, location.href)
+  if (url.origin !== location.origin || !/^https?:$/.test(url.protocol) ||
+      url.username || url.password) throw TypeError('Expected a same-origin action URL')
+  return url.href
+}
+
+function failure(error, status = 0) {
+  return { ok: false, status, error }
+}
+
+// Opt in only for a conventional POST back to this action. Leave submitter
+// overrides, files and other browsing contexts to native form submission.
+function formFields(form, button, action) {
+  const attr = (node, key) => Element.prototype.getAttribute.call(node, key)
+  const option = key => (button && attr(button, 'form' + key)) ?? attr(form, key)
+  if (document.querySelector('base') || button?.type === 'image' ||
+      option('method')?.toLowerCase() !== 'post' ||
+      (option('enctype') ?? 'application/x-www-form-urlencoded').toLowerCase() !== 'application/x-www-form-urlencoded' ||
+      (option('target') && option('target').toLowerCase() !== '_self') ||
+      /\bnoreferrer\b/i.test(attr(form, 'rel') ?? '')) return
+  try {
+    if (localURL(option('action') || location.href) !== action) return
+  } catch { return }
+  // Native URL-encoded forms submit CRLF even for a textarea containing LF.
+  const normalise = text => text.replace(/\r\n?|\n/g, '\r\n')
+  const fields = new URLSearchParams()
+  for (const [name, value] of new FormData(form, button)) {
+    if (typeof value !== 'string') return
+    fields.append(normalise(name), normalise(value))
+  }
+  return fields
+}
+
+// Apply one action at a time. A later write uses the revision returned by
+// its predecessor. An explicit revision (e.g. a hidden form field) stays fixed.
+export function createActions({ initial, action, signal, headers, optimistic = state => state,
+                                timeout = 15000, maxPending = 32 }) {
+  if (!action || typeof optimistic !== 'function' || !Number.isSafeInteger(timeout) ||
+      timeout < 1 || timeout > 2147483647 || !Number.isSafeInteger(maxPending) || maxPending < 1)
+    throw TypeError('Expected an action URL, reducer and positive queue and timeout limits')
+  if (!isRecord(initial)) throw TypeError('Expected a revision and state')
+  const url = localURL(action)
+  const requestHeaders = new Headers(headers)
+  requestHeaders.set('Accept', 'application/json')
+  requestHeaders.set('Content-Type', 'application/x-www-form-urlencoded;charset=UTF-8')
+  const lifetime = new AbortController()
+  const subscribers = new Set()
+  const queue = []
+  let base = snapshot(initial)
+  let current = { ...base, pending: 0, error: null }
+  let active
+
+  function accept(record) {
+    if (!isRecord(record) || record.revision <= base.revision) return false
+    base = snapshot(record)
+    return true
+  }
+
+  function notify(error = null) {
+    let state = base.state
+    for (const item of queue) {
+      // A push can precede the HTTP reply. Once the revision advances, the
+      // old conditional write was either included or has lost the race.
+      if (item.sent !== undefined && item.sent < base.revision) continue
+      if (item.expected !== undefined && item.expected !== base.revision) continue
+      try {
+        const next = optimistic(structuredClone(state), new URLSearchParams(item.fields))
+        if (next === undefined) throw TypeError('Missing optimistic state')
+        state = structuredClone(next)
+      } catch (cause) {
+        // The reducer is display-only. A bad prediction must never strand
+        // a queue or overwrite the last confirmed state.
+        window.dispatchEvent(new CustomEvent('plasma:error', { detail: cause }))
+      }
+    }
+    const change = current = { revision: base.revision, state, pending: queue.length, error }
+    for (const observe of [...subscribers]) {
+      if (current !== change) break
+      if (!subscribers.has(observe)) continue
+      try { observe(structuredClone(change)) }
+      catch (cause) { window.dispatchEvent(new CustomEvent('plasma:error', { detail: cause })) }
+    }
+  }
+
+  async function send(item, controller) {
+    item.sent = base.revision
+    if (item.expected !== undefined && item.expected !== item.sent)
+      return failure('This record changed elsewhere.', 409)
+    const body = new URLSearchParams(item.fields)
+    body.set('revision', String(item.sent))
+    const timer = setTimeout(() => controller.abort(), timeout)
+    try {
+      const response = await fetch(url, {
+        method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+        cache: 'no-store', headers: requestHeaders, body, signal: controller.signal
+      })
+      const { status } = response
+      if (!/^application\/json(?:;|$)/i.test(response.headers.get('Content-Type') ?? ''))
+        return failure('Expected a JSON action response.', status)
+      const record = await response.json().catch(() => null)
+      if (controller.signal.aborted) return failure('Could not confirm the change.')
+      if (status === 409) {
+        if (!isRecord(record)) return failure('Expected a conflict snapshot.', status)
+        accept(record)
+        return failure('This record changed elsewhere.', status)
+      }
+      if (!response.ok)
+        return failure(typeof record?.error === 'string' ? record.error : 'Action rejected.', status)
+      if (!isRecord(record) || record.revision <= item.sent)
+        return failure('Expected a newer action snapshot.', status)
+      accept(record)
+      return { ok: true, status, revision: record.revision, error: null }
+    } catch {
+      // A lost reply does not prove the write failed. Never retry it here.
+      return failure('Could not confirm the change.')
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+
+  async function drain() {
+    if (active || !queue.length) return
+    const item = queue[0]
+    active = new AbortController()
+    const result = await send(item, active)
+    if (lifetime.signal.aborted) return
+    queue.shift()
+    active = null
+    item.resolve(result)
+    notify(result.error)
+    drain()
+  }
+
+  function submit(input, { key } = {}) {
+    if (lifetime.signal.aborted) return Promise.resolve({ ...failure(null), aborted: true })
+    if (input instanceof FormData) {
+      for (const value of input.values()) if (typeof value !== 'string')
+        throw TypeError('Actions accept text fields only')
+    }
+    const fields = new URLSearchParams(input)
+    const revisions = fields.getAll('revision')
+    const expected = revisions.length ? Number(revisions[0]) : undefined
+    if (revisions.length && (revisions.length !== 1 || !/^[0-9]+$/.test(revisions[0]) ||
+        !Number.isSafeInteger(expected))) {
+      const result = failure('Expected one non-negative integer revision.')
+      notify(result.error)
+      return Promise.resolve(result)
+    }
+    // A key lets a busy control replace its own queued intent. Never assume
+    // that aborting a request already on the wire will undo a server write.
+    if (key !== undefined) {
+      const at = queue.findIndex(item => item.key === key && item.sent === undefined)
+      if (at !== -1) queue.splice(at, 1)[0].resolve({ ...failure(null), superseded: true })
+    }
+    if (queue.length >= maxPending) {
+      const result = failure('Too many pending changes.')
+      notify(result.error)
+      return Promise.resolve(result)
+    }
+    const result = new Promise(resolve => queue.push({ fields, expected, key, resolve }))
+    notify()
+    drain()
+    return result
+  }
+
+  function apply(record) {
+    if (lifetime.signal.aborted || !accept(record)) return false
+    notify(current.error)
+    return true
+  }
+
+  function subscribe(observe) {
+    if (lifetime.signal.aborted) return () => {}
+    subscribers.add(observe)
+    try { observe(structuredClone(current)) }
+    catch (error) { subscribers.delete(observe); throw error }
+    return () => subscribers.delete(observe)
+  }
+
+  function enhance(form) {
+    let attached = true
+    const listener = event => {
+      if (event.defaultPrevented || event.target !== form) return
+      const fields = formFields(form, event.submitter, url)
+      if (!fields) return
+      event.preventDefault()
+      const expected = fields.get('revision')
+      submit(fields).then(result => {
+        if (!attached || !result.ok || expected === null || lifetime.signal.aborted) return
+        const revision = Element.prototype.querySelector.call(form, 'input[type=hidden][name=revision]')
+        if (revision?.value === expected) revision.value = String(result.revision)
+      })
+    }
+    EventTarget.prototype.addEventListener.call(form, 'submit', listener, { signal: lifetime.signal })
+    return () => {
+      attached = false
+      EventTarget.prototype.removeEventListener.call(form, 'submit', listener)
+    }
+  }
+
+  function dispose() {
+    if (lifetime.signal.aborted) return
+    lifetime.abort()
+    active?.abort()
+    subscribers.clear()
+    for (const item of queue.splice(0)) item.resolve({ ...failure(null), aborted: true })
+    current = { ...base, pending: 0, error: null }
+  }
+
+  if (signal?.aborted) dispose()
+  else signal?.addEventListener('abort', dispose, { once: true, signal: lifetime.signal })
+  return { get snapshot() { return structuredClone(current) }, subscribe, submit, apply, enhance, dispose }
+}
+"#
+    bytes(std.bytes.of_str(source), "text/javascript; charset=utf-8")
+}
