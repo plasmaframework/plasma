@@ -8,7 +8,7 @@ Plasma is a web framework written in [Blood](https://blood-lang.org/). Use the s
 
 ## Create a project
 
-Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
+Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
 
 You can [download Plasma v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) for Apple silicon or ARM64 Linux with glibc. These archives are unsigned. Check the SHA-256 against the release checksums, extract the matching archive and add the directory containing `plasma` to your `PATH`.
 

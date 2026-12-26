@@ -2,9 +2,7 @@ namespace plasma
 
 /// Escape text for HTML content and quoted attributes.
 pub fn escape_html(value: str) -> str {
-    let out = http.HtmlBuf.with_capacity(value.len)
-    out.text(value)
-    http.SafeHtml.into_str(http.HtmlBuf.finish(move out))
+    html.escape_text(value)
 }
 
 /// Bindings for trusted templates. Use text for application data. Use trusted

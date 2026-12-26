@@ -1,6 +1,6 @@
 # Plasma
 
-> Plasma v0.1.0-alpha.1 is an experimental web framework inspired by Remix 3.5. Use Blood 0.0.22. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript. Do not use in production.
+> Plasma v0.1.0-alpha.1 is an experimental web framework inspired by Remix 3.5. Use Blood 0.0.23. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript. Do not use in production.
 
 ## First project
 

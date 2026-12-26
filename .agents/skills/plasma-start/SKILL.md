@@ -10,7 +10,7 @@ Check for `plasma.json` first. In an existing app, read its `entry`, `binary` an
 
 ## Obtain the CLI
 
-Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.22. A first build needs Git, a C toolchain and access to pinned packages. If Plasma is missing, build it in a separate checkout. Use an existing compatible checkout when available.
+Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.23. A first build needs Git, a C toolchain and access to pinned packages. If Plasma is missing, build it in a separate checkout. Use an existing compatible checkout when available.
 
 ```sh
 git clone https://github.com/plasmaframework/plasma.git

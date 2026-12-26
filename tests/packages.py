@@ -100,6 +100,17 @@ def wire(app):
         workspace.read_text().replace('["runtime", "client", "app"]', '["client"]')
     )
     shutil.copyfile(BLOOD / 'tests/wire.blood.in', app / 'client/probe.blood')
+    # Without the runtime, html becomes an indirect HTTP dependency. Blood
+    # drops its direct ref. Retain the exact revision, digest and capabilities.
+    lock = app / 'package.lock'
+    before = lock.read_bytes()
+    expected, changed = re.subn(
+        rb'(name: "html"\n[^\n]*\n[^\n]*\n)      ref: "refs/tags/v[^"]+"\n',
+        rb'\1', before,
+    )
+    assert changed == 1
+    run(app, 'blood', 'pkg', 'lock', '--offline')
+    assert lock.read_bytes() == expected
     run(app, 'blood', 'build', 'plasma.client.main', '-o', 'probe')
     ready = Barrier(2, timeout=4)
     posted, release = Event(), Event()

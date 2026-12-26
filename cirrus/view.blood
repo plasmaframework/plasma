@@ -12,9 +12,10 @@ priv fn item_at(value: std.json.Value, i: u64) -> Result<view std.json.Value, st
     .Ok(item)
 }
 
-priv fn text(value: std.json.Value, key: str) -> Result<view str, str> from { value } {
+// Pass owned field text across the package boundary into Plasma’s HTML helpers.
+priv fn text(value: std.json.Value, key: str) -> Result<str, str> {
     let .Some(s) = field(value, key)?.as_str_view() else { return .Err("Expected text for ${key}") }
-    .Ok(s)
+    .Ok(s.to_owned())
 }
 
 priv fn text_at(values: std.json.Value, i: u64) -> Result<view str, str> from { values } {
@@ -346,7 +347,7 @@ priv fn render_page(shell: str, template: str, model: std.json.Value) -> Result<
         cards.push(card(template, place, city)?)
     }
     let warning = if model.get_view("error") is .Some(message) && message.as_str_view() is .Some(s) {
-        "<p role=\"alert\">${plasma.escape_html(s)}</p>"
+        "<p role=\"alert\">${plasma.escape_html(s.to_owned())}</p>"
     } else { "" }
     let fields = plasma.HtmlFields.new()
     fields.text("ids", ids)

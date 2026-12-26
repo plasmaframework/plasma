@@ -1,6 +1,10 @@
 # Working on Plasma
 
-Start with [Blood 0.0.22](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
+Start with [Blood 0.0.23](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
+
+### Moving from Blood 0.0.22
+
+Blood 0.0.23 requires the new workspace pin and cache receipts. Fetch packages in both workspaces, then rebuild the CLI before generating an app. The runtime declares the HTML package directly. The client uses it through HTTP. A client-only consumer needs a lockfile resolved for its own workspace.
 
 ## Local checks
 

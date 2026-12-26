@@ -4,11 +4,11 @@ A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](ht
 
 [Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1)
 
-> **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.22/.github/SECURITY.md). Use disposable data and keep this out of production.
+> **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.23/.github/SECURITY.md). Use disposable data and keep this out of production.
 
 ## Get started
 
-Install [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
+Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
 
 **Use a prebuilt CLI.** Download the unsigned ARM64 archive for Apple silicon or Linux with glibc and the accompanying `SHA256SUMS`. Compare its SHA-256 digest using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract to an empty directory, add that directory to PATH and run `plasma --version`. Expect `0.1.0-alpha.1`. Keep the licences with the executable.
 
