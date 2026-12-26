@@ -48,7 +48,7 @@ def compare(row, actual, adapter):
 
 def check(app, binary):
     fixtures = json.loads(subprocess.check_output(['node', ORACLE], cwd=ROOT, timeout=30))
-    expected = {'routes': 43, 'observations': 156, 'links': 50, 'invalid': 16}
+    expected = {'routes': 53, 'observations': 191, 'links': 59, 'invalid': 16}
     assert {name: len(rows) for name, rows in fixtures.items()} == expected
     routes = json.dumps(fixtures['routes'])
     cases, links, invalid = (fixtures[key] for key in ('observations', 'links', 'invalid'))

@@ -17,6 +17,19 @@ priv fn link_route(mut table: Map<str, u64>, key: str, id: u64) -> u64 {
     previous
 }
 
+// A literal is an index key only if every possible continuation ends
+// its segment. In /catalog(/:id) the included group starts with '/', but
+// /chart(/:id).json extends the literal when the group is omitted.
+priv fn ends_segment(tokens: [RouteToken], after: u64) -> bool {
+    let at = after
+    while at < tokens.len() && tokens[at].op == .Open {
+        // Compiled groups are nonempty and always jump forwards.
+        if tokens[at + 1].op != .Slash { return false }
+        at = tokens[at].jump
+    }
+    at == tokens.len() || tokens[at].op == .Slash
+}
+
 priv fn index_route(mut index: RouteIndex, program: RoutePattern, id: u64) -> u64 {
     let literal = ""
     let exact = for token in program.tokens {
@@ -36,8 +49,7 @@ priv fn index_route(mut index: RouteIndex, program: RoutePattern, id: u64) -> u6
             if segment > 2 { break }
         } else if token.op == .Open || token.op == .Rest {
             break
-        } else if token.op == .Text && i > 0 && tokens[i - 1].op == .Slash &&
-            (i + 1 == tokens.len() || tokens[i + 1].op == .Slash) {
+        } else if token.op == .Text && i > 0 && tokens[i - 1].op == .Slash && ends_segment(tokens, i + 1) {
             if segment == 1 { return link_route(mut index.first, token.text, id) }
             if segment == 2 { return link_route(mut index.second, token.text, id) }
         }

@@ -114,6 +114,12 @@ pub fn Router.validate(router: Router) -> Result<(), str> {
     if router.problem.len() > 0 { .Err(router.problem.clone()) } else { .Ok(()) }
 }
 
+priv fn worker_shape(mut patterns: Vec<str>, mut seen: Set<str>, move path: str, slots: u64) {
+    if slots > 16 || !safe_route_path(path) || seen.contains(path) { return }
+    seen.insert(path.clone())
+    patterns.push(move path)
+}
+
 // The Blood worker accepts encoded slashes only in named placeholder
 // segments. Preserve regular literal segments, generalise mixed captures
 // and leave final validation to the route program. Non-encoded requests
@@ -170,15 +176,25 @@ fn Router.worker_patterns(router: Router) -> Vec<str> {
                             variable = true
                         }
                     },
-                    .Rest => { part = "*rest"; rest = true },
+                    .Rest => {
+                        // A mixed segment such as :stem.*tail must keep its
+                        // variable for encoded separators. Replacing the whole
+                        // segment with a wildcard can also collide with /*path.
+                        if !variable { part = "*rest" }
+                        rest = true
+                    },
                 }
                 i += 1
             }
-            path.push(part)
-            if captures > 0 && captures <= 16 && !(captures == 16 && rest) &&
-                safe_route_path(path) && !seen.contains(path) {
-                seen.insert(path.clone())
-                patterns.push(move path)
+            if captures > 0 {
+                path.push(part)
+                if rest && variable {
+                    // The tail may end in this segment or continue past '/'.
+                    worker_shape(mut patterns, mut seen, path.clone(), captures)
+                    path.push("/*rest")
+                }
+                let slots = if rest { captures + 1 } else { captures }
+                worker_shape(mut patterns, mut seen, move path, slots)
             }
             if next == 0 { break }
             omitted.truncate(prefix)

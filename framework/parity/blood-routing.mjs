@@ -57,6 +57,16 @@ const routes = [
   ['GET', '/flights(/:day)/:code(.:format)?mode=map&layer=air&layer=labels', 'flight'],
   ['GET', '/script/:id\\.js', 'script'],
   ['GET', '/view/\\(raw\\)/\\*', 'escaped'],
+  ['GET', '/:stem.*tail', 'download'],
+  ['GET', '/file/:stem.*tail', 'file'],
+  ['POST', '/file/:stem/*rest', 'post-file'],
+  ['GET', '/bundle/:stem.:ext.*tail', 'bundle'],
+  ['GET', '/variant/:stem(.*tail)', 'variant'],
+  ['GET', '/catalog(/:id)', 'catalog'],
+  ['GET', '/:tenant/inventory(/:id)', 'inventory'],
+  ['GET', '/news(stand)/:id', 'news'],
+  ['GET', '/chart(/:id).json', 'chart'],
+  ['GET', '/:locale/graph(/:id)(.json)', 'graph'],
 ].map(([method, pattern, name]) => ({ method, pattern, name }))
 
 const requests = [
@@ -95,6 +105,14 @@ const requests = [
   '/flights/QF1', '/flights/QF1?mode=map&layer=air',
   '/flights/2026-12-01/QF1?layer=labels&mode=map&layer=air',
   '/script/test.js', '/script/test.css', '/script/test%2Ejs', '/view/(raw)/*',
+  '/report.csv', '/report.csv/orders', '/report', '/.csv', '/report%2Ecsv',
+  '/a%2Fb.csv', '/a%2Fb.csv/incoming/one', 'POST /report.csv', 'HEAD /report.csv',
+  '/file/f%2Fg.tar', '/file/f%2Fg.tar/orders', 'POST /file/f%2Fg/orders', '/file/tar',
+  '/bundle/a.b.c/d', '/bundle/a%2Fb.c.d/e', '/bundle/name.csv',
+  '/variant/item', '/variant/item.zip', '/variant/a%2Fb', '/variant/a%2Fb.txt/daily',
+  '/catalog', '/catalog/42', '/catalogue/42', '/east/inventory', '/east/inventory/42',
+  '/news/7', '/newsstand/7', '/newspaper/7', '/chart.json', '/chart/7.json', '/chart',
+  '/au/graph', '/au/graph.json', '/au/graph/7', '/au/graph/7.json',
 ].map(request => request.includes(' ') ? request.split(' ') : ['GET', request])
 
 const specs = [
@@ -119,6 +137,12 @@ const specs = [
   ['report', { tenant: 'central', major: 1, minor: 4 }], ['index', {}], ['home', {}], ['raw', {}],
   ['flight', { code: 'QF.1/2', format: 'json' }, [['q', 'North Sea'], ['layer', 'air']]],
   ['flight', { code: 'NZ123' }], ['script', { id: 'a.b' }], ['escaped', {}],
+  ['download', { stem: 'report', tail: 'csv/orders' }],
+  ['download', { stem: 'a/b', tail: 'csv' }],
+  ['file', { stem: 'f/g', tail: 'tar/orders' }],
+  ['bundle', { stem: 'a/b', ext: 'c', tail: 'd/e' }],
+  ['variant', { stem: 'item' }], ['variant', { stem: 'a/b', tail: 'txt/daily' }],
+  ['inventory', { tenant: 'east', id: 42 }], ['chart', {}], ['chart', { id: 7 }],
 ]
 
 const origin = 'https://plasma.test'

@@ -192,3 +192,78 @@ test "route worker shapes bind optional mixed segments without duplicate registr
     let variants = broad.worker_patterns()
     assert !variants.is_empty() && variants.len() <= 256
 }
+
+
+test "route worker lanes keep a variable sharing a segment with a wildcard" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/:id.*tail", "change")
+        router.add("GET", "/file/:stem.*rest", "tail")
+        assert router.validate().is_ok()
+        expect_route(router, "GET", "/report.csv", 200, "id=report")
+        expect_route(router, "GET", "/a%2Fb.csv/orders", 200, "id=a/b")
+        expect_route(router, "GET", "/file/f%2Fg.tar/orders", 200, "tar/orders")
+        expect_route(router, "GET", "/report", 404, "Not Found: /report")
+        let shapes = router.worker_patterns()
+        assert shapes.len() == 4 && !shapes.contains("/*rest")
+        for shape in ["/{p0}", "/{p0}/*rest", "/file/{p0}", "/file/{p0}/*rest"] {
+            assert shapes.contains(shape)
+        }
+        // An optional wildcard, a second capture in the segment and a plain
+        // wildcard on the following segment must all reuse these lanes.
+        router.add("POST", "/:id(.*rest)", "optional")
+        router.add("GET", "/file/:stem.:ext.*tail", "nested")
+        router.add("POST", "/file/:name/*path", "parts")
+        assert router.validate().is_ok() && router.worker_patterns().len() == 4
+        let wide = Router.new()
+        let path = ""
+        for i in 0..16 { path.push("/:v$i") }
+        wide.add("GET", "$path.*tail", "wide")
+        let lanes = wide.worker_patterns()
+        assert lanes.len() == 1 && lanes[0].ends_with("/{p15}")
+    }
+}
+
+test "route index recognises mandatory literals before slash-led optionals" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        for i in 0..1024 {
+            router.add("GET", "/catalog$i(/:id)", "item$i")
+            router.add("GET", "/:tenant/inventory$i(/:id)", "stock$i")
+        }
+        assert router.validate().is_ok()
+        assert router.index.first.len() == 1024 && router.index.second.len() == 1024
+        assert router.index.other == 0
+        // A very small budget would fail if matching walked the siblings.
+        for path in ["/catalog0", "/catalog1023/42", "/west/inventory0", "/west/inventory1023/42"] {
+            let hit = Selection { remaining: 64 }
+            assert scan_routes(router, "GET", path, "", mut hit) && hit.winner != 0
+        }
+        for path in ["/catalog1024", "/north/inventory1024/42"] {
+            let miss = Selection { remaining: 1 }
+            assert scan_routes(router, "GET", path, "", mut miss)
+            assert miss.winner == 0 && miss.remaining == 1
+        }
+        expect_route(router, "GET", "/catalog1023", 200, "item1023")
+        expect_route(router, "POST", "/catalog0/42", 405, "Method Not Allowed: POST", "GET, HEAD")
+        expect_route(router, "GET", "/west/inventory1023/42", 200, "stock1023")
+    }
+}
+
+test "route index falls back when an optional can change its preceding segment" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/news(stand)/:id", "news")
+        router.add("GET", "/chart(/:id).json", "chart")
+        router.add("GET", "/:locale/graph(/:id)(.json)", "graph")
+        assert router.validate().is_ok()
+        assert router.index.first.len() == 0 && router.index.second.len() == 0
+        for path in ["/news/7", "/newsstand/7"] { expect_route(router, "GET", path, 200, "news") }
+        for path in ["/chart.json", "/chart/7.json"] { expect_route(router, "GET", path, 200, "chart") }
+        for path in ["/au/graph", "/au/graph.json", "/au/graph/7", "/au/graph/7.json"] {
+            expect_route(router, "GET", path, 200, "graph")
+        }
+        expect_route(router, "GET", "/newspaper/7", 404, "Not Found: /newspaper/7")
+        expect_route(router, "GET", "/chart", 404, "Not Found: /chart")
+    }
+}
