@@ -80,6 +80,18 @@ python -B tests/airspace_tour.py "$flight/sky"
 
 Use [the event guide](EVENTS.md), [loader guide](LOADERS.md) and [optimistic action guide](ACTIONS.md) for the corresponding framework checks. The action comparison below uses the locked development dependencies. The [preparation script](tools/prepare-airspace.py) is for rebuilding the observation files. A normal build does not download the source archive.
 
+### Make a one-minute tour
+
+Build the app first, then run the capture script from this directory with Playwright Chromium, WebGL and FFmpeg with libx264 available. The export drives the actual replay with a temporary database. It makes no requests to the live provider. Choose a new output file for each run.
+
+```sh
+python -B tools/render-airspace.py "$flight/sky/bin/airspace" world.mp4
+python -B tools/render-airspace.py "$flight/sky/bin/airspace" phone.mp4 --portrait
+python -B tools/render-airspace.py "$flight/sky/bin/airspace" still.jpg --frame 600
+```
+
+Each silent MP4 spans one UTC day in 1,800 frames at 30 fps. The landscape cut is 1920 × 1080 and the portrait cut is 1080 × 1920. The camera visits twelve regions. Each frame advances 48 seconds of the recording, independent of the time taken to render. Include the [data credits and licence](tutorial/airspace/data/README.md) with any shared copy.
+
 ## Compare with Remix
 
 Install Node 24 with npm for these optional comparisons. Keep the dependencies in [framework/parity](framework/parity/package.json). The reference imports Remix 3.5.0 and pins the matching UI package to 0.16.0. It uses the same saved forecasts and page templates as Cirrus. It has its own request handling, queries and data model.

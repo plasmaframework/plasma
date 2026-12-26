@@ -1,0 +1,46 @@
+/* Capture only. Reuse the actual playback labels and the live timeline. */
+#sky.tour #bounds { inset: 65px 32px 67px 435px }
+#sky.tour > :is(header,footer,section:not(#film),#lesson) { display:none!important }
+#film { position:absolute;inset:0;color:#f1f7ff;pointer-events:none }
+#film #brand { display:flex;gap:13px;align-items:center;position:absolute;top:55px;left:65px }
+#brand b { font:600 22px Space,sans-serif;letter-spacing:.095em }
+#brand span { color:#aec2dc;padding:0 0 0 15px;border-left:1px solid #637e9c63;font-size:15px }
+#film #headingFilm { position:absolute;left:65px;top:202px }
+#film .kicker { display:flex;gap:11px;align-items:center;font:13px var(--mono);color:var(--ice);text-transform:uppercase;letter-spacing:.12em }
+#film .kicker i { width:26px;height:2px;background:var(--orange) }
+#film #tourRegion { font:600 54px/1.14 Space,sans-serif;margin:17px 0 7px;letter-spacing:-.052em }
+#film #countFilm { font:20px Space,sans-serif;letter-spacing:-.012em;color:#b2c9e4 }
+#film #tourCount { color:var(--pale);font:20px var(--mono) }
+#legendFilm,#buildFilm { position:absolute;left:65px;top:373px;display:grid;gap:8px;color:#acbdd6;font-size:14px }
+#legendFilm span { display:flex;align-items:center;gap:12px }
+#legendFilm span:before { content:'';width:34px;height:2px;background:linear-gradient(90deg,#1a6aff08,#89eaff);box-shadow:0 0 12px #34b7fd45 }
+#legendFilm span + span:before { border-top:1px solid #73c4ff;border-radius:50%;height:10px;background:none;box-shadow:none;transform:translateY(3px) }
+#buildFilm { opacity:0;color:var(--ice);font:16px var(--mono);display:flex;align-items:center }
+#buildFilm b { color:var(--orange);font-size:23px }
+#film #clockFilm { display:flex;position:absolute;align-items:baseline;left:65px;bottom:161px;gap:9px }
+#film #now { font:26px var(--mono);color:#f7fbff;letter-spacing:-.045em }
+#clockFilm span { font:14px var(--mono);color:var(--orange) }
+#film #date { display:block!important;letter-spacing:0;color:#b5cae7;font:16px Space,sans-serif;margin-left:12px }
+#film #ruler { position:absolute;left:65px;bottom:89px;width:337px;height:55px }
+#film #scrub { margin:0;height:100% }
+#film #activity { height:calc(100% - 20px) }
+#film .marks { display:flex;bottom:-1px;font-size:10px }
+#film .marks span:nth-child(even) { display:none }
+#film #indicator { bottom:18px }
+#film #credit { left:65px;bottom:31px;position:absolute;color:#8aa5c6;font:12px Space,sans-serif }
+#credit span:before { content:' / ';padding:0 5px;color:#587392 }
+@media(orientation:portrait) {
+  #sky.tour #bounds { inset:260px 43px 232px }
+  #film #brand { left:34px;top:46px }
+  #film #headingFilm { left:34px;top:119px }
+  #film #tourRegion { font-size:41px;margin:7px 0 3px }
+  #film #tourCount,#film #countFilm { font-size:17px }
+  #film #clockFilm { left:34px;right:34px;bottom:167px }
+  #film #now { font-size:25px }
+  #film #date { margin-left:auto;font-size:17px }
+  #film #ruler { left:34px;bottom:103px;width:calc(100% - 68px);height:52px }
+  #film .marks { font-size:11px }
+  #legendFilm,#buildFilm { left:34px;top:auto;bottom:59px;display:flex;gap:24px }
+  #buildFilm { gap:9px;bottom:54px }
+  #film #credit { left:34px;bottom:23px;font-size:12px }
+}
