@@ -53,6 +53,20 @@ svg.icon{display:block;flex:none;width:19px;height:19px;fill:none;stroke:current
 #traffic{pointer-events:auto;cursor:grab;touch-action:none;outline-offset:-3px}
 #traffic.down{cursor:grabbing}
 #traffic.hit:not(.down){cursor:pointer}
+#vignette{position:absolute;inset:0;pointer-events:none;opacity:0;transition:opacity .22s;
+  background:linear-gradient(0deg,#030b1ce8,transparent calc(var(--base) + var(--bar) + 6px)),
+    linear-gradient(180deg,#0209189e,transparent calc(var(--top) + 12px))}
+#sky.near #vignette{opacity:1}
+@media(min-width:901px) and (min-height:591px){
+  #sky:not(.focus) #vignette:before{content:'';position:absolute;inset:0 auto 0 0;
+    width:calc(var(--left) + var(--margin) + 118px);
+    background:linear-gradient(90deg,#030d21ee,#030d21da calc(100% - 135px),transparent)}
+}
+@media(max-width:900px),(max-height:590px){
+  #sky:not(.focus) #vignette:before{content:'';position:absolute;inset:0 0 auto;
+    height:calc(var(--top) + 103px);
+    background:linear-gradient(180deg,#061020cc, #061020a8 65%, transparent)}
+}
 .top{display:flex;align-items:center;justify-content:space-between;position:absolute;inset:0 0 auto;
   min-height:var(--top);padding:0 var(--margin);border-bottom:1px solid #8faed722;
   background:linear-gradient(180deg,#030915c9,#060e1f66);z-index:5}
@@ -145,6 +159,12 @@ kbd{font:12px var(--mono);color:#8fa8c2;padding:2px 6px;border:1px solid var(--l
 .zoom{display:flex}
 #tools button{color:#c7d9ed;width:41px;height:41px;border-radius:9px}
 #tools button:hover:not(:disabled),#regions:hover,#theatre:hover{color:#fff;background:#1b314b}
+#tools #paths{font-size:13px;gap:8px;width:auto;padding:0 14px}
+#paths svg{color:var(--ice)}
+#tools #paths[aria-pressed=true]{background:#10334b;border-color:#55c7fb98;color:var(--ice)}
+#traceLegend{display:flex;align-items:center;gap:6px}
+#traceLegend:before,#exposureKey:before{content:'';background:linear-gradient(90deg,transparent,#3c86ff,#79faff);width:23px;height:2px}
+#traceLegend:before{margin-left:7px}
 .zoom button{height:39px!important}
 .zoom button+button{border-left:1px solid var(--line);border-top-left-radius:0!important;border-bottom-left-radius:0!important}
 #regions,#theatre{height:41px;padding:0 12px;color:#b3c8df;font:12px var(--mono)}
@@ -277,6 +297,8 @@ noscript article{position:fixed;inset:0;padding:10%;line-height:1.7;background:v
 @media(max-width:900px),(max-height:590px){
   :root{--margin:16px;--base:calc(28px + env(safe-area-inset-bottom));--top:calc(60px + env(safe-area-inset-top));--bar:111px}
   .mobile{display:inline-flex!important}
+  #tools #paths{display:none}
+  #exposureKey{margin-top:8px!important;font-size:11px!important}
   [hidden],#full,#method,#legend,#shortcut,.top h1 span,#share span,#theatre span,#saved span{display:none!important}
   .top{padding-top:env(safe-area-inset-top)}
   .top h1{font-size:18px;letter-spacing:.095em}
@@ -333,7 +355,9 @@ noscript article{position:fixed;inset:0;padding:10%;line-height:1.7;background:v
   #detail:not(.more) #follow{font-size:12px;padding:0 10px;min-height:34px;gap:5px}
   #detail:not(.more) #follow svg{width:15px}
   #detail:not(.more) #startLeg{display:none}
-  #detail:not(.more).single .flightHead{padding-right:38px}
+  #detail:not(.more).single .identity{margin-right:44px}
+  #sky.selected.liveMode :is(#location,#tools){bottom:calc(var(--base) + var(--bar) + 86px)}
+  #sky.selected.liveMode #bounds{bottom:calc(var(--base) + var(--bar) + 130px)}
   #detail:not(.more).single .detailActions{bottom:13px;right:89px}
   #detail:not(.more).single #follow span{display:none}
   #detail.more{max-height:calc(100dvh - var(--base) - var(--bar) - var(--top) - 40px);overflow:auto;box-shadow:0 -30px 95px #0107147a}
@@ -419,19 +443,19 @@ noscript article{position:fixed;inset:0;padding:10%;line-height:1.7;background:v
   :root{--margin:12px;--top:49px;--base:22px;--bar:56px}
   .switch{position:absolute;top:50%;left:50%;right:auto;transform:translate(-50%,-50%);padding:2px}
   .switch button{min-height:28px}
-  #sky #bounds,#sky.selected #bounds,#sky.early #bounds{left:145px;right:161px;top:calc(var(--top) + 11px);bottom:calc(var(--bar) + var(--base) + 13px)}
+  #sky #bounds,#sky.selected.liveMode #bounds,#sky.selected #bounds,#sky.early #bounds{left:145px;right:161px;top:calc(var(--top) + 11px);bottom:calc(var(--bar) + var(--base) + 13px)}
   #overview{top:calc(var(--top) + 12px)}
   #detail{width:clamp(177px,25vw,250px);top:calc(var(--top) + 9px);bottom:auto;left:auto;padding:10px;max-height:calc(100dvh - var(--top) - var(--base) - var(--bar) - 20px)}
   .flightMark,#detail:not(.more) .identity span,#theatre,#dayRun,.switch svg{display:none}
   #detail:not(.more) #route{margin-right:0;margin-top:0}
   #detail:not(.more) .detailActions,#detail:not(.more).single .detailActions{position:static;margin-top:6px}
-  #detail:not(.more).single .flightHead{padding-right:0}
+  #detail:not(.more).single .identity{margin-right:0}
   #detail:not(.more).single #follow span{display:inline}
   #detail.more{width:300px}
   #detail .iconBtn{width:26px;height:28px}
   #detail .identity h2{font-size:15px}
   #closeDetail{margin-right:0}
-  #sky.selected :is(#location,#tools),#location,#tools{bottom:calc(var(--bar) + var(--base) + 8px)}
+  #sky.selected.liveMode :is(#location,#tools),#sky.selected :is(#location,#tools),#location,#tools{bottom:calc(var(--bar) + var(--base) + 8px)}
   #playback{display:flex;padding:0 9px;gap:12px}
   #playback .clock{min-width:116px}
   #scrub{width:auto;height:34px}
@@ -449,33 +473,32 @@ noscript article{position:fixed;inset:0;padding:10%;line-height:1.7;background:v
 #tourHud{position:absolute;left:var(--margin);top:calc(var(--top) + 7vh);z-index:1;pointer-events:none}
 #tourHud h2{font-size:clamp(32px,3.5vw,66px);font-weight:600;letter-spacing:-.05em;margin:16px 0 4px;line-height:1.05;text-shadow:0 2px 12px #0c182a}
 #tourHud p{font:14px var(--mono);color:#a3bdda}
+#exposureKey{font-size:13px;color:#a3bdda;display:flex;align-items:center;gap:8px;margin-top:19px}
 #tourHud b{font-weight:400;color:#d5eaff}
-#tourHud button{margin-top:24px;pointer-events:auto}
 #sky.tour :is(#openSearch,#overview,#detail,#location,#tools,#method,#modes,#lesson,#legend){display:none!important}
 #sky.tour #bounds{left:16%;right:3%;bottom:calc(var(--base) + var(--bar) + 39px);top:calc(var(--top) + 39px)}
 #sky.tour #traffic{cursor:default;touch-action:auto;pointer-events:none}
 #sky.tour #dayRun .icon{display:none}
 #sky.tour #dayRun span{display:inline}
-#sky.tour #endTour{display:none}
 #sky.tour #pairStatus{pointer-events:none}
+#layerDialog label:has(:disabled){opacity:.6}
+@media(max-width:1400px){#sky:has(#traceLegend:not([hidden])) #method{display:none}}
 @media(min-width:901px){
   #list{scroll-snap-type:y proximity}
   .flightRow{scroll-snap-align:start}
   @media(max-width:1250px){#method{display:none}}
 }
 @media(max-width:900px),(max-height:590px){
-  #sky.tour #bounds{left:18px;right:18px;top:calc(var(--top) + 112px);bottom:calc(var(--base) + var(--bar) + 27px)}
+  #sky.tour #bounds{left:18px;right:18px;top:calc(var(--top) + 134px);bottom:calc(var(--base) + var(--bar) + 27px)}
   #tourHud{top:calc(var(--top) + 24px);right:var(--margin)}
   #tourHud h2{margin:6px 0;font-size:27px}
   #tourHud p{font-size:12px}
-  #tourHud button{display:none}
   #sky.tour #pairStatus{top:auto;bottom:calc(var(--base) + var(--bar) + 6px)}
   #sky.tour .clock{grid-column:2}
   #playback.snapshot{gap:4px 10px}
 }
 @media(max-height:590px) and (orientation:landscape){
   #sky.tour #bounds{left:150px;right:0;top:calc(var(--top) + 15px);bottom:calc(var(--base) + var(--bar) + 15px)}
-  #tourHud button{display:flex;min-height:32px;margin:10px 0}
   #dayRun .icon{display:none}
   #tourHud h2{font-size:22px}
   #tourHud{top:calc(var(--top) + 16px)}

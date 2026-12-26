@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { Replay, decode, position, fix, distance } from '../../tutorial/airspace/public/replay.js'
 import { view, wrap, sun, unit } from '../../tutorial/airspace/public/earth.js'
+import { segments } from '../../tutorial/airspace/public/exposure.js'
 import { featuredFlights } from '../../tutorial/airspace/public/flight.js'
 import { orbit } from '../../tutorial/airspace/public/orbit.js'
 
@@ -150,4 +151,25 @@ test('featured flights span the world independently of the order shards arrived'
   assert.ok(fixes.some(p=>p.lat<0) && fixes.some(p=>p.lon>90) && fixes.some(p=>p.lon<0))
   assert.deepEqual(featuredFlights([],at,current,0),[])
   assert.deepEqual(featuredFlights([current,current],at,current,0),[current])
+})
+
+test('every track is drawn for its observed duration, including clipped window edges',()=>{
+  let seconds=0,lines=0
+  for(let i=0;i<288;i++) {
+    const points=segments(archive,i)
+    assert.equal(points.length%10,0)
+    for(let j=0;j<points.length;j+=10) {
+      const start=points[j+3],end=points[j+8]
+      assert.ok(i*300<=start && start<end && end<=(i+1)*300)
+      const x=points[j],y=points[j+1],z=points[j+2]
+      const u=points[j+5],v=points[j+6],w=points[j+7]
+      if (Math.abs(1-(x*x+y*y+z*z))>=1e-6 || Math.abs(1-(u*u+v*v+w*w))>=1e-6)
+        assert.fail('Expected two points on Earth')
+      assert.ok(x*u+y*v+z*w>.99, 'A line jumps beyond the measured corridor')
+      seconds+=end-start
+      lines++
+    }
+  }
+  assert.equal(seconds,archive.rows.reduce((sum,r)=>sum+(r.end-r.start)/1000,0))
+  assert.ok(lines>=day.fixes-day.legs)
 })

@@ -15,6 +15,7 @@ from server import request
 def capture(page, folder, name):
     if folder:
         folder.mkdir(exist_ok=True, parents=True)
+        page.evaluate('() => new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))')
         page.screenshot(path=folder/f'{name}.jpg',quality=88)
 
 
@@ -48,6 +49,21 @@ def local_checks(page, origin, folder):
     expect(page.locator('#speed')).to_have_text('420')
     expect(page.locator('#length')).to_have_text('4,577 km')
     capture(page,folder,'world')
+    page.locator('#paths').click()
+    expect(page.locator('#traceLegend')).to_be_visible()
+    expect(page.locator('#pathsLayer')).to_be_checked()
+    page.locator('#regions').click()
+    page.locator('#destinations button').filter(has_text='Europe').click()
+    expect(page.locator('#camera')).to_contain_text('47.0°N')
+    page.locator('#theatre').click()
+    expect(page.locator('#overview')).to_be_hidden()
+    capture(page,folder,'trails')
+    page.keyboard.press('Escape')
+    page.keyboard.press('l')
+    expect(page.locator('#traceLegend')).to_be_hidden()
+    expect(page.locator('#pathsLayer')).not_to_be_checked()
+    page.locator('#home').click()
+    expect(page.locator('#camera')).to_have_text('30.0°N 93.0°W')
     page.locator('#follow').click()
     expect(page.locator('#follow')).to_have_attribute('aria-pressed','true')
     expect(page.locator('#camera')).to_contain_text('42.5°N')
@@ -76,6 +92,7 @@ def local_checks(page, origin, folder):
     page.locator('#floor').select_option('35000')
     page.locator('#layerDialog .primary').click()
     expect(page.locator('#unit')).to_have_text('filtered')
+    expect(page.locator('#routeCaption')).to_contain_text('below altitude filter')
     assert 0<int(page.locator('#total').inner_text().replace(',',''))<4745
     page.locator('#layers').click()
     page.locator('#lighting').select_option('0')
@@ -133,6 +150,8 @@ def local_checks(page, origin, folder):
     page.locator('#aboutDialog [data-close]').click()
     page.locator('#live').click()
     expect(page.locator('#liveMessage')).to_contain_text('disabled')
+    expect(page.locator('#paths')).to_be_hidden()
+    expect(page.locator('#pathsLayer')).to_be_disabled()
     expect(page.locator('#total')).to_have_text('0')
     page.locator('#saved').click()
     expect(page.locator('#recordings')).to_contain_text('No snapshots')
@@ -204,6 +223,7 @@ def pair_checks(host, phone, origin, folder):
     expect(host.locator('#now')).to_have_text('08:00:00')
     expect(host.locator('#tourRegion')).to_have_text('South-East Asia')
     expect(phone.locator('#tourRegion')).to_have_text('South-East Asia')
+    expect(host.locator('#exposureKey')).to_be_visible()
     capture(host,folder,'tour')
     phone.locator('#dayRun').tap()
     expect(host.locator('#tourHud')).to_be_hidden()
@@ -232,6 +252,29 @@ def degraded(page, origin):
     expect(page.locator('#scope')).to_have_text('Global air traffic',timeout=30000)
     expect(page.locator('#total')).to_have_text('4,745')
     expect(page.locator('#callsign')).to_have_text('UAL2441')
+    page.locator('#paths').click()
+    expect(page.locator('#traceLegend')).to_be_visible()
+    # A missing parallel source keeps the replay. A retry needs only
+    # the small world index, not the eight already validated track files.
+    index='**/api/world'
+    def partial(route):
+        response=route.fetch()
+        data=response.json()
+        data['airports']=None
+        route.fulfill(json=data)
+    page.route(index,partial)
+    page.goto(origin)
+    expect(page.locator('#scope')).to_have_text('Partial coverage',timeout=30000)
+    expect(page.locator('#total')).to_have_text('4,745')
+    expect(page.locator('#notice')).to_contain_text('Airport index unavailable')
+    expect(page.locator('#callsign')).to_have_text('UAL2441')
+    page.unroute(index,partial)
+    loaded=[]
+    page.on('request',lambda r: loaded.append(r.url) if '/data/tracks-' in r.url else None)
+    page.locator('#retry').click()
+    expect(page.locator('#scope')).to_have_text('Global air traffic')
+    expect(page.locator('#origin')).to_have_text('Boston')
+    assert not loaded,loaded
     page.goto(origin+'/tutorial')
     expect(page.locator('#open')).to_have_attribute('href','/')
     expect(page.locator('article h2')).to_have_count(8)

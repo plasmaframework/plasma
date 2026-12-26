@@ -7,15 +7,15 @@ const sunrise = Date.UTC(2026,11,25)
 const localTime = t => ((t%DAY)+DAY)%DAY
 const initialFlight = 'UAL2441'
 const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches
-const settings = {lighting:0,grid:true,aircraft:true,links:true,trails:true,hubs:false,floor:0}
+const settings = {lighting:0,grid:true,lightTrails:false,aircraft:true,links:true,trails:true,hubs:false,floor:0}
 const state = {
   lesson:1, mode:'replay', tour:false, at:START, stamp:Date.now(), rate:60, playing:!reduced,
   current:null, follow:false, day:null, airports:{}, archive:null, rows:[],
-  snapshot:null, loading:true, floor:0
+  snapshot:null, loading:true, floor:0, mapProblem:''
 }
-let globe, traffic, data, finder, player, source, pair, routes, orbit, connections
+let globe, exposure, traffic, data, finder, player, source, pair, routes, orbit, connections
 let lastRows=-Infinity, lastHud=-Infinity, lastFloor=0, selection=initialFlight, started=false
-let snapRows=[], liveProblem='', collecting=false
+let snapRows=[], liveProblem='', collecting=false, loadingWorld=false
 
 function clock(now=Date.now()) {
   const delta = state.playing && started ? now-state.stamp : 0
@@ -153,7 +153,7 @@ function follow() {
   state.follow=!state.follow
   if (state.follow) {
     const p=data.position(r,clock())
-    globe.fly({lat:p.lat,lon:p.lon,zoom:Math.max(3,globe.get().zoom)})
+    globe.fly({lat:p.lat,lon:p.lon,zoom:Math.max(2.45,globe.get().zoom)})
   } else globe.stop()
   lastHud=-Infinity
   commit()
@@ -177,8 +177,11 @@ function mode(name) {
   finder?.reset()
   el('sky').classList.toggle('liveMode',!replay)
   pressed('replay',replay)
+  show('paths',replay && state.lesson>=4)
+  el('pathsLayer').disabled=!replay
+  el('links').disabled=!replay
   pressed('live',name==='live')
-  show('playback',!replay || !!state.day)
+  show('playback',!replay || !!state.day && state.lesson>=4)
   if (name==='live') {
     busy('Requesting live positions…')
     source.start()
@@ -186,7 +189,8 @@ function mode(name) {
     busy('')
     state.stamp=Date.now()
     if (!state.day) load()
-    else if (!state.archive.loaded.size && !collecting) collect()
+    else if (state.lesson>=4 && state.archive.loaded.size<state.day.parts) collect()
+    else if (state.mapProblem) note(state.mapProblem,load)
   }
   lastRows=lastHud=-Infinity
 }
@@ -242,12 +246,16 @@ function frame(now) {
   const active=r && (!r.view || at>=r.start && at<=r.end)
   const location=r?data.position(r,at):null
   const utc=replay?(state.day?.day||sunrise)+at:state.snapshot?.asOf
-  if (lastFloor!==settings.floor || now-lastRows>Math.max(65,Math.min(450,10000/state.rate))) {
+  const refreshEvery=Math.max(65,Math.min(450,10000/state.rate))
+  if (lastFloor!==settings.floor || lastRows===-Infinity ||
+      replay && state.playing && started && now-lastRows>refreshEvery) {
     refreshRows(at)
     if (lastFloor!==settings.floor) finder?.reset()
     lastFloor=settings.floor
     lastRows=now
   }
+  settings.exposure=replay && !state.loading && exposure && (settings.lightTrails || state.tour)
+    ? exposure.read(state.archive,at,state.floor):null
   if (state.follow && r && !active) state.follow=false
   if (now-lastHud>=80) {
     lastHud=now
@@ -260,11 +268,16 @@ function frame(now) {
       text('tourRegion',camera.region)
       text('tourCount',format(state.rows.length))
     }
+    show('exposureKey',state.tour && !!settings.exposure)
+    show('traceLegend',!!settings.exposure)
     show('linkLegend',!!routes && settings.links && replay && c.zoom<3.4)
     text('total',format(indexOnly?Object.keys(state.airports).length:state.rows.length))
     text('unit',indexOnly?'airports':state.floor?'filtered':state.rows.length===1?'flight':'flights')
     if (indexOnly) text('scope','Airport catalogue')
-    else if (replay) text('scope',state.loading?'Loading tracks':state.archive?.loaded.size<state.day?.parts?'Partial coverage':'Global air traffic')
+    else if (replay) {
+      const partial=state.mapProblem || state.archive?.loaded.size<state.day?.parts
+      text('scope',state.loading?'Loading tracks':!state.day?'Replay unavailable':partial?'Partial coverage':'Global air traffic')
+    }
     else liveSummary(utc)
     finder?.update(r,location,active)
     finder?.renderList()
@@ -277,6 +290,7 @@ function frame(now) {
     camera:camera || (locked?{lat:location.lat,lon:location.lon,zoom:globe.get().zoom}:null),
     paint(ctx,v) {
       if (!traffic) return
+      if (settings.exposure && (exposure.fallback || el('earth').dataset.renderer==='canvas')) exposure.cpu(ctx,v)
       if (replay && settings.links && routes) routes(ctx,v,state.tour)
       traffic.paint(ctx,v,{rows:state.rows,at,current:r,location,layers:settings,airports:state.airports,active})
       el('traffic').classList.toggle('hit',!!traffic.near)
@@ -304,7 +318,7 @@ async function collect() {
     } else if (!failed.length) {
       if (state.archive.rows.length!==state.day.legs || state.archive.fixes!==state.day.fixes)
         throw Error('The local data does not match this day')
-      if (state.mode==='replay') note('')
+      if (state.mode==='replay') note(state.mapProblem,state.mapProblem?load:null)
     }
   } catch(e) {
     if (state.mode==='replay') note(e.message,collect)
@@ -319,25 +333,33 @@ async function collect() {
       show('playback',true)
     }
     lastRows=lastHud=-Infinity
+    globe.redraw()
   }
 }
 
 async function load() {
+  if (loadingWorld) return
+  loadingWorld=state.loading=true
+  if (state.mode==='replay') busy('Opening the world index…')
   try {
     const {day,airports,links}=await data.world()
     routes=links.length && Object.keys(airports).length?connections(links,airports):null
     state.day=day
     state.airports=airports
-    if (!Object.keys(airports).length) note('Airport index unavailable. Callsigns and tracks still work.')
+    state.mapProblem=!Object.keys(airports).length?'Airport index unavailable. Showing positions without place names.':
+      !links.length?'Airport links unavailable. Other layers still work.':''
     if (!day) throw Error('Replay index unavailable')
     if (state.lesson===2 || state.lesson===3) {
+      state.loading=false
+      if (state.mode!=='replay') return
       busy('')
       settings.hubs=true
       el('hubs').checked=true
       globe.settings(settings)
       text('total',format(Object.keys(airports).length))
       text('unit','airports')
-      note('Airport catalogue loaded. Open the layers to show or hide major hubs.')
+      if (state.mapProblem) note(state.mapProblem,load)
+      else note('Airport catalogue loaded. Open the layers to show or hide major hubs.')
       return
     }
     text('dataset',`${format(day.fixes)} sampled ADS-B positions across ${format(day.legs)} segments on ${date(day.day)} UTC. Positions between reports are interpolated. Gaps split tracks. Airports are near observed endpoints, not scheduled routes.`)
@@ -345,8 +367,14 @@ async function load() {
     await collect()
   } catch (e) {
     state.loading=false
-    busy('')
-    note(e.message,load)
+    if (state.mode==='replay') {
+      busy('')
+      note(e.message,load)
+    }
+  } finally {
+    loadingWorld=false
+    lastHud=-Infinity
+    globe.redraw()
   }
 }
 
@@ -366,11 +394,16 @@ async function run() {
     },
     fail:()=>note('Could not load Earth imagery.',()=>location.reload())
   })
+  globe.settings(settings)
   menu(n,globe,settings,commit,interrupt)
   on('home',()=>{interrupt();globe.fly(HOME);commit()})
   if (n===1) {busy('');return}
   data=await import('./replay.js')
   const {Traffic}=await import('./planes.js')
+  if (n>=4) {
+    const {Exposure}=await import('./exposure.js')
+    exposure=new Exposure()
+  }
   ;({orbit,connections}=await import('./orbit.js'))
   traffic=new Traffic()
   state.archive=new data.Replay()
@@ -407,6 +440,10 @@ async function run() {
   document.addEventListener('keydown',e=>{
     if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('dialog[open]') ||
         e.target.closest('input,select,textarea')) return
+    if (e.key.toLowerCase()==='l' && exposure && !state.tour && state.mode==='replay') {
+      e.preventDefault()
+      el('paths').click()
+    }
     if (e.key==='/' && finder && !state.tour) {e.preventDefault();finder.search(true)}
     if (e.code==='Space' && started && state.mode==='replay' && !e.target.closest('button,a')) {
       e.preventDefault()

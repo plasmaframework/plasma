@@ -129,7 +129,7 @@ export function scene({frame,interrupt,commit,hover,pick,fail}) {
   const bounds = el('bounds')
   let layers = {lighting:0,grid:true}
   let camera = {...HOME}, size, tween, draw, dragging = false, dirty = true
-  let last = -Infinity, lastFrame = -Infinity
+  let lastFrame = -Infinity, delay = 0
   function resize() {
     const rect = bounds.getBoundingClientRect()
     const width = canvas.clientWidth, height = canvas.clientHeight
@@ -171,8 +171,7 @@ export function scene({frame,interrupt,commit,hover,pick,fail}) {
 
   function next(now) {
     requestAnimationFrame(next)
-    if (document.hidden) return
-    const elapsed = Math.min(100,now-last)
+    if (document.hidden || !dirty && !tween && !dragging && now-lastFrame<delay) return
     if (tween) {
       const {start,from,to,duration} = tween
       const p = clamp((now-start)/duration,0,1), f = 1-(1-p)**3
@@ -181,13 +180,15 @@ export function scene({frame,interrupt,commit,hover,pick,fail}) {
       if (p>=1) { camera = to; tween = null }
       dirty = true
     }
-    const state = frame(now,elapsed)
-    last = now
+    const state = frame(now)
     if (state.camera && !tween && !dragging) camera = cameraAt(state.camera)
     const moving = !!tween || dragging || !!state.moving
-    if (!dirty && !moving && now-lastFrame < (state.running ? 33 : 600)) return
+    // Idle screens check the snapshot clock at low frequency. A user
+    // interaction, new data or a camera transition always paints immediately.
+    delay = moving ? 0 : state.running ? 32 : 220
     lastFrame = now
     const v = view(camera,size)
+    el('sky').classList.toggle('near',v.zoom>1.12)
     if (draw) draw(v, state.utc, layers, moving)
     ctx.clearRect(0,0,size.width,size.height)
     state.paint(ctx,v)

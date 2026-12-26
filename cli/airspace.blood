@@ -24,7 +24,10 @@ fn airspace_assets(n: u64) -> Vec<str> {
                      "public/replay.js", "public/planes.js", "public/orbit.js"] { paths.push(path.clone()) }
     }
     if n >= 3 { paths.push("public/feed.js") }
-    if n >= 4 { for i in 0..8 { paths.push("data/tracks-$i.gz") } }
+    if n >= 4 {
+        paths.push("public/exposure.js")
+        for i in 0..8 { paths.push("data/tracks-$i.gz") }
+    }
     if n >= 5 { paths.push("public/flight.js") }
     if n >= 6 { paths.push("public/recordings.js") }
     if n >= 7 { paths.push("public/pair.js"); paths.push("public/qr.js") }

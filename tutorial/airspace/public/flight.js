@@ -123,8 +123,7 @@ export function explorer(state,{choose,follow,restart,close,currentTime,redraw})
   function search(open) {
     el('sky').classList.toggle('searching',open)
     if (open) {
-      el('sky').classList.remove('focus')
-      pressed('theatre',false)
+      if (el('sky').classList.contains('focus')) el('theatre').click()
       fitRows()
       input.focus()
       input.select()
@@ -253,12 +252,16 @@ export function explorer(state,{choose,follow,restart,close,currentTime,redraw})
     text('coordinates',coordinate(p.lat,'N','S')+'   '+coordinate(p.lon,'E','W'))
     if (r.view) {
       plot(p)
-      text('routeCaption',active?'Airports near observed endpoints':currentTime()<r.start?'Before first observation':'Last position · Track ended')
+      const detail=p.alt<state.floor?'Selected flight below altitude filter':'Airports near observed endpoints'
+      text('routeCaption',active?detail:currentTime()<r.start?'Before first observation':'Last position · Track ended')
     } else text('routeCaption','Snapshot · Reported '+Math.round(r.age)+'s before capture')
     pressed('follow',state.follow)
     const action = state.follow?'Following':active?'Follow flight':'Jump to flight'
-    el('follow').querySelector('span').textContent=action
-    el('follow').setAttribute('aria-label',action)
+    const button=el('follow')
+    if (button.getAttribute('aria-label')!==action) {
+      button.querySelector('span').textContent=action
+      button.setAttribute('aria-label',action)
+    }
   }
   return { update, renderList, search, reset(){prev=undefined;featured=[];lastCheck=-Infinity;redraw()} }
 }

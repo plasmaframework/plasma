@@ -5,9 +5,11 @@ export const text = (id,value) => {
 }
 export const on = (id,fn) => el(id).addEventListener('click',fn)
 export const pressed = (id,value) => el(id).setAttribute('aria-pressed',String(value))
-export const format = number => Math.round(number).toLocaleString('en-AU')
+const numbers = new Intl.NumberFormat('en-AU',{maximumFractionDigits:0})
+const dates = new Intl.DateTimeFormat('en-AU',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})
+export const format = number => numbers.format(number)
 export const time = (ms,short=false) => new Date(ms).toISOString().slice(11,short?16:19)
-export const date = ms => new Date(ms).toLocaleDateString('en-AU',{day:'numeric',month:'short',year:'numeric',timeZone:'UTC'})
+export const date = ms => dates.format(ms)
 export const coordinate = (n,positive,negative) => Math.abs(n).toFixed(1)+'°'+(n>=0?positive:negative)
 export const uses = name => {
   const icon = document.createElementNS('http://www.w3.org/2000/svg','svg')
@@ -68,6 +70,14 @@ export function menu(lesson,scene,settings,commit,interrupt) {
     })
   }
   on('layers',()=>el('layerDialog').showModal())
+  function illuminate(enabled) {
+    settings.lightTrails=enabled
+    el('pathsLayer').checked=enabled
+    pressed('paths',enabled)
+    scene.redraw()
+  }
+  on('paths',()=>illuminate(!settings.lightTrails))
+  el('pathsLayer').onchange=e=>illuminate(e.target.checked)
   for (const key of ['lighting','grid','hubs','links','aircraftLayer','trails','floor']) {
     const input=el(key)
     input.onchange=()=>{
@@ -149,7 +159,6 @@ export function playback(state,getTime,change,commit,tour) {
     commit()
   }
   on('dayRun',tour)
-  on('endTour',tour)
   track.onpointerdown=()=>{ dragging=true }
   track.oninput=()=>{ change(Number(track.value)*1000,state.playing,state.rate) }
   track.onchange=()=>{ dragging=false;commit() }

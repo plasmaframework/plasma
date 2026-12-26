@@ -138,7 +138,8 @@ function gpu(canvas, images) {
   gl.linkProgram(program)
   if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(program))
   gl.useProgram(program)
-  gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer())
+  const quad=gl.createBuffer()
+  gl.bindBuffer(gl.ARRAY_BUFFER, quad)
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1,3,-1,-1,3]), gl.STATIC_DRAW)
   const pos = gl.getAttribLocation(program, 'position')
   gl.vertexAttribPointer(pos, 2, gl.FLOAT, false, 0, 0)
@@ -163,7 +164,7 @@ function gpu(canvas, images) {
     gl.uniform1i(at(i === 0 ? 'dayMap' : 'nightMap'), i)
     tex.width = tex.height = 1
   })
-  return (v, light, { lighting, grid }) => {
+  return (v, light, { lighting, grid, exposure }) => {
     const k = canvas.width / v.width
     gl.viewport(0, 0, canvas.width, canvas.height)
     gl.clear(gl.COLOR_BUFFER_BIT)
@@ -175,6 +176,13 @@ function gpu(canvas, images) {
     gl.uniformMatrix3fv(at('basis'), false, v.basis)
     gl.uniform3fv(at('solar'), light)
     gl.drawArrays(gl.TRIANGLES, 0, 3)
+    if (exposure) {
+      exposure.gpu(gl,v)
+      gl.useProgram(program)
+      gl.bindBuffer(gl.ARRAY_BUFFER,quad)
+      gl.vertexAttribPointer(pos,2,gl.FLOAT,false,0,0)
+      gl.enableVertexAttribArray(pos)
+    }
   }
 }
 
@@ -288,7 +296,7 @@ export async function earth(canvas) {
     const width = Math.round(v.width*scale), height = Math.round(v.height*scale)
     const cpu = canvas.dataset.renderer === 'canvas'
     const index = Math.floor(utc/(cpu ? 240000 : 60000))
-    const key = [width,height,v.cx,v.cy,v.r,v.lat,v.lon,layers.lighting,layers.grid,index,cpu&&moving].join(',')
+    const key = [width,height,v.cx,v.cy,v.r,v.lat,v.lon,layers.lighting,layers.grid,index,cpu&&moving,!cpu&&layers.exposure?.key].join(',')
     if (key === prev) return
     if (cpu && performance.now()-last < (moving ? 55 : 100) && prev) return
     if (canvas.width !== width || canvas.height !== height) {

@@ -17,6 +17,7 @@
   <svg width="0" height="0" xmlns="http://www.w3.org/2000/svg" aria-hidden="true" class="sprites">
     <symbol id="i-replay" viewBox="0 0 24 24"><path d="M3.5 10a8.5 8.5 0 1 1 1 6M3.5 4.5V10h5.7M12 7.5V12l3 2"/></symbol>
     <symbol id="i-live" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M8.3 8.2a5.5 5.5 0 0 0 0 7.6M15.7 8.2a5.5 5.5 0 0 1 0 7.6M5.5 5.4a9.4 9.4 0 0 0 0 13.2M18.5 5.4a9.4 9.4 0 0 1 0 13.2"/></symbol>
+    <symbol id="i-paths" viewBox="0 0 24 24"><path d="M3 9c6-8 11 4 16-4M3 14c6-8 11 4 16-4M3 19c6-8 11 4 16-4"/><circle cx="20" cy="4" r="1.6"/></symbol>
     <symbol id="i-pair" viewBox="0 0 24 24"><rect x="3" y="3" width="6.3" height="6.3" rx=".8"/><rect x="14.7" y="3" width="6.3" height="6.3" rx=".8"/><rect x="3" y="14.7" width="6.3" height="6.3" rx=".8"/><path d="M14.7 14.7h2.6v3h-2.6v3M21 14.7v1M21 20h-2.7"/></symbol>
     <symbol id="i-expand" viewBox="0 0 24 24"><path d="M3.5 9V4h5M15.5 4h5v5M20.5 15v5h-5M8.5 20h-5v-5"/></symbol>
     <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5V8"/></symbol>
@@ -47,6 +48,7 @@
     <canvas id="stars" aria-hidden="true"></canvas>
     <canvas id="earth" aria-hidden="true"></canvas>
     <canvas id="traffic" tabindex="0" role="application" aria-label="Interactive globe. Drag to rotate, scroll or pinch to zoom, tap a flight. Use arrow keys, plus, minus and Home, or search by callsign."></canvas>
+    <div id="vignette" aria-hidden="true"></div>
     <header class="top">
       <h1><img alt="" width="38" height="38" src="/public/mark.svg">Airspace<span>by Plasma</span></h1>
       <nav id="modes" class="switch" aria-label="Data source" hidden>
@@ -65,7 +67,7 @@
       <div class="eyebrow"><i class="pulse"></i>24 hours in 60 seconds</div>
       <h2 id="tourRegion"></h2>
       <p><b id="tourCount"></b> flights worldwide</p>
-      <button class="secondary" id="endTour"><svg class="icon" aria-hidden="true"><use href="#i-close"/></svg> End tour</button>
+      <div id="exposureKey" hidden>Tracks over the past hour</div>
     </section>
     <section id="overview" hidden aria-label="Current observations">
       <div class="summary">
@@ -133,6 +135,7 @@
       </div>
     </section>
     <section id="tools" aria-label="Globe controls">
+      <button id="paths" data-stage="4" aria-pressed="false" title="Show the last hour of observed tracks (L)" hidden><svg class="icon" aria-hidden="true"><use href="#i-paths"/></svg> Light trails</button>
       <button id="layers" aria-label="Map layers" title="Map layers"><svg class="icon" aria-hidden="true"><use href="#i-layers"/></svg></button>
       <button id="home" aria-label="Reset globe" title="Reset globe"><svg class="icon" aria-hidden="true"><use href="#i-globe"/></svg></button>
       <div class="zoom">
@@ -172,7 +175,7 @@
       <button class="secondary" id="saved" title="Recorded snapshots" aria-label="Recorded snapshots" hidden><svg class="icon" aria-hidden="true"><use href="#i-history"/></svg> <span>Recordings</span></button>
     </section>
     <footer>
-      <span id="legend"><i></i><span>Observed flights</span><i></i><span>Selected track</span><span id="linkLegend">Airport links</span></span>
+      <span id="legend"><i></i><span>Observed flights</span><i></i><span>Selected track</span><span id="linkLegend">Airport links</span><span id="traceLegend" hidden>Past hour</span></span>
       <span id="method">Drag to rotate · Scroll to zoom</span>
       <span class="sources"><a href="https://www.adsb.lol/" rel="noopener noreferrer" target="_blank">ADSB.lol</a> · <a href="/data/LICENSE-ODbL.txt" target="_blank">ODbL</a> · <button id="credits">NASA &amp; sources</button></span>
     </footer>
@@ -183,7 +186,7 @@
     <p>Explore a UTC day of airline traffic in 3D. Drag the globe, pinch or scroll to zoom and select an aircraft. Use the arrow keys on the globe, <kbd>/</kbd> to search and Space to play or pause.</p>
     <h3>What you’re seeing</h3>
     <p id="dataset">The replay uses sampled ADS-B observations from 25 December 2026. Positions between reports are interpolated. Gaps split tracks. Endpoint codes indicate nearby airports, not scheduled routes.</p>
-    <p>The curved blue lines illustrate a sample of likely airport pairs across the day. They use low-altitude observations and may cross gaps in coverage. Only the highlighted track follows the selected aircraft’s sampled positions.</p>
+    <p>The curved blue lines illustrate a sample of likely airport pairs across the day. They use low-altitude observations and may cross gaps in coverage. The orange track follows the selected aircraft. Light trails show the last hour of observed paths, fading with age. The hour starts at midnight for the first part of the day.</p>
     <p>Live shows the latest available reports for a selection of airliner types. Coverage depends on receivers. It refreshes at most once every four minutes while open. The last 12 snapshots stay on this server. This is an educational visualisation, never a navigation aid.</p>
     <h3>Data &amp; imagery</h3>
     <p>Flight data © <a href="https://www.adsb.lol/">ADSB.lol</a> contributors, adapted under the <a href="/data/LICENSE-ODbL.txt">ODbL 1.0</a>. <a href="/data/README.md">Data notes and downloads</a>. Airport locations from <a href="https://ourairports.com/data/">OurAirports</a> (public domain).</p>
@@ -197,8 +200,9 @@
       <label>Coordinate grid<input type="checkbox" id="grid" checked></label>
       <label data-stage="2">Major airports<input type="checkbox" id="hubs"></label>
       <label data-stage="2">Airport links · Replay day<input type="checkbox" id="links" checked></label>
+      <label data-stage="4">Light trails · Past hour<input type="checkbox" id="pathsLayer"></label>
       <label data-stage="3">Aircraft<input type="checkbox" id="aircraftLayer" checked></label>
-      <label data-stage="3">Direction trails<input type="checkbox" id="trails" checked></label>
+      <label data-stage="3">Heading ticks<input type="checkbox" id="trails" checked></label>
       <label data-stage="3">Minimum altitude<select id="floor"><option value="0">All flights</option><option value="10000">10,000 ft</option><option value="25000">25,000 ft</option><option value="35000">35,000 ft</option></select></label>
     </div>
     <button class="primary" data-close>Done</button>

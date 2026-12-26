@@ -66,7 +66,7 @@ def metadata(app, n):
     assert json.loads((app / 'plasma.json').read_text()) == dict(entry='airspace.main', binary='airspace', lesson=n)
     assert (app / 'PLASMA_VERSION').read_text().strip() == '0.1.0-alpha.2'
     assert (app / 'client').exists() == (n>=3) and (app / 'sqlite').exists() == (n>=3)
-    for name, lesson in [('data/airports.json',2),('public/feed.js',3),('data/tracks-7.gz',4),
+    for name, lesson in [('data/airports.json',2),('public/feed.js',3),('data/tracks-7.gz',4),('public/exposure.js',4),
                          ('public/flight.js',5),('public/recordings.js',6),('public/pair.js',7),
                          ('airspace/application_tests.blood',8)]:
         assert (app / name).is_file() == (n >= lesson), (name,n)
@@ -210,6 +210,13 @@ def check_screen(browser,origin,n):
             expect(page.locator('#notice')).to_contain_text('disabled')
             assert page.locator('#saved').is_visible()==(n>=6)
             page.locator('#replay').click()
+            expect(page.locator('#total')).to_have_text('4,010' if n==3 else '4,745')
+            if n==3:
+                expect(page.locator('#playback')).to_be_hidden()
+                assert not page.evaluate("performance.getEntriesByType('resource').some(e=>e.name.includes('/data/tracks-'))")
+            else:
+                expect(page.locator('#playback')).to_be_visible()
+        assert page.locator('#paths').is_visible()==(n>=4)
         assert page.locator('#share').is_visible()==(n>=7)
         assert not failed and not errors, (failed,errors)
         print('Browser checkpoint passed',n,flush=True)
