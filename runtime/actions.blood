@@ -41,6 +41,15 @@ pub fn action_snapshot<T: std.Json + std.Clone>(revision: u64, state: T, status:
 
 /// Serve this ES module from a same-origin GET route.
 pub fn actions_script() -> Response {
+    bytes(std.bytes.of_str(actions_source()), "text/javascript; charset=utf-8")
+}
+
+/// Serve the same public module with gzip negotiation and revalidation.
+pub fn Request.actions_script(req: Request) -> Response {
+    script_resource(req, actions_source())
+}
+
+priv fn actions_source() -> str {
     let source = r#"
 // A snapshot is one complete record. Never expose the caller's mutable object.
 function isRecord(value) {
@@ -267,5 +276,5 @@ export function createActions({ initial, action, signal, headers, optimistic = s
   return { get snapshot() { return structuredClone(current) }, subscribe, submit, apply, enhance, dispose }
 }
 "#
-    bytes(std.bytes.of_str(source), "text/javascript; charset=utf-8")
+    move source
 }

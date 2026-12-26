@@ -7,7 +7,7 @@ layer Airspace(move cache: plasma.LoadCache): plasma.WorkerApp
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
         match req.route {
             "room" | "control" => Room.handle(req),
-            "actions" => plasma.actions_script(),
+            "actions" => req.actions_script(),
             _ => respond_common(cache, req, cancelled),
         }
     }

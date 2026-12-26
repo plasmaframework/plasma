@@ -1,0 +1,74 @@
+namespace app
+
+fn screen(label: str, status: u16 = 200) -> plasma.Response {
+    let page = plasma.Frames.new()
+    page.trusted("""
+        <!doctype html><html><head><title>$label</title>
+        <meta name="description" content="$label"><link rel="canonical" href="/$label">
+        </head><body><input id="draft"><main data-plasma-view="page">
+        """)
+    let child = plasma.component("Inner", "inner", label, "<output id=\"inner\">$label</output>")
+    page.trusted(plasma.component("Outer", "outer", label, "<input id=\"note\">$child"))
+    page.trusted(plasma.component("Inner", "sibling", label, "<output id=\"sibling\">$label</output>"))
+    page.trusted("""
+        <a id="next" href="/next" data-plasma-nav>Next</a>
+        <a id="invalid" href="/invalid" data-plasma-nav>Invalid</a>
+        <form method="post" action="/post" data-plasma-nav>
+          <input name="v" value="hello"><button id="send">Send</button>
+        </form>
+        <a id="target" href="/piece" data-plasma-nav data-plasma-target="panel">Target</a>
+        <form method="post" action="/piece" data-plasma-nav data-plasma-target="panel">
+          <input name="v" value="hello"><button id="save">Save</button>
+        </form>
+        """)
+    page.named("panel", "/start", "<strong id=\"readout\">Initial</strong>")
+    page.trusted("<div style=\"height:4000px\"></div>")
+    page.lazy("later", "/lazy", "<p id=\"pending\">Pending</p>")
+    page.trusted("</main><script src=\"/frames.js\" data-plasma-module=\"/app.js\"></script>")
+    page.document(status)
+}
+
+layer FrameApp: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "js" { return req.frame_script() }
+        if req.route == "actions" { return req.actions_script() }
+        if req.route == "revision" { return plasma.action_snapshot(1, "Confirmed") }
+        if req.route == "next" { return screen("B") }
+        if req.route == "invalid" { return screen("C", 422) }
+        if req.route == "post" { return screen("D", 422) }
+        if req.route == "save" { return plasma.redirect("/saved", 303) }
+        if req.route == "again" { return plasma.redirect("/saved", 307) }
+        if req.route == "denied" { return plasma.redirect("/saved", 308) }
+        if req.route == "bad" { return plasma.text("Invalid result") }
+        if req.route == "lazy" { return plasma.html("<b id=\"loaded\">Visible</b>") }
+        if req.route == "piece" && req.frame_target() == .Some("panel") {
+            let page = plasma.Frames.new()
+            let text = if req.method == "POST" { "Saved" } else { "Details" }
+            page.trusted("<strong id=\"readout\">$text</strong>")
+            return page.fragment()
+        }
+        if req.route == "saved" || req.route == "piece" { return screen("E") }
+        screen("A")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, FrameApp } {
+        let router = plasma.Router.new()
+        router.add("GET", "/", "home")
+        router.asset("/app.js", "public/app.js", "text/javascript; charset=utf-8")
+        router.add("GET", "/frames.js", "js")
+        router.add("GET", "/actions.js", "actions")
+        router.add("POST", "/revision", "revision")
+        for name in ["next", "invalid", "lazy", "piece", "saved", "post"] {
+            router.add("GET", "/$name", name)
+        }
+        for name in ["post", "piece", "save", "saved", "again", "denied", "bad"] {
+            router.add("POST", "/$name", name)
+        }
+        match plasma.serve_concurrent(router, "Frames", "127.0.0.1", 0, plasma.Workers {}) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

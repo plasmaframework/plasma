@@ -3,7 +3,18 @@ namespace plasma
 /// Load from a same-origin GET route after the fallbacks, before document().
 /// A classic script lets WebKit start observing before the response ends.
 pub fn frame_script() -> Response {
+    bytes(std.bytes.of_str(frame_script_source()), "text/javascript; charset=utf-8")
+}
+
+/// Serve the same public script with gzip negotiation and revalidation.
+pub fn Request.frame_script(req: Request) -> Response {
+    script_resource(req, frame_script_source())
+}
+
+priv fn frame_script_source() -> str {
     let source = r#"(() => {
+  const frameSelector = '[data-plasma-frame][data-plasma-src]'
+  const viewSelector = '[data-plasma-view]'
 "#
     source.push(component_source())
     source.push(r#"
@@ -52,7 +63,7 @@ pub fn frame_script() -> Response {
       range.setStartAfter(start)
       range.setEndBefore(end)
       const previous = []
-      if (sources) for (let node = start.nextSibling; node !== end; node = node.nextSibling) previous.push(node)
+      for (let node = start.nextSibling; node !== end; node = node.nextSibling) previous.push(node)
       replaceRegion(previous, tpl.content, () => {
         range.deleteContents()
         end.before(tpl.content)
@@ -88,9 +99,9 @@ pub fn frame_script() -> Response {
   watcher.observe(document, { childList: true, subtree: true })
   document.addEventListener('DOMContentLoaded', update)
   window.addEventListener('pagehide', stop)
-  update()
 "#)
+    source.push(frame_client_source())
     source.push(navigation_source())
-    source.push("})()")
-    bytes(std.bytes.of_str(source), "text/javascript; charset=utf-8")
+    source.push("  update()\n})()")
+    move source
 }

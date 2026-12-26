@@ -1,0 +1,337 @@
+namespace plasma
+
+/// Browser-owned frame lifetimes. Each response still has its own marker registry.
+priv fn frame_client_source() -> str {
+    r#"
+  const frameNodes = new Map()
+  const validName = name => typeof name === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(name)
+  const view = () => {
+    const views = document.querySelectorAll(viewSelector)
+    if (views.length === 1 && views[0].dataset.plasmaView) return views[0]
+  }
+  function local(src) {
+    const url = new URL(src, location.href)
+    if (!src || url.origin !== location.origin || !/^https?:$/.test(url.protocol) ||
+        url.username || url.password || document.querySelector('base'))
+      throw Error('Expected a same-origin frame URL')
+    return url
+  }
+  function createFrame(root) {
+    const handle = new EventTarget()
+    const frame = { root, handle, name:root?.dataset.plasmaFrame, source:root?.dataset.plasmaSrc,
+      src:root ? root.dataset.plasmaSrc : location.href }
+    Object.defineProperties(handle, {
+      src: {
+        get: () => frame.src,
+        set(value) { local(value); frame.src = String(value) },
+      },
+      reload: { value: options => reload(frame, options) },
+      replace: { value: async content => {
+        if (!mounted(frame)) return
+        const controller = begin(frame)
+        await renderFrame(frame, content, controller.signal, { direct:true })
+      }},
+    })
+    return frame
+  }
+  const topFrame = createFrame(null)
+  function findFrame(name) {
+    if (!validName(name)) return
+    const matches = document.querySelectorAll('[data-plasma-frame="' + name + '"][data-plasma-src]')
+    if (matches.length === 1) return attach(matches[0])
+  }
+  const frameAccess = Object.freeze({
+    get top() { return topFrame.handle },
+    get: name => findFrame(name)?.handle,
+  })
+  Object.defineProperty(window, 'plasmaFrames', { value:frameAccess, configurable:true })
+
+  function mounted(frame) {
+    return !frame.root || frame.root.isConnected && frameNodes.get(frame.root) === frame &&
+      frame.root.dataset.plasmaFrame === frame.name && frame.root.dataset.plasmaSrc === frame.source
+  }
+  function cancel(frame) {
+    frame.observer?.disconnect()
+    frame.observer = undefined
+    frame.current?.abort()
+  }
+  function begin(frame) {
+    const prior = frame.current
+    const controller = frame.current = new AbortController()
+    frame.observer?.disconnect()
+    frame.observer = undefined
+    // Abort listeners may start newer work synchronously.
+    prior?.abort()
+    return controller
+  }
+  function attach(root) {
+    let frame = frameNodes.get(root)
+    if (frame && mounted(frame)) return frame
+    if (frame) {
+      frameNodes.delete(root)
+      cancel(frame)
+      if (frameNodes.has(root)) return frameNodes.get(root)
+    }
+    frame = createFrame(root)
+    frameNodes.set(root, frame)
+    if (root.dataset.plasmaLoading === 'lazy') deferFrame(frame)
+    return frame
+  }
+  function deferFrame(frame) {
+    const start = () => {
+      if (!frame.current && mounted(frame) && findFrame(frame.name) === frame) {
+        // Failed loads leave the server fallback and the handle available for retry.
+        reload(frame).catch(() => {})
+      }
+    }
+    const targets = Array.from(frame.root.children)
+    if (!window.IntersectionObserver) {
+      queueMicrotask(start)
+      return
+    }
+    const observer = frame.observer = new IntersectionObserver(entries => {
+      if (frame.observer === observer && entries.some(entry => entry.isIntersecting)) start()
+    }, { rootMargin: innerHeight + 'px ' + innerWidth + 'px' })
+    if (!targets.length) targets.push(frame.root)
+    for (const target of targets) observer.observe(target)
+  }
+  // When a parent response renders the same named source again the public
+  // handle follows the new element. Never let a previous response write into it.
+  function transferFrame(old, incoming) {
+    const frame = frameNodes.get(old)
+    if (!frame || frame.src !== incoming.dataset.plasmaSrc) return
+    frameNodes.delete(old)
+    frame.root = incoming
+    frame.source = incoming.dataset.plasmaSrc
+    frameNodes.set(incoming, frame)
+    const current = frame.current
+    cancel(frame)
+    if (frame.current !== current) return false
+    frame.current = undefined
+    if (incoming.dataset.plasmaLoading === 'lazy') deferFrame(frame)
+    return true
+  }
+  function syncFrames() {
+    for (const [root, frame] of frameNodes) {
+      if (mounted(frame) && root.matches(frameSelector)) continue
+      frameNodes.delete(root)
+      cancel(frame)
+    }
+    for (const root of document.querySelectorAll(frameSelector)) {
+      if (validName(root.dataset.plasmaFrame)) attach(root)
+    }
+  }
+  const frameWatcher = new MutationObserver(changes => {
+    if (changes.some(change => change.type === 'attributes' ||
+      [...change.addedNodes, ...change.removedNodes].some(node =>
+        node.matches?.(frameSelector) || node.querySelector?.(frameSelector)))) syncFrames()
+  })
+  frameWatcher.observe(document, {childList:true, subtree:true,
+    attributeFilter:['data-plasma-frame','data-plasma-src']})
+  window.addEventListener('pagehide', event => {
+    topFrame.current?.abort()
+    for (const frame of frameNodes.values()) {
+      if (event.persisted) frame.current?.abort()
+      else cancel(frame)
+    }
+    if (!event.persisted) {
+      frameWatcher.disconnect()
+      frameNodes.clear()
+    }
+  })
+  syncFrames()
+
+  // FormData can contain duplicate keys, filenames and user-entered line breaks.
+  function fields(data) {
+    const values = new URLSearchParams()
+    const lines = value => value.replace(/\r\n|\r|\n/g, '\r\n')
+    for (const [key, value] of data) {
+      values.append(lines(key), lines(typeof value === 'string' ? value : value.name))
+    }
+    return values
+  }
+  function submission(options) {
+    const method = options.method?.toLowerCase() === 'post' ? 'post' : 'get'
+    const data = options.body
+    const input = { method, src:options.src, encType:null, formData:null }
+    const url = local(input.src)
+    if (data != null) {
+      if (!(data instanceof FormData)) throw TypeError('Expected FormData')
+      if (method === 'get') {
+        url.search = '?' + fields(data)
+        input.src = url.href
+      } else {
+        const type = options.encType?.toLowerCase()
+        input.formData = data
+        input.encType = type === 'multipart/form-data' || type === 'text/plain'
+          ? type : 'application/x-www-form-urlencoded'
+      }
+    }
+    return input
+  }
+  async function resolveFrame(input, name, signal, referrer) {
+    const headers = { Accept:'text/html', 'X-Plasma-Frame':'true' }
+    if (name) headers['X-Plasma-Target'] = name
+    const init = { method:input.method, mode:'same-origin', signal, headers, referrer }
+    if (input.method === 'post') {
+      // Browsers hide Location on a manual redirect. Automatic 307/308
+      // handling could send the POST again, so only follow Plasma's GET hint.
+      init.redirect = 'manual'
+      if (input.formData) {
+        if (input.encType === 'multipart/form-data') init.body = input.formData
+        else {
+          headers['Content-Type'] = input.encType
+          const pairs = fields(input.formData)
+          if (input.encType === 'text/plain') {
+            let text = ''
+            for (const [key, value] of pairs) text += key + '=' + value + '\r\n'
+            init.body = new Blob([text], {type:input.encType})
+          } else init.body = pairs
+        }
+      }
+    }
+    let response = await fetch(input.src, init)
+    if (response.type === 'opaqueredirect') throw Error('Frame redirect must use a local GET')
+    let redirect
+    if (input.method === 'post' && response.status === 204 && response.headers.has('X-Plasma-Redirect')) {
+      redirect = local(response.headers.get('X-Plasma-Redirect')).href
+      delete headers['Content-Type']
+      response = await fetch(redirect, { mode:'same-origin', signal, headers, referrer })
+    }
+    if (response.status >= 500 || !response.body ||
+        !/^text\/html(?:;|$)/i.test(response.headers.get('content-type') ?? '') ||
+        /^\s*attachment\b/i.test(response.headers.get('content-disposition') ?? '')) {
+      response.body?.cancel().catch(() => {})
+      throw Error('Failed to resolve frame: ' + response.status + ' ' + response.statusText)
+    }
+    return { body:response.body, redirect:response.redirected ? local(response.url).href : redirect }
+  }
+
+  async function reload(frame, options = {}, visit = {}) {
+    if (!mounted(frame)) return AbortSignal.abort()
+    const input = submission({ ...options, src:options.src ?? frame.src })
+    frame.src = input.src
+    const controller = begin(frame)
+    const signal = controller.signal
+    if (signal.aborted || !mounted(frame) || visit.signal?.aborted) {
+      controller.abort()
+      return signal
+    }
+    const abort = () => controller.abort()
+    visit.signal?.addEventListener('abort', abort, {once:true})
+    let finish, fail
+    const finished = new Promise((resolve, reject) => { finish = resolve; fail = reject })
+    finished.catch(() => {})
+    const start = Object.assign(new Event('reloadStart'), input, {
+      finished, element:visit.element ?? null, submitter:visit.submitter ?? null,
+    })
+    try {
+      frame.handle.dispatchEvent(start)
+      if (signal.aborted) return signal
+      const { body, redirect } = await resolveFrame(input, frame.name, signal, visit.referrer)
+      if (redirect && !signal.aborted) frame.src = redirect
+      await renderFrame(frame, body, signal, visit)
+      if (redirect && !signal.aborted) visit.redirect?.(redirect)
+      return signal
+    } catch (error) {
+      if (signal.aborted) return signal
+      fail(error)
+      if (!visit.committed && input.method === 'get' && !frame.name && visit.fallback) {
+        visit.fallback()
+      } else report(error)
+      throw error
+    } finally {
+      visit.signal?.removeEventListener('abort', abort)
+      finish(signal)
+      if (frame.current === controller && mounted(frame)) {
+        frame.handle.dispatchEvent(new Event('reloadComplete'))
+      }
+    }
+  }
+
+  const documentFlush = '<!-- rmx:flush document -->'
+  const fragmentFlush = '<!-- rmx:flush fragment -->'
+  const templateEnd = '<!--rmx:template-end--></template>'
+  const responseLimit = 256 * 1024
+  async function renderFrame(frame, content, signal, visit) {
+    const frames = registry()
+    const parser = new DOMParser()
+    const decoder = new TextDecoder('utf-8', { fatal:true })
+    let buffer = '', size = 0, reader, committed = false
+    const current = () => !signal.aborted && mounted(frame)
+    function consume(final) {
+      if (!committed) {
+        const marker = frame.name && buffer.includes(fragmentFlush) ? fragmentFlush : documentFlush
+        const cut = buffer.indexOf(marker)
+        if (cut < 0 && !final) return
+        if (cut < 0 && !frame.name && !visit.direct) throw Error('Missing document flush')
+        const markup = cut < 0 ? buffer : buffer.slice(0,cut)
+        const fragment = frame.name && (marker === fragmentFlush ||
+          cut < 0 && !/^\s*(?:<!doctype|<html\b)/i.test(markup))
+        const doc = parser.parseFromString(fragment ? '<body>' + markup : markup, 'text/html')
+        if (doc.querySelector('base')) throw Error('Unexpected document base')
+        if (!current()) return
+        if (frame.name) {
+          const matches = doc.querySelectorAll('[data-plasma-frame="' + frame.name + '"]')
+          if (matches.length > 1 || !fragment && !matches.length) throw Error('Different frame')
+          const next = matches[0] || doc.body
+          frames.index(next, doc)
+          const region = document.createDocumentFragment()
+          region.append(...next.childNodes)
+          const root = frame.root
+          replaceRegion(Array.from(root.childNodes), region, () => root.replaceChildren(region))
+        } else {
+          const old = view(), incoming = doc.querySelectorAll(viewSelector)
+          if (!old || incoming.length !== 1 ||
+              old.dataset.plasmaView !== incoming[0].dataset.plasmaView) throw Error('Different document')
+          const next = incoming[0]
+          frames.index(next, doc)
+          superseded = true
+          initial.clear()
+          replaceRegion([old], next, () => old.replaceWith(next))
+          if (current()) head(doc)
+        }
+        committed = visit.committed = true
+        buffer = cut < 0 ? '' : buffer.slice(cut + marker.length)
+      }
+      while (current()) {
+        const cut = buffer.indexOf(templateEnd)
+        if (cut < 0) return
+        const packet = buffer.slice(0, cut + templateEnd.length)
+        buffer = buffer.slice(cut + templateEnd.length)
+        const doc = parser.parseFromString('<body>' + packet, 'text/html')
+        const tpl = doc.body.firstElementChild
+        if (!(tpl instanceof HTMLTemplateElement) || tpl.nextElementSibling) throw Error('Invalid frame')
+        frames.apply(tpl)
+      }
+    }
+    const cancel = () => reader?.cancel().catch(() => {})
+    try {
+      if (!current()) return
+      if (typeof content === 'string') {
+        if (content.length > responseLimit || new TextEncoder().encode(content).length > responseLimit)
+          throw Error('Response too large')
+        buffer = content
+      } else {
+        reader = content.getReader()
+        signal.addEventListener('abort', cancel, {once:true})
+        while (current()) {
+          const {done,value} = await reader.read()
+          if (done || !current()) break
+          size += value.byteLength
+          if (size > responseLimit) throw Error('Response too large')
+          buffer += decoder.decode(value, {stream:true})
+          consume(false)
+        }
+        buffer += decoder.decode()
+      }
+      if (current()) consume(true)
+    } finally {
+      signal.removeEventListener('abort', cancel)
+      cancel()
+      reader?.releaseLock()
+      frames.clear()
+    }
+  }
+"#
+}

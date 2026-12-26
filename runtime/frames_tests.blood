@@ -1,5 +1,118 @@
 namespace plasma
 
+test "named and lazy frames share the shell budget without starting producers" {
+    let page = Frames.new()
+    page.named("route-2", "/times?from=a&to=b", "<p>09:30</p>")
+    page.lazy("late", "/late", "<p>Wait</p>")
+    let res = page.fragment()
+    let body = res.body_text()
+    assert res.status == 200 && !res.is_streaming()
+    assert body.contains("data-plasma-frame=\"route-2\" data-plasma-src=\"/times?from=a&amp;to=b\">")
+    assert body.contains("<p>09:30</p></div>")
+    assert body.contains("data-plasma-loading=\"lazy\"><p>Wait</p></div>")
+    assert !body.contains("rmx-data")
+    let mixed = Frames.new()
+    mixed.named("first", "/first", "")
+    mixed.deferred("/pending", "Wait")
+    let pending = mixed.fragment()
+    assert pending.is_streaming() && pending.body_text().contains("{\"f\":{\"f00000002\":")
+    let over = Frames.new()
+    for i in 0..8 { over.lazy("item$i", "/item", "") }
+    over.deferred("/extra", "")
+    assert over.document().status == 500
+}
+
+test "invalid frames fail before dispatch and frame headers are untrusted hints" {
+    for name in ["", "line\nbreak", "not valid", "a\"b", std.text.repeat("x", 65)] {
+        let page = Frames.new()
+        page.named(name, "/file", "")
+        assert page.document().status == 500
+    }
+    let long = std.text.repeat("s", MAX_SOURCE)
+    for src in ["", "//elsewhere", "/\\elsewhere", "relative", "/bad path", "/line\nbreak",
+                "https://elsewhere", "/$long"] {
+        let page = Frames.new()
+        page.lazy("item", src, "Loading")
+        assert page.fragment().status == 500
+    }
+    let repeated = Frames.new()
+    repeated.named("summary", "/one", "")
+    repeated.lazy("summary", "/two", "")
+    assert repeated.fragment().status == 500
+    let nested = Frames.new()
+    nested.named("summary", "/one", "")
+    nested.blocking_tree("/parent") { mut child =>
+        child.named("summary", "/two", "")
+        .Ok(())
+    }
+    assert nested.document().status == 500
+    let req = Request.new("GET", "/")
+    req.set_header("X-Plasma-Target", "item")
+    assert !req.is_frame() && req.frame_target().is_none()
+    req.set_header("X-Plasma-Frame", "true")
+    assert req.is_frame() && req.frame_target() == .Some("item")
+    req.set_header("X-Plasma-Target", "with spaces")
+    assert req.frame_target().is_none()
+}
+
+priv layer FrameRedirectProbe: App {
+    fn handle(req: Request) -> Response {
+        if req.path == "/invalid" { return html("Try again", 422) }
+        let res = redirect("/show?id=7", if req.path == "/again" { 307 } else { 303 })
+        let _ = res.set_header("Content-Type", "text/html")
+        let _ = res.set_header("Content-Encoding", "gzip")
+        let _ = res.set_header("Set-Cookie", "theme=ocean")
+        if req.path == "/bad" { let _ = res.set_header("Location", "//elsewhere") }
+        res
+    }
+}
+
+priv fn cache_frame_probe(mut _req: Request, mut res: Response) {
+    let _ = res.set_header("Cache-Control", "public, max-age=100")
+}
+
+test "only marked POST redirects to a local GET can become a frame redirect" {
+    provide { FrameRedirectProbe, std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("GET", "/", "get")
+        router.add("POST", "/", "save")
+        router.add("POST", "/again", "again")
+        router.add("POST", "/bad", "bad")
+        router.add("POST", "/invalid", "invalid")
+        let native = router.fetch(Request.new("POST", "/"))
+        assert native.status == 303 && native.header("Location") == .Some("/show?id=7")
+        let wire = wire_request(router, "POST / HTTP/1.1\r\nHost: local\r\nX-Plasma-Frame: true\r\nContent-Length: 0\r\n\r\n")
+        assert wire.starts_with("HTTP/1.1 204 ")
+        assert wire.contains("X-Plasma-Redirect: /show?id=7\r\n") && wire.contains("Cache-Control: no-store\r\n")
+        for name in ["Content-Length", "Content-Type", "Location", "Content-Encoding", "Transfer-Encoding"] {
+            assert !wire.contains("\r\n$name:")
+        }
+        let chain = Chain {}
+        chain.add(.After(cache_frame_probe))
+        let invalid = Request.new("POST", "/invalid")
+        invalid.set_header("X-Plasma-Frame", "true")
+        let res = router.fetch(invalid, chain)
+        assert res.status == 422 && res.header("Cache-Control") == .Some("no-store")
+        for pair in [("GET", "/"), ("POST", "/"), ("POST", "/again"), ("POST", "/bad")] {
+            let req = Request.new(pair.0, pair.1)
+            req.set_header("X-Plasma-Frame", "true")
+            let res = router.fetch(req, chain)
+            if pair.0 == "POST" && pair.1 == "/" {
+                assert res.status == 204 && res.body.is_empty() && !res.is_streaming()
+                assert res.header("X-Plasma-Redirect") == .Some("/show?id=7")
+                assert res.header("Set-Cookie") == .Some("theme=ocean")
+                assert res.header("Cache-Control") == .Some("no-store")
+                for field in ["Content-Type", "Content-Encoding", "Location"] {
+                    assert res.header(field).is_none()
+                }
+            } else {
+                assert res.status == (if pair.1 == "/again" { 307 } else { 303 })
+                assert res.header("X-Plasma-Redirect").is_none()
+            }
+        }
+    }
+}
+
 test "resolved content needs no producers and metadata cannot close its script" {
     let page = Frames.new()
     page.trusted("<main>")

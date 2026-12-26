@@ -5,8 +5,9 @@ fn routes() -> plasma.Router {
     router.add("GET", "/", "board")
     router.add("GET", "/frames.js", "frames")
     router.add("GET", "/sailings.csv", "download")
-    router.asset("/board.css", "public/board.css", "text/css; charset=utf-8")
-    router.asset("/board.js", "public/board.js", "text/javascript; charset=utf-8")
+    let policy = plasma.FileOptions { cache_control: "no-cache" }
+    router.asset("/board.css", "public/board.css", "text/css; charset=utf-8", policy)
+    router.asset("/board.js", "public/board.js", "text/javascript; charset=utf-8", policy)
     router
 }
 
@@ -50,7 +51,19 @@ fn boarding(mut page: plasma.Frames, origin: str, full: bool) -> Result<(), str>
     .Ok(())
 }
 
-fn board(origin: str, full: bool) -> plasma.Response {
+fn fare(party: str) -> str {
+    let total = match party {
+        "1" => "9",
+        "2" => "18",
+        "3" => "27",
+        "4" => "36",
+        _ => return "",
+    }
+    let people = if party == "1" { "1 adult" } else { "$party adults" }
+    "<strong>AUD $total.00</strong> for $people"
+}
+
+fn board(origin: str, full: bool, party: str) -> plasma.Response {
     let trip = crossing(origin)
     let reverse = if origin == "manly" { "quay" } else { "manly" }
     let mode = if full { "<input type=\"hidden\" name=\"full\" value=\"1\">" } else { "" }
@@ -87,6 +100,19 @@ fn board(origin: str, full: bool) -> plasma.Response {
         page.nested("/wharf/$origin", waiting(origin))
     }
     page.trusted("</div></section></main>")
+    page.trusted("""
+        <section class="fare wrap" aria-labelledby="fare-heading">
+        <div><h2 id="fare-heading">Sample fare</h2><p>One way · AUD 9 per adult</p></div>
+        <form method="get" action="/" data-plasma-nav data-plasma-target="fare" aria-label="Number of adults">
+        <input type="hidden" name="from" value="$origin">$mode
+        """)
+    for count in ["1", "2", "3", "4"] {
+        let people = if count == "1" { "1 adult" } else { "$count adults" }
+        page.trusted("<button name=\"party\" value=\"$count\" aria-label=\"$people\">$count</button>")
+    }
+    page.trusted("</form><div class=\"total\" aria-live=\"polite\">")
+    page.named("fare", "/?from=$origin&party=$party", fare(party))
+    page.trusted("</div></section>")
     if !full {
         page.trusted(plasma.component("TripNote", "draft", trip.to, """
             <div class="note wrap">
@@ -102,6 +128,7 @@ fn board(origin: str, full: bool) -> plasma.Response {
         """)
     if !full { page.trusted("<script src=\"/frames.js\" data-plasma-module=\"/board.js\"></script>") }
     let res = page.document()
+    let _ = res.set_header("Vary", "X-Plasma-Frame, X-Plasma-Target")
     let _ = res.set_header("Content-Security-Policy", "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
     res
 }
@@ -119,7 +146,7 @@ fn pause(steps: u64, cancelled: || -> bool) -> bool {
 
 layer Harbour: plasma.WorkerApp {
     fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
-        if req.route == "frames" { return plasma.frame_script() }
+        if req.route == "frames" { return req.frame_script() }
         let origin = req.query("from") ?? "quay"
         if origin != "quay" && origin != "manly" { return plasma.text("Unknown wharf", 400) }
         if req.route == "download" {
@@ -127,7 +154,16 @@ layer Harbour: plasma.WorkerApp {
             let _ = res.set_header("Content-Disposition", "attachment; filename=sailings.csv")
             return res
         }
-        board(origin, req.query("full") == .Some("1"))
+        let party = req.query("party") ?? "1"
+        if fare(party).is_empty() { return plasma.text("Choose one to four adults", 400) }
+        if req.frame_target() == .Some("fare") {
+            let page = plasma.Frames.new()
+            page.trusted(fare(party))
+            let res = page.fragment()
+            let _ = res.set_header("Vary", "X-Plasma-Frame, X-Plasma-Target")
+            return res
+        }
+        board(origin, req.query("full") == .Some("1"), party)
     }
 
     fn frame_tree(src: str, mut page: plasma.Frames, cancelled: || -> bool) -> Result<(), str> {
@@ -169,8 +205,16 @@ test "the full board needs no script and both directions share the CSV source" {
         let router = routes()
         assert router.fetch(plasma.Request.new("GET", "/")).is_streaming()
         assert router.fetch(plasma.Request.new("GET", "/?from=bad")).status == 400
+        assert router.fetch(plasma.Request.new("GET", "/?party=8")).status == 400
+        let req = plasma.Request.new("GET", "/?party=3")
+        req.set_header("X-Plasma-Frame", "true")
+        req.set_header("X-Plasma-Target", "fare")
+        let part = router.fetch(req)
+        assert part.body_text().contains("AUD 27.00") && !part.body_text().contains("Morning sailings")
+        assert part.header("Vary") == .Some("X-Plasma-Frame, X-Plasma-Target")
         for origin in ["manly", "quay"] {
-            let page = router.fetch(plasma.Request.new("GET", "/?from=$origin&full=1"))
+            let page = router.fetch(plasma.Request.new("GET", "/?from=$origin&full=1&party=2"))
+            assert page.body_text().contains("AUD 18.00")
             assert !page.is_streaming() && !page.body_text().contains("/frames.js")
             assert page.body_text().contains(crossing(origin).wharf)
             assert page.body_text().contains("Step-free boarding")

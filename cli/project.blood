@@ -54,7 +54,7 @@ fn inputs() -> Vec<str> {
         "runtime/server_options.blood", "runtime/server_options_tests.blood",
         "runtime/transport.blood", "runtime/transport_tests.blood", "runtime/workers.blood",
         "runtime/streams.blood", "runtime/frames.blood", "runtime/frame_script.blood", "runtime/frames_tests.blood",
-        "runtime/navigation.blood", "runtime/components.blood",
+        "runtime/navigation.blood", "runtime/components.blood", "runtime/frame_client.blood",
         "runtime/development.blood", "runtime/hot.blood",
         "runtime/actions.blood", "runtime/actions_tests.blood",
         "runtime/loaders.blood", "runtime/loaders_tests.blood",

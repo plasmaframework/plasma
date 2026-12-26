@@ -198,6 +198,7 @@ priv fn dispatch_with(router: Router, chain: Chain, move req: Request, wire: boo
             _ => {},
         }
     }
+    frame_redirect(req, mut res)
     if !router.dev.is_empty() { let _ = res.set_header("Cache-Control", "no-store") }
     if wire && !router.dev.is_empty() { instrument(router, req, mut res) }
     // Outer middleware sees the full GET response. The wire writer needs

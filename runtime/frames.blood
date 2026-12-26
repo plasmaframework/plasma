@@ -38,6 +38,7 @@ pub fn stream(source: str, media: str, status: u16 = 200) -> Response {
 pub struct Frames {
     priv markup: str = "",
     priv metadata: str = "",
+    priv names: Vec<str> = [],
     priv pending: Vec<FrameSource> = [],
     priv count: u64 = 0,
     priv scope: u64 = 0,
@@ -55,6 +56,82 @@ pub fn Frames.text(mut page: Frames, value: str) {
     page.markup.push(escape_html(value))
 }
 
+priv fn frame_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for c in name.chars() {
+        if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') { continue }
+        if c != '-' && c != '_' && c != '.' && c != ':' { return false }
+    }
+    true
+}
+
+priv fn frame_source(src: str) -> bool {
+    if src.len() > MAX_SOURCE || !src.starts_with("/") || src.starts_with("//") || src.contains("\\") {
+        return false
+    }
+    for c in src.chars() { if c <= 32 || c == 127 { return false } }
+    true
+}
+
+// A persistent frame has a stable, user-supplied name. The transient IDs
+// used by streaming producers stay private to a single response.
+priv fn Frames.region(mut page: Frames, name: str, src: str, markup: str, lazy: bool) {
+    if page.failed || page.count >= page.allowance ||
+        !frame_name(name) || !frame_source(src) || page.names.contains(name) {
+        page.failed = true
+        return
+    }
+    page.names.push(name.clone())
+    page.count += 1
+    let mode = if lazy { " data-plasma-loading=\"lazy\"" } else { "" }
+    let path = escape_html(src)
+    page.markup.push("<div data-plasma-frame=\"$name\" data-plasma-src=\"$path\"$mode>")
+    page.markup.push(markup)
+    page.markup.push("</div>")
+}
+
+/// Mount already-rendered trusted HTML. Reloads fetch the same-origin source.
+pub fn Frames.named(mut page: Frames, name: str, src: str, markup: str) {
+    page.region(name, src, markup, false)
+}
+
+/// Send a trusted fallback, then fetch the source near the viewport.
+pub fn Frames.lazy(mut page: Frames, name: str, src: str, fallback_html: str) {
+    page.region(name, src, fallback_html, true)
+}
+
+/// A rendering hint from the browser, never a grant of permission.
+pub fn Request.is_frame(req: Request) -> bool {
+    req.header("X-Plasma-Frame") == .Some("true") && req.headers("X-Plasma-Frame").len() == 1
+}
+
+/// Named frame requests include a bounded target. Top-level visits do not.
+pub fn Request.frame_target(req: Request) -> Option<str> {
+    if !req.is_frame() { return .None }
+    let targets = req.headers("X-Plasma-Target")
+    if targets.len() != 1 || !frame_name(targets[0]) { return .None }
+    .Some(targets[0].clone())
+}
+
+// Manual Fetch redirects hide the Location header. Automatic redirects
+// could re-submit a mutation on 307 or 308. Tell the opted-in client when
+// it may make a new GET instead. Leave ordinary browser redirects alone.
+fn frame_redirect(req: Request, mut res: Response) {
+    if req.original != "POST" || !req.is_frame() { return }
+    let _ = res.set_header("Cache-Control", "no-store")
+    if res.status != 301 && res.status != 302 && res.status != 303 { return }
+    let .Some(location) = res.header("Location") else { return }
+    if !frame_source(location) || !res.set_header("X-Plasma-Redirect", location) { return }
+    res.status = 204
+    res.body.clear()
+    res.plan = .None
+    for field in ["Location", "Content-Type", "Content-Encoding", "Content-Disposition", "Content-Range",
+                  "Content-Location", "Content-Language", "Content-Digest", "Digest", "ETag",
+                  "Last-Modified", "Accept-Ranges", "Expires"] {
+        let _ = res.fields.remove(field)
+    }
+}
+
 // The eight children of frame n occupy 8n+1 through 8n+8. Two producers
 // can allocate stable IDs independently, even when their sources repeat.
 priv fn Frames.open(mut page: Frames, src: str, pending: bool) -> Option<u64> {
@@ -67,7 +144,7 @@ priv fn Frames.open(mut page: Frames, src: str, pending: bool) -> Option<u64> {
     let id = frame_id(number)
     let status = if pending { "pending" } else { "resolved" }
     let encoded = std.json.encode(src).replace("<", "\\u003c")
-    if page.count > 1 { page.metadata.push(",") }
+    if !page.metadata.is_empty() { page.metadata.push(",") }
     page.metadata.push("\"$id\":{\"status\":\"$status\",\"src\":$encoded}")
     page.markup.push("<!-- rmx:f:$id -->")
     .Some(number)
@@ -125,11 +202,15 @@ pub fn Frames.blocking_tree(mut page: Frames, src: str, build: (mut Frames) -> R
     page.markup.push(child.markup)
     page.markup.push("<!-- /rmx:f -->")
     page.count += child.count
+    for name in move child.names {
+        if page.names.contains(name) { page.failed = true; return }
+        page.names.push(move name)
+    }
     for item in move child.pending { page.pending.push(move item) }
 }
 
 fn Frames.describe(mut page: Frames) {
-    if page.count > 0 {
+    if !page.metadata.is_empty() {
         page.markup.push("<script type=\"application/json\" id=\"rmx-data\">{\"f\":{${page.metadata}}}</script>")
     }
 }

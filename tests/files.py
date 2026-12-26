@@ -182,7 +182,26 @@ def check(root):
     verify(app, app / 'bin/app')
 
 
+def script(origin, path):
+    """Check the request-aware built-in modules over the real HTTP adapter."""
+    encoded = [('Accept-Encoding', 'gzip')]
+    status, plain, source = exchange(origin, 'GET', path)
+    assert status == 200 and plain['content-type'] == 'text/javascript; charset=utf-8'
+    assert plain['cache-control'] == 'no-cache' and plain['vary'] == 'Accept-Encoding'
+    assert 'content-encoding' not in plain and len(source) > 1024
+    tag = plain['etag']
+    status, sent, body = exchange(origin, 'GET', path, encoded)
+    assert status == 200 and sent['content-encoding'] == 'gzip' and sent['etag'] == tag
+    assert len(body) < len(source) and gzip.decompress(body) == source
+    status, head, _ = exchange(origin, 'HEAD', path, encoded)
+    assert status == 200 and head['etag'] == tag and int(head['content-length']) == len(body)
+    status, cached, _ = exchange(origin, 'GET', path, [*encoded, ('If-None-Match', tag)])
+    assert status == 304 and cached['vary'] == 'Accept-Encoding' and cached['cache-control'] == 'no-cache'
+    print(f'{path} {len(source):,} raw bytes, {len(body):,} gzip, 304 on revalidation', flush=True)
+
+
 def catalogue(origin, app, embedded):
+    script(origin, '/plasma-actions.js')
     for path in ('/api/lesson', '/api/world', '/api/room'):
         status, fields, _ = exchange(origin, 'GET', path, [('If-None-Match', '*')])
         assert status == 200 and fields['cache-control'] == 'no-store' and 'etag' not in fields

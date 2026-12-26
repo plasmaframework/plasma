@@ -6,7 +6,7 @@ An action edits one shared record. The browser shows the proposed change straigh
 
 The [working Blood example](tests/actions_live.blood.in) uses a mutex for an in-memory record. A SQLite app can compare and update its revision inside one transaction.
 
-1. Serve `plasma.actions_script()` from a GET route such as `/actions.js`. Give each record its own read and write URLs.
+1. Serve `req.actions_script()` from a GET route such as `/actions.js`. The public module can use gzip and revalidation. Keep reads and writes of application state private. Give each record its own read and write URLs.
 2. Return `plasma.action_snapshot(revision, state)` for reads. The JSON has two fields, `revision` and `state`. Use one increasing, non-negative, JavaScript-safe integer per record. Keep revisions unique across restarts or start a new record.
 3. Check access before reading or changing private state. On a direct HTTP server, `req.action_revision()` checks the URL-encoded POST, browser origin hints and a single decimal revision. Missing browser headers can occur on ordinary HTTP clients. The application still needs its own authorisation and CSRF checks.
 4. Reject invalid input with `plasma.error(422, "Enter a value")`. If another client has already changed the record, return `plasma.action_snapshot(current, state, 409)`. On success increment the revision and return the committed snapshot. For ordinary HTML form submissions, serve a validation page or redirect after saving. The module requests JSON with `Accept: application/json`.

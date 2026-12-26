@@ -31,7 +31,9 @@ priv fn component_source() -> str {
     const props = JSON.parse(raw)
     const controller = new AbortController()
     try {
-      const update = setup({ root, props, state, signal: controller.signal })
+      const owner = root.closest(frameSelector)
+      const frame = owner ? attach(owner).handle : frameAccess.top
+      const update = setup({ root, props, state, signal: controller.signal, frame, frames: frameAccess })
       if (update != null && typeof update !== 'function')
         throw Error('Expected a synchronous update function from ' + root.dataset.plasmaComponent)
       update?.(props)
@@ -74,44 +76,107 @@ priv fn component_source() -> str {
     }
   }
   function identity(root) {
+    if (root.matches(frameSelector))
+      return JSON.stringify(['frame', root.dataset.plasmaFrame])
     return JSON.stringify([root.localName, root.dataset.plasmaComponent, root.dataset.plasmaKey])
   }
-  // A component owns its subtree. Never pair duplicates by position or
-  // borrow live controls from another frame elsewhere in the page.
-  function keyed(nodes) {
+  // Each frame and component owns a fresh key space. Stop at the first owner
+  // so a child can never be paired with a similar key under another parent.
+  const ownerSelector = selectorComponent + ',' + frameSelector
+  function owners(nodes) {
+    const list = []
+    for (const node of nodes) {
+      if (node.matches?.(ownerSelector)) { list.push(node); continue }
+      if (!node.querySelectorAll) continue
+      const scope = node.parentElement?.closest(ownerSelector) ?? null
+      for (const child of node.querySelectorAll(ownerSelector)) {
+        if ((child.parentElement?.closest(ownerSelector) ?? null) === scope) list.push(child)
+      }
+    }
+    return list
+  }
+  function keyed(roots) {
     const result = new Map()
-    for (const node of nodes) for (const root of roots(node)) {
-      if (!root.dataset.plasmaKey || root.parentElement?.closest(selectorComponent)) continue
+    for (const root of roots) {
+      if (!root.dataset.plasmaKey && !root.dataset.plasmaFrame) continue
       const id = identity(root)
       result.set(id, result.has(id) ? null : root)
     }
     return result
   }
-  function replaceRegion(previous, next, commit) {
-    if (!sources) return commit()
-    const active = document.activeElement
-    const before = keyed(previous)
-    const after = keyed([next])
-    const matched = []
-    let focus
-    for (const [id, incoming] of after) {
-      const root = before.get(id)
-      // Only a mounted component can apply new props to the retained DOM.
-      if (!root || !incoming || incoming === next || !instances.has(root)) continue
-      if (active && root.contains(active)) {
-        focus = { node: active, start: active.selectionStart, end: active.selectionEnd,
-          direction: active.selectionDirection }
+
+  // Keep the parent's live controls and listeners. Only nested frame and
+  // component slots belong to the incoming server tree. If a slot's wrapper
+  // changed shape, use the fresh parent instead of guessing where it goes.
+  function placeChildren(root, incoming, before, after) {
+    if (!before.length && !after.length) return true
+    const parents = new Map([[incoming, root]])
+    const ordinary = parent => Array.from(parent.children).filter(n => !n.matches(ownerSelector))
+    function wrapper(node) {
+      if (parents.has(node)) return parents.get(node)
+      const parent = wrapper(node.parentElement)
+      if (!parent) return
+      const corresponding = ordinary(parent)[ordinary(node.parentElement).indexOf(node)]
+      if (corresponding?.localName !== node.localName || corresponding.id !== node.id) return
+      parents.set(node, corresponding)
+      return corresponding
+    }
+    const slots = [], anchors = new Map()
+    const stationary = parent => Array.from(parent.childNodes).filter(n => !n.matches?.(ownerSelector))
+    for (const child of after) {
+      const parent = wrapper(child.parentElement)
+      if (!parent) return false
+      let anchor = child.nextSibling
+      if (anchor && !anchor.matches?.(ownerSelector)) {
+        if (!anchors.has(anchor)) {
+          const live = stationary(parent)
+          stationary(child.parentElement).forEach((node, i) => anchors.set(node, live[i]))
+        }
+        const sibling = anchors.get(anchor)
+        if (!sibling || sibling.nodeName !== anchor.nodeName) return false
+        anchor = sibling
       }
-      matched.push([root, incoming])
+      slots.push([parent, child, anchor])
+    }
+    for (const child of before) child.remove()
+    // Moving from the end means the next keyed sibling is already in place.
+    // This keeps text separators and avoids rescanning every following key.
+    for (const [parent, child, anchor] of slots.reverse()) parent.insertBefore(child, anchor)
+    return true
+  }
+
+  function adopt(previous, next, retained) {
+    const before = keyed(previous)
+    for (const [id, incoming] of keyed(next)) {
+      const root = before.get(id)
+      if (!root || !incoming || !incoming.isConnected) continue
+      const oldChildren = owners(root.children), children = owners(incoming.children)
+      if (incoming.matches(frameSelector)) {
+        if (!transferFrame(root, incoming)) continue
+      } else {
+        if (!instances.has(root) || !placeChildren(root, incoming, oldChildren, children)) continue
+        root.dataset.plasmaProps = incoming.dataset.plasmaProps ?? '{}'
+        incoming.replaceWith(root)
+        retained.push(root)
+      }
+      adopt(oldChildren, children, retained)
+    }
+  }
+  function replaceRegion(previous, next, commit) {
+    const active = document.activeElement
+    const before = owners(previous)
+    const after = owners([next])
+    const retained = []
+    let focus
+    if (active && before.some(root => root.contains(active))) {
+      focus = { node: active, start: active.selectionStart, end: active.selectionEnd,
+        direction: active.selectionDirection }
     }
     commit()
-    for (const [root, incoming] of matched) {
-      if (!incoming.isConnected) continue
-      root.dataset.plasmaProps = incoming.dataset.plasmaProps ?? '{}'
-      incoming.replaceWith(root)
-    }
+    adopt(before, after, retained)
+    syncFrames()
     for (const root of instances.keys()) if (!root.isConnected) dispose(root)
-    for (const [root] of matched) hydrate(root)
+    for (const root of retained) hydrate(root)
     if (focus?.node.isConnected) {
       focus.node.focus({ preventScroll: true })
       if (focus.start != null) focus.node.setSelectionRange(focus.start, focus.end, focus.direction)

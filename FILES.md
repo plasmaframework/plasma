@@ -30,6 +30,10 @@ Files must be regular files up to 16 MiB. The final path component cannot be a s
 - Text, JSON, JavaScript, XML, SVG and other recognised compressible types negotiate gzip at 1,024 bytes or more. Identity and gzip share a weak ETag and `Vary: Accept-Encoding`. If the client refuses both representations, Plasma returns 406. Set `gzip: false` or use `Cache-Control: no-transform` to disable compression. Set `ranges: .Some(true)` to allow ranges on a text file and disable compression. Use `ranges: .Some(false)` to turn ranges off. A `.gz` file served as `application/gzip` retains its exact bytes without an extra content coding.
 - The standalone Airspace build embeds a content fingerprint, sizes and a separate payload for every catalogue entry. It omits Last-Modified so builds do not depend on a source timestamp. HEAD, conditional hits and refused ranges use only the index. A ranged read of an uncompressed entry decodes only the intersecting base64 groups. Gzip-capable clients can receive the stored compressed text directly. Disk HEAD requests for negotiated gzip need compression to determine the exact length. Exit hooks that inspect a representation and development instrumentation also require its body.
 
+## Built-in scripts
+
+Serve `req.frame_script()` and `req.actions_script()` on separate GET routes to use the same compression and validation rules for these public modules. Both send `Cache-Control: no-cache` outside development. Existing code can keep using `plasma.frame_script()` and `plasma.actions_script()` for plain source. A shared playback room or action snapshot still sends `no-store`.
+
 ## Scope of the comparison
 
 `python3 tests/files.py` uses the pinned Remix 3.5.0 static and compression middleware configured for gzip, then checks the same requests in memory and on both Blood HTTP adapters. Build `bin/plasma` and install the development lockfile under `framework/parity` first.

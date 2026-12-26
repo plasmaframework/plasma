@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright, expect
+from files import script
 
 from server import ROOT, request, wait_for, serve
 from workers import raw
@@ -189,6 +190,7 @@ def check(app, binary, *, browser=True):
 
 def harbour(app):
     with serve(app, app / 'bin/app', name='Harbour', clean_path=True, check_exit=True) as origin:
+        script(origin, '/frames.js')
         with sync_playwright() as pw:
             for engine in [pw.chromium, pw.firefox, pw.webkit]:
                 browser = engine.launch()
@@ -223,8 +225,29 @@ def harbour(app):
                             expect(page.locator('.wharf strong')).to_have_text('Wharf 1')
                             expect(page.locator('.wharf')).to_contain_text('Step-free boarding')
                             assert page.evaluate('window.initialBoard === document')
+                        expect(page.locator('.total')).to_have_text('AUD 9.00 for 1 adult')
+                        if scripts:
+                            page.locator('#draft').fill('Meet at the ferry')
+                            page.evaluate("window.timetable = document.querySelector('table')")
+                        for party, price in [(3, 27), (2, 18)]:
+                            with page.expect_response(lambda r: f'party={party}' in r.url) as response:
+                                page.get_by_role('button', name=f'{party} adults').click()
+                            reply = response.value
+                            assert reply.headers['vary'] == 'X-Plasma-Frame, X-Plasma-Target', reply.headers
+                            assert reply.request.is_navigation_request() == (not scripts)
+                            assert reply.request.headers.get('x-plasma-target') == ('fare' if scripts else None)
+                            expect(page.locator('.total')).to_have_text(f'AUD {price}.00 for {party} adults')
+                            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+                        if scripts:
+                            page.evaluate('() => navigation.back().finished.then(() => null)')
+                            expect(page.locator('.total')).to_have_text('AUD 27.00 for 3 adults')
+                            assert page.evaluate("window.timetable === document.querySelector('table')")
+                            expect(page.locator('#draft')).to_have_value('Meet at the ferry')
+                        else:
+                            expect(page.locator('script[src]')).to_have_count(0)
+                            expect(page.locator('tbody tr')).to_have_count(4)
                         page.close()
-                    print(engine.name, 'Harbour, mobile layout, nested boarding, history, script-free board and CSV passed')
+                    print(engine.name, 'Harbour, mobile layout, boarding, targeted fares, history, script-free board and CSV passed')
                 finally:
                     browser.close()
 

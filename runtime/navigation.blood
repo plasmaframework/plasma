@@ -1,140 +1,160 @@
 namespace plasma
 
-/// Opt in with one named data-plasma-view and data-plasma-nav on links
-/// or GET forms. Browsers without the Navigation API keep native behaviour.
+/// Only marked same-origin links and forms opt in. The browser owns URL changes
+/// and history. Missing targets and older browsers keep the usual navigation.
 priv fn navigation_source() -> str {
     r#"
-  const nav = window.navigation
-  const selector = '[data-plasma-view]'
-  const views = document.querySelectorAll(selector)
-  if (!nav?.currentEntry || !window.NavigateEvent || !('sourceElement' in NavigateEvent.prototype) ||
-      views.length !== 1 || !views[0].dataset.plasmaView || document.querySelector('base')) return
-  let view = views[0]
-  const name = view.dataset.plasmaView
-  const entries = new Set()
-  let active
-  const flush = '<!-- rmx:flush document -->'
-  const finish = '<!--rmx:template-end--></template>'
-
-  function remember() {
-    const entry = nav.currentEntry
-    if (entries.has(entry.key)) return
-    entries.add(entry.key)
-    entry.addEventListener('dispose', () => entries.delete(entry.key), { once: true })
-  }
-
-  function optedIn(event) {
-    if (event.navigationType === 'traverse') return entries.has(event.destination.key)
-    const el = event.sourceElement
-    if (!(el instanceof Element)) return false
-    const link = Element.prototype.closest.call(el, 'a[href]')
-    if (link) return link.hasAttribute('data-plasma-nav') && !link.hasAttribute('download') &&
-      !link.hasAttribute('referrerpolicy') &&
-      !link.relList.contains('external') && !link.relList.contains('noreferrer')
-    const form = el instanceof HTMLFormElement ? el : el.form
-    if (!(form instanceof HTMLFormElement)) return false
-    const attr = key => Element.prototype.getAttribute.call(form, key)
-    const method = (el !== form ? el.getAttribute('formmethod') : null) ?? attr('method') ?? 'get'
-    return attr('data-plasma-nav') !== null && method.toLowerCase() === 'get' &&
-      !/\bnoreferrer\b/i.test(attr('rel') ?? '')
-  }
-
-  async function visit(event, controller) {
-    // The browser has committed the URL, even if the next navigation
-    // interrupts this fetch before a single byte arrives. Back can revisit it.
-    remember()
-    const { signal } = controller
-    if (signal.aborted || event.signal.aborted) return
-    const cancel = () => controller.abort()
-    event.signal.addEventListener('abort', cancel, { once: true })
-    const url = event.destination.url
-    const frames = registry()
-    const parser = new DOMParser()
-    const decoder = new TextDecoder('utf-8', { fatal: true })
-    let committed = false
-    let buffer = ''
-    let size = 0
-    let reader
-    function consume() {
-      if (!committed) {
-        const cut = buffer.indexOf(flush)
-        if (cut < 0) return
-        const doc = parser.parseFromString(buffer.slice(0, cut), 'text/html')
-        const next = doc.querySelectorAll(selector)
-        if (next.length !== 1 || next[0].dataset.plasmaView !== name ||
-            doc.querySelector('base') || !view.isConnected) throw Error('Different document')
-        frames.index(next[0], doc)
-        if (signal.aborted) return
-        superseded = true
-        initial.clear()
-        const old = view
-        view = next[0]
-        replaceRegion([old], view, () => old.replaceWith(view))
-        committed = true
-        if (signal.aborted) return
-        document.title = doc.title
-        buffer = buffer.slice(cut + flush.length)
-      }
-      while (!signal.aborted) {
-        const cut = buffer.indexOf(finish)
-        if (cut < 0) return
-        const packet = buffer.slice(0, cut + finish.length)
-        buffer = buffer.slice(cut + finish.length)
-        const doc = parser.parseFromString('<body>' + packet, 'text/html')
-        const tpl = doc.body.firstElementChild
-        if (!(tpl instanceof HTMLTemplateElement) || tpl.nextElementSibling) throw Error('Invalid frame')
-        frames.apply(tpl)
-      }
-    }
-    try {
-      const response = await fetch(url, { mode: 'same-origin', redirect: 'error', signal,
-        headers: { Accept: 'text/html' } })
-      if (!response.ok || !response.body || !/^text\/html(?:;|$)/i.test(response.headers.get('content-type') ?? ''))
-        throw Error('Expected HTML')
-      reader = response.body.getReader()
-      while (!signal.aborted) {
-        const { done, value } = await reader.read()
-        if (signal.aborted) return
-        if (done) {
-          buffer += decoder.decode()
-          consume()
-          if (!committed) throw Error('Missing document flush')
-          return
+  // Leave the original CSP, scripts, stylesheet order, viewport and encoding
+  // alone. Only copy known metadata attributes, never event handlers or bases.
+  function head(doc) {
+    document.title = doc.title
+    const managed = 'meta[name="description" i],meta[name="theme-color" i],meta[name="robots" i],' +
+      'meta[name^="twitter:" i],meta[property^="og:" i],link[rel="canonical" i]'
+    const normal = node => !node.hasAttribute('http-equiv') && !node.hasAttribute('charset')
+    const previous = Array.from(document.head.querySelectorAll(managed)).filter(normal)
+    let index = 0
+    for (const node of doc.head.querySelectorAll(managed)) {
+      if (!normal(node)) continue
+      const item = document.createElement(node.localName)
+      if (node.localName === 'link') {
+        item.rel = 'canonical'
+        if (!node.hasAttribute('href')) continue
+        let url
+        try { url = new URL(node.getAttribute('href'), location.href) } catch { continue }
+        if (!/^https?:$/.test(url.protocol) || url.username || url.password) continue
+        item.href = url.href
+      } else {
+        for (const field of ['name','property','content','media']) {
+          if (node.hasAttribute(field)) item.setAttribute(field, node.getAttribute(field))
         }
-        size += value.byteLength
-        if (size > 256 * 1024) throw Error('Response too large')
-        buffer += decoder.decode(value, { stream: true })
-        consume()
       }
-    } catch {
-      // A failed tail leaves the committed fallback usable. Before commit,
-      // retry as a normal document load with the browser's own error handling.
-      if (!signal.aborted && !committed) location.replace(url)
-    } finally {
-      event.signal.removeEventListener('abort', cancel)
-      controller.abort()
-      reader?.releaseLock()
-      frames.clear()
-      if (active === controller) active = undefined
+      const old = previous[index++]
+      if (!old) document.head.append(item)
+      else if (!old.isEqualNode(item)) old.replaceWith(item)
     }
+    for (const stale of previous.slice(index)) stale.remove()
   }
 
-  remember()
-  // Let the browser scroll to fragments, but keep their entries associated
-  // with this view when returning from a different page.
-  nav.addEventListener('currententrychange', ({ from }) => {
-    if (entries.has(from.key) && from.url.split('#')[0] === location.href.split('#')[0]) remember()
-  })
-  nav.addEventListener('navigate', event => {
-    if (!event.canIntercept || event.defaultPrevented || event.hashChange || event.formData ||
-        event.downloadRequest != null || event.navigationType === 'reload' || !optedIn(event) ||
-        new URL(event.destination.url).origin !== location.origin) return
-    const controller = new AbortController()
-    event.intercept({ handler: () => visit(event, controller),
-      focusReset: sources ? 'manual' : 'after-transition' })
-    active?.abort()
-    active = controller
-  })
-  window.addEventListener('pagehide', () => active?.abort())
+  function bindNavigation(nav) {
+    if (!nav?.currentEntry || !window.NavigateEvent || !('sourceElement' in NavigateEvent.prototype) ||
+        document.querySelector('base')) return
+    const entries = new Map()
+    function remember(state) {
+      const entry = nav.currentEntry
+      if (!entry) return
+      if (!entries.has(entry.key)) {
+        entry.addEventListener('dispose', () => entries.delete(entry.key), { once:true })
+      }
+      // Never keep a form body in a history entry. Traversal is always a GET.
+      entries.set(entry.key, {name:state.name, src:state.src})
+      topFrame.src = entry.url
+    }
+    remember({})
+    nav.addEventListener('currententrychange', ({ from }) => {
+      if (from && entries.has(from.key) && from.url.split('#')[0] === location.href.split('#')[0]) {
+        remember(entries.get(from.key))
+      }
+    })
+
+    const attr = (element, name) => element && Element.prototype.getAttribute.call(element, name)
+    // Some engines omit NavigateEvent.formData when a submit button changes
+    // a GET form to POST. Use the browser's own successful controls, including
+    // submitter and files. Constructing FormData here would fire formdata twice.
+    const submissions = new WeakMap()
+    document.addEventListener('submit', submit => {
+      const form = submit.target
+      if (!submit.isTrusted || !(form instanceof HTMLFormElement) ||
+          attr(form,'data-plasma-nav') === null) return
+      const source = submit.submitter || form
+      const pending = {form}
+      const capture = event => {
+        // A listener may take a snapshot during submit or cancel the action.
+        if (submit.currentTarget || submit.defaultPrevented || !event.isTrusted) return
+        pending.body = event.formData
+        submissions.set(source, pending)
+        EventTarget.prototype.removeEventListener.call(form,'formdata',capture,true)
+      }
+      EventTarget.prototype.addEventListener.call(form,'formdata',capture,true)
+      const timer = setTimeout(() => pending.clear(), 2000)
+      pending.clear = () => {
+        clearTimeout(timer)
+        EventTarget.prototype.removeEventListener.call(form,'formdata',capture,true)
+        if (submissions.get(source) === pending) submissions.delete(source)
+      }
+    }, true)
+    function optIn(event) {
+      if (event.navigationType === 'traverse') return entries.get(event.destination.key)
+      const el = event.sourceElement
+      if (!(el instanceof Element)) return
+      const link = Element.prototype.closest.call(el, 'a[href],area[href]')
+      const sent = submissions.get(el)
+      sent?.clear()
+      const form = !link && (sent?.form ?? (el instanceof HTMLFormElement ? el : el.form))
+      const submitter = form && el !== form ? el : null
+      const element = link || form
+      if (!link && !(form instanceof HTMLFormElement)) return
+      if (attr(element,'data-plasma-nav') === null ||
+          /\b(external|noreferrer)\b/i.test(attr(element,'rel') ?? '')) return
+      const target = attr(submitter, 'formtarget') ?? attr(element, 'target')
+      if (target && target.toLowerCase() !== '_self') return
+      if (link && (link.hasAttribute('download') || link.hasAttribute('referrerpolicy'))) return
+      const name = attr(submitter,'data-plasma-target') ?? attr(element,'data-plasma-target')
+      const state = { name, element, submitter }
+      if (form) {
+        const method = (attr(submitter,'formmethod') ?? attr(form,'method') ?? 'get').toLowerCase()
+        if (method === 'post') {
+          const key = attr(submitter,'name')
+          state.body = event.formData ?? sent?.body
+          if (!state.body) return
+          if (key && submitter.matches(':disabled') &&
+              sent?.body.getAll(key).length > state.body.getAll(key).length) state.body = sent.body
+          state.method = 'post'
+          state.encType = attr(submitter,'formenctype') ?? attr(form,'enctype')
+        } else if (method !== 'get') return
+      }
+      if (name && link) state.src = attr(link,'data-plasma-src')
+      return state
+    }
+
+    nav.addEventListener('navigate', event => {
+      if (!event.canIntercept || event.defaultPrevented || event.hashChange ||
+          event.downloadRequest != null || event.navigationType === 'reload') return
+      const state = optIn(event)
+      if (!state) return
+      const url = event.destination.url
+      // Resolve relative alternative sources against the initiating page.
+      try {
+        local(url)
+        if (state.src != null) state.src = local(state.src).href
+      } catch { return }
+      const src = state.src ?? url
+      const frame = state.name == null ? topFrame : findFrame(state.name)
+      if (!frame || frame === topFrame && !view()) return
+      const named = frame !== topFrame
+      // The browser commits the destination before invoking the handler.
+      const referrer = nav.currentEntry?.url
+      event.intercept({
+        focusReset: named || sources ? 'manual' : 'after-transition',
+        scroll: named ? 'manual' : 'after-transition',
+        handler: async () => {
+          remember(state)
+          if (event.signal.aborted) return
+          const visit = {
+            element:state.element, submitter:state.submitter, signal:event.signal, referrer,
+            fallback() { if (!event.signal.aborted) location.replace(url) },
+            redirect(href) {
+              if (named || event.signal.aborted) return
+              history.replaceState(history.state, '', href)
+              remember({})
+            },
+          }
+          // A native retry is only allowed for an uncommitted top-level GET.
+          // A failure after POST must never repeat the mutation.
+          await reload(frame, {...state,src}, visit).catch(() => {})
+        },
+      })
+    })
+  }
+  bindNavigation(window.navigation)
 "#
 }

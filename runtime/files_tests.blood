@@ -1,5 +1,37 @@
 namespace plasma
 
+test "built-in scripts negotiate gzip without caching application state" {
+    for frames in [true, false] {
+        let legacy = if frames { frame_script() } else { actions_script() }
+        let req = Request.new("GET", "/script.js")
+        let plain = if frames { req.frame_script() } else { req.actions_script() }
+        assert plain.status == 200 && plain.body == legacy.body
+        assert plain.header("Content-Type") == .Some("text/javascript; charset=utf-8")
+        assert plain.header("Cache-Control") == .Some("no-cache")
+        assert plain.header("Vary") == .Some("Accept-Encoding")
+        let tag = plain.header("ETag").get()?
+        req.set_header("Accept-Encoding", "gzip")
+        let coded = if frames { req.frame_script() } else { req.actions_script() }
+        assert coded.header("Content-Encoding") == .Some("gzip")
+        assert coded.header("ETag") == .Some(tag.clone())
+        assert coded.body.len() < plain.body.len()
+        let decoded = std.compress.gzip.decompress(coded.body, plain.body.len())?
+        assert decoded == plain.body
+        req.set_header("If-None-Match", tag)
+        let cached = if frames { req.frame_script() } else { req.actions_script() }
+        assert cached.status == 304 && cached.body.is_empty()
+        req.file_dev = true
+        let dev = if frames { req.frame_script() } else { req.actions_script() }
+        assert dev.status == 200 && dev.body == plain.body
+        assert dev.header("Cache-Control") == .Some("no-store") && dev.header("ETag").is_none()
+    }
+    assert Request.new("POST", "/frames.js").frame_script().status == 405
+    let cross = Request.new("GET", "/actions.js")
+    cross.set_header("If-None-Match", Request.new("GET", "/frames.js").frame_script().header("ETag").get()?)
+    assert cross.actions_script().status == 200
+    assert action_snapshot(1, "private").header("Cache-Control") == .Some("no-store")
+}
+
 priv layer FileDemo: App {
     fn handle(req: Request) -> Response {
         if req.route == "delegate" {

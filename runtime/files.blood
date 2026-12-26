@@ -103,6 +103,24 @@ priv fn plan_file(req: Request, meta: FileMeta, media: str, options: FileOptions
     .Read { reply: move reply, start, end, gzip }
 }
 
+// Only the built-in, request-independent JavaScript modules take this path.
+// Share the asset planner without exposing arbitrary response bodies to caches.
+fn script_resource(req: Request, source: str) -> Response {
+    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
+    let data: [u8] = source
+    let fingerprint = std.hash.xxh64(data, 0)
+    let meta = FileMeta { size: data.len(), tag: "W/\"${data.len()}-$fingerprint\"" }
+    let options = FileOptions { cache_control: "no-cache", ranges: .Some(false) }
+    let plan = plan_file(req, meta, "text/javascript; charset=utf-8", options)
+    match move plan {
+        .Done(res) => move res,
+        .Read { reply, gzip, .. } => {
+            reply.body = if gzip { std.compress.gzip.compress(data) } else { std.bytes.of_str(source) }
+            move reply
+        },
+    }
+}
+
 priv fn read_extent(fd: std.os.Fd, start: u64, end: u64) -> Option<Vec<u8>> needs { std.sys.Fs } {
     let data = std.bytes.Bytes.with_capacity(end - start)
     let offset = start

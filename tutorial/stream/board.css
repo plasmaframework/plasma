@@ -29,6 +29,14 @@ p { margin: .3rem 0 0 }
 p + p { font-size: .95rem; margin-top: 1.2rem; color: #365678 }
 .waiting { margin: 0; color: #365678 }
 .waiting a { display: block; margin-top: .6rem; width: fit-content }
+.fare { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1rem; border-block: 1px solid #d3dfe9; padding-block: 1.4rem; margin-bottom: 1.8rem }
+.fare h2 { margin: 0 }
+.fare p { color: #365678; font-size: .95rem }
+.fare form { display: flex; gap: .45rem }
+.fare button { padding: 0; min-width: 44px; color: inherit; background: white }
+.fare button:hover { background: #e7f0fa; border-color: #185ba1 }
+.total { font-variant-numeric: tabular-nums; min-width: 8.5rem }
+.total strong { font-size: 1.35rem; letter-spacing: -.03em; display: block }
 .note { display: grid; grid-template-columns: 1fr auto; align-items: baseline; gap: .5rem; padding-bottom: 1.8rem }
 .note label { font-weight: 700 }
 .note input { grid-column: 1 / -1; min-width: 0; width: 100%; color: inherit; font: inherit; padding: .7rem .9rem; border: 1px solid #90a7c2; background: white; border-radius: .45rem }
