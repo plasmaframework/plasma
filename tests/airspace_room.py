@@ -13,8 +13,6 @@ import time
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
-from playwright.sync_api import sync_playwright
-
 from events import exchange, frame, next_event
 from server import HOST, serve
 
@@ -187,6 +185,8 @@ def check_room(app, binary, *, browsers=False):
             assert first == dict(revision=0, state=dict(INITIAL, stamp=stamp))
             cursor = racing_writers(port, first)
             if browsers:
+                from playwright.sync_api import sync_playwright
+
                 with sync_playwright() as pw:
                     for engine in (pw.chromium, pw.firefox, pw.webkit):
                         browser_controls(engine, port)

@@ -15,8 +15,6 @@ import time
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
-
 from server import HOST, ROOT, serve
 from workers import raw
 
@@ -174,6 +172,8 @@ def pressure(port):
 
 
 def browser(port):
+    from playwright.sync_api import sync_playwright
+
     # Force a transport interruption after the first event. A second event
     # is published while the browser is offline. Native EventSource supplies
     # Last-Event-ID on the next HTTP request, without a test-side cursor.
