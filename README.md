@@ -2,22 +2,26 @@
 
 A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](https://docs.remix.run/) as its design reference. Define named routes, return HTML or JSON, and test the same request handler in memory or over HTTP.
 
-[Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Airspace tutorial](tutorial/airspace.md) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1)
+[Play the Airspace tour](https://plasmaweb.dev/globe/#tour) · [Airspace tutorial](https://plasmaweb.dev/airspace/) · [Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.2](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.2)
 
 > **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.23/.github/SECURITY.md). Use disposable data and keep this out of production.
 
 ## Get started
 
-This checkout contains the **v0.1.0-alpha.2 developer preview**. Build from source to try Airspace, parallel loaders, event channels and optimistic updates. Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
+Plasma **v0.1.0-alpha.2** adds [parallel loaders](LOADERS.md), [event channels](EVENTS.md) and [optimistic actions](ACTIONS.md). Try all three in [Airspace](#fly-around-earth-in-a-minute).
 
-The published [v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) uses [Blood 0.0.22](https://github.com/anomalyco/blood/releases/tag/v0.0.22) and includes Cirrus. Download the unsigned ARM64 archive for Apple silicon or Linux with glibc and the accompanying `SHA256SUMS`. Compare its SHA-256 digest using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract to an empty directory, add that directory to PATH and run `plasma --version`. Expect `0.1.0-alpha.1`. Keep the licences with the executable.
+To develop apps, install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
 
-### Build the preview
+For Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.2](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.2) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.2`, then [start a small app](#start-a-small-app).
 
-Start in the root of this checkout.
+### Build from source
+
+To build the CLI yourself, start in a new directory.
 
 ```sh
 blood --version
+git clone --branch v0.1.0-alpha.2 https://github.com/plasmaframework/plasma.git
+cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
@@ -46,7 +50,11 @@ The [framework guide](site/docs.md) includes runnable examples for routes, forms
 
 ### Fly around Earth in a minute
 
-[Airspace](tutorial/airspace.md) replays 25 December 2026 UTC using 1,237,756 sampled positions from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical). The globe, Earth imagery, flight data and eight lessons are in the CLI.
+[Play the one-minute tour](https://plasmaweb.dev/globe/#tour) or [follow eight lessons](https://plasmaweb.dev/airspace/). Airspace replays 25 December 2026 UTC using 1,237,756 sampled positions from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical). The globe, Earth imagery, flight data and eight lessons are in the CLI.
+
+[![Airspace tracking a flight across North America on a globe of daily air traffic](tutorial/airspace/screens/world.jpg)](https://plasmaweb.dev/globe/)
+
+For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.2/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
 
 ```sh
 cd "$(mktemp -d)"
@@ -63,7 +71,7 @@ Use **Pair devices** to share the camera and playback clock. For a phone on trus
 
 **Live** requests a global snapshot of 19 airliner types. The [keyless feed](https://www.adsb.lol/docs/open-data/api) has a shared IP allowance. The server waits at least four minutes between attempts and keeps the last twelve snapshots in SQLite. Set `AIRSPACE_OFFLINE=1` to disable upstream requests. Use dedicated `AIRSPACE_FEED_DB` and `AIRSPACE_DB` files for snapshots and playback. The replay works offline. Gaps in reception, interpolation and inferred airport labels make this unsuitable for navigation or flight planning.
 
-Stop the dev server and run `plasma build`. Copy `bin/airspace` to a writable directory on a matching machine and start it there. The final lesson embeds the complete replay and guide. Local room history and recordings stay in the original directory. Keep the [data credits and open licence](tutorial/airspace/data/README.md) with the app.
+Stop the dev server and run `plasma build`. Copy `bin/airspace` to a writable directory on a matching machine and start it there. The final lesson embeds the complete replay and guide. Local room history and recordings stay in the original directory. Distribute the project’s `licenses/` directory with the executable. Keep the [data credits and open licence](tutorial/airspace/data/README.md) with the app.
 
 ### Build Cirrus
 

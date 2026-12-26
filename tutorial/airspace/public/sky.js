@@ -383,6 +383,16 @@ async function load() {
   }
 }
 
+// Direct links and history navigation use the same playback rules.
+function openTour() {
+  pendingReplay=false
+  if (pair?.active()) { note('Leave the shared view to open the tour.'); return }
+  if (!state.archive.loaded.size) return
+  if (state.mode!=='replay') mode('replay')
+  cinematic(true)
+  change(0,!reduced,1440)
+}
+
 // A link identifies one observed segment, even when its callsign flew
 // another leg later on the same day. Opening it never starts a live request.
 function openReplay() {
@@ -494,13 +504,13 @@ async function run() {
   if (n>=5) {
     pendingReplay=location.hash.startsWith('#flight/')
     if (pendingReplay) selection=''
-    window.addEventListener('hashchange',openReplay)
   }
+  if (n>=4) window.addEventListener('hashchange',()=>{
+    if (location.hash==='#tour') openTour()
+    else if (n>=5) openReplay()
+  })
   await load()
-  if (n>=4 && state.archive.loaded.size && location.hash==='#tour' && !pair?.active()) {
-    cinematic(true)
-    change(0,!reduced,1440)
-  }
+  if (n>=4 && location.hash==='#tour') openTour()
 }
 
 run().catch(error=>{

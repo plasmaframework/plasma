@@ -1,18 +1,18 @@
 # Plasma
 
-> Plasma is an experimental web framework inspired by Remix 3.5. The unpublished v0.1.0-alpha.2 preview uses Blood 0.0.23. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript. Do not use in production.
+> Plasma is an experimental web framework inspired by Remix 3.5. Plasma v0.1.0-alpha.2 uses Blood 0.0.23. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript. Do not use in production.
 
 ## First project
 
-For the published release use Blood 0.0.22 with the [unsigned ARM64 CLI](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) for Apple silicon or Linux with glibc, or build from the [tagged source](https://github.com/plasmaframework/plasma/tree/v0.1.0-alpha.1).
+Use Blood 0.0.23, Git and a native C toolchain. [Download the unsigned ARM64 CLI](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.2) for Apple silicon or Linux with glibc and compare its digest with `SHA256SUMS`, or build from the [tagged source](https://github.com/plasmaframework/plasma/tree/v0.1.0-alpha.2).
 
-For the preview, start in your local v0.1.0-alpha.2 checkout and run `blood pkg fetch`, `(cd tutorial && blood pkg fetch)` and `blood run plasmac.main -- bundle`. Add the directory containing the executable to PATH. Check `plasma --version`.
+To build from source, start in a v0.1.0-alpha.2 checkout and run `blood pkg fetch`, `(cd tutorial && blood pkg fetch)` and `blood run plasmac.main -- bundle`. Add the directory containing the executable to PATH. Check that `plasma --version` prints `0.1.0-alpha.2`.
 
 Run `plasma new hello` in a separate directory. Enter the generated hello project and read AGENTS.md and plasma.json. Run `blood pkg fetch` before `plasma test`, `plasma build` or `plasma dev`. Fetch again at Cirrus lesson five when SQLite joins the project. The default address is http://127.0.0.1:8055/. Use disposable data.
 
 ## Starter apps
 
-- `plasma new sky --airspace` builds a global flight tracker in the local preview. Add `--lesson 1` to start with a globe. Run `blood pkg fetch` once inside the new project, then use `plasma lesson N` to advance one step at a time. Fetch again when lesson three adds the HTTP client and SQLite.
+- `plasma new sky --airspace` creates the [Airspace project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.2/airspace-project.zip). The [one-minute tour](/globe/#tour) uses archived data. Live snapshots, recordings and the shared room need the generated app. Add `--lesson 1` to start with a globe. Run `blood pkg fetch` once inside the new project, then use `plasma lesson N` to advance one step at a time. Fetch again when lesson three adds the HTTP client and SQLite.
 - `plasma new harbour --stream` shows deferred frames, enhanced navigation, hydration and hot updates.
 - `plasma new parcel --uploads` inspects buffered multipart submissions.
 - `plasma new library --albums` edits SQLite records with HTML forms and revision checks.

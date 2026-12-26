@@ -4,18 +4,20 @@ Plasma is a web framework written in [Blood](https://blood-lang.org/). Use the s
 
 [Remix 3.5](https://docs.remix.run/) is the design reference. Plasma implements a growing subset of its behaviour in Blood. The browser receives standard HTML, CSS and any JavaScript you choose to send.
 
-> **Early pre-alpha.** Plasma and Blood are experimental. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Use disposable data. Do not use in production.
+> **Developer alpha.** Blood is pre-alpha. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Use disposable data. Do not use in production.
 
 ## Create a project
 
-This guide covers the unpublished local preview of Plasma v0.1.0-alpha.2. Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
+This guide covers Plasma v0.1.0-alpha.2. Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
 
-For the published release, pair Blood 0.0.22 with the [tagged source](https://github.com/plasmaframework/plasma/tree/v0.1.0-alpha.1) or [download Plasma v0.1.0-alpha.1](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.1) for Apple silicon or ARM64 Linux with glibc. These archives are unsigned. Check the SHA-256 against the release checksums, extract the matching archive and add the directory containing `plasma` to your `PATH`.
+On Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.2](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.2). The archives are unsigned. Check the SHA-256 against `SHA256SUMS`, extract the matching archive and add the directory containing `plasma` to your `PATH`. Keep the licences with the executable.
 
-To build the preview, start in the root of your local Plasma checkout. The CLI and the tutorial reader have separate package locks.
+Alternatively, build from the [tagged source](https://github.com/plasmaframework/plasma/tree/v0.1.0-alpha.2) in a fresh directory. The CLI and the tutorial reader have separate package locks.
 
 ```sh
 blood --version
+git clone --branch v0.1.0-alpha.2 https://github.com/plasmaframework/plasma.git
+cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
@@ -120,7 +122,7 @@ test "validate a form and redirect to the saved item" {
 
 Use `form.get` for the first value and `form.all` for repeated names. The `required`, `integer` and `choice` checks collect errors. If `form.valid()` is false, use `form.issue(name)` and the original values to render the page with status 422. Write to storage only after validation. A 303 redirect makes the browser issue a fresh GET.
 
-For a page and action with independent route names, use `routes.form_routes("/", plasma.FormRoutes { page: "home", action: "inspect" })`. The [Parcel starter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.1/tutorial/uploads/main.blood.in) uses this pair for a file inspector.
+For a page and action with independent route names, use `routes.form_routes("/", plasma.FormRoutes { page: "home", action: "inspect" })`. The [Parcel starter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.2/tutorial/uploads/main.blood.in) uses this pair for a file inspector.
 
 ### Show an edit immediately
 
@@ -172,7 +174,7 @@ test "a guard can stop an action" {
 
 For a URL-encoded form action, `ctx.with_form(plasma.FormOptions { strict: true })` makes decoded fields available as `ctx.form`. An unsupported submission returns 415 before the action runs.
 
-To process requests across handlers, use a `plasma.Chain` with `plasma.serve_pipeline`. Add layers in entry order. A layer that returns a response early skips the rest of the chain. The completed outer layers still run their response callbacks in reverse order. The [Albums starter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.1/tutorial/albums/main.blood.in) decodes a form before applying its method override and validating the edit.
+To process requests across handlers, use a `plasma.Chain` with `plasma.serve_pipeline`. Add layers in entry order. A layer that returns a response early skips the rest of the chain. The completed outer layers still run their response callbacks in reverse order. The [Albums starter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.2/tutorial/albums/main.blood.in) decodes a form before applying its method override and validating the edit.
 
 ## HTTP client
 
@@ -298,7 +300,7 @@ With the current CLI, run `plasma skills install` in the directory containing `p
 
 ### Stream a ferry board
 
-[Harbour](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.1/tutorial/stream/main.blood.in) sends the first page while the wharf and timetable are still loading. The wharf starts a nested lookup for boarding access. Run it in a new directory with room for at least three Blood workers.
+[Harbour](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.2/tutorial/stream/main.blood.in) sends the first page while the wharf and timetable are still loading. The wharf starts a nested lookup for boarding access. Run it in a new directory with room for at least three Blood workers.
 
 ```sh
 plasma new harbour --stream
@@ -322,7 +324,7 @@ In each new project, run `blood pkg fetch`, then `plasma dev`. Stop one server b
 
 ### Follow a tutorial
 
-[Build Airspace in eight lessons](../tutorial/airspace.md). Load global aircraft observations in parallel, follow a flight on the globe and share a replay across two browsers. Run `plasma new sky --airspace` to start with the complete app or add `--lesson 1` to begin with the globe.
+[Play the one-minute tour](https://plasmaweb.dev/globe/#tour) or [build Airspace in eight lessons](../tutorial/airspace.md). Load global aircraft observations in parallel, follow a flight on the globe and share a replay across two browsers. Run `plasma new sky --airspace` to start with the complete app or add `--lesson 1` to begin with the globe. The [project ZIP](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.2/airspace-project.zip) contains the same finished app, including the offline guide.
 
 [Cirrus](https://github.com/plasmaframework/cirrus) uses the HTTP client and SQLite. The [seven-lesson tutorial](../tutorial/weather.md) builds the weather app from a single route through to a journal.
 

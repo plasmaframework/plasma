@@ -6,11 +6,11 @@ const PREVIEW_IMAGE: str = "assets/og-image.png"
 
 priv fn description(path: str) -> Result<str, str> {
     let summary = match path {
-        "/" => "Build web apps with Plasma in Blood. Stream HTML, handle forms and file uploads, and use SQLite. Try the developer alpha on macOS and Linux.",
+        "/" => "Build web apps in Blood with Plasma. Explore a day of global flights in Airspace and learn how it uses parallel loaders, event streams and optimistic actions.",
         "/intro/" => "Watch the Plasma ’88 intro, from the first route to a native build.",
         "/guide/" => "Explore Plasma’s routes, form actions, middleware, HTTP client and SQLite packages.",
         "/framework/" => "Follow a request through Plasma. Try the check-in desk and inspect the HTML, JSON and HTTP responses.",
-        "/start/" => "Build the local Plasma alpha with Blood 0.0.23 and run your first route on port 8055. Find the earlier ARM64 release for Blood 0.0.22.",
+        "/start/" => "Download Plasma v0.1.0-alpha.2 for Apple silicon or ARM64 Linux, or build from source with Blood 0.0.23. Run your first route on port 8055.",
         "/examples/" => "Track flights around the globe in Airspace. Try a ferry board, inspect uploads and follow the Cirrus and Sleeve tutorials.",
         "/docs/" => "Learn how to build a Plasma app in Blood, from your first handler to a tested native server.",
         "/docs/create-a-project/" => "Create a Plasma project, run the development server and find the files that define your app.",

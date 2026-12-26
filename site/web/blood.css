@@ -11,6 +11,29 @@
   vertical-align: -0.04em;
   color: #f0294b;
 }
+.airspace-tour {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-height: 2.75rem;
+  margin-top: clamp(0.45rem, 2svh, 1.4rem);
+  pointer-events: auto;
+  font-size: clamp(0.85rem, 2.8vw, 1rem);
+  font-weight: 700;
+  color: #ffaf80;
+  text-shadow: 0 1px 6px #080222;
+}
+.airspace-tour svg {
+  width: 1.1em;
+  height: 1.1em;
+  transform: rotate(38deg);
+}
+.airspace-tour:hover,
+.airspace-tour:focus-visible {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
 .benefit b {
   word-spacing: 0.11em;
 }

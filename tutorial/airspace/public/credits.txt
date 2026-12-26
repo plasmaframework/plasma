@@ -3,6 +3,8 @@ Airspace · Plasma
 The original Plasma framework, example code and documentation are MIT licensed.
 See licenses/Plasma.txt in the project and the licences in the offline tutorial.
 
+On plasmaweb.dev, prefix /data/ and /public/ paths with /globe.
+
 Flight data © ADSB.lol contributors, Open Database Licence 1.0.
 The replay, connections and recordings are adapted databases.
 The licence is at /data/LICENSE-ODbL.txt and sources, methodology and downloads

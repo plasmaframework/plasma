@@ -4,7 +4,7 @@ The site introduces the Plasma web framework. The 30-second **Plasma — In Bloo
 
 ## Play the intro
 
-For the local Plasma v0.1.0-alpha.2 preview, use [Blood 0.0.23](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
+For Plasma v0.1.0-alpha.2, use [Blood 0.0.23](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
 
 ```sh
 blood pkg fetch
@@ -59,7 +59,7 @@ The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blo
 
 Keep the eight Airspace lesson headings in [airspace.md](../tutorial/airspace.md) in order. To include a screenshot, add a Markdown image on its own line with a blank line on either side, such as `![Flights crossing the Atlantic](airspace/screens/atlantic.jpg)`. Place the JPEG under `tutorial/airspace/screens/`. File names can contain lower-case letters, digits and hyphens. The reader embeds each capture directly in the full guide and the relevant lesson. The hosted Airspace pages link to `/globe/`. Flight links in the native guide open at the application root. The static book adds the `/globe/` prefix.
 
-Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. Until the preview ships, keep the public download on v0.1.0-alpha.1 with Blood 0.0.22. At publication, update the quick start, framework guide, `llms.txt` and the public version constants in `tests/landing.py` together. The landing test checks release links separately from the local CLI and compiler versions.
+Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. For each release, update the quick start, framework guide, Airspace guide, `llms.txt` and the public version constants in `tests/landing.py` together. The landing test checks the source tag, archive links and Blood version against the CLI.
 
 The [worker](web/engine.js) combines the background with [the foreground animation](web/intro.js). The [player](web/page.js), typography, artwork and score are all local. See the [licences and credits](../NOTICES.md).
 

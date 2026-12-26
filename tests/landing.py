@@ -28,10 +28,10 @@ REPO = 'https://github.com/plasmaframework/plasma'
 VERSIONS = dict(re.findall(r'^const (\w+)_VERSION: str = "([^"]+)"',
                            (BLOOD / 'cli/compiler.blood').read_text(), re.M))
 TAG = 'v' + VERSIONS['PLASMA']
-# The local preview is ahead of the last public archive.
-PUBLIC_TAG = 'v0.1.0-alpha.1'
-PUBLIC_BLOOD = '0.0.22'
+PUBLIC_TAG = 'v0.1.0-alpha.2'
+PUBLIC_BLOOD = '0.0.23'
 RELEASE = f'{REPO}/releases/tag/{PUBLIC_TAG}'
+SKY_PROJECT = f'{REPO}/releases/download/{PUBLIC_TAG}/airspace-project.zip'
 
 
 DOCS = (
@@ -197,9 +197,17 @@ def assets():
         assert VERSIONS['PLASMA'] in page and 'Blood ' + PUBLIC_BLOOD in page, name
     for path in [OUT / page / 'index.html' for page in PAGES] + [OUT / 'llms.txt']:
         page = path.read_text()
-        if TAG != PUBLIC_TAG:
-            assert f'/{TAG}/' not in page and f'/{TAG}"' not in page and f'/{TAG})' not in page, path
-            assert f'git clone --branch {PUBLIC_TAG}' not in page, path
+        for stale in ('v0.1.0-alpha.1', 'Blood 0.0.22', 'unpublished', 'local alpha.2 preview'):
+            assert stale not in page, (path, stale)
+    assert PUBLIC_TAG == TAG and PUBLIC_BLOOD == VERSIONS['BLOOD']
+    for name in ('index.html', 'start/index.html', 'docs/index.html',
+                 'docs/create-a-project/index.html', 'airspace/index.html',
+                 'airspace/serve-a-globe/index.html'):
+        page = (OUT / name).read_text()
+        assert RELEASE in page and f'git clone --branch {TAG} {REPO}.git' in page, name
+    for name in ('index.html', 'examples/index.html', 'docs/index.html',
+                 'docs/examples/index.html', 'airspace/index.html', 'llms.txt'):
+        assert SKY_PROJECT in (OUT / name).read_text(), name
     for name in ('index.html', 'examples/index.html', 'docs/examples/index.html', 'llms.txt'):
         page = (OUT / name).read_text()
         assert '/airspace/' in page, name
@@ -224,6 +232,7 @@ def assets():
             font = (WEB / 'assets' / name).read_bytes()
             assert 'data:font/woff;base64,' + base64.b64encode(font).decode() in guide
     airspace = (BLOOD / 'bin/airspace.html').read_text()
+    assert RELEASE in airspace and SKY_PROJECT in airspace
     assert 'href="/" id="open">Open Airspace' in airspace
     assert 'href="#serve-a-globe">Quick start' in airspace
     assert 'Open Cirrus' not in airspace and '#getting-started' not in airspace
@@ -701,6 +710,15 @@ def static_replay(browser, base):
             page.locator('#linkFlight').click()
             expect(page.locator('#flightLink')).to_have_value(base+'/globe/#flight/2026-12-25/UAL2112.127/52200000')
             page.keyboard.press('Escape')
+            # Hash navigation reuses the loaded archive, including browser history.
+            page.evaluate("location.hash = '#tour'")
+            expect(page.locator('#sky.tour')).to_be_visible()
+            expect(page.locator('#tourRegion')).to_have_text('Europe')
+            expect(page.locator('#play')).to_have_attribute('aria-label','Play replay')
+            page.go_back()
+            expect(page.locator('#sky.tour')).to_have_count(0)
+            expect(page.locator('#callsign')).to_have_text('UAL2112')
+            expect(page.locator('#to')).to_have_text('DEN')
             for name in ('live','saved','share'):
                 expect(page.locator('#'+name)).to_be_hidden()
             assert page.evaluate('document.documentElement.scrollWidth<=innerWidth')
@@ -775,6 +793,7 @@ def journey(browser, base, reference=None):
             'header button',
             '#motion',
             '#explore',
+            '.airspace-tour[href="/globe/#tour"]',
         ):
             expect(page.locator(control)).to_be_in_viewport()
         companion = page.locator('#examples [data-cirrus]')
@@ -792,6 +811,8 @@ def journey(browser, base, reference=None):
     commands = page.locator('#commands').inner_text().splitlines()
     assert commands == [
         'blood --version',
+        f'git clone --branch {PUBLIC_TAG} {REPO}.git',
+        'cd plasma',
         'blood pkg fetch',
         '(cd tutorial && blood pkg fetch)',
         'blood run plasmac.main -- bundle',
@@ -807,6 +828,7 @@ def journey(browser, base, reference=None):
     assert '--weather' not in ' '.join(commands)
     expect(page.locator('#examples a[href="/tutorial/"]:visible').first).to_be_visible()
     expect(page.locator('#examples a[href="/airspace/"]')).to_be_visible()
+    expect(page.locator(f'#examples a[href="{SKY_PROJECT}"]')).to_be_visible()
     expect(
         page.locator('#examples a[href="https://github.com/plasmaframework/cirrus"]')
     ).to_be_visible()
