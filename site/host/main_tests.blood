@@ -14,8 +14,13 @@ test "the film only serves named presentation assets" {
                 assert media == "text/plain; charset=utf-8"
             } else if file.starts_with("assets/") && file.ends_with(".jpg") {
                 let prefix = if file.starts_with("assets/tutorial-") { "tutorial/screens/" }
+                    else if file.starts_with("assets/folio") { "tutorial/folio/screens/" }
                     else { "tutorial/airspace/screens/" }
                 assert media == "image/jpeg" && source.starts_with(prefix) && source.ends_with(".jpg")
+                assert !source.contains(".blood") && !source.contains(".sqlite")
+            } else if file.starts_with("studio/") {
+                assert source.starts_with("tutorial/workspace/") || source.starts_with("site/web/studio") ||
+                    source == "bin/studio-drafts.js"
                 assert !source.contains(".blood") && !source.contains(".sqlite")
             } else if file.starts_with("globe/") {
                 assert source.starts_with("tutorial/airspace/")
@@ -50,6 +55,10 @@ test "the film only serves named presentation assets" {
         assert r.fetch(plasma.Request.new("GET", "/docs")).body_text() == "bin/docs.html"
         assert r.fetch(plasma.Request.new("GET", "/tutorial")).body_text() == "bin/lessons.html"
         assert r.fetch(plasma.Request.new("GET", "/airspace")).body_text() == "bin/airspace-lessons.html"
+        assert r.fetch(plasma.Request.new("GET", "/folio")).body_text() == "bin/folio-lessons.html"
+        assert r.fetch(plasma.Request.new("GET", "/studio/")).body_text() == "tutorial/workspace/public/index.html"
+        assert r.fetch(plasma.Request.new("POST", "/studio/")).status == 405
+        assert r.fetch(plasma.Request.new("GET", "/studio/api/pages")).status == 404
         assert r.fetch(plasma.Request.new("GET", "/globe/")).body_text() == "tutorial/airspace/public/index.html"
         assert r.fetch(plasma.Request.new("GET", "/globe/public/feed.js")).status == 404
         assert r.fetch(plasma.Request.new("GET", "/notices.txt")).body_text() == "bin/notices.txt"
@@ -102,6 +111,8 @@ test "clean paths load real pages without a fallback to the home page" {
         assert r.fetch(plasma.Request.new("GET", "/tutorial.html")).body_text() == "tutorial/index.html"
         assert r.fetch(plasma.Request.new("GET", "/airspace.html")).body_text() == "airspace/index.html"
         assert r.fetch(plasma.Request.new("GET", "/airspace/wrong/")).status == 404
+        assert r.fetch(plasma.Request.new("GET", "/folio.html")).body_text() == "folio/index.html"
+        assert r.fetch(plasma.Request.new("GET", "/folio/wrong/")).status == 404
     }
 }
 

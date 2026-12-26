@@ -23,12 +23,17 @@ fn inventory() -> Vec<(str, str, str)> {
         let path = "skills/$skill/SKILL.md"
         files.push((path.clone(), ".agents/$path", "text/plain; charset=utf-8"))
     }
+    for asset in studio_files() { files.push(asset.clone()) }
     for asset in globe_files() { files.push(asset.clone()) }
     // Copy the screenshots before rendering the books. The cover shares its
     // URL with Examples so the browser can reuse a single response.
     for shot in ["world", "tour", "trails", "details", "mobile"] {
         let name = if shot == "world" { "airspace" } else { "airspace-$shot" }
         files.push(("assets/$name.jpg", "tutorial/airspace/screens/$shot.jpg", "image/jpeg"))
+    }
+    for shot in ["studio", "checklist", "report", "board", "mobile"] {
+        let name = if shot == "studio" { "folio" } else { "folio-$shot" }
+        files.push(("assets/$name.jpg", "tutorial/folio/screens/$shot.jpg", "image/jpeg"))
     }
     for shot in ["sydney", "hours", "compare", "archive", "conflict"] {
         files.push(("assets/tutorial-$shot.jpg", "tutorial/screens/$shot.jpg", "image/jpeg"))
@@ -63,9 +68,9 @@ fn router() -> plasma.Router {
             if path != "/" { routes.asset(path[0..path.len() - 1].clone(), target, media, revalidate) }
         }
     }
-    routes.asset("/docs.html", "$ROOT/docs/index.html", HTML, revalidate)
-    routes.asset("/tutorial.html", "$ROOT/tutorial/index.html", HTML, revalidate)
-    routes.asset("/airspace.html", "$ROOT/airspace/index.html", HTML, revalidate)
+    for (book, _) in books() {
+        routes.asset("/$book.html", "$ROOT/$book/index.html", HTML, revalidate)
+    }
     routes
 }
 
@@ -101,7 +106,7 @@ fn linked_html(page: str, port: str) -> Result<str, str> {
 /// Static hosts also need the licence text distributed with the player.
 fn notices() -> Result<str, str> needs { std.sys.Fs } {
     let text = "Plasma '88 — In Blood\n\n"
-    for path in ["NOTICES.md", "LICENSE", "licenses/blood/LICENSE",
+    for path in ["NOTICES.md", "LICENSE", "licenses/blood/LICENSE", "tutorial/workspace/public/third-party.txt",
                  "tutorial/airspace/public/credits.txt", "tutorial/airspace/data/LICENSE-ODbL.txt",
                  "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
                  "site/web/assets/OFL-dm-mono.txt", "site/web/assets/OFL-space-grotesk.txt"] {
@@ -116,6 +121,7 @@ fn build(port: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.
     let _ = linked_html("", port)?
     compile(["run", "reader.main", "--", "--site"], "tutorial")?
     std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
+    std.sys.Fs.write_atomic("bin/studio-drafts.js", studio_drafts()) catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("bin/notices.txt", notices()?) catch { e => return .Err("$e") }
     compile(["build", "effect.frame", "--release", "--emit", "cdylib", "--target",
              "wasm32-unknown-unknown", "-o", "bin/effect.wasm"], "")?

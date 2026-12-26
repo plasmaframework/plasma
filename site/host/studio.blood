@@ -1,0 +1,64 @@
+/// The website runs Folio's real editor on a private browser database.
+/// Only the bundled sample, public application assets and site adapter ship.
+namespace showcase
+
+fn studio_files() -> Vec<(str, str, str)> {
+    let files: Vec<(str, str, str)> = [
+        ("studio/seed.json", "tutorial/workspace/data/seed.json", "application/json"),
+        ("studio/studio-store.js", "site/web/studio-store.js", SCRIPT),
+        ("studio/studio.css", "site/web/studio.css", "text/css; charset=utf-8"),
+        ("studio/drafts.js", "bin/studio-drafts.js", SCRIPT),
+    ]
+    for name in plasmac.workspace_assets() {
+        let source = if name == "transport.js" { "site/web/studio.js" } else { "tutorial/workspace/public/$name" }
+        let media = if name.ends_with(".js") { SCRIPT }
+            else if name.ends_with(".html") { HTML }
+            else if name.ends_with(".woff2") { "font/woff2" }
+            else if name.ends_with(".svg") { "image/svg+xml" }
+            else if name.ends_with(".css") { "text/css; charset=utf-8" }
+            else { "text/plain; charset=utf-8" }
+        files.push(("studio/$name", source, media))
+    }
+    files
+}
+
+fn studio_drafts() -> str {
+    // Module scope only. Neither the app nor this site mutates window.fetch.
+    let source = plasma.drafts_script().body_text()
+    "import { send as fetch } from './transport.js'\n$source"
+}
+
+fn studio_page(source: str) -> Result<str, str> needs { std.sys.Fs } {
+    if !source.contains("<title>Folio</title>") || !source.contains("<body>") ||
+        !source.contains("src=\"/app.js\"") || !source.contains("</head>") {
+        return .Err("Cannot locate the Folio shell")
+    }
+    let card = preview("studio/index.html", "Try Folio · Plasma")?
+    let bar = fragment("studio")?
+    let csp = "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'self'; img-src 'self' blob: data:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'none'\">"
+    .Ok(source.replace("href=\"/", "href=\"/studio/")
+        .replace("src=\"/", "src=\"/studio/")
+        .replace("<head>", "<head>\n  $csp\n  <meta name=\"referrer\" content=\"no-referrer\">")
+        .replace("<title>Folio</title>", "<title>Try Folio · Plasma</title>")
+        .replace("</head>", "  <link rel=\"stylesheet\" href=\"/studio/studio.css\">\n  $card\n</head>")
+        .replace("<body>", "<body>\n  $bar"))
+}
+
+test "the static studio uses local storage and only the sample fixture" {
+    let names: Vec<str> = []
+    for (file, source, _) in studio_files() {
+        if file == "studio/transport.js" { assert source == "site/web/studio.js" }
+        assert source.starts_with("tutorial/workspace/public/") || source == "tutorial/workspace/data/seed.json" ||
+            source.starts_with("site/web/studio") || source == "bin/studio-drafts.js"
+        assert !source.contains(".sqlite") && !source.contains(".blood")
+        names.push(file.clone())
+    }
+    for name in ["drafts.js", "app.js", "transport.js", "index.html", "third-party.txt", "seed.json"] {
+        assert names.contains("studio/$name")
+    }
+    assert !names.contains("studio/tutorial.html")
+    assert studio_drafts().contains("send as fetch")
+    provide { std.sys.MemFs } {
+        assert studio_page("<head></head>").is_err()
+    }
+}

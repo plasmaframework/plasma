@@ -144,12 +144,20 @@
               <svg><use href="#step" /></svg>
             </button>
           </div>
-          <a class="airspace-tour" href="/globe/#tour">
-            <svg aria-hidden="true" viewBox="0 0 24 24">
-              <path fill="currentColor" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/>
-            </svg>
-            Airspace · Fly around Earth in 60s →
-          </a>
+          <div class="featured-apps">
+            <a class="folio-link" href="/studio/" aria-label="Try Folio, a workspace in your browser">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2">
+                <rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18m4-12h4m-4 4h2"/>
+              </svg>
+              Try Folio →
+            </a>
+            <a class="airspace-tour" href="/globe/#tour" aria-label="Airspace · Fly around Earth in 60 seconds">
+              <svg aria-hidden="true" viewBox="0 0 24 24">
+                <path fill="currentColor" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/>
+              </svg>
+              <span>Airspace · <span class="long-label">Fly around Earth in </span>60s →</span>
+            </a>
+          </div>
           <span id="notice" role="status"></span>
         </div>
         <div class="deck">
@@ -184,6 +192,7 @@
         </button>
       </form>
       <div class="guide-list" tabindex="0" role="region" aria-label="Framework guide">
+        <p><a href="/studio/">Try the Folio workspace</a> or <a href="/folio/">build a launch tracker →</a></p>
         <p><a href="/globe/">Explore the globe</a> or <a href="/airspace/">build Airspace in eight lessons →</a></p>
         <ol>
           <li><a href="/docs/create-a-project/">Create a project</a></li>

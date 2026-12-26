@@ -1,7 +1,7 @@
 namespace plasmac
 
-const PLASMA_VERSION: str = "0.1.0-alpha.3+workspace"
-const BLOOD_VERSION: str = "0.0.23"
+const PLASMA_VERSION: str = "0.1.0-alpha.3"
+const BLOOD_VERSION: str = "0.0.24"
 
 /// A Blood launcher that switched toolchains sets a recursion guard. A new
 /// invocation through PATH needs to resolve its own workspace pin again.

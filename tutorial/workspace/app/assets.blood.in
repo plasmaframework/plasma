@@ -2,9 +2,9 @@ namespace app
 
 fn assets() -> Vec<str> {
     [
-        "index.html", "app.js", "editor.js", "blocks.js", "tables.js", "ui.js", "transfers.js",
+        "index.html", "app.js", "editor.js", "blocks.js", "tables.js", "ui.js", "transfers.js", "transport.js",
         "merge.js", "model.js", "dialogs.js", "style.css", "blocks.css", "editor-engine.js", "markdown-engine.js",
         "engine.css", "inter.woff2", "symbols.svg", "folio.svg", "coast.svg", "dusk.svg", "ridge.svg", "grove.svg",
-        "third-party.txt",
+        "third-party.txt", "tutorial.html",
     ]
 }

@@ -1,4 +1,4 @@
-"""Compare a portable Plasma command against its sources and both offline guides.
+"""Compare a portable Plasma command against its sources and all three offline guides.
 
 Only Python, a compiled CLI and the checkout that produced it are required.
 Keep this driver independent of Blood, Git, browsers and the comparison packages.
@@ -100,7 +100,7 @@ def sky(project, lesson, guides):
         assert expected == actual, (expected - actual, actual - expected)
 
 
-def folio(project):
+def folio(project, guides):
     template = ROOT / 'tutorial/workspace'
     same(project, 'README.md', template / 'README.md')
     same(project, 'data/seed.json', template / 'data/seed.json')
@@ -116,6 +116,8 @@ def folio(project):
     paths = re.findall(r'"([^"]+)"', catalogue)
     public = inventory(project / 'public')
     assert len(paths) == len(public) and set(paths) == set(public)
+    same(project, 'public/tutorial.html', guides / 'folio.html')
+    public.pop('tutorial.html')
     assert public == inventory(template / 'public') != {}
 
 
@@ -126,7 +128,7 @@ def check(cli, guides, root):
         )
         assert b'blood pkg fetch, then plasma dev' in output, output
         if name == 'workspace':
-            assert b'Folio created in workspace' in output and b'/tutorial' not in output, output
+            assert b'Folio created in workspace' in output and b'open /tutorial' in output, output
         return root / name
 
     def reject(*args):
@@ -158,7 +160,7 @@ def check(cli, guides, root):
         elif name == 'workspace':
             module, binary = 'app', 'app'
             client, sqlite = False, True
-            folio(project)
+            folio(project, guides)
         else:
             module, binary = 'app', 'app'
             client = '--client' in args

@@ -25,6 +25,10 @@ fn router() -> plasma.Router {
     let revalidate = plasma.FileOptions { cache_control: "no-cache" }
     for name in assets() {
         if name == "index.html" { continue }
+        if name == "tutorial.html" {
+            r.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8", revalidate)
+            continue
+        }
         let mime = if name.ends_with(".js") { "text/javascript; charset=utf-8" }
         else if name.ends_with(".css") { "text/css; charset=utf-8" }
         else if name.ends_with(".svg") { "image/svg+xml" }
@@ -59,6 +63,11 @@ priv fn policy(mut req: plasma.Request, mut res: plasma.Response) {
     if req.path == "/" || req.path.starts_with("/p/") {
         let _ = res.set_header("Content-Security-Policy",
             "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
+    } else if req.path == "/tutorial" {
+        // The fixed offline book carries its own code, fonts and screenshots.
+        // It never incorporates page data or uploads from the workspace.
+        let _ = res.set_header("Content-Security-Policy",
+            "default-src 'none'; img-src data:; font-src data:; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
     }
 }
 

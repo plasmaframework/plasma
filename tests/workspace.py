@@ -7,7 +7,8 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-from urllib.request import urlopen
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
 from playwright.sync_api import sync_playwright
 
@@ -47,6 +48,12 @@ def assets(app):
                 if mime == 'text/html':
                     policy = response.headers['Content-Security-Policy']
                     assert "script-src 'self'" in policy and "frame-ancestors 'none'" in policy
+                    if path == '/tutorial':
+                        assert "default-src 'none'" in policy and "font-src data:" in policy
+                        assert b'Build Folio in Blood' in expected and b'Open Folio' in expected
+                        assert response.headers['Cache-Control'] == 'no-cache'
+                    else:
+                        assert "script-src 'self';" in policy
         public = app / 'public'
         kinds = {'.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.css': 'text/css',
                  '.js': 'text/javascript', '.txt': 'text/plain'}
@@ -54,12 +61,22 @@ def assets(app):
             if file.name == 'index.html':
                 for path in ('/', '/p/home', '/p/missing'):
                     read(path, file.read_bytes(), 'text/html')
+            elif file.name == 'tutorial.html':
+                read('/tutorial', file.read_bytes(), 'text/html')
             else:
                 read('/' + file.name, file.read_bytes(), kinds[file.suffix])
+        assert (public / 'tutorial.html').is_file()
+        for path, method, status in (('/tutorial', 'DELETE', 405), ('/tutorial/missing', 'GET', 404)):
+            try:
+                with urlopen(Request(origin + path, method=method), timeout=10):
+                    raise AssertionError((method, path))
+            except HTTPError as error:
+                assert error.code == status, error
+                error.close()
         with urlopen(origin + '/drafts.js', timeout=10) as module:
             data = module.read()
             assert b'createDraft(' in data and b'createDraftJournal(' in data
-    print('Folio shell, local files and drafts module passed', flush=True)
+    print('Folio shell, local files, tutorial and drafts module passed', flush=True)
 
 
 def check(app, suites, engines):

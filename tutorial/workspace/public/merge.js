@@ -53,7 +53,7 @@ function validBlock(b) {
     Array.isArray(b.runs) && b.runs.length <= 16000 && !b.runs.includes(undefined) && b.runs.every(validRun)
 }
 
-function validPage(p) {
+export function validPage(p) {
   return pageShape(p) && p.trashed === false && text(p.title, 240) && !/[\r\n]/.test(p.title) &&
     [p.icon,p.cover,p.parent].every(v => v === '' || id(v)) && Number.isFinite(p.rank) && Math.abs(p.rank) <= 1e12 &&
     typeof p.wide === 'boolean' && ['sans','serif','mono'].includes(p.font) &&

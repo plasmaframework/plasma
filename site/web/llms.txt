@@ -1,10 +1,10 @@
 # Plasma
 
-> Plasma is an experimental web framework inspired by Remix 3.5. Plasma v0.1.0-alpha.3 uses Blood 0.0.23. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript. Do not use in production.
+> Plasma is an experimental web framework inspired by Remix 3.5. Plasma v0.1.0-alpha.3 uses Blood 0.0.24. Keep app logic in Blood and serve standard HTML, CSS and browser JavaScript. Do not use in production.
 
 ## First project
 
-Use Blood 0.0.23, Git and a native C toolchain. [Download the unsigned ARM64 CLI](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3) for Apple silicon or Linux with glibc and compare its digest with `SHA256SUMS`, or build from the [tagged source](https://github.com/plasmaframework/plasma/tree/v0.1.0-alpha.3).
+Use Blood 0.0.24, Git and a native C toolchain. [Download the unsigned ARM64 CLI](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3) for Apple silicon or Linux with glibc and compare its digest with `SHA256SUMS`, or build from the [tagged source](https://github.com/plasmaframework/plasma/tree/v0.1.0-alpha.3).
 
 To build from source, start in a v0.1.0-alpha.3 checkout and run `blood pkg fetch`, `(cd tutorial && blood pkg fetch)` and `blood run plasmac.main -- bundle`. Add the directory containing the executable to PATH. Check that `plasma --version` prints `0.1.0-alpha.3`.
 
@@ -12,6 +12,7 @@ Run `plasma new hello` in a separate directory. Enter the generated hello projec
 
 ## Starter apps
 
+- `plasma new folio --workspace` creates [Folio](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.3/folio-project.zip). The [eight lessons](/folio/) add a template and progress endpoint by hand. The [browser demo](/studio/) stores edits on this device. The native app uses SQLite, accepts writes from anyone who can reach it and serves the guide at `/tutorial`. Use disposable data on a trusted network.
 - `plasma new sky --airspace` creates the [Airspace project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.3/airspace-project.zip). The [one-minute tour](/globe/#tour) uses archived data. Live snapshots, recordings and the shared room need the generated app. Add `--lesson 1` to start with a globe. Run `blood pkg fetch` once inside the new project, then use `plasma lesson N` to advance one step at a time. Fetch again when lesson three adds the HTTP client and SQLite.
 - `plasma new harbour --stream` streams a timetable, updates a named fare frame and preserves a keyed trip note. Unmarked forms retain native navigation.
 - `plasma new parcel --uploads` inspects buffered multipart submissions.
@@ -20,7 +21,7 @@ Run `plasma new hello` in a separate directory. Enter the generated hello projec
 
 ## Agent Skills
 
-- [plasma-start](/skills/plasma-start/SKILL.md) covers setup, local development, builds and both illustrated tutorials.
+- [plasma-start](/skills/plasma-start/SKILL.md) covers setup, local development, builds and all three illustrated tutorials.
 - [plasma-routes](/skills/plasma-routes/SKILL.md) covers handlers, HTML, JSON, form actions, middleware and tests.
 - [plasma-data](/skills/plasma-data/SKILL.md) covers fake HTTP responses, bound SQL values and transactions.
 
@@ -32,6 +33,8 @@ Run `plasma new hello` in a separate directory. Enter the generated hello projec
 - [Named frames in Harbour](/docs/examples/)
 - [Starter walkthroughs](/docs/examples/)
 - [Published guide in Markdown](https://raw.githubusercontent.com/plasmaframework/plasma/main/site/docs.md)
+- [Folio editing, version history and draft recovery](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.3/EDITING.md)
+- [Build Folio in eight lessons](/folio/)
 - [Explore the static replay](/globe/)
 - [Build Airspace in eight lessons](/airspace/)
 - [Play the one-minute global replay](/globe/#tour)

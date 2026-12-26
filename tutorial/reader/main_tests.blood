@@ -70,3 +70,23 @@ test "Airspace embeds local JPEGs, keeps Markdown alt text escaped and rejects i
         }
     }
 }
+
+test "the Folio guide opens the local studio and uses only its own screenshots" {
+    provide { std.sys.SystemFs } {
+        let source = std.sys.Fs.read_text("folio.md")?
+        let layout = std.sys.Fs.read_text("../site/web/reader.html")?
+        let .Ok(page) = folio_page(layout, source) else { assert false; return }
+        let local = page.replace("@@link@@", "/").replace("@@action@@", "Open Folio ↗")
+        let .Ok(html) = standalone(local, "Build Folio in Blood", "start-the-studio") else { assert false; return }
+        assert html.contains("<title>Build Folio in Blood · Plasma</title>")
+        assert html.contains("href=\"/\" id=\"open\">Open Folio ↗</a>")
+        assert html.contains("href=\"#start-the-studio\">Quick start</a>")
+        assert html.contains("Do not use in production") && html.contains("plasma new folio --workspace")
+        assert !html.contains("src=\"/") && !html.contains("src=\"folio/")
+        assert html.split_views("data:image/jpeg;base64,").len() == 6
+        assert html.split_views("<h2 id=").len() == 9
+        assert folio_page(layout, source.replace("## Start the studio", "### Start the studio")).is_err()
+        assert folio_page(layout, source.replace("Build Folio in Blood", "Build Airspace in Blood")).is_err()
+        assert folio_page(layout, source.replace("folio/screens/studio.jpg", "airspace/screens/world.jpg")).is_err()
+    }
+}

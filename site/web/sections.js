@@ -24,7 +24,7 @@ if ($('#copy')) copy($('#copy'), $('#copy span'), $('#commands'))
 if ($('.reader')) {
   const menu = $('.reader details')
   // Each tutorial app serves one long page. Keep the return link above the fold on phones.
-  const app = $('#open[href="/"]:not([data-cirrus])')
+  const app = $('#open[href="/"]:not([data-cirrus]), #open[href="/studio/"]')
   if (app && location.protocol === 'file:') {
     app.hidden = true
     for (const link of document.querySelectorAll('a[href^="/#flight/"]')) link.replaceWith(link.textContent)

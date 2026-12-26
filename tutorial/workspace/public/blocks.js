@@ -1,3 +1,4 @@
+import { address } from './transport.js'
 // ProseMirror owns the text selection, marks, input methods and undo stack.
 // Keep a flat block sequence on the wire, with explicit indentation levels.
 import { Schema, Fragment, Slice, Plugin, Decoration, DecorationSet, TextSelection } from './editor-engine.js'
@@ -92,7 +93,7 @@ export const schema = new Schema({
       toDOM(mark) {
         const href = safeLink(mark.attrs.href)
         const internal = pageId(href)
-        return ['a', internal ? { href, class: 'internal-link', 'data-page': internal } :
+        return ['a', internal ? { href: address(href), class: 'internal-link', 'data-page': internal } :
           { href, target: '_blank', rel: 'noopener noreferrer' }, 0]
       },
     },

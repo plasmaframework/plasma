@@ -1,10 +1,10 @@
 # Working on Plasma
 
-Start with [Blood 0.0.23](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
+Start with [Blood 0.0.24](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
 
-### Moving from Blood 0.0.22
+### Moving to Blood 0.0.24
 
-Blood 0.0.23 requires the new workspace pin and cache receipts. Fetch packages in both workspaces, then rebuild the CLI before generating an app. The runtime declares the HTML package directly. The client uses it through HTTP. A client-only consumer needs a lockfile resolved for its own workspace.
+Both workspace locks point at [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24). Fetch packages in both workspaces, then rebuild the CLI before generating an app. The runtime declares the HTML package directly. The client uses it through HTTP. A client-only consumer needs a lockfile resolved for its own workspace.
 
 ## Local checks
 
@@ -22,7 +22,7 @@ blood test
 blood run plasmac.main -- bundle
 ```
 
-The tutorial reader has its own workspace and lockfile. In a fresh checkout, each workspace needs a successful `blood check` before `blood check --frozen` can verify the accepted state. After fetching packages once, use `blood pkg fetch --offline` in each workspace to verify the cached dependencies. Set `BLOOD_NO_VERDICT_CACHE=1` for an uncached test run.
+The tutorial reader has its own workspace and lockfile. In Blood 0.0.24, `blood check --frozen` combines `--locked` and `--offline`. It can populate the build cache. Use `--read-only-store` to require an existing accepted revision. After fetching packages once, use `blood pkg fetch --offline` in each workspace to verify the cached dependencies. Set `BLOOD_NO_VERDICT_CACHE=1` for an uncached test run.
 
 The CLI embeds an explicit [file list](cli/project.blood). Add new starter files there and check the generated project. Rebuild `bin/plasma` after changing a template, package, tutorial or asset. Check both a new app and an in-place lesson upgrade.
 
@@ -46,7 +46,7 @@ python -B tests/docs.py
 python -B tests/weather.py
 ```
 
-These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches all three Plasma packages from a temporary local Git repository and builds Cirrus as an external consumer. This checks the capability grants that Blood enforces across package boundaries. The portable check generates 22 variants with an empty PATH, checks both default projects and compares copied sources, licences, guides and assets against the checkout. Compare its inventory digest between platforms on the same revision. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The docs check runs five Blood examples from the framework guide. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
+These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches all three Plasma packages from a temporary local Git repository and builds Cirrus as an external consumer. This checks the capability grants that Blood enforces across package boundaries. The portable check generates 23 variants with an empty PATH, checks both default projects and compares copied sources, licences, guides and assets against the checkout. Compare its inventory digest between platforms on the same revision. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The docs check runs five Blood examples from the framework guide. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
 
 To test a separate build on mobile and desktop in all three engines, use the same terminal.
 
@@ -67,9 +67,12 @@ Build the CLI and install the browser engines as above. Run these checks from th
 node framework/parity/blood-merge.mjs tutorial/workspace/public/merge.js
 node framework/parity/blood-transfers.mjs tutorial/workspace/public/transfers.js
 python -B tests/workspace.py
+python -B tests/folio_tutorial.py
 ```
 
 Use `--suite native` for the HTTP and storage checks. Use `--engine chromium --suite editor` for focused editing. The other browser groups are `gestures`, `pages`, `blank`, `tables` and `sync`. The `blank` group starts without example data and checks two windows as the last page moves to Trash and back. The full run generates a project, checks and builds it, then verifies each flow on Chromium, Firefox and WebKit. Use `--app PATH` for an existing disposable build of that same source.
+
+The [tutorial check](tests/folio_tutorial.py) applies the examples in the Folio book to a new project and exercises the progress report while another window edits the page. For the separate, browser-only demo, follow the [site checks](site/README.md#check-the-site).
 
 The [asset tool](tools/workspace-assets/README.md) reproduces the tracked browser files. Keep the application’s asset list, the CLI inventory and licences in sync. The generated [Folio project](tutorial/workspace/README.md) requires no npm installation.
 

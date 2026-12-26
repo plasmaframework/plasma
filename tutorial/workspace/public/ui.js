@@ -1,3 +1,4 @@
+import { address, asset, send } from './transport.js'
 import { iconOf, nameOf, pageUrl, emoji } from './model.js'
 
 export const $ = (selector, host = document) => host.querySelector(selector)
@@ -11,6 +12,7 @@ export function el(tag, props, ...children) {
     if (value === undefined || value === null || value === false) continue
     if (key === 'class') node.className = value
     else if (key.startsWith('on') && typeof value === 'function') node.addEventListener(key.slice(2), value)
+    else if (key === 'href' && typeof value === 'string' && value.startsWith('/p/')) node.setAttribute(key, address(value))
     else node.setAttribute(key, value === true ? '' : String(value))
   }
   node.append(...children.flat().filter(child => child !== undefined && child !== null && child !== false))
@@ -26,7 +28,7 @@ export function svg(name, size = 18) {
     'stroke-width': 1.8, fill: 'none',
   })) node.setAttribute(key, value)
   const use = document.createElementNS(ns, 'use')
-  use.setAttribute('href', '/symbols.svg#' + name)
+  use.setAttribute('href', asset('symbols.svg') + '#' + name)
   node.append(use)
   return node
 }
@@ -245,7 +247,7 @@ export async function request(path, { body, name = 'Guest', signal } = {}) {
     }
   }
   let response
-  try { response = await fetch(path, options) }
+  try { response = await send(path, options) }
   catch (err) {
     if (err.name === 'AbortError') throw err
     throw new Error('Folio can’t reach this workspace. Check your connection and try again.')

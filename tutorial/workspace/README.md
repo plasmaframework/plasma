@@ -6,7 +6,7 @@ Folio is a shared notebook, wiki and project tracker built with Plasma. Each pag
 
 ## Start a new workspace
 
-With the Plasma development CLI and Blood 0.0.23 on your path, run these commands from a directory for new projects. If you already have a generated project, start with the third command inside it.
+With the Plasma v0.1.0-alpha.3 CLI and Blood 0.0.24 on your path, run these commands from a directory for new projects. If you already have a generated project, start with the third command inside it.
 
 ```sh
 plasma new folio --workspace
@@ -16,6 +16,8 @@ plasma dev
 ```
 
 Open the address printed by the server. The default is `http://127.0.0.1:8055/`. Plasma embeds the starter in the CLI. The first build needs native build tools and a verified Blood package cache or access to the pinned dependencies. No JavaScript build step, hosted backend or API key is required.
+
+Open `/tutorial` in a second tab or read `public/tutorial.html` offline. The eight lessons add a launch checklist and a progress report to this workspace.
 
 For a standalone server, stop development and run the next commands from the project directory.
 

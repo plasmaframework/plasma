@@ -4,7 +4,7 @@ Before the first build, run `blood pkg fetch` in this directory to verify the lo
 
 Edit three records with native HTML forms, typed middleware and SQLite. No browser scripting is needed.
 
-Run `plasma dev` with Blood 0.0.23 and open the printed address. Choose a record, change its title and save. Reload the page or restart the app to see the saved entry. The private file `albums.sqlite` lives in the working directory. Use one server per file.
+Run `plasma dev` with Blood 0.0.24 and open the printed address. Choose a record, change its title and save. Reload the page or restart the app to see the saved entry. The private file `albums.sqlite` lives in the working directory. Use one server per file.
 
 ## Follow a submission
 

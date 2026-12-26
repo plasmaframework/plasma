@@ -6,7 +6,7 @@ Plasma’s original code, templates and documentation text are covered by the [M
 
 ## Blood
 
-The [workspace](package.lock) and [tutorial](tutorial/package.lock) pin packages from [Blood 0.0.23](https://github.com/anomalyco/blood/tree/f3fc22cb0beab5bef698feaf274a7d472deb61af). The build fetches those dependencies. We include the upstream [MIT licence](licenses/blood/LICENSE), [third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md) and [Unicode licence](licenses/blood/UNICODE-LICENSE.txt) with the source and generated projects. The upstream inventory covers Blood as a whole. Individual builds use a subset.
+The [workspace](package.lock) and [tutorial](tutorial/package.lock) pin packages from [Blood 0.0.24](https://github.com/anomalyco/blood/tree/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a). The build fetches those dependencies. We include the upstream [MIT licence](licenses/blood/LICENSE), [third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md) and [Unicode licence](licenses/blood/UNICODE-LICENSE.txt) with the source and generated projects. The upstream inventory covers Blood as a whole. Individual builds use a subset.
 
 Keep the applicable notices with redistributed builds. The static site includes the texts in `notices.txt`. Its file references use paths from the source repository.
 
@@ -28,7 +28,7 @@ The [workspace starter](tutorial/workspace/README.md) includes locally bundled P
 
 ## Fonts
 
-The site, Airspace and both standalone tutorials use two families under the SIL Open Font License 1.1. Each tutorial embeds both licences under **Licences**. Keep the corresponding notices with the fonts.
+The site, Airspace and all three standalone tutorials use two families under the SIL Open Font License 1.1. Each tutorial embeds both licences under **Licences**. Keep the corresponding notices with the fonts.
 
 - `mono.woff` is DM Mono, copyright 2020 The DM Mono Project Authors. [Licence](site/web/assets/OFL-dm-mono.txt)
 - `space.woff` and `bold.woff` are Space Grotesk, copyright 2020 The Space Grotesk Project Authors. [Licence](site/web/assets/OFL-space-grotesk.txt)

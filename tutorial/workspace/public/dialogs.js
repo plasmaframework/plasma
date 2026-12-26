@@ -1,3 +1,4 @@
+import { address, asset, sharing } from './transport.js'
 import { $, $$, el, svg, btn, action, item, menu, closeMenu, dialog, section, field, separator, kvSelect,
   pageIcon, pageLink, dateTime, avatar, ask, confirmChoice, guard, toast, copyText, download, pickFile,
   upload, imageTypes, request, mod } from './ui.js'
@@ -6,7 +7,7 @@ import { key, bytes, page, clone, nameOf, icons, emoji, templates, covers, cover
 import { rowsFor } from './tables.js'
 
 const pagePath = id => '/api/pages/' + id
-const wholeLink = id => new URL(pageUrl(id), location.origin).href
+const wholeLink = id => new URL(address(pageUrl(id)), location.origin).href
 const checkTitle = title => bytes(title) > 240 ? 'Keep the title under 240 bytes.' : null
 const titleWith = (title, suffix) => {
   let short = title.trim()
@@ -223,8 +224,8 @@ export function settings(app) {
       toast('Settings saved')
     } else throw new Error('Save the current page before changing your profile.')
   })
-  body.append(form, el('div', 'about', el('img', { src: '/folio.svg', width: 21, height: 21, alt: '' }),
-    el('span', '', 'Folio · Built with Plasma'), el('a', { href: '/third-party.txt', target: '_blank', rel: 'noopener' }, 'Licences')))
+  body.append(form, el('div', 'about', el('img', { src: asset('folio.svg'), width: 21, height: 21, alt: '' }),
+    el('span', '', 'Folio · Built with Plasma'), el('a', { href: asset('third-party.txt'), target: '_blank', rel: 'noopener' }, 'Licences')))
 }
 function shortcuts() {
   const { body } = dialog('Keyboard shortcuts', { cls: 'compact' })
@@ -241,8 +242,7 @@ export function share(app) {
   const { body, close } = dialog('Share page', { cls: 'compact' })
   const url = wholeLink(app.id)
   const input = el('input', { readonly: true, value: url, 'aria-label': 'Page link', onclick: () => input.select() })
-  body.append(pageLink({ ...app.state, id: app.id }, 'share-page'), el('p', 'muted',
-    'Anyone who can reach this server can read and edit the whole workspace. Share links only with people you trust.'),
+  body.append(pageLink({ ...app.state, id: app.id }, 'share-page'), el('p', 'muted', sharing),
   input, el('div', 'buttons', navigator.share && action('Share…', () => navigator.share({ url, title: nameOf(app.state) })),
     btn('link', 'Copy link', () => { close(); return copyText(url) }, 'primary', 'Copy link')))
 }

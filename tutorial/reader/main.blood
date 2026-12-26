@@ -64,24 +64,33 @@ fn lesson_page(web: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
 /// Let Markdown escape the alt text. Only inline explicitly local JPEGs,
 /// keeping both the offline reader and its shared pages self-contained.
 fn airspace_page(web: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
-    let lessons = web.replace("@@menu@@", "Lessons").replace("@@section@@", "Airspace tutorial")
+    illustrated(web, source, "Airspace")
+}
+
+fn folio_page(web: str, source: str) -> Result<str, str> needs { std.sys.Fs } {
+    illustrated(web, source, "Folio")
+}
+
+priv fn illustrated(web: str, source: str, name: str) -> Result<str, str> needs { std.sys.Fs } {
+    let book = name.ascii_lower_str()
+    let lessons = web.replace("@@menu@@", "Lessons").replace("@@section@@", "$name tutorial")
     let page = document(lessons, source, [], 8)?
-    if page.split_views("<h1 ").len() != 2 || !page.contains("<h1 id=\"build-airspace-in-blood\">Build Airspace in Blood</h1>") {
-        return .Err("Expected one title, Build Airspace in Blood")
+    if page.split_views("<h1 ").len() != 2 || !page.contains("<h1 id=\"build-$book-in-blood\">Build $name in Blood</h1>") {
+        return .Err("Expected one title, Build $name in Blood")
     }
     let images = page.split_views("<img src=\"")
     let result = images[0].to_owned()
-    let prefix = "airspace/screens/"
+    let prefix = "$book/screens/"
     for i in 1..images.len() {
         let rest = images[i]
-        let end = rest.find("\"") ?? { return .Err("Unclosed Airspace image path") }
+        let end = rest.find("\"") ?? { return .Err("Unclosed $name image path") }
         let file = rest[0..end].clone()
         if !file.starts_with(prefix) || !file.ends_with(".jpg") || file.len() <= prefix.len() + 4 {
-            return .Err("Expected airspace/screens/name.jpg, got $file")
+            return .Err("Expected $book/screens/name.jpg, got $file")
         }
         for c in file[prefix.len()..file.len() - 4].chars() {
             if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-') {
-                return .Err("Invalid Airspace image path $file")
+                return .Err("Invalid $name image path $file")
             }
         }
         let bytes = std.sys.Fs.read_regular_bounded_nofollow(file, 4 * 1024 * 1024) catch { e => return .Err("Cannot read $file ($e)") }
@@ -102,13 +111,23 @@ fn write(args: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
     let sky = airspace_page(web, airspace)?
     let offline = sky.replace("@@link@@", "/").replace("@@action@@", "Open Airspace ↗")
     let guide = standalone(offline, "Build Airspace in Blood", "serve-a-globe")?
+    let folio = std.sys.Fs.read_text("folio.md") catch { _ => return .Err("Cannot read folio.md") }
+    let studio = folio_page(web, folio)?
+    let local = studio.replace("@@link@@", "/").replace("@@action@@", "Open Folio ↗")
+    let workspace = standalone(local, "Build Folio in Blood", "start-the-studio")?
     std.sys.Fs.make_dir_all("../bin") catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("../bin/tutorial.html", html) catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("../bin/airspace.html", guide) catch { e => return .Err("$e") }
+    std.sys.Fs.write_atomic("../bin/folio.html", workspace) catch { e => return .Err("$e") }
     if args == ["--site"] {
         let online = sky.replace("@@link@@", "/globe/").replace("@@action@@", "Explore the globe →")
             .replace("href=\"/#flight/", "href=\"/globe/#flight/")
         std.sys.Fs.write_atomic("../bin/airspace-lessons.html", online) catch { e => return .Err("$e") }
+        // Keep the demo and installation guide on the preview's own host.
+        // A downloaded book still needs absolute links to the public site.
+        let hosted = studio.replace("@@link@@", "/studio/").replace("@@action@@", "Open Folio ↗")
+            .replace("href=\"https://plasmaweb.dev/", "href=\"/")
+        std.sys.Fs.write_atomic("../bin/folio-lessons.html", hosted) catch { e => return .Err("$e") }
         let docs = std.sys.Fs.read_text("../site/docs.md") catch { _ => return .Err("Cannot read site/docs.md") }
         let manual = web.replace("@@menu@@", "Contents").replace("@@section@@", "Framework docs")
             .replace("@@link@@", "https://github.com/plasmaframework/plasma").replace("@@action@@", "GitHub ↗")

@@ -11,28 +11,34 @@
   vertical-align: -0.04em;
   color: #f0294b;
 }
-.airspace-tour {
-  display: inline-flex;
+.featured-apps {
+  display: flex;
+  justify-content: center;
   align-items: center;
-  gap: 0.55rem;
-  min-height: 2.75rem;
+  gap: clamp(0.7rem, 2.4vw, 1.4rem);
   margin-top: clamp(0.45rem, 2svh, 1.4rem);
-  pointer-events: auto;
   font-size: clamp(0.85rem, 2.8vw, 1rem);
   font-weight: 700;
-  color: #ffaf80;
   text-shadow: 0 1px 6px #080222;
 }
-.airspace-tour svg {
-  width: 1.1em;
-  height: 1.1em;
-  transform: rotate(38deg);
+.featured-apps a {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45em;
+  min-height: 2.75rem;
+  pointer-events: auto;
 }
-.airspace-tour:hover,
-.airspace-tour:focus-visible {
+.featured-apps svg { width: 1.1em; height: 1.1em }
+.folio-link { color: var(--cyan) }
+.airspace-tour { color: #ffaf80 }
+.airspace-tour svg { transform: rotate(38deg) }
+.featured-apps a:is(:hover, :focus-visible) {
   color: #fff;
   text-decoration: underline;
   text-underline-offset: 0.25em;
+}
+@media (max-width: 540px) {
+  .featured-apps .long-label { display: none }
 }
 @media (max-height: 520px) and (orientation: landscape) {
   #home .deck {
@@ -44,7 +50,7 @@
   .intro h1 {
     width: min(58vw, 80svh);
   }
-  .airspace-tour {
+  .featured-apps {
     margin-top: 0;
   }
 }
@@ -215,7 +221,7 @@ section#examples {
   gap: 2rem;
   margin-top: 2rem;
 }
-.airspace-demo {
+:is(.airspace-demo, .folio-demo) {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: minmax(15rem, 53%) 1fr;
@@ -224,26 +230,26 @@ section#examples {
   border-bottom: 1px solid var(--edge);
   padding-bottom: 1.5rem;
 }
-.airspace-demo code {
+:is(.airspace-demo, .folio-demo) code {
   display: inline-block;
   max-width: 100%;
 }
-.examples a.airspace-image {
+.examples a:is(.airspace-image, .folio-image) {
   display: block;
   margin: 0;
   padding: 0;
 }
-.airspace-image img {
+:is(.airspace-image, .folio-image) img {
   display: block;
   height: auto;
   width: 100%;
   border: 1px solid #5b92bf60;
   border-radius: 12px;
 }
-.airspace-image:hover img { border-color: var(--cyan) }
+:is(.airspace-image, .folio-image):hover img { border-color: var(--cyan) }
 .examples .watch { color: #ffa16d }
 @media (max-width: 760px) {
-  .airspace-demo { grid-template-columns: 1fr }
+  :is(.airspace-demo, .folio-demo) { grid-template-columns: 1fr }
 }
 .examples h3 {
   font-size: 1.65rem;
@@ -272,11 +278,11 @@ section#examples {
   flex-wrap: wrap;
   gap: 1.25rem 1.75rem;
 }
-.start-links a:last-child {
+.start-links a:not(.btn) {
   font-weight: bold;
   color: var(--cyan);
 }
-.start-links a:last-child:hover {
+.start-links a:not(.btn):hover {
   text-decoration: underline;
 }
 
@@ -441,7 +447,8 @@ section#examples {
   height: auto;
   margin: 2rem 0;
 }
-.reader article img[alt^="Airspace on a phone"] {
+.reader article img[alt^="Airspace on a phone"],
+.reader article img[alt^="Folio on a phone"] {
   max-width: min(100%, 320px);
   margin-inline: auto;
 }

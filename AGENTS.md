@@ -1,6 +1,6 @@
 # Working on Plasma
 
-This checkout contains the web framework and its CLI in Blood 0.0.23. Start with [the setup](README.md#get-started) and [the checks](CONTRIBUTING.md). To build an application, compile `bin/plasma` with `blood run plasmac.main -- bundle` and run `plasma new` in a separate working directory.
+This checkout contains the web framework and its CLI in Blood 0.0.24. Start with [the setup](README.md#get-started) and [the checks](CONTRIBUTING.md). To build an application, compile `bin/plasma` with `blood run plasmac.main -- bundle` and run `plasma new` in a separate working directory.
 
 Choose the relevant skill for [new projects](.agents/skills/plasma-start/SKILL.md), [routes and forms](.agents/skills/plasma-routes/SKILL.md) or [HTTP and SQLite](.agents/skills/plasma-data/SKILL.md). These files and the [app instructions](tutorial/AGENTS.md.in) ship in the CLI.
 

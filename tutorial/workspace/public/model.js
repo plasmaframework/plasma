@@ -1,3 +1,4 @@
+import { address, asset, media, pathOf } from './transport.js'
 // Data exchanged with app/model.blood. Keep constructors complete, including
 // empty arrays. A page can be opened over plain HTTP on a trusted LAN.
 export const key = () => [...crypto.getRandomValues(new Uint8Array(12))]
@@ -7,9 +8,9 @@ export const clone = value => structuredClone(value)
 export const validId = value => /^[a-zA-Z0-9_-]{1,64}$/.test(value)
 export const pageUrl = id => '/p/' + id
 export const pageId = url => /^\/p\/([a-zA-Z0-9_-]{1,64})$/.exec(url)?.[1] || ''
-export const imageUrl = id => '/api/media/' + id
+export const imageUrl = media
 export const covers = { coast: 'Headland', dusk: 'Twilight', ridge: 'Alpine lake', grove: 'Rainforest' }
-export const coverUrl = id => Object.hasOwn(covers, id) ? '/' + id + '.svg' : imageUrl(id)
+export const coverUrl = id => Object.hasOwn(covers, id) ? asset(id + '.svg') : imageUrl(id)
 
 export const icons = `compass house notebook-pen panels-top-left layers library bookmark folder-open map
   flag clipboard-list list-checks calendar-days presentation messages-square palette pen-tool pencil ruler
@@ -46,11 +47,17 @@ export function putCell(row, id, value) {
 export function safeLink(raw) {
   const href = raw.trim()
   if (pageId(href)) return href
+  const prefix = address('/p/')
+  if (href.startsWith(prefix)) {
+    const path = pageUrl(href.slice(prefix.length))
+    if (pageId(path)) return path
+  }
   if (bytes(href) > 2048 || /[\\\u0000-\u0020\u007f]/.test(href) || !/^(?:https?:\/\/|mailto:).+/i.test(href)) return ''
   try {
     const uri = new URL(href)
-    if (uri.origin === globalThis.location?.origin && pageId(uri.pathname) && !uri.hash && !uri.search)
-      return uri.pathname
+    if (uri.origin === globalThis.location?.origin && pageId(pathOf(uri)) && !uri.search &&
+        address(pathOf(uri)) === uri.pathname + uri.hash)
+      return pathOf(uri)
     if (uri.username || uri.password || bytes(uri.href) > 2048) return ''
     return uri.href
   } catch { return '' }

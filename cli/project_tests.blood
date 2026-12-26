@@ -213,4 +213,6 @@ test "Folio uses SQLite and the server runtime without additional flags" {
         assert new_starter(["new", "folio", flag.clone(), "--workspace"]) is .Err(_)
     }
     assert new_starter(["new", "folio", "--workspace", "--lesson", "1"]) is .Err(_)
+    assert inputs().contains("bin/folio.html")
+    assert workspace_files().contains(("public/tutorial.html", "bin/folio.html"))
 }

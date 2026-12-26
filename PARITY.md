@@ -1,6 +1,6 @@
 # Comparing Plasma with Remix 3.5
 
-Plasma 0.1.0-alpha.3+workspace implements a subset of the Remix workflow in Blood 0.0.23. The development fixtures use `remix@3.5.0` and `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
+Plasma 0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.24. The development fixtures use `remix@3.5.0` and `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
 
 ## What to check before moving an app
 

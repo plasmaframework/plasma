@@ -87,7 +87,9 @@ fn invoke(args: Vec<str>) -> Result<u8, str>
             .Default => if lesson == 0 { "Plasma" } else { "Cirrus · lesson $lesson of 7" },
         }
         std.sys.Stdio.eprintln(WARNING)
-        let guide = if lesson == 0 { "" } else { "Read README.md or open /tutorial on the running server.\n" }
+        let guide = if lesson > 0 || plan.example is .Workspace {
+            "Read README.md or open /tutorial on the running server.\n"
+        } else { "" }
         std.sys.Stdio.write_out("$what created in ${args[1]}\nOpen that directory and run blood pkg fetch, then plasma dev.\nAgent instructions in AGENTS.md and .agents/skills/.\n$guide") catch { e => return .Err("$e") }
         return .Ok(0)
     }

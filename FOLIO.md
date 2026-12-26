@@ -2,7 +2,7 @@
 
 [Folio](tutorial/workspace/README.md) is a local workspace for notes, linked pages and databases. Open the sample studio in two windows to try collaboration. This guide follows one edit from a browser to SQLite and back.
 
-Use the [development CLI from this checkout](README.md#get-started). This starter is available in `0.1.0-alpha.3+workspace`. Earlier release binaries have their own embedded templates. Blood 0.0.23 and Plasma are experimental. Anyone with access to the shared server can read and change the workspace. Keep it on a trusted network with disposable data.
+Use the [Plasma v0.1.0-alpha.3 CLI](README.md#get-started). To add your own template and a progress report, follow the [eight-lesson tutorial](tutorial/folio.md). You can also [try Folio](https://plasmaweb.dev/studio/) with a sample that stays in this browser. Blood 0.0.24 and Plasma are experimental. Anyone with access to the shared server can read and change the workspace. Keep it on a trusted network with disposable data.
 
 ## 1. Create the app
 

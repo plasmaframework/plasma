@@ -1,4 +1,5 @@
-import { createDraft, createDraftJournal } from '/drafts.js'
+import { address, asset, events, networked, pathOf } from './transport.js'
+import { createDraft, createDraftJournal } from './drafts.js'
 import { key, bytes, clone, nameOf, page, pageUrl, pageId, coverUrl, library, templates } from './model.js'
 import { $, $$, small, el, svg, btn, action, item, separator, menu, closeMenu, ask, toast,
   request, guard, avatar, mod, pageIcon, pageLink, dateTime } from './ui.js'
@@ -68,7 +69,7 @@ class Workspace {
     } catch { this.noStorage() }
     this.preferences({})
     this.renderNav()
-    await this.go(pageId(location.pathname) || this.index.home?.id || '', { replace: true })
+    await this.go(pageId(pathOf(location)) || this.index.home?.id || '', { replace: true })
     this.connect()
     const entries = this.recoverable()
     if (entries.length) toast('Local edits found on this device', '', action('Review', () => tools.recovery(this)))
@@ -319,7 +320,7 @@ class Workspace {
   }
   connect() {
     this.events?.close()
-    const stream = new EventSource('/api/events')
+    const stream = events()
     this.events = stream
     stream.onopen = () => { this.connection(true); this.schedule(); this.panelRefresh?.() }
     stream.onerror = () => this.connection(false)
@@ -335,8 +336,8 @@ class Workspace {
     const ticket = ++this.target
     const path = id ? pageUrl(id) : '/'
     const commitPath = () => {
-      if (!pop && (location.pathname !== path || replace))
-        history[replace ? 'replaceState' : 'pushState'](null, '', path)
+      if (!pop && (pathOf(location) !== path || replace))
+        history[replace ? 'replaceState' : 'pushState'](null, '', address(path))
     }
     if (small()) this.toggleSidebar(false)
     closeMenu()
@@ -348,7 +349,7 @@ class Workspace {
     }
     const refused = () => {
       if (ticket !== this.target) return false
-      if (pop) history.replaceState(null, '', this.id ? pageUrl(this.id) : '/')
+      if (pop) history.replaceState(null, '', address(this.id ? pageUrl(this.id) : '/'))
       toast('Save or resolve your changes before leaving this page.', 'error')
       return false
     }
@@ -364,7 +365,7 @@ class Workspace {
       if (this.session && this.session.status !== 'saved' && !await this.flush()) return refused()
     } catch (error) {
       if (ticket !== this.target) return false
-      if (pop) history.replaceState(null, '', this.id ? pageUrl(this.id) : '/')
+      if (pop) history.replaceState(null, '', address(this.id ? pageUrl(this.id) : '/'))
       throw error
     }
     if (ticket !== this.target) return false
@@ -586,7 +587,7 @@ class Workspace {
     const open = new Set(prefs.open)
     const previousTop = $('.nav-scroll', sidebar)?.scrollTop || 0
     const brand = el('button', { type: 'button', class: 'brand', 'aria-label': 'Workspace settings',
-      onclick: () => tools.settings(this) }, el('img', { src: '/folio.svg', alt: '', width: 28, height: 28 }),
+      onclick: () => tools.settings(this) }, el('img', { src: asset('folio.svg'), alt: '', width: 28, height: 28 }),
     el('span', 'ellipsis', prefs.spaceName), svg('chevrons-up-down', 15))
     const top = el('div', 'side-top', brand, btn('panel-left-close', 'Close sidebar', () => this.toggleSidebar(false)))
     const shortcuts = el('div', 'nav-group quick',
@@ -708,7 +709,7 @@ class Workspace {
       const link = event.target.closest('a[href]')
       if (!link || link.origin !== location.origin || event.button !== 0 || event.metaKey || event.ctrlKey ||
         event.shiftKey || event.altKey || event.defaultPrevented) return
-      const id = pageId(link.pathname)
+      const id = pageId(pathOf(link))
       if (!id) return
       event.preventDefault()
       link.closest('dialog')?.close()
@@ -737,7 +738,7 @@ class Workspace {
       this.measureTitle()
     })
     window.addEventListener('popstate', guard(() => {
-      const path = pageId(location.pathname) || this.index.home?.id || ''
+      const path = pageId(pathOf(location)) || this.index.home?.id || ''
       return this.go(path, { pop: true })
     }))
     window.addEventListener('beforeunload', event => {
@@ -751,7 +752,7 @@ class Workspace {
       else if (this.space) this.schedule()
     })
     window.addEventListener('online', () => { if (this.space) this.connect() })
-    window.addEventListener('offline', () => this.connection(false))
+    if (networked) window.addEventListener('offline', () => this.connection(false))
     window.addEventListener('pagehide', () => { this.events?.close(); this.flush() })
     window.addEventListener('pageshow', event => { if (event.persisted && this.space) this.connect() })
     window.addEventListener('plasma:error', event => {

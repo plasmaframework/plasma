@@ -7,10 +7,19 @@ fn sections() -> Vec<(str, str)> {
 }
 
 fn books() -> Vec<(str, str)> {
-    [("docs", "bin/docs.html"), ("tutorial", "bin/lessons.html"), ("airspace", "bin/airspace-lessons.html")]
+    [
+        ("docs", "bin/docs.html"), ("tutorial", "bin/lessons.html"),
+        ("airspace", "bin/airspace-lessons.html"), ("folio", "bin/folio-lessons.html"),
+    ]
 }
 
 fn topics(book: str) -> Vec<str> {
+    if book == "folio" {
+        return [
+            "start-the-studio", "design-a-template", "count-the-tasks", "serve-a-progress-report",
+            "link-the-report", "edit-together", "track-a-launch", "build-and-verify",
+        ]
+    }
     if book == "airspace" {
         return [
             "serve-a-globe", "load-the-world-in-parallel", "connect-the-live-fleet", "animate-flight-paths",
@@ -99,6 +108,8 @@ fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
     let list = topics(book)
     let page = source.replace("href=\"../tutorial/weather.md\"", "href=\"/tutorial/\"")
         .replace("href=\"../tutorial/airspace.md\"", "href=\"/airspace/\"")
+        .replace("href=\"../tutorial/folio.md\"", "href=\"/folio/\"")
+        .replace("href=\"https://plasmaweb.dev/studio/\"", "href=\"/studio/\"")
         .replace("href=\"../NOTICES.md\"", "href=\"/notices.txt\"")
         .replace("href=\"../.agents/skills/", "href=\"/skills/")
         .replace("href=\"web/llms.txt\"", "href=\"/llms.txt\"")
@@ -119,6 +130,7 @@ fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
         "docs" => ("Framework docs", "Framework docs"),
         "tutorial" => ("Weather tutorial", "Build Cirrus in Blood"),
         "airspace" => ("Airspace tutorial", "Build Airspace in Blood"),
+        "folio" => ("Folio tutorial", "Build Folio in Blood"),
         _ => return .Err("Unknown book $book"),
     }
     if file == "$book/index.html" { return .Ok((title, page)) }
@@ -161,9 +173,11 @@ fn link_screenshots(move page: str, images: Vec<(str, str)>) -> Result<str, str>
         } else { return .Err("Screenshot missing from the site inventory") }
         // Load the cover immediately. The long book reserves each later
         // screenshot's aspect ratio before it scrolls into the viewport.
-        if url.starts_with("assets/airspace") {
-            if url != "assets/airspace.jpg" { result.push("loading=\"lazy\" decoding=\"async\" ") }
-            if url == "assets/airspace-mobile.jpg" {
+        if url.starts_with("assets/airspace") || url.starts_with("assets/folio") {
+            if url != "assets/airspace.jpg" && url != "assets/folio.jpg" {
+                result.push("loading=\"lazy\" decoding=\"async\" ")
+            }
+            if url.ends_with("-mobile.jpg") {
                 result.push("width=\"390\" height=\"844\" ")
             } else {
                 result.push("width=\"1440\" height=\"900\" ")
@@ -177,6 +191,7 @@ fn link_screenshots(move page: str, images: Vec<(str, str)>) -> Result<str, str>
 }
 
 fn render_page(file: str, source: str, port: str) -> Result<str, str> needs { std.sys.Fs } {
+    if file == "studio/index.html" { return studio_page(source) }
     if file == "globe/index.html" { return globe_page(source) }
     if file == "404.html" {
         return frame(file, source, "", false, "Page not found", fragment("missing")?)
@@ -187,7 +202,7 @@ fn render_page(file: str, source: str, port: str) -> Result<str, str> needs { st
         let active = if book == "docs" { "docs" } else { "examples" }
         // The full books already carry the alpha notice in their introduction.
         let page = frame(file, fragment("section")?, active, file != "$book/index.html", title, move body)?
-        if book == "airspace" { return .Ok(page) }
+        if book == "airspace" || book == "folio" { return .Ok(page) }
         return linked_html(page, port)
     }
     linked_html(marketing(file, source)?, port)

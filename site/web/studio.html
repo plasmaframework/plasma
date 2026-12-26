@@ -1,0 +1,25 @@
+<div class="demo-bar">
+  <a href="/" class="demo-brand" aria-label="Plasma home"><img src="/mark.svg" width="24" height="22" alt=""><span>Plasma</span></a>
+  <span class="demo-label"><span>Folio demo · </span>This browser only</span>
+  <button type="button" id="reset-demo" disabled>Reset<span> demo</span></button>
+  <a href="/folio/" class="demo-lessons"><span>Build Folio</span><span>Tutorial</span> →</a>
+</div>
+<dialog class="modal demo-dialog" id="reset-studio" aria-labelledby="reset-heading">
+  <form method="dialog">
+    <h2 id="reset-heading">Reset your demo?</h2>
+    <p>This replaces your pages, comments, images and drafts with the original sample in all tabs of this browser. Export anything you want to keep first.</p>
+    <p role="status"></p>
+    <div class="buttons">
+      <button class="btn" value="cancel" autofocus>Cancel</button>
+      <button class="btn danger-fill" type="button" id="confirm-reset">Reset demo</button>
+    </div>
+  </form>
+</dialog>
+<dialog class="modal demo-dialog" id="elsewhere" aria-labelledby="reload-heading">
+  <h2 id="reload-heading">Demo reset in another tab</h2>
+  <p>Reload to open the fresh sample. Copy any unsaved changes before leaving.</p>
+  <div class="buttons">
+    <form method="dialog"><button class="btn">Stay here</button></form>
+    <a class="btn primary" href="/studio/">Open fresh demo</a>
+  </div>
+</dialog>

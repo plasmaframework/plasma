@@ -10,7 +10,7 @@ Check for `plasma.json` first. In an existing app, read its `entry`, `binary` an
 
 ## Obtain the CLI
 
-Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.23. A first build needs Git, a C toolchain and access to pinned packages. Check that `plasma --version` prints `0.1.0-alpha.3+workspace`. The workspace features are available in this development checkout. To build its CLI, start from the Plasma source root.
+Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.24. A first build needs Git, a C toolchain and access to pinned packages. Check that `plasma --version` prints `0.1.0-alpha.3`. To build the CLI, start from the Plasma source root.
 
 ```sh
 blood pkg fetch
@@ -29,7 +29,7 @@ The resulting `bin/plasma` carries its own starters and skills. Use its absolute
 - `plasma new harbour --stream` streams a board and updates a named fare frame. Check the trip note survives a fare change and test the form without JavaScript.
 - `plasma new library --albums` builds a SQLite editor with conflict checks.
 - `plasma new parcel --uploads` inspects multipart submissions without saving them.
-- `plasma new folio --workspace` creates a shared page and database editor with SQLite, autosave and live updates. Set `FOLIO_DB` to a fresh SQLite path for tests. Use `FOLIO_EMPTY=1` to skip the sample pages.
+- `plasma new folio --workspace` creates a shared page and database editor with SQLite, autosave and live updates. The tutorial at `/tutorial` extends the app by hand. Use disposable data on a trusted network. Set `FOLIO_DB` to a fresh SQLite path for tests. Use `FOLIO_EMPTY=1` to skip the sample pages.
 - `plasma new sky --airspace` creates the global flight explorer. Add `--lesson 1` to start the eight lessons. The complete app has a one-minute tour at `/#tour`, a guide at `/tutorial` and one shared playback room. Use `AIRSPACE_OFFLINE=1` for local tests and dedicated SQLite files.
 - `plasma new cirrus --weather` creates the finished example. Add `--lesson 1` to begin the tutorial. Advance one step at a time using `plasma lesson 2` and so on from the app root. Review any conflicting changes before continuing.
 

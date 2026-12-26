@@ -8,7 +8,7 @@ Plasma is a web framework written in [Blood](https://blood-lang.org/). Use the s
 
 ## Create a project
 
-This guide covers Plasma v0.1.0-alpha.3. Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
+This guide covers Plasma v0.1.0-alpha.3. Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git and a native compiler and linker. On Apple silicon, use the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Make sure `clang` is on your path.
 
 On Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3). The archives are unsigned. Check the SHA-256 against `SHA256SUMS`, extract the matching archive and add the directory containing `plasma` to your `PATH`. Keep the licences with the executable.
 
@@ -39,6 +39,8 @@ plasma dev
 Open `http://127.0.0.1:8055/hello/Plasma`. Change the greeting in `app/main.blood` and save. Plasma recompiles Blood sources, reloads the page on success and keeps the last working server if a build fails. With JavaScript disabled, refresh manually. Press Ctrl+C to stop.
 
 The default port is `8055`. It spells BOSS if you squint. The standards committee was unavailable. Use `plasma dev --port 8056` if it’s busy.
+
+For a complete application, [build Folio](../tutorial/folio.md). Its eight lessons take you from a working editor to a custom template, SQLite query and progress report.
 
 ## Routes and URLs
 
@@ -134,6 +136,10 @@ For a shared control, return `plasma.action_snapshot(revision, state)` from a re
 
 Check access in the handler, then use `req.action_revision()` to read the submitted version. Compare and write in the same transaction. Increment the revision on success. Return the current snapshot with status 409 if another browser won the race, or 422 for invalid fields. The store can then restore confirmed state and apply the remaining edits in order. In Airspace, try pausing a paired globe while offline.
 
+### Save a document from JavaScript
+
+Folio sends a page as JSON with the revision it was based on. `req.json_action<Page>(limit)` reads a POST containing `revision` and `state`, checks browser origin signals and decodes the state into a Blood record. A new document starts at revision zero. Set the router’s body limit as well as the handler’s limit. See [typed JSON actions](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.3/JSON-ACTIONS.md) for the checks and error responses. An origin check does not identify a user.
+
 ### Inspect multipart uploads
 
 Run `plasma new parcel --uploads`, enter `parcel`, then run `blood pkg fetch` and `plasma dev`. Choose one to three sample files. Submit an empty file, then try one larger than 128 KiB to see a 413 response. The form works without JavaScript.
@@ -224,6 +230,12 @@ test "save an HTTP response in SQLite" {
 
 See the [package guide](https://github.com/plasmaframework/plasma/blob/main/PACKAGES.md) for concurrent requests, saving changes and recovering from a failed transaction.
 
+### Keep the previous version
+
+Call `db.install_revisions()` at startup. Pass the last revision you read to `db.save_document` with the collection, document ID and new JSON. The write checks the revision inside a transaction. If someone else saved first, compare their version with your draft. To undo a change, `db.restore_document` writes the earlier content as a new revision.
+
+[Folio’s editor](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.3/EDITING.md) adds the search entries and backlinks in the same transaction. The [revision guide](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.3/REVISIONS.md) includes an in-memory test for two writers.
+
 ## Testing and builds
 
 From the root of your app, run the test suite and build the native server.
@@ -245,6 +257,8 @@ Use `HOST` and `PORT` to choose the listening address. The default is `127.0.0.1
 Provide `plasma.Events.Memory(plasma.EventOptions {})` and run `plasma.serve_live`. Return `plasma.event_stream(req, "board")` from an authorised GET route. After committing a change and releasing any lock, publish a small snapshot with `plasma.Events.publish`. An idle listener keeps a cursor into the shared history and leaves request workers available.
 
 On the browser, connect with `EventSource`. Apply newer revisions and ignore duplicates. On reconnect the browser sends the last event ID. If its history is gone, the server sends `reset`. Load a fresh snapshot on `open` and `reset` to catch up. Close the stream when the component leaves the page. Airspace lesson seven uses this pattern for its shared playback controls.
+
+Folio sends the page ID and revision through a server event. A second browser fetches the new page and can combine changes to different blocks. If both people edit the same paragraph, the editor offers a comparison. The [draft module](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.3/DRAFTS.md) queues edits made during a save and can recover unsent changes after a reload. Recovery copies use unencrypted browser storage.
 
 ## Working with agents
 
@@ -301,6 +315,14 @@ For a second task, ask it to use `plasma-data` to store the results of a success
 With the current CLI, run `plasma skills install` in the directory containing `plasma.json`. It adds missing files, keeps an existing `AGENTS.md` and stops before writing if a skill has local changes. Review the difference with `plasma skills show NAME`. If you keep your own instructions, add a link to each relevant skill there.
 
 ## Examples
+
+### Edit a project in Folio
+
+[Try the browser demo](https://plasmaweb.dev/studio/). Switch **Projects** to **Board**, move a card and open its title. Switch back to **Table** to see the same change in the status column. The demo stores changes in this browser. **Reset demo** brings back the sample studio.
+
+Run `plasma new folio --workspace` or [download the Folio project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.3/folio-project.zip). In the project directory run `blood pkg fetch` and `plasma dev`. Open `/tutorial` beside the app to [add a launch checklist and progress report](../tutorial/folio.md). Each lesson edits the same project.
+
+The native workspace uses SQLite. Anyone who can connect can edit all its pages. Use disposable data on a trusted network. Choose an empty `FOLIO_DB` path outside `public/` and set `FOLIO_EMPTY=1` to start without sample pages.
 
 ### Stream a ferry board
 

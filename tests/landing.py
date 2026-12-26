@@ -29,9 +29,10 @@ VERSIONS = dict(re.findall(r'^const (\w+)_VERSION: str = "([^"]+)"',
                            (BLOOD / 'cli/compiler.blood').read_text(), re.M))
 TAG = 'v' + VERSIONS['PLASMA']
 PUBLIC_TAG = 'v0.1.0-alpha.3'
-PUBLIC_BLOOD = '0.0.23'
+PUBLIC_BLOOD = '0.0.24'
 RELEASE = f'{REPO}/releases/tag/{PUBLIC_TAG}'
 SKY_PROJECT = f'{REPO}/releases/download/{PUBLIC_TAG}/airspace-project.zip'
+FOLIO_PROJECT = f'{REPO}/releases/download/{PUBLIC_TAG}/folio-project.zip'
 
 
 DOCS = (
@@ -66,6 +67,16 @@ AIRSPACE = (
     'share-the-controls',
     'build-the-standalone-app',
 )
+FOLIO = (
+    'start-the-studio',
+    'design-a-template',
+    'count-the-tasks',
+    'serve-a-progress-report',
+    'link-the-report',
+    'edit-together',
+    'track-a-launch',
+    'build-and-verify',
+)
 PAGES = (
     '',
     'start/',
@@ -76,10 +87,13 @@ PAGES = (
     'docs/',
     'tutorial/',
     'airspace/',
+    'folio/',
     'globe/',
+    'studio/',
     *(f'docs/{slug}/' for slug in DOCS),
     *(f'tutorial/{slug}/' for slug in LESSONS),
     *(f'airspace/{slug}/' for slug in AIRSPACE),
+    *(f'folio/{slug}/' for slug in FOLIO),
 )
 
 
@@ -113,7 +127,7 @@ def previews():
         assert preview.canonical == [origin + path], path
         assert meta['og:url'] == origin + path
         assert meta['og:site_name'] == 'Plasma' and meta['og:locale'] == 'en_AU'
-        reader = path.startswith(('docs/', 'tutorial/', 'airspace/'))
+        reader = path.startswith(('docs/', 'tutorial/', 'airspace/', 'folio/'))
         assert meta['og:type'] == ('article' if reader else 'website'), path
         assert meta['twitter:card'] == 'summary_large_image'
         for field in ('title', 'description', 'image', 'image:alt'):
@@ -130,7 +144,7 @@ def previews():
     png = (OUT / 'assets/og-image.png').read_bytes()
     assert png.startswith(b'\x89PNG\r\n\x1a\n') and len(png) < 5_000_000
     assert struct.unpack('>II', png[16:24]) == (1200, 630)
-    for file in (OUT / '404.html', BLOOD / 'bin/tutorial.html', BLOOD / 'bin/airspace.html'):
+    for file in (OUT / '404.html', BLOOD / 'bin/tutorial.html', BLOOD / 'bin/airspace.html', BLOOD / 'bin/folio.html'):
         preview = Preview(file.read_text())
         assert not preview.canonical
         assert not any(key.startswith(('og:', 'twitter:')) for key in preview.meta)
@@ -140,6 +154,7 @@ def check_screenshots():
     expected = set()
     for book, folder, source, photos in (
         ('airspace', 'airspace/screens', 'airspace-lessons', ('world', 'tour', 'trails', 'details', 'mobile')),
+        ('folio', 'folio/screens', 'folio-lessons', ('studio', 'checklist', 'report', 'board', 'mobile')),
         ('tutorial', 'screens', 'lessons', ('sydney', 'hours', 'compare', 'archive', 'conflict')),
     ):
         offline = (BLOOD / 'bin' / f'{book}.html').read_text()
@@ -148,7 +163,7 @@ def check_screenshots():
         chapters = [f.read_text() for f in (OUT / book).glob('*/index.html')]
         assert len(chapters) == 8
         for name in photos:
-            key = 'airspace' if name == 'world' else f'{book}-{name}'
+            key = book if name in ('world', 'studio') else f'{book}-{name}'
             target = f'assets/{key}.jpg'
             raw = (BLOOD / 'tutorial' / folder / f'{name}.jpg').read_bytes()
             data = 'data:image/jpeg;base64,' + base64.b64encode(raw).decode()
@@ -156,7 +171,7 @@ def check_screenshots():
             assert raw == (OUT / target).read_bytes(), name
             ref = f'src="/{target}"'
             assert full.count(ref) == 1 and ref not in offline, name
-            if book == 'airspace':
+            if book in ('airspace', 'folio'):
                 tag = next(tag for tag in re.findall(r'<img [^>]+>', full) if ref in tag)
                 assert ('loading="lazy"' in tag) == (name != photos[0]), name
                 assert 'style="width:100%"' in tag, name
@@ -203,8 +218,24 @@ def assets():
         assert f'(/{path})' in (OUT / 'llms.txt').read_text()
     expected.update(f'{path}index.html' for path in PAGES)
     # Served photos have short URLs. The same captures stay inline in the
-    # two immutable downloads and in the reader's inputs to the site builder.
+    # three immutable downloads and in the reader's inputs to the site builder.
     expected.update(check_screenshots())
+    studio = BLOOD / 'tutorial/workspace'
+    for src in (studio / 'public').iterdir():
+        if src.name.startswith('.') or src.name == 'index.html':
+            continue
+        path = 'studio/' + src.name
+        expected.add(path)
+        source = WEB / 'studio.js' if src.name == 'transport.js' else src
+        assert (OUT / path).read_bytes() == source.read_bytes(), path
+    for file, source in [
+        ('drafts.js', BLOOD / 'bin/studio-drafts.js'), ('seed.json', studio / 'data/seed.json'),
+        ('studio-store.js', WEB / 'studio-store.js'), ('studio.css', WEB / 'studio.css'),
+    ]:
+        expected.add('studio/' + file)
+        assert (OUT / 'studio' / file).read_bytes() == source.read_bytes()
+    demo = (OUT / 'studio/index.html').read_text()
+    assert 'href="/folio/"' in demo and "connect-src 'self'" in demo and 'id="reset-demo"' in demo
     replay = BLOOD / 'tutorial/airspace'
     excluded = {'index.html', 'recordings.js', 'qr.js', 'pair.js', 'feed.js'}
     for folder in ('public', 'data'):
@@ -232,7 +263,7 @@ def assets():
         assert VERSIONS['PLASMA'] in page and 'Blood ' + PUBLIC_BLOOD in page, name
     for path in [OUT / page / 'index.html' for page in PAGES] + [OUT / 'llms.txt']:
         page = path.read_text()
-        for stale in ('v0.1.0-alpha.1', 'v0.1.0-alpha.2', 'Blood 0.0.22', 'unpublished', 'local alpha.2 preview'):
+        for stale in ('v0.1.0-alpha.1', 'v0.1.0-alpha.2', 'Blood 0.0.22', 'Blood 0.0.23', 'alpha.3+workspace', 'unpublished', 'local alpha.2 preview'):
             assert stale not in page, (path, stale)
     assert PUBLIC_TAG == TAG and PUBLIC_BLOOD == VERSIONS['BLOOD']
     for name in ('index.html', 'start/index.html', 'docs/index.html',
@@ -245,18 +276,19 @@ def assets():
         assert SKY_PROJECT in (OUT / name).read_text(), name
     for name in ('index.html', 'examples/index.html', 'docs/examples/index.html', 'llms.txt'):
         page = (OUT / name).read_text()
-        assert '/airspace/' in page, name
-        for starter in ('harbour --stream', 'parcel --uploads', 'library --albums', 'sky --airspace'):
+        assert '/airspace/' in page and '/folio/' in page and FOLIO_PROJECT in page, name
+        for starter in ('harbour --stream', 'parcel --uploads', 'library --albums', 'sky --airspace', 'folio --workspace'):
             assert f'plasma new {starter}' in page, (name, starter)
     notices = (OUT / 'notices.txt').read_bytes()
     for original in (
         BLOOD / 'LICENSE',
         BLOOD / 'NOTICES.md',
+        BLOOD / 'tutorial/workspace/public/third-party.txt',
         *sorted((BLOOD / 'licenses/blood').glob('*')),
         *sorted((WEB / 'assets').glob('OFL-*.txt')),
     ):
         assert original.read_bytes() in notices, original
-    for filename in ('tutorial.html', 'airspace.html'):
+    for filename in ('tutorial.html', 'airspace.html', 'folio.html'):
         guide = (BLOOD / 'bin' / filename).read_text()
         licences = re.search(r'href="data:text/plain;base64,([^"]+)"', guide)
         assert licences
@@ -266,6 +298,17 @@ def assets():
         for name in ('space.woff', 'bold.woff', 'mono.woff'):
             font = (WEB / 'assets' / name).read_bytes()
             assert 'data:font/woff;base64,' + base64.b64encode(font).decode() in guide
+    folio = (BLOOD / 'bin/folio.html').read_text()
+    assert RELEASE in folio and FOLIO_PROJECT in folio
+    assert 'href="/" id="open">Open Folio' in folio and 'href="#start-the-studio">Quick start' in folio
+    assert 'href="/folio/' not in folio and 'src="folio/' not in folio
+    hosted_folio = (OUT / 'folio/index.html').read_text()
+    for link in ('studio', 'start'):
+        assert f'href="https://plasmaweb.dev/{link}/"' in folio
+        assert f'href="https://plasmaweb.dev/{link}/"' not in hosted_folio
+        assert f'href="/{link}/"' in hosted_folio
+    for slug in FOLIO:
+        assert folio.count(f'href="#{slug}"') >= 2
     airspace = (BLOOD / 'bin/airspace.html').read_text()
     assert RELEASE in airspace and SKY_PROJECT in airspace
     assert 'href="/" id="open">Open Airspace' in airspace
@@ -525,10 +568,7 @@ def compare_readers(browser, site, book):
                     el.src.startsWith(location.origin + '/assets/') &&
                     Number(el.getAttribute('width')) === el.naturalWidth &&
                     Number(el.getAttribute('height')) === el.naturalHeight)""")
-            if book == 'tutorial':
-                assert captures.count() == 5
-            elif book == 'airspace':
-                assert captures.count() == 5
+            assert captures.count() == 5
         inspect = """() => {
           const selectors = ['body', 'header .brand', 'header nav a', 'header nav [aria-current]',
               '.eyebrow', 'article h1', 'article h2', 'article p', 'article blockquote', 'article img',
@@ -557,7 +597,7 @@ def compare_readers(browser, site, book):
             actual = standalone.evaluate(inspect)
             for left, right in zip(expected, actual, strict=True):
                 assert left == right, (width, left, right)
-            if book == 'airspace':
+            if book in ('airspace', 'folio'):
                 hosted = screenshot_boxes(site.locator('article img'))
                 embedded = screenshot_boxes(standalone.locator('article img'))
                 assert hosted == embedded, (width, hosted, embedded)
@@ -601,27 +641,29 @@ def permalinks(browser, base):
         assert offline.evaluate('document.documentElement.scrollWidth <= innerWidth'), path
         if path == 'framework/':
             framework = frame()
-        if path in ('tutorial/', 'airspace/'):
+        if path in ('tutorial/', 'airspace/', 'folio/'):
             compare_readers(browser, offline, path[:-1])
-        if path.startswith(('docs/', 'tutorial/', 'airspace/')):
+        if path.startswith(('docs/', 'tutorial/', 'airspace/', 'folio/')):
             assert frame() == framework, path
             current = '/docs/' if path.startswith('docs/') else '/examples/'
             expect(offline.locator('header nav a[aria-current]')).to_have_attribute('href', current)
             expect(offline.locator('header .brand')).to_have_attribute('href', '/')
             expect(offline.locator('article h1')).to_be_in_viewport()
             assert 'Do not use in production' in offline.locator('main').inner_text()
-        if path.startswith('airspace/'):
+        if path.startswith(('airspace/', 'folio/')):
+            book = path.split('/')[0]
+            topics, action = (AIRSPACE, '/globe/') if book == 'airspace' else (FOLIO, '/studio/')
             expect(offline.locator('[data-cirrus], meta[name=cirrus-port]')).to_have_count(0)
-            expect(offline.locator('#open')).to_have_attribute('href', '/globe/')
-            if path != 'airspace/':
-                index = AIRSPACE.index(path.split('/')[1])
+            expect(offline.locator('#open')).to_have_attribute('href', action)
+            if path != f'{book}/':
+                index = topics.index(path.split('/')[1])
                 next_page = offline.locator('article .next a')
-                if index + 1 < len(AIRSPACE):
-                    expect(next_page).to_have_attribute('href', f'/airspace/{AIRSPACE[index + 1]}/')
+                if index + 1 < len(topics):
+                    expect(next_page).to_have_attribute('href', f'/{book}/{topics[index + 1]}/')
                 else:
                     expect(next_page).to_have_count(0)
                 expect(offline.locator('article h2')).to_have_count(0)
-                expect(offline.locator('a.eyebrow')).to_have_attribute('href', '/airspace/')
+                expect(offline.locator('a.eyebrow')).to_have_attribute('href', f'/{book}/')
         if path.count('/') == 2:
             slug = path.split('/')[1]
             expect(offline.locator('article h1')).to_have_attribute('id', slug)
@@ -634,7 +676,7 @@ def permalinks(browser, base):
     offline.goto('/404.html')
     expect(offline.locator('main h1')).to_have_text('Page not found.')
     expect(offline.get_by_role('link', name='Read the docs')).to_have_attribute('href', '/docs/')
-    for path in ('/docs/does-not-exist/', '/tutorial/does-not-exist/', '/airspace/does-not-exist/'):
+    for path in ('/docs/does-not-exist/', '/tutorial/does-not-exist/', '/airspace/does-not-exist/', '/folio/does-not-exist/'):
         assert offline.goto(path).status == 404
     offline.close()
 
@@ -714,6 +756,17 @@ def permalinks(browser, base):
     expect(page.locator(':target')).to_have_text('Compare cities')
     page.goto('/airspace/#record-and-replay')
     expect(page.locator(':target')).to_have_text('Record and replay')
+    page.goto('/folio/#edit-together')
+    expect(page.locator(':target')).to_have_text('Edit together')
+    page.locator('summary').click()
+    page.locator('details a[href="/folio/design-a-template/"]').click()
+    expect(page.locator('article h1')).to_have_text('Design a template')
+    page.locator('article .next a').click()
+    expect(page.locator('article h1')).to_have_text('Count the tasks')
+    page.reload()
+    expect(page.locator('article h1')).to_have_text('Count the tasks')
+    page.locator('a.eyebrow').click()
+    page.wait_for_url('**/folio/')
     page.goto('/examples/')
     page.locator('a[href="/airspace/serve-a-globe/"]').click()
     expect(page.locator('article h1')).to_have_text('Serve a globe')
@@ -738,24 +791,37 @@ def permalinks(browser, base):
     local.locator('details a[href="#explore-a-flight"]').click()
     expect(local.locator(':target')).to_have_text('Explore a flight')
     assert local.evaluate('document.documentElement.scrollWidth <= innerWidth')
+    local.goto((BLOOD / 'bin/folio.html').as_uri())
+    expect(local.locator('#open')).to_be_hidden()
+    local.locator('summary').click()
+    local.locator('details a[href="#serve-a-progress-report"]').click()
+    expect(local.locator(':target')).to_have_text('Serve a progress report')
+    assert local.evaluate('document.documentElement.scrollWidth <= innerWidth')
     local.close()
     assert not errors, errors
     page.close()
 
 
-def lazy_screenshots(browser, base, width):
+def lazy_screenshots(browser, base, width, book):
     """Check the actual load boundary and reserved layout in a fresh tab."""
     page=browser.new_page(base_url=base,viewport={'width':width,'height':844})
     photos=[]
-    page.on('request',lambda r:photos.append(urlsplit(r.url).path) if '/assets/airspace' in r.url else None)
+    page.on('request',lambda r:photos.append(urlsplit(r.url).path) if f'/assets/{book}' in r.url else None)
     try:
-        page.goto('/airspace/')
+        page.goto(f'/{book}/')
         page.evaluate('document.fonts.ready')
         shots=page.locator('article img[data-ui]')
         assert shots.count()==5
         before=screenshot_boxes(shots)
         assert all(w>0 and h>0 for _,w,h,*_ in before)
-        assert photos==['/assets/airspace.jpg'],photos
+        assert shots.evaluate_all('els => els.map(el => el.getAttribute("loading"))') == [None] + ['lazy'] * 4
+        # Chromium can fetch the adjacent checklist as it enters the preload
+        # distance. The rest of the report and board are much further down.
+        first = [f'/assets/{book}.jpg']
+        if book == 'folio':
+            assert photos in (first, first + ['/assets/folio-checklist.jpg']), photos
+        else:
+            assert photos == first, photos
         for shot in shots.all():
             shot.evaluate('el=>el.scrollIntoView({block:"center",behavior:"instant"})')
             page.wait_for_function('src=>Array.from(document.images).some(el=>el.src===src && el.naturalWidth>0)',
@@ -766,7 +832,7 @@ def lazy_screenshots(browser, base, width):
         # origin for an exact comparison, including fractional pixels.
         page.evaluate("window.scrollTo({top:0,behavior:'instant'})")
         assert screenshot_boxes(shots)==before
-        print(f'{width}px cover loads first. Four deferred screenshots keep their space on scroll.',flush=True)
+        print(f'{book} at {width}px loads the cover first and reserves space for all five screenshots.',flush=True)
     finally:
         page.close()
 
@@ -774,7 +840,8 @@ def lazy_screenshots(browser, base, width):
 def static_replay(browser, base):
     """Only the data and rendering code ship on the companion-free host."""
     for width in (320,390):
-        lazy_screenshots(browser,base,width)
+        for book in ('airspace', 'folio'):
+            lazy_screenshots(browser,base,width,book)
     for width, height in ((360,800), (1366,768)):
         page=browser.new_page(base_url=base, reduced_motion='reduce', viewport={'width':width,'height':height})
         errors, failed, urls = [], [], []
@@ -889,6 +956,7 @@ def journey(browser, base, reference=None):
             'header button',
             '#motion',
             '#explore',
+            '.folio-link[href="/studio/"]',
             '.airspace-tour[href="/globe/#tour"]',
         ):
             expect(page.locator(control)).to_be_in_viewport(ratio=1)
@@ -925,6 +993,9 @@ def journey(browser, base, reference=None):
     expect(page.locator('#examples a[href="/tutorial/"]:visible').first).to_be_visible()
     expect(page.locator('#examples a[href="/airspace/"]')).to_be_visible()
     expect(page.locator(f'#examples a[href="{SKY_PROJECT}"]')).to_be_visible()
+    expect(page.locator('#examples .folio-image img')).to_be_visible()
+    expect(page.locator('#examples a[href="/folio/"]')).to_be_visible()
+    expect(page.locator(f'#examples a[href="{FOLIO_PROJECT}"]')).to_be_visible()
     expect(
         page.locator('#examples a[href="https://github.com/plasmaframework/cirrus"]')
     ).to_be_visible()
@@ -988,6 +1059,18 @@ def journey(browser, base, reference=None):
     expect(page.locator('article h1')).to_have_text('Forms and actions')
     expect(page.locator('aside nav a[aria-current="page"]')).to_have_text('Forms and actions')
     assert urlsplit(page.url).path == '/docs/forms-and-actions/'
+    page.go_back()
+    expect(page.locator('article h1')).to_have_text('Plasma for Blood')
+    page.locator('article a[href="/folio/"]').first.click()
+    expect(page.locator('article h1')).to_have_text('Build Folio in Blood')
+    assert page.locator('article h2').evaluate_all('els=>els.map(el=>el.id)') == list(FOLIO)
+    assert page.locator('aside nav a').evaluate_all('links=>links.map(a=>a.pathname)') == [
+        f'/folio/{slug}/' for slug in FOLIO
+    ]
+    expect(page.locator('#open')).to_have_attribute('href', '/studio/')
+    expect(page.locator('article a[href="/studio/"]')).to_be_visible()
+    expect(page.locator('article a[href="/start/"]')).to_be_visible()
+    expect(page.locator(f'article a[href="{FOLIO_PROJECT}"]')).to_be_visible()
     page.go_back()
     expect(page.locator('article h1')).to_have_text('Plasma for Blood')
     page.locator('article a[href="/airspace/"]').click()

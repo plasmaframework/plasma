@@ -2,7 +2,7 @@
 
 Turn a day of radio reports into a globe you can spin, search and fly around in a minute. Then put the controls on a second screen. Plasma serves the page, loads the observations, saves live snapshots in SQLite and synchronises the two browsers. The browser draws Earth and the aircraft.
 
-> **Developer alpha.** This tutorial uses Plasma v0.1.0-alpha.3 with Blood 0.0.23. Do not use in production. Never use this educational visualisation for navigation or flight planning.
+> **Developer alpha.** This tutorial uses Plasma v0.1.0-alpha.3 with Blood 0.0.24. Do not use in production. Never use this educational visualisation for navigation or flight planning.
 
 The archive works without an API key or an internet connection. Its 1,237,756 sampled positions come from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical) contributors under the [Open Database Licence](https://opendatacommons.org/licenses/odbl/1-0/). Airport locations are from [OurAirports](https://ourairports.com/data/). NASA Earth Observatory supplied the Blue Marble and Black Marble imagery.
 
@@ -14,7 +14,7 @@ The website plays the archived day. The local app also has **Live**, **Recording
 
 ## Serve a globe
 
-Install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Git and a native C toolchain. On Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3). Verify the unsigned archive against `SHA256SUMS`, extract it and add its directory to `PATH`. Alternatively, build the CLI from source in a fresh directory.
+Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git and a native C toolchain. On Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3). Verify the unsigned archive against `SHA256SUMS`, extract it and add its directory to `PATH`. Alternatively, build the CLI from source in a fresh directory.
 
 ```sh
 git clone --branch v0.1.0-alpha.3 https://github.com/plasmaframework/plasma.git

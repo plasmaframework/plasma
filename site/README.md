@@ -4,7 +4,7 @@ The site introduces the Plasma web framework. The 30-second **Plasma — In Bloo
 
 ## Play the intro
 
-For Plasma v0.1.0-alpha.3, use [Blood 0.0.23](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
+For Plasma v0.1.0-alpha.3, use [Blood 0.0.24](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
 
 ```sh
 blood pkg fetch
@@ -18,9 +18,17 @@ Open the printed address. By default it’s [127.0.0.1 on port 8055](http://127.
 - Select **Sound** or press `m` in the player to toggle the music.
 - Use the play button or space bar to pause and resume. Drag the timeline to seek. Press Escape to leave the player.
 - The home screen has a separate motion control. A reduced-motion preference pauses the background on arrival.
-- **Get started** opens the quick start. **Docs** opens the [framework guide](docs.md). [Airspace](../tutorial/airspace.md) opens from **Explore Plasma** and **Examples**. The check-in desk below the intro is an interactive browser example. Its guest list resets on reload.
+- **Get started** opens the quick start. **Docs** opens the [framework guide](docs.md). [Folio](../tutorial/folio.md) and [Airspace](../tutorial/airspace.md) open from **Explore Plasma** and **Examples**. The check-in desk below the intro is an interactive browser example. Its guest list resets on reload.
 
 Playback needs WebAssembly SIMD, a worker and offscreen canvas support. Use HTTP so the browser can load the worker and renderer. The tutorial apps and the CLI work without a WebAssembly linker.
+
+## Try the Folio editor
+
+Open `/studio/` to use the [Folio editor](../tutorial/workspace/public/) with the design studio sample. Click **Board**, move a project into review and open the card to write a note. Open a second tab in the same browser profile to follow edits. **Reset demo** asks before replacing that browser’s sample, including its history, images, comments, preferences and local drafts. Export anything you want to keep first.
+
+The [static build](host/studio.blood) packages the same editor and sample data as `plasma new folio --workspace`. It substitutes a [browser adapter](web/studio.js) for the native HTTP client. Pages, previous versions and attachments use IndexedDB. Tabs exchange change notifications using BroadcastChannel. Preferences and pending drafts use local storage. Use sample data only. Browser storage can be cleared or unavailable. The demo limits attachments to 100 files totalling 16 MiB. A link such as `/studio/#/p/drift` identifies a page in the recipient’s own browser.
+
+Use [the eight lessons](../tutorial/folio.md) at `/folio/` to add a checklist and progress report to the native app. The CLI and the Folio project ZIP include the same starter. Run that app on a trusted network to try SQLite, server events and collaboration between devices. Anyone with access can edit the shared workspace.
 
 ## Play the global replay
 
@@ -43,7 +51,7 @@ For a phone review on a trusted network, start both servers with `HOST=0.0.0.0` 
 
 ## Sharing links
 
-Every page has its own address. Paste `/start/`, `/framework/`, `/examples/`, `/docs/forms-and-actions/`, `/airspace/load-the-world-in-parallel/` or `/tutorial/fetch-forecasts/` after the hostname. The full guides at `/docs/`, `/airspace/` and `/tutorial/` also support links to headings. Each reading page works without JavaScript.
+Every page has its own address. Paste `/start/`, `/framework/`, `/examples/`, `/docs/forms-and-actions/`, `/folio/serve-a-progress-report/`, `/airspace/load-the-world-in-parallel/` or `/tutorial/fetch-forecasts/` after the hostname. The full guides at `/docs/`, `/folio/`, `/airspace/` and `/tutorial/` also support links to headings. Each reading page works without JavaScript.
 
 Shared links include [Open Graph](https://ogp.me/) metadata and an X large image card. The [site builder](host/preview.blood) renders each page’s title, description and canonical URL into the HTML. The [1200 × 630 preview](web/assets/og-image.png) uses the homepage artwork. Add a description when you add a public page. The offline tutorials and 404 page have no social card.
 
@@ -55,11 +63,11 @@ The [agent guide](docs.md#working-with-agents) lives at `/docs/working-with-agen
 
 ## How it works
 
-The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. The [framework guide and tutorials](web/reader.html) share [the page layout](web/section.html) with the rest of the site. The [site builder](host/pages.blood) gives each chapter a URL. The [CLI reader](../tutorial/reader/standalone.blood) embeds the same layout, styles, fonts, licences and controls in `bin/tutorial.html` for Cirrus and `bin/airspace.html` for Airspace. Each app serves its own file at `/tutorial`. Lesson links use local headings so the same file also works offline.
+The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blood) and compiles the [Blood renderer](effect/frame.blood) to `bin/effect.wasm`. It stages the site in `site/out/`, then serves only its listed assets through Plasma. The [framework guide and tutorials](web/reader.html) share [the page layout](web/section.html) with the rest of the site. The [site builder](host/pages.blood) gives each chapter a URL. The [CLI reader](../tutorial/reader/standalone.blood) embeds the same layout, styles, fonts, licences and controls in `bin/tutorial.html` for Cirrus, `bin/folio.html` for Folio and `bin/airspace.html` for Airspace. Each app serves its own file at `/tutorial`. Lesson links use local headings so the same file also works offline.
 
-Keep the eight Airspace lesson headings in [airspace.md](../tutorial/airspace.md) in order. To include a screenshot, add a Markdown image on its own line with a blank line on either side, such as `![Flights crossing the Atlantic](airspace/screens/atlantic.jpg)`. Place the JPEG under `tutorial/airspace/screens/`. File names can contain lower-case letters, digits and hyphens. Add its name to the [site inventory](host/main.blood) and the image checks in [the browser test](../tests/landing.py). The [page builder](host/pages.blood) reserves 1,440 × 900 for desktop shots and 390 × 844 for the phone. Check the dimensions when replacing images. The downloaded books embed every screenshot. On the website, each chapter and the full guide share the same JPEG under `/assets/`. Short image URLs keep page measurements small and allow browsers to reuse the pictures. The build rejects a screenshot missing from the inventory. The hosted Airspace pages link to `/globe/`. Flight links in the native guide open at the application root. The static book adds the `/globe/` prefix.
+Keep the eight Folio lesson headings in [folio.md](../tutorial/folio.md) in order. Its five screenshots live in `tutorial/folio/screens/`. Keep the eight Airspace lesson headings in [airspace.md](../tutorial/airspace.md) in order. To include a screenshot, add a Markdown image on its own line with a blank line on either side, such as `![Flights crossing the Atlantic](airspace/screens/atlantic.jpg)`. Place the JPEG under `tutorial/airspace/screens/`. File names can contain lower-case letters, digits and hyphens. Add its name to the [site inventory](host/main.blood) and the image checks in [the browser test](../tests/landing.py). The [page builder](host/pages.blood) reserves 1,440 × 900 for desktop shots and 390 × 844 for the phone. Check the dimensions when replacing images. The downloaded books embed every screenshot. On the website, each chapter and the full guide share the same JPEG under `/assets/`. Short image URLs keep page measurements small and allow browsers to reuse the pictures. The build rejects a screenshot missing from the inventory. The hosted Airspace pages link to `/globe/`. Flight links in the native guide open at the application root. The static book adds the `/globe/` prefix.
 
-Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. For each release, update the quick start, framework guide, Airspace guide, `llms.txt` and the public version constants in `tests/landing.py` together. The landing test checks the source tag, archive links and Blood version against the CLI.
+Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. For each release, update the quick start, framework guide, Folio and Airspace guides, `llms.txt` and the public version constants in `tests/landing.py` together. The landing test checks the source tag, archive links and Blood version against the CLI.
 
 The [worker](web/engine.js) combines the background with [the foreground animation](web/intro.js). The [player](web/page.js), typography, artwork and score are all local. See the [licences and credits](../NOTICES.md).
 
@@ -67,7 +75,7 @@ At startup the worker times a small sample of the background. If it consistently
 
 ## Static hosting
 
-For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide and both tutorials. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. Serve `globe/data/tracks-*.gz` as `application/gzip` without setting `Content-Encoding`. The browser checks the compressed length and inflates the bytes itself. No application server or database is needed. The local companion links stay hidden.
+For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide, the browser studio and all three tutorials. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. Serve `globe/data/tracks-*.gz` as `application/gzip` without setting `Content-Encoding`. The browser checks the compressed length and inflates the bytes itself. No application server or database is needed. The local companion links stay hidden.
 
 Use a clean directory for deployments. The local Blood host serves only registered paths. A general static host may serve everything it finds in the upload.
 
@@ -92,6 +100,7 @@ blood build showcase.main -o bin/showcase
 python3 -B tests/docs.py
 python3 -B tests/landing.py
 python3 -B tests/landing.py --static
+python3 -B tests/studio.py
 ```
 
-Build the CLI as described in [the local checks](../CONTRIBUTING.md#local-checks) before running `tests/docs.py`. It runs the five guide examples in fresh projects. The [browser test](../tests/landing.py) checks the staged assets, backdrop, drop positions, repeatable seeking, audio, focus, navigation and narrow screens in Chromium, Firefox and WebKit. It also exercises the fallback for slower devices. With `CIRRUS_PORT` unset at build time, `--static` checks that every file matches on a plain HTTP host and replays the browser tests there. The optional `--reference-wasm PATH` compares six scenes with a previous renderer that supports the original frame interface.
+Build the CLI as described in [the local checks](../CONTRIBUTING.md#local-checks) before running `tests/docs.py`. It runs the five guide examples in fresh projects. The [studio checks](../tests/studio.py) edit the seeded workspace using fresh browser profiles. They check a conflicting save, a rejected batch, cross-tab updates, storage isolation, reset and the absence of API traffic. The [browser test](../tests/landing.py) checks the staged assets, backdrop, drop positions, repeatable seeking, audio, focus, navigation and narrow screens in Chromium, Firefox and WebKit. It also exercises the fallback for slower devices. With `CIRRUS_PORT` unset at build time, `--static` checks that every file matches on a plain HTTP host and replays the browser tests there. The optional `--reference-wasm PATH` compares six scenes with a previous renderer that supports the original frame interface.
