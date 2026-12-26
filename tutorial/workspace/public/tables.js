@@ -1,0 +1,400 @@
+import { $, el, svg, btn, action, item, menu, dialog, closeMenu, separator, section, field, kvSelect,
+  pageLink, dateOnly, avatar, toast, guard, confirmChoice } from './ui.js'
+import { nameOf, cell, putCell, page, column, bytes, safeLink, clone, pageUrl } from './model.js'
+
+const types = { text: 'Text', status: 'Status', select: 'Select', date: 'Date', checkbox: 'Checkbox', number: 'Number', url: 'URL' }
+const glyph = { text: 'text-align-start', status: 'circle-dashed', select: 'chevron-down', date: 'calendar',
+  checkbox: 'square-check', number: 'hash', url: 'link' }
+const isChoice = type => type === 'status' || type === 'select'
+const pending = new WeakMap()
+const sortOrder = new Intl.Collator('en-AU', { numeric: true, sensitivity: 'base' })
+function valueOf(row, id) { return id ? cell(row, id) : row.title }
+
+function statusTone(value, index) {
+  if (/^(done|finished|completed?|published|ready|approved)$/i.test(value)) return 'green'
+  if (/^(in progress|active|doing|reading|in flight)$/i.test(value)) return 'blue'
+  if (/^(review|in review|pending|waiting)$/i.test(value)) return 'orange'
+  if (/^(blocked|cancelled|urgent)$/i.test(value)) return 'rose'
+  if (/^(not started|backlog|to do|saved|planned)$/i.test(value)) return 'grey'
+  return ['violet', 'blue', 'green', 'orange', 'rose', 'grey'][Math.max(0, index) % 6]
+}
+function chip(property, value) {
+  const colour = statusTone(value, property.options.indexOf(value))
+  return el('span', 'chip ' + colour, property.type === 'status' && el('span', 'status-dot'), el('span', 'ellipsis', value))
+}
+function display(property, value, placeholder = '') {
+  if (property.type === 'checkbox') return svg(value === 'true' ? 'square-check' : 'square', 17)
+  if (!value) return el('span', 'empty-value', placeholder)
+  if (isChoice(property.type)) return chip(property, value)
+  if (property.type === 'date') return el('span', 'ellipsis', dateOnly(value))
+  if (property.type === 'text' && /^(owner|assignee|lead|person)$/i.test(property.label)) {
+    return el('span', 'person', avatar(value), el('span', 'ellipsis', value))
+  }
+  return el('span', 'ellipsis', value)
+}
+
+function viewFor(app, id) {
+  return Object.hasOwn(app.prefs.views, id) ? app.prefs.views[id] : {}
+}
+function changeView(app, id, changes) {
+  app.preferences({ views: { ...app.prefs.views, [id]: { ...viewFor(app, id), ...changes } } })
+  app.refreshTables()
+}
+
+export function rowsFor(app, id, state) {
+  const settings = viewFor(app, id)
+  let rows = app.index.children(id)
+  if (settings.filter && (!settings.field || state.fields.some(c => c.id === settings.field))) {
+    const needle = settings.filter.toLocaleLowerCase()
+    rows = rows.filter(row => {
+      const value = valueOf(row, settings.field || '').toLocaleLowerCase()
+      return settings.exact ? value === needle : value.includes(needle)
+    })
+  }
+  if (settings.sort && (settings.by === '' || state.fields.some(c => c.id === settings.by))) {
+    const field = state.fields.find(c => c.id === settings.by)
+    rows = rows.toSorted((a, b) => {
+      const left = valueOf(a, settings.by)
+      const right = valueOf(b, settings.by)
+      if (!left || !right) return !left - !right
+      const result = field?.type === 'number' ? Number(left) - Number(right) : sortOrder.compare(left, right)
+      return (settings.sort === 'desc' ? -1 : 1) * result
+    })
+  }
+  return rows
+}
+
+function sortMenu(app, anchor, id, state) {
+  const settings = viewFor(app, id)
+  const choices = [{ id: '', label: 'Name', type: 'text' }, ...state.fields]
+  menu(anchor, [section('Sort by'), ...choices.map(c => {
+    const active = settings.sort && settings.by === c.id
+    return item(glyph[c.type], c.label, () =>
+      changeView(app, id, { sort: active && settings.sort === 'asc' ? 'desc' : 'asc', by: c.id }),
+    active && svg(settings.sort === 'desc' ? 'arrow-down' : 'arrow-up', 15))
+  }), settings.sort && separator(), settings.sort && item('x', 'Clear sort', () => changeView(app, id, { sort: '' }))],
+  { align: 'right', label: 'Sort by' })
+}
+
+function filterMenu(app, anchor, id, state) {
+  const settings = viewFor(app, id)
+  const select = el('select', { 'aria-label': 'Filter property' }, el('option', { value: '' }, 'Name'),
+    state.fields.map(c => el('option', { value: c.id, selected: settings.field === c.id }, c.label)))
+  const match = el('div', 'filter-value')
+  let value, exact
+  function refresh() {
+    const property = state.fields.find(c => c.id === select.value)
+    const previous = select.value === (settings.field || '') ? settings.filter || '' : ''
+    const list = property?.type === 'checkbox' ? ['true', 'false'] : property?.options || []
+    exact = !!list.length
+    value = exact ? el('select', { 'aria-label': 'Filter value' },
+      el('option', { value: '' }, 'Any value'),
+      list.map(v => el('option', { value: v, selected: previous === v }, v))) :
+      el('input', { value: previous, placeholder: 'Contains…', 'aria-label': 'Filter value', maxlength: 200 })
+    match.replaceChildren(field(exact ? 'Is' : 'Contains', value))
+  }
+  select.onchange = refresh
+  refresh()
+  const form = el('form', 'menu-form', field('Filter by', select), match,
+    el('div', 'buttons', action('Clear', () => { closeMenu(); changeView(app, id, { filter: '' }) }),
+      el('button', { type: 'submit', class: 'btn primary' }, 'Apply')))
+  form.onsubmit = event => {
+    event.preventDefault()
+    closeMenu()
+    changeView(app, id, { filter: value.value.trim(), field: select.value, exact })
+  }
+  menu(anchor, form, { label: 'Filter rows', align: 'right', focus: value })
+}
+
+function propertyEditor(app, id, state, property) {
+  if (!property && state.fields.length >= 16) throw new Error('A database can have up to 16 properties.')
+  const revision = app.index.find(id)?.revision
+  const { body, close } = dialog(property ? 'Edit property' : 'New property', { cls: 'compact' })
+  const name = el('input', { value: property?.label || '', placeholder: 'Property name', required: true })
+  const type = kvSelect('Property type', types, property?.type || 'text')
+  const options = el('textarea', { rows: 5, placeholder: 'One option per line' }, property?.options.join('\n') || '')
+  const list = field('Options', options, 'One per line, up to 24 options.')
+  type.onchange = () => {
+    list.hidden = !isChoice(type.value)
+    if (type.value === 'status' && !options.value.trim()) options.value = 'Not started\nIn progress\nDone'
+  }
+  type.onchange()
+  const submit = el('button', { type: 'submit', class: 'btn primary' }, 'Save property')
+  const remove = property && action('Remove', async () => {
+    if (!await confirmChoice('Remove property?', 'This hides the column. Existing values stay with each row in case you restore the schema from history.', 'Remove', true)) return
+    await app.mutate(id, db => { db.fields = db.fields.filter(p => p.id !== property.id) }, revision)
+    close()
+  }, 'danger push-left')
+  const form = el('form', '', field('Name', name), field('Type', type), list,
+    el('div', 'buttons', remove, action('Cancel', () => close()), submit))
+  form.onsubmit = guard(async event => {
+    event.preventDefault()
+    const label = name.value.trim()
+    if (!label || bytes(label) > 80) throw new Error('Use a name of up to 80 bytes.')
+    if (label.toLowerCase() === 'name' || state.fields.some(c =>
+      c.id !== property?.id && c.label.toLowerCase() === label.toLowerCase()))
+      throw new Error('A property with this name already exists.')
+    const names = isChoice(type.value) ? options.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean) : []
+    if (isChoice(type.value) && (!names.length || names.length > 24 ||
+      names.some(s => bytes(s) > 80) || new Set(names.map(s => s.toLowerCase())).size !== names.length))
+      throw new Error('Enter 1–24 distinct options of up to 80 bytes each.')
+    const updated = column(label, type.value, names, property?.id)
+    submit.disabled = true
+    try {
+      await app.mutate(id, db => {
+        if (property) db.fields = db.fields.map(col => col.id === property.id ? updated : col)
+        else db.fields.push(updated)
+      }, revision)
+      close()
+    } finally { submit.disabled = false }
+  })
+  body.append(form)
+  name.focus()
+  name.select()
+}
+
+function setValue(app, row, state, property, value) {
+  if (cell(row, property.id) === value) return
+  return app.mutate(row.id, page => {
+    const ids = new Set(state.fields.map(f => f.id))
+    if (page.parent !== row.parent) throw new Error('This record has moved.')
+    if (page.values.length >= 16 && !page.values.some(c => c.id === property.id)) {
+      const spare = page.values.find(c => !ids.has(c.id))
+      if (spare) page.values.splice(page.values.indexOf(spare), 1)
+    }
+    putCell(page, property.id, value)
+  }, row.revision)
+}
+
+function cellEditor(app, anchor, row, state, property) {
+  const current = cell(row, property.id)
+  const save = value => setValue(app, row, state, property, value)
+  if (property.type === 'checkbox') return save(current === 'true' ? 'false' : 'true')
+  if (isChoice(property.type)) {
+    menu(anchor, [section(property.label),
+      ...property.options.map(value => el('button', { type: 'button', class: 'item',
+        'aria-label': value, onclick: guard(() => { closeMenu(); return save(value) }) },
+      chip(property, value), value === current && svg('check', 15))),
+      separator(), item('x', 'Clear value', () => save(''))], { label: property.label })
+    return
+  }
+  const input = el('input', {
+    type: ['date', 'number', 'url'].includes(property.type) ? property.type : 'text', step: 'any', value: current,
+    placeholder: property.type === 'url' ? 'https://…' : property.label,
+  })
+  const submit = el('button', { class: 'btn primary', type: 'submit' }, 'Save')
+  const href = property.type === 'url' && safeLink(current)
+  const form = el('form', 'menu-form', field(property.label, input),
+    href && el('a', { href, target: '_blank', rel: 'noopener noreferrer', class: 'btn' }, svg('external-link', 15), 'Open link'),
+    el('div', 'buttons', action('Clear', () => { closeMenu(); return save('') }), submit))
+  form.onsubmit = guard(async event => {
+    event.preventDefault()
+    if (property.type === 'url' && input.value && !safeLink(input.value)) throw new Error('Enter a complete web address.')
+    submit.disabled = true
+    try {
+      await save(input.value)
+      if (form.isConnected) closeMenu()
+    } finally { submit.disabled = false }
+  })
+  menu(anchor, form, { label: 'Edit ' + property.label })
+  if (input.type === 'text') input.select()
+}
+
+function valueButton(app, row, state, property, placeholder = '') {
+  const value = cell(row, property.id)
+  const node = el('button', { class: 'cell value-' + property.type, type: 'button',
+    'aria-label': property.label + ' for ' + nameOf(row) + (value ? ', ' + value : ''),
+    'aria-pressed': property.type === 'checkbox' ? String(value === 'true') : undefined,
+    onclick: guard(event => cellEditor(app, event.currentTarget, row, state, property)) },
+  display(property, value, placeholder))
+  return node
+}
+
+async function newRow(app, id, state, group, value) {
+  const { body, close } = dialog('New record', { cls: 'compact' })
+  const input = el('input', { placeholder: 'Untitled', autocomplete: 'off', required: true })
+  const submit = el('button', { type: 'submit', class: 'btn primary' }, 'Create')
+  const main = group || state.fields.find(c => c.type === 'status')
+  const select = main && el('select', {}, el('option', { value: '' }, 'No value'),
+    main.options.map((name, i) => el('option', {
+      value: name, selected: value === undefined ? i === 0 : value === name,
+    }, name)))
+  const form = el('form', '', field('Name', input), select && field(main.label, select),
+    el('div', 'buttons', action('Cancel', () => close()), submit))
+  form.onsubmit = guard(async event => {
+    event.preventDefault()
+    const title = input.value.trim()
+    if (!title || bytes(title) > 240) throw new Error('Choose a name of up to 240 bytes.')
+    const row = page({ title, parent: id })
+    if (main && select.value) putCell(row, main.id, select.value)
+    submit.disabled = true
+    try {
+      const newId = await app.create(row, { open: false })
+      close()
+      toast('Record created', '', action('Open', () => app.go(newId)))
+    } finally { submit.disabled = false }
+  })
+  body.append(form)
+  input.focus()
+}
+
+function table(app, id, state, rows) {
+  const head = el('tr', '', el('th', { scope: 'col', class: 'primary-col' }, el('span', 'col-label', svg('type', 15), 'Name')))
+  for (const property of state.fields) {
+    const label = el('button', { type: 'button', class: 'col-label', 'aria-label': 'Edit property ' + property.label,
+      onclick: guard(() => propertyEditor(app, id, state, property)) },
+    svg(glyph[property.type], 15), el('span', 'ellipsis', property.label))
+    head.append(el('th', { scope: 'col', class: 'col-' + property.type }, label))
+  }
+  head.append(el('th', { scope: 'col', class: 'thin-col' },
+    btn('plus', 'Add property', () => propertyEditor(app, id, state))))
+  const body = el('tbody')
+  for (const row of rows) {
+    const name = pageLink(row, 'row-link')
+    name.setAttribute('aria-label', 'Open ' + nameOf(row))
+    body.append(el('tr', { 'data-row': row.id }, el('td', '', name),
+      state.fields.map(property => el('td', '', valueButton(app, row, state, property))),
+      el('td', 'thin-col', btn('ellipsis', 'Options for ' + nameOf(row),
+        event => app.tools.more(app, event.currentTarget, row.id), 'row-more'))))
+  }
+  if (!rows.length) body.append(el('tr', '', el('td', { colspan: state.fields.length + 2, class: 'empty-table' },
+    viewFor(app, id).filter ? 'No matching records' : 'Create your first record below')))
+  return el('div', 'table-scroll', el('table', { 'aria-label': nameOf(state) }, el('thead', '', head), body))
+}
+
+function board(app, id, state, rows, group) {
+  if (!group) return el('div', 'board-empty', 'Choose a status or select property to group the board.',
+    btn('plus', 'Add property', () => propertyEditor(app, id, state), 'subtle', 'Add property'))
+  const lanes = el('div', { class: 'board', 'aria-label': 'Board grouped by ' + group.label })
+  let moving
+  const values = [...group.options]
+  for (const row of rows) if (!values.includes(cell(row, group.id))) values.push(cell(row, group.id))
+  if (!values.length) values.push('')
+  for (const value of values) {
+    const cards = rows.filter(row => cell(row, group.id) === value)
+    const lane = el('section', { class: 'lane', 'aria-label': value || 'No value' },
+      el('div', 'lane-heading', value ? chip(group, value) : el('strong', '', 'No value'),
+        el('span', 'count', cards.length), btn('plus', 'New record in ' + (value || 'No value'),
+          () => newRow(app, id, state, group, value))))
+    lane.ondragover = event => {
+      if (!moving) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.dataTransfer.dropEffect = 'move'
+      lane.classList.add('over')
+    }
+    lane.ondragleave = event => { if (!lane.contains(event.relatedTarget)) lane.classList.remove('over') }
+    lane.ondrop = guard(async event => {
+      if (!moving) return
+      event.preventDefault()
+      event.stopPropagation()
+      lane.classList.remove('over')
+      const row = moving
+      moving = null
+      await setValue(app, row, state, group, value)
+    })
+    for (const row of cards) {
+      const card = el('article', { class: 'record', 'data-row': row.id, draggable: 'true' },
+        pageLink(row, 'record-name'),
+        btn('move-right', 'Move ' + nameOf(row), event => cellEditor(app, event.currentTarget, row, state, group), 'move-record'))
+      for (const field of state.fields) {
+        if (field === group || !cell(row, field.id)) continue
+        card.append(valueButton(app, row, state, field))
+      }
+      card.ondragstart = event => {
+        event.stopPropagation()
+        moving = row
+        event.dataTransfer.setData('application/x-folio-row', row.id)
+        event.dataTransfer.effectAllowed = 'move'
+      }
+      card.ondragend = () => {
+        moving = null
+        lanes.querySelectorAll('.over').forEach(c => c.classList.remove('over'))
+      }
+      lane.append(card)
+    }
+    lanes.append(lane)
+  }
+  return lanes
+}
+function controls(app, id, state, inline, settings, group) {
+  const { sort, by, filter, field } = settings
+  const fieldName = col => state.fields.find(c => c.id === col)?.label || 'Name'
+  const current = settings.mode === 'board' ? 'board' : 'table'
+  const tabs = el('div', 'view-options')
+  for (const [value, label, icon] of [['table', 'Table', 'table-2'], ['board', 'Board', 'columns-3']]) {
+    const tab = btn(icon, label, () => changeView(app, id, { mode: value }),
+      'view-tab' + (current === value ? ' selected' : ''), label)
+    tab.setAttribute('aria-pressed', String(current === value))
+    tabs.append(tab)
+  }
+  const toolbar = el('div', 'table-tools', tabs)
+  if (current === 'board') {
+    toolbar.append(btn('group', 'Group by', event => {
+      menu(event.currentTarget, [section('Group by'),
+        ...state.fields.filter(c => isChoice(c.type)).map(c =>
+          item(glyph[c.type], c.label, () => changeView(app, id, { group: c.id }), c === group && svg('check'))),
+        item('plus', 'Add property', () => propertyEditor(app, id, state))], { align: 'right' })
+    }, 'table-tool'))
+  }
+  toolbar.append(btn('list-filter', 'Filter', event => filterMenu(app, event.currentTarget, id, state),
+    'table-tool' + (filter ? ' active' : '')),
+  btn('arrow-up-down', 'Sort', event => sortMenu(app, event.currentTarget, id, state),
+    'table-tool' + (sort ? ' active' : '')),
+  btn('ellipsis', 'Database options', event => menu(event.currentTarget, [
+    inline && item('arrow-up-right', 'Open database', () => app.go(id)),
+    item('plus', 'Add property', () => propertyEditor(app, id, state)),
+    item('file-down', 'Export view as CSV', () => app.tools.exportCSV(app, id, state)),
+    item('settings-2', 'Reset view', () => changeView(app, id,
+      { filter: '', sort: '', mode: 'table', group: '' })),
+  ], { align: 'right' })),
+  btn('plus', 'New record', () => newRow(app, id, state), 'primary new-row', 'New'))
+  return el('div', '', toolbar, (filter || sort) && el('div', 'active-rules',
+    filter && btn('x', 'Remove filter', () => changeView(app, id, { filter: '' }), 'subtle',
+      fieldName(field) + (settings.exact ? ' is ' : ' contains ') + filter),
+    sort && btn('x', 'Remove sort', () => changeView(app, id, { sort: '' }), 'subtle',
+      fieldName(by) + (sort === 'desc' ? ' ↓' : ' ↑'))))
+}
+
+export async function drawTable(app, host, id, inline = false) {
+  const ticket = {}
+  pending.set(host, ticket)
+  const page = app.index.find(id)
+  if (!page || !app.index.visible(id)) { host.replaceChildren(el('div', 'missing', 'Database unavailable')); return }
+  let state
+  try { state = await app.database(id) }
+  catch (error) {
+    if (pending.get(host) === ticket && host.isConnected)
+      host.replaceChildren(el('div', 'missing', error.message, action('Retry', () => drawTable(app, host, id, inline))))
+    return
+  }
+  if (!state || !host.isConnected || pending.get(host) !== ticket) return
+  const settings = viewFor(app, id)
+  const choices = state.fields.filter(c => isChoice(c.type))
+  const group = choices.find(c => c.id === settings.group) || choices[0]
+  const rows = rowsFor(app, id, state)
+  const body = el('div', { class: 'collection', 'data-database': id })
+  if (inline) body.append(el('h2', 'collection-title',
+    el('a', { href: pageUrl(id), 'aria-label': 'Open database ' + nameOf(state) },
+      nameOf(state), svg('arrow-up-right', 18))))
+  body.append(controls(app, id, state, inline, settings, group),
+    settings.mode === 'board' ? board(app, id, state, rows, group) : table(app, id, state, rows),
+    btn('plus', 'New record below', () => newRow(app, id, state), 'add-record', 'New record'))
+  const previous = $('.table-scroll,.board', host)?.scrollLeft || 0
+  host.replaceChildren(body)
+  const scroll = $('.table-scroll,.board', host)
+  if (scroll && previous) scroll.scrollLeft = previous
+}
+
+export async function drawProperties(app, host) {
+  const parent = app.state.parent
+  if (app.index.find(parent)?.kind !== 'database') { host.replaceChildren(); return }
+  const state = await app.database(parent)
+  if (!host.isConnected || !state || parent !== app.state.parent) return
+  const row = { ...app.index.find(app.id), ...app.state, revision: app.revision }
+  host.replaceChildren(el('div', 'properties',
+    state.fields.map(property => el('div', 'property-row',
+      el('span', 'col-label', svg(glyph[property.type], 16), el('span', 'ellipsis', property.label)),
+      valueButton(app, row, state, property, 'Empty'))),
+    btn('plus', 'Add property', () => propertyEditor(app, parent, state), 'add-record', 'Add property')))
+}

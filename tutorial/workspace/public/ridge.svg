@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 344" preserveAspectRatio="xMidYMid slice">
+  <title>Lake beneath the snow line</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#78b2d1"/><stop offset=".64" stop-color="#ffedc2"/>
+    </linearGradient>
+    <linearGradient id="lake" x2="0" y2="1"><stop stop-color="#8fbfba"/><stop offset="1" stop-color="#3e879b"/></linearGradient>
+    <path id="fir" d="M0 0-4 20-2 19-8 35-5 34-12 48-8 47-16 64-3 60-2 72H2L3 60 16 64 8 47 12 48 5 34 8 35 2 19 4 20Z"/>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v344H0z"/>
+  <circle fill="#fff4cb" cx="680" cy="149" r="91"/>
+  <path d="m0 146 180-78 112 57 44-12 205 76 238-62 181 76 510-72 130 68v62H0Z" fill="#85aabe"/>
+  <path d="m477 239 303-78 77-51 30 17 54-20 49 21 128-97 95 63 27-5 124 91 150 35v29Z" fill="#407196"/>
+  <path d="m1118 31-128 97-49-21-54 20-30-17-77 51 59-19 14 16 12-18 6 41 24-39 20 16 19-36 15 50 33-20-14 29 67-12 77-94 41 21 37 10 44 36-22-34 88 55-60-62-27 5Z" fill="#fff2da"/>
+  <path d="M1118 31 996 210l52-26-3 38-79 16 448-8-117-46-57-95-19 67-34-34 23 49-60-41-30 18 27-42-33 13Z" fill="#386087"/>
+  <path d="m0 63 145 73 124-53 168 82 108 15 167 60H0Zm1600-19-161 43-132 85-85 14-198 45h576Z" fill="#3b7385"/>
+  <path d="M0 224h1600v120H0Z" fill="url(#lake)"/>
+  <path d="m600 225 117 12-12 5 82 4-85 8 1 7-184 9-149-14 2-28Zm440 5 308-3-67 51-273 19-68-5 117-18-67-9 67-11-51-5Z" fill="#4e8e99"/>
+  <path d="m576 233 245-3 91 4Zm189 34 146-5 74 4Zm-201 12 201-1-65 4Zm-165 39 226-5 111 3-184 7Zm550-10 195-10 156 4Z" fill="#bad5c9"/>
+  <path d="M0 104q212 63 437 114l94 16H0Zm1600-2q-119 23-266 101l-186 40h452Z" fill="#275464"/>
+  <use href="#fir" transform="translate(125 68) scale(1.9)" fill="#275464"/>
+  <path d="m0 131 252 97 75 54 226 62H0Zm1600 18-149 57-52 60-149 39-78 39h428Z" fill="#183e4f"/>
+  <g fill="#183e4f">
+    <use href="#fir" transform="translate(18 14) scale(3.1)"/><use href="#fir" transform="translate(79 51) scale(2.8)"/>
+    <use href="#fir" transform="translate(143 144) scale(1.3)"/><use href="#fir" transform="translate(186 111) scale(1.9)"/>
+    <use href="#fir" transform="translate(216 168) scale(1)"/><use href="#fir" transform="translate(272 179) scale(1.6)"/>
+    <use href="#fir" transform="translate(1345 208) scale(1.3)"/><use href="#fir" transform="translate(1401 107) scale(2.4)"/>
+    <use href="#fir" transform="translate(1443 137) scale(1.5)"/><use href="#fir" transform="translate(1501 68) scale(2.6)"/>
+    <use href="#fir" transform="translate(1541 114) scale(2)"/><use href="#fir" transform="translate(1595 1) scale(3.8)"/>
+  </g>
+</svg>

@@ -1,0 +1,187 @@
+namespace app
+
+priv const DISCUSSION_LIMIT: u64 = 250
+priv const DISCUSSION_COLUMNS: str = "id,body,author,quote,block,parent,created,resolved,revision"
+priv const DISCUSSION_TABLE: str = """
+CREATE TABLE IF NOT EXISTS folio_comments(
+    id INTEGER PRIMARY KEY,
+    page TEXT NOT NULL,
+    body TEXT NOT NULL,
+    author TEXT NOT NULL,
+    quote TEXT NOT NULL,
+    block TEXT NOT NULL,
+    parent TEXT NOT NULL,
+    created INTEGER NOT NULL,
+    resolved INTEGER NOT NULL CHECK(resolved IN (0,1)),
+    revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991)
+)
+"""
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DiscussionPost {
+    body: str,
+    author: str,
+    quote: str,
+    block: str,
+    parent: str,
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct DiscussionDecision { resolved: bool }
+
+@derive(std.Json)
+priv struct DiscussionComment {
+    id: str,
+    body: str,
+    author: str,
+    quote: str,
+    block: str,
+    parent: str,
+    created: i64,
+    resolved: bool,
+    revision: u64,
+}
+
+@derive(std.Json)
+priv struct DiscussionList { comments: Vec<DiscussionComment> }
+
+fn setup_extras(mut db: plasma.sqlite.Database) -> Result<(), str> needs { std.sys.Clock, std.sys.Fs } {
+    db.transaction_immediate() { mut tx =>
+        let _ = tx.execute(DISCUSSION_TABLE, [])?
+        let _ = tx.execute("CREATE INDEX IF NOT EXISTS folio_discussions ON folio_comments(page,id)", [])?
+        let _ = tx.query("SELECT $DISCUSSION_COLUMNS FROM folio_comments LIMIT 0", [])?
+        media_setup(mut tx)
+    }
+}
+
+priv fn discussion_number(text: str) -> Option<i64> {
+    if text.is_empty() || text.len() > 19 { return .None }
+    let n = std.num.parse_i64(text) ?? { return .None }
+    if n <= 0 || "$n" != text { return .None }
+    .Some(n)
+}
+
+priv fn discussion_row(row: plasma.sqlite.Row) -> Result<DiscussionComment, str> {
+    let id = row.values[0].as_i64() ?? 0
+    let revision = row.values[8].as_i64() ?? 0
+    let flag = row.values[7].as_i64() ?? -1
+    if id <= 0 || revision <= 0 || revision > 9_007_199_254_740_991 || (flag != 0 && flag != 1) {
+        return .Err("Invalid comment")
+    }
+    .Ok(DiscussionComment {
+        id: "$id",
+        body: row.values[1].as_str() ?? { return .Err("Invalid body") },
+        author: row.values[2].as_str() ?? { return .Err("Invalid author") },
+        quote: row.values[3].as_str() ?? { return .Err("Invalid quote") },
+        block: row.values[4].as_str() ?? { return .Err("Invalid block") },
+        parent: row.values[5].as_str() ?? { return .Err("Invalid thread") },
+        created: row.values[6].as_i64() ?? { return .Err("Invalid timestamp") },
+        resolved: flag == 1, revision: revision.to_u64(),
+    })
+}
+
+priv fn discussion_list(mut db: plasma.sqlite.Database, page: str)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    let sql = "SELECT $DISCUSSION_COLUMNS FROM folio_comments WHERE page=? ORDER BY id LIMIT ?"
+    let rows = db.query(sql, [.Text(page.clone()), .Int(DISCUSSION_LIMIT.to_i64() + 1)])?
+    if rows.len() > DISCUSSION_LIMIT { return .Err("Too many comments on this page") }
+    let comments: Vec<DiscussionComment> = Vec.with_capacity(rows.len())
+    for row in rows { comments.push(discussion_row(row)?) }
+    .Ok(plasma.json(DiscussionList { comments }))
+}
+
+priv fn discussion_read(mut db: plasma.sqlite.Database, page: str, id: i64)
+    -> Result<Option<DiscussionComment>, str> needs { std.sys.Clock, std.sys.Fs } {
+    let sql = "SELECT $DISCUSSION_COLUMNS FROM folio_comments WHERE page=? AND id=?"
+    let .Some(row) = db.one(sql, [.Text(page.clone()), .Int(id)])? else { return .Ok(.None) }
+    .Ok(.Some(discussion_row(row)?))
+}
+
+// Page membership and open status are checked under the same write lock
+// as the insert. A comment belongs to a root thread or starts one.
+priv fn discussion_add(mut db: plasma.sqlite.Database, page: str, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    let input = match req.json_action<DiscussionPost>(32_768) {
+        .Ok(value) => value
+        .Err(error) => return .Ok(error)
+    }
+    let msg = input.state
+    if input.revision != 0 {
+        return .Ok(plasma.error(422, "Start a new comment at revision zero."))
+    }
+    if msg.body.len() > 4096 || msg.body.trim().is_empty() || msg.body.contains("\0") {
+        return .Ok(plasma.error(422, "Enter a comment of up to 4 KiB."))
+    }
+    if msg.author.len() > 120 || msg.author.trim().is_empty() || msg.author.contains("\0") ||
+        msg.author.contains("\n") || msg.author.contains("\r") {
+        return .Ok(plasma.error(422, "Enter a name of up to 120 bytes on one line."))
+    }
+    if msg.quote.len() > 1024 || msg.quote.contains("\0") || (!msg.block.is_empty() && !page_key(msg.block)) {
+        return .Ok(plasma.error(422, "Choose a block and a shorter excerpt."))
+    }
+    db.transaction_immediate() { mut tx =>
+        if !msg.parent.is_empty() {
+            let .Some(parent) = discussion_number(msg.parent) else { return .Ok(plasma.error(422, "Invalid thread.")) }
+            let .Some(root) = discussion_read(mut tx, page, parent)? else {
+                return .Ok(plasma.error(404, "Thread not found."))
+            }
+            if !root.parent.is_empty() { return .Ok(plasma.error(422, "Reply to the original comment.")) }
+            if root.resolved { return .Ok(plasma.json(root, 409)) }
+        }
+        let .Some(row) = tx.one("SELECT count(*) FROM folio_comments WHERE page=?", [.Text(page.clone())])?
+            else { return .Err("Missing comment count") }
+        let count = row.values[0].as_i64() ?? { return .Err("Invalid comment count") }
+        if count >= DISCUSSION_LIMIT.to_i64() {
+            return .Ok(plasma.error(422, "This page has reached the limit of $DISCUSSION_LIMIT comments."))
+        }
+        let sql = "INSERT INTO folio_comments(page,body,author,quote,block,parent,created,resolved,revision) VALUES(?,?,?,?,?,?,?,0,1) RETURNING $DISCUSSION_COLUMNS"
+        let .Some(saved) = tx.one(sql, [
+            .Text(page.clone()), .Text(msg.body.trim()), .Text(msg.author.trim()),
+            .Text(msg.quote.clone()), .Text(msg.block.clone()), .Text(msg.parent.clone()),
+            .Int(std.sys.Clock.wall().ns / 1_000_000),
+        ])? else { return .Err("Comment not saved") }
+        .Ok(plasma.json(discussion_row(saved)?))
+    }
+}
+
+priv fn discussion_resolve(mut db: plasma.sqlite.Database, page: str, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    let input = match req.json_action<DiscussionDecision>(512) {
+        .Ok(value) => value
+        .Err(error) => return .Ok(error)
+    }
+    let .Some(id) = discussion_number(req.param("comment") ?? "") else {
+        return .Ok(plasma.error(404, "Comment not found."))
+    }
+    db.transaction_immediate() { mut tx =>
+        let .Some(current) = discussion_read(mut tx, page, id)? else {
+            return .Ok(plasma.error(404, "Comment not found."))
+        }
+        if !current.parent.is_empty() { return .Ok(plasma.error(422, "Resolve the whole thread.")) }
+        if current.revision != input.revision { return .Ok(plasma.json(current, 409)) }
+        if current.revision == 9_007_199_254_740_991 { return .Ok(plasma.error(422, "Revision limit reached.")) }
+        let flag: i64 = if input.state.resolved { 1 } else { 0 }
+        let sql = "UPDATE folio_comments SET resolved=?, revision=revision+1 WHERE page=? AND id=? AND revision=? RETURNING $DISCUSSION_COLUMNS"
+        let .Some(saved) = tx.one(sql, [.Int(flag), .Text(page.clone()), .Int(id), .Int(input.revision.to_i64())])?
+            else { return .Err("Comment not updated") }
+        .Ok(plasma.json(discussion_row(saved)?))
+    }
+}
+
+/// The app checks the request origin, write header and page access before
+/// dispatch. Only successful comment commits should trigger a notification.
+fn extras(mut db: plasma.sqlite.Database, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    if req.route == "mediaAdd" { return media_add(mut db, req) }
+    let id = req.param("id") ?? ""
+    if req.route == "mediaGet" { return media_get(mut db, id) }
+    if !page_key(id) { return .Ok(plasma.error(404, "Page not found.")) }
+    match req.route {
+        "comments" => discussion_list(mut db, id),
+        "commentAdd" => discussion_add(mut db, id, req),
+        "commentResolve" => discussion_resolve(mut db, id, req),
+        _ => .Ok(plasma.error(404, "Unknown endpoint.")),
+    }
+}

@@ -1,0 +1,216 @@
+namespace app
+
+const COLLECTION: str = "pages"
+const PAGE_LIMIT: u64 = 750
+const PAGE_BYTES: u64 = 1_048_576
+
+@derive(std.Json)
+struct Index { space: str, pages: Vec<Overview> }
+
+@derive(std.Json)
+struct SeedPage { id: str, state: Page }
+
+@derive(std.Json)
+struct Hit { id: str, snippet: str }
+
+fn page_exists(mut db: plasma.sqlite.Database, id: str)
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    .Ok(db.one("SELECT id FROM folio_index WHERE id=?", [.Text(id.clone())])?.is_some())
+}
+
+// The parent graph is validated in the same write transaction as the new
+// snapshot. A pair of simultaneous moves cannot create a cycle.
+priv fn check_parent(mut db: plasma.sqlite.Database, id: str, page: Page)
+    -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let next = page.parent.clone()
+    let visited: Set<str> = Set.new()
+    while !next.is_empty() {
+        if next == id || visited.contains(next) { return .Ok(.Some("A page cannot sit inside itself.")) }
+        if visited.len() >= PAGE_LIMIT { return .Err("Invalid parent chain") }
+        visited.insert(next.clone())
+        let record = db.one("SELECT parent,trashed FROM folio_index WHERE id=?", [.Text(next.clone())])?
+        let .Some(row) = record else { return .Ok(.Some("Choose an existing parent page.")) }
+        if row.values[1].as_i64() != .Some(0) && !page.trashed {
+            return .Ok(.Some("Restore the parent page or choose another location."))
+        }
+        next = row.values[0].as_str() ?? { return .Err("Invalid parent") }
+    }
+    .Ok(.None)
+}
+
+// Simple case folding maps one scalar to one scalar. SQL character offsets
+// into the folded text therefore select the same span in the original.
+priv fn search_key(text: str) -> str {
+    let key = ""
+    for c in text.chars() { key.push_char(std.text.fold_char(std.text.Char(c))) }
+    key
+}
+
+priv fn index_page(mut db: plasma.sqlite.Database, id: str, page: Page)
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let text = ""
+    let links = "|"
+    for block in page.blocks {
+        if block.type == "page" || block.type == "database" { links.push("${block.target}|") }
+        for part in block.runs {
+            text.push(part.text)
+            if part.href.starts_with("/p/") {
+                links.push(part.href[3..])
+                links.push("|")
+            }
+        }
+        text.push("\n")
+    }
+    for cell in page.values { text.push("${cell.value}\n") }
+    let sql = """
+    INSERT OR REPLACE INTO folio_index(id,title,parent,trashed,contents,links,folded_title,folded_contents)
+    VALUES(?,?,?,?,?,?,?,?)
+    """
+    // SQLite lower() is sufficient for ASCII. Avoid storing a second copy.
+    let folded: plasma.sqlite.Value = if std.bytes.is_ascii(text) { .Null } else { .Text(search_key(text)) }
+    let flag: i64 = if page.trashed { 1 } else { 0 }
+    let changed = db.execute(sql, [.Text(id.clone()), .Text(page.title.clone()), .Text(page.parent.clone()),
+        .Int(flag), .Text(move text), .Text(move links), .Text(search_key(page.title)), move folded])?
+    if changed != 1 { return .Err("Cannot index page") }
+    .Ok(())
+}
+
+fn save_page(mut db: plasma.sqlite.Database, id: str, expected: u64, page: Page, author: str)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    if !page_key(id) { return .Ok(plasma.error(400, "Invalid page id.")) }
+    if page_error(page) is .Some(message) { return .Ok(plasma.error(422, message)) }
+    let body = std.json.encode(page)
+    let meta = metadata(page, author)
+    if body.len() > PAGE_BYTES || meta.len() > 4096 {
+        return .Ok(plasma.error(413, "Reduce the page or its properties before saving."))
+    }
+    db.transaction_immediate() { mut tx =>
+        if expected == 0 && !page_exists(mut tx, id)? {
+            let .Some(count) = tx.one("SELECT count(*) FROM folio_index", [])? else { return .Err("Page count failed") }
+            if (count.values[0].as_i64() ?? -1) >= PAGE_LIMIT.to_i64() {
+                return .Ok(plasma.error(422, "This workspace has reached its page limit."))
+            }
+        }
+        if check_parent(mut tx, id, page)? is .Some(message) {
+            return .Ok(plasma.error(422, message))
+        }
+        match tx.save_document(COLLECTION, id, expected, body, meta)? {
+            .Missing => .Ok(plasma.error(404, "Page not found.")),
+            .Conflict(record) => show_record(record, 409),
+            .Saved(record) => {
+                index_page(mut tx, id, page)?
+                .Ok(plasma.action_snapshot(record.revision, page))
+            },
+        }
+    }
+}
+
+fn show_record(record: plasma.sqlite.Revision, status: u16 = 200) -> Result<plasma.Response, str> {
+    let state = std.json.decode<Page>(record.body) catch { _ => return .Err("Invalid saved page") }
+    if page_error(state).is_some() { return .Err("Invalid saved fields") }
+    .Ok(plasma.action_snapshot(record.revision, state, status))
+}
+
+priv fn initialise(mut db: plasma.sqlite.Database, seed_path: str)
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    db.install_revisions()?
+    let _ = db.execute("CREATE TABLE IF NOT EXISTS folio_space(id INTEGER PRIMARY KEY, name TEXT NOT NULL)", [])?
+    let _ = db.execute("CREATE TABLE IF NOT EXISTS folio_index(id TEXT PRIMARY KEY, title TEXT NOT NULL, parent TEXT NOT NULL, trashed INTEGER NOT NULL, contents TEXT NOT NULL, links TEXT NOT NULL, folded_title TEXT, folded_contents TEXT)", [])?
+    // Upgrade the original six-column index in the initialisation transaction.
+    // Read one document at a time and leave revisions and history intact.
+    if db.query("PRAGMA table_info(folio_index)", [])?.len() == 6 {
+        let _ = db.execute("ALTER TABLE folio_index ADD COLUMN folded_title TEXT", [])?
+        let _ = db.execute("ALTER TABLE folio_index ADD COLUMN folded_contents TEXT", [])?
+    }
+    for row in db.query("SELECT id FROM folio_index WHERE folded_title IS NULL", [])? {
+        let id = row.values[0].as_str() ?? { return .Err("Missing page id") }
+        let .Some(record) = db.document(COLLECTION, id)? else { return .Err("Missing saved page") }
+        let page = std.json.decode<Page>(record.body) catch { _ => return .Err("Invalid saved page") }
+        index_page(mut db, id, page)?
+    }
+    setup_extras(mut db)?
+    if db.one("SELECT name FROM folio_space WHERE id=1", [])?.is_some() { return .Ok(()) }
+    let stamp = std.sys.Clock.wall().ns
+    let _ = db.execute("INSERT INTO folio_space(id, name) VALUES(1, ?)", [.Text("folio-$stamp")])?
+    if seed_path.is_empty() { return .Ok(()) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(seed_path, 2_097_152) catch {
+        _ => return .Err("Run Folio from its project directory with data/seed.json")
+    }
+    let pages = std.json.decode_bytes<Vec<SeedPage>>(bytes.view_of()) catch {
+        _ => return .Err("Could not read the example pages")
+    }
+    for item in pages {
+        let res = save_page(mut db, item.id, 0, item.state, "Tide Studio")?
+        if res.status != 200 { return .Err("Cannot create ${item.id} (${res.status})") }
+    }
+    .Ok(())
+}
+
+fn prepare_store(mut db: plasma.sqlite.Database, seed: str)
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    db.transaction_immediate() { mut tx => initialise(mut tx, seed) }
+}
+
+fn library(mut db: plasma.sqlite.Database) -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(row) = db.one("SELECT name FROM folio_space WHERE id=1", [])? else { return .Err("No workspace") }
+    let space = row.values[0].as_str() ?? { return .Err("Missing workspace id") }
+    let pages: Vec<Overview> = []
+    for info in db.documents(COLLECTION, "", PAGE_LIMIT)? { pages.push(overview(info)?) }
+    .Ok(plasma.json(Index { space, pages: move pages }))
+}
+
+// bsqlite has no recursive CTE. Traverse only live edges from the root,
+// removing each bucket once. A hidden branch costs no extra SQL queries.
+priv fn visible_pages(mut db: plasma.sqlite.Database)
+    -> Result<Set<str>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let children: Map<str, Vec<str>> = Map.new()
+    for row in db.query("SELECT id,parent FROM folio_index WHERE trashed=0 LIMIT 750", [])? {
+        let id = row.values[0].as_str() ?? { return .Err("Missing page id") }
+        let parent = row.values[1].as_str() ?? { return .Err("Missing parent") }
+        children.push_entry(move parent, move id)
+    }
+    let pending: Vec<str> = [""]
+    let visible: Set<str> = Set.new()
+    while (try pending.pop()) is .Ok(parent) {
+        if children.remove(parent) is .Some(items) {
+            for id in items {
+                visible.insert(id.clone())
+                pending.push(id.clone())
+            }
+        }
+    }
+    .Ok(move visible)
+}
+
+fn find_pages(mut db: plasma.sqlite.Database, needle: str)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    if needle.is_empty() || needle.len() > 256 {
+        return .Ok(plasma.error(400, "Enter a search term of up to 256 bytes."))
+    }
+    let sql = """
+    SELECT id, substr(contents, max(1,instr(coalesce(folded_contents,lower(contents)),?1)-42), 136)
+    FROM folio_index
+    WHERE trashed=0 AND (instr(folded_title,?1)>0 OR instr(coalesce(folded_contents,lower(contents)),?1)>0)
+    ORDER BY instr(folded_title,?1)>0 DESC,title,id LIMIT 750
+    """
+    let visible = visible_pages(mut db)?
+    let found: Vec<Hit> = []
+    for row in db.query(sql, [.Text(search_key(needle))])? {
+        let id = row.values[0].as_str() ?? { return .Err("Missing match id") }
+        if !visible.contains(id) { continue }
+        let snippet = row.values[1].as_str() ?? ""
+        found.push(Hit { id, snippet })
+    }
+    .Ok(plasma.json(found))
+}
+
+fn references_to(mut db: plasma.sqlite.Database, id: str)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let visible = visible_pages(mut db)?
+    let found: Vec<str> = []
+    let sql = "SELECT id FROM folio_index WHERE trashed=0 AND instr(links,?)>0 ORDER BY title,id LIMIT 750"
+    for row in db.query(sql, [.Text("|$id|")])? {
+        if row.values[0].as_str() is .Some(key) && visible.contains(key) { found.push(key.clone()) }
+    }
+    .Ok(plasma.json(found))
+}

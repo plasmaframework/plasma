@@ -22,6 +22,10 @@ Earth imagery courtesy of NASA Earth Observatory. Reto Stöckli created the Dece
 
 Device pairing uses [Project Nayuki’s QR Code generator 1.8.0](https://www.nayuki.io/page/qr-code-generator-library) under the MIT licence. Its copyright and permission notice appear in [the local module](tutorial/airspace/public/qr.js).
 
+## Folio
+
+The [workspace starter](tutorial/workspace/README.md) includes locally bundled ProseMirror and markdown-it modules, Lucide icons and the Inter variable font. Keep [the full notices](tutorial/workspace/public/third-party.txt) with the project. The [asset tool](tools/workspace-assets/README.md) pins and checks the browser components. Plasma’s MIT licence covers the original Folio illustrations, starter code and sample pages.
+
 ## Fonts
 
 The site, Airspace and both standalone tutorials use two families under the SIL Open Font License 1.1. Each tutorial embeds both licences under **Licences**. Keep the corresponding notices with the fonts.

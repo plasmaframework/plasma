@@ -20,7 +20,7 @@ def variants():
     yield 'client', ['--client']
     yield 'sqlite', ['--sqlite']
     yield 'both', ['--sqlite', '--client']
-    for example in ('albums', 'stream', 'uploads'):
+    for example in ('albums', 'stream', 'uploads', 'workspace'):
         yield example, ['--' + example]
     for example, last in (('weather', 7), ('airspace', 8)):
         for n in range(1, last + 1):
@@ -100,14 +100,41 @@ def sky(project, lesson, guides):
         assert expected == actual, (expected - actual, actual - expected)
 
 
+def folio(project):
+    template = ROOT / 'tutorial/workspace'
+    same(project, 'README.md', template / 'README.md')
+    same(project, 'data/seed.json', template / 'data/seed.json')
+    assert set(inventory(project / 'data')) == {'seed.json'}
+    sources = inventory(template / 'app')
+    assert all(n.endswith('.blood.in') for n in sources)
+    modules = inventory(project / 'app')
+    modules.pop('package.blood')
+    assert modules == {n.removesuffix('.in'): digest for n, digest in sources.items()}
+    manifest = (project / 'app/package.blood').read_text()
+    assert '"plasma.sqlite"' in manifest and '"plasma.client"' not in manifest
+    catalogue = (project / 'app/assets.blood').read_text()
+    paths = re.findall(r'"([^"]+)"', catalogue)
+    public = inventory(project / 'public')
+    assert len(paths) == len(public) and set(paths) == set(public)
+    assert public == inventory(template / 'public') != {}
+
+
 def check(cli, guides, root):
     def generate(name, args):
         output = subprocess.check_output(
             [cli, 'new', name, *args], cwd=root, env={'PATH': ''}, stderr=subprocess.PIPE, timeout=60
         )
         assert b'blood pkg fetch, then plasma dev' in output, output
+        if name == 'workspace':
+            assert b'Folio created in workspace' in output and b'/tutorial' not in output, output
         return root / name
 
+    def reject(*args):
+        result = subprocess.run([cli, 'new', 'bad', *args], cwd=root,
+                                env={'PATH': ''}, capture_output=True, timeout=10)
+        assert result.returncode > 0 and not (root / 'bad').exists(), args
+
+    assert b'plasma new DIR --workspace' in subprocess.check_output([cli, '--help'], env={'PATH': ''})
     version = subprocess.check_output([cli, '--version'], env={'PATH': ''}, text=True).strip()
     assert f'const PLASMA_VERSION: str = "{version}"' in (ROOT / 'cli/compiler.blood').read_text()
     combined = {}
@@ -128,6 +155,10 @@ def check(cli, guides, root):
                 for path in ('data/cities.json', 'data/forecast.json', 'data/history.csv.gz',
                              'shared/shell.html', 'public/weather.css', 'public/weather.js'):
                     same(project, path, ROOT / path)
+        elif name == 'workspace':
+            module, binary = 'app', 'app'
+            client, sqlite = False, True
+            folio(project)
         else:
             module, binary = 'app', 'app'
             client = '--client' in args
@@ -147,9 +178,11 @@ def check(cli, guides, root):
         default = generate(example, ['--' + example])
         assert inventory(default) == inventory(root / f'{example}{last}')
         for args in (['--lesson', '0'], ['--lesson', str(last + 1)], ['--client']):
-            result = subprocess.run([cli, 'new', 'bad', '--' + example, *args], cwd=root,
-                                    env={'PATH': ''}, capture_output=True, timeout=10)
-            assert result.returncode > 0 and not (root / 'bad').exists(), args
+            reject('--' + example, *args)
+    for flag in ('--client', '--sqlite', '--weather', '--airspace', '--albums', '--stream', '--uploads', '--workspace'):
+        reject('--workspace', flag)
+        reject(flag, '--workspace')
+    reject('--workspace', '--lesson', '1')
     print(len(list(variants())), 'variants,', len(combined), 'files')
     print('Generated inventory SHA-256', sha256(json.dumps(combined, sort_keys=True).encode()).hexdigest())
 

@@ -1,0 +1,99 @@
+"""Replay a generated Folio starter. Use a new database for every browser case."""
+from contextlib import contextmanager
+import argparse
+import importlib
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright
+
+from server import ROOT, serve
+
+BROWSERS = ('chromium', 'firefox', 'webkit')
+FLOWS = ('editor', 'gestures', 'tables', 'pages', 'sync')
+
+
+def generate(root):
+    cli = ROOT / 'bin/plasma'
+    subprocess.run([cli, 'new', 'folio', '--workspace'], cwd=root, env={'PATH': ''}, check=True)
+    app = root / 'folio'
+    for cmd in (['blood', 'pkg', 'fetch', '--offline'], ['blood', 'check'], ['blood', 'check', '--frozen'],
+                ['blood', 'lint', 'app/'], [cli, 'test'], [cli, 'build']):
+        subprocess.run(cmd, cwd=app, check=True)
+    assert not (app / 'folio.sqlite').exists()
+    return app
+
+
+@contextmanager
+def instance(app, *, empty=False):
+    with TemporaryDirectory(prefix='folio-smoke-') as tmp:
+        database = Path(tmp) / 'workspace.sqlite'
+        with patch.dict(os.environ, FOLIO_DB=str(database), FOLIO_EMPTY='1' if empty else '0'):
+            with serve(app, app / 'bin/app', name='Folio', clean_path=True, check_exit=True) as origin:
+                yield origin
+        assert database.exists()
+
+
+def assets(app):
+    with instance(app) as origin:
+        def read(path, expected, mime):
+            with urlopen(origin + path, timeout=10) as response:
+                assert response.status == 200 and response.read() == expected, path
+                assert response.headers.get_content_type() == mime, (path, response.headers)
+                if mime == 'text/html':
+                    policy = response.headers['Content-Security-Policy']
+                    assert "script-src 'self'" in policy and "frame-ancestors 'none'" in policy
+        public = app / 'public'
+        kinds = {'.woff2': 'font/woff2', '.svg': 'image/svg+xml', '.css': 'text/css',
+                 '.js': 'text/javascript', '.txt': 'text/plain'}
+        for file in sorted(public.iterdir()):
+            if file.name == 'index.html':
+                for path in ('/', '/p/home', '/p/missing'):
+                    read(path, file.read_bytes(), 'text/html')
+            else:
+                read('/' + file.name, file.read_bytes(), kinds[file.suffix])
+        with urlopen(origin + '/drafts.js', timeout=10) as module:
+            data = module.read()
+            assert b'createDraft(' in data and b'createDraftJournal(' in data
+    print('Folio shell, local files and drafts module passed', flush=True)
+
+
+def check(app, suites, engines):
+    if 'native' in suites:
+        assets(app)
+        for name in ('store', 'import', 'extras'):
+            importlib.import_module('workspace_' + name).check(app)
+    flows = [name for name in FLOWS if name in suites]
+    if not flows:
+        return
+    with sync_playwright() as playwright:
+        for engine in engines:
+            browser = getattr(playwright, engine).launch()
+            try:
+                for name in flows:
+                    with instance(app) as origin:
+                        print('Checking', engine, browser.version, name, flush=True)
+                        importlib.import_module('workspace_' + name).check(browser, origin)
+                    assert not browser.contexts, (name, 'unclosed contexts')
+                    print('Passed', engine, name, flush=True)
+            finally:
+                browser.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--app', type=Path, help='Use an existing disposable built Folio project')
+    parser.add_argument('--suite', action='append', choices=('native', *FLOWS))
+    parser.add_argument('--engine', action='append', choices=BROWSERS)
+    args = parser.parse_args()
+    with TemporaryDirectory(prefix='generated-folio-') as tmp:
+        app = args.app.resolve() if args.app else generate(Path(tmp))
+        check(app, args.suite or ['native', *FLOWS], args.engine or BROWSERS)
+
+
+if __name__ == '__main__':
+    main()

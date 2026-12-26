@@ -1,0 +1,198 @@
+namespace app
+
+// The database never stores executable HTML. These fields are shared by
+// the editor, the history viewer, search and the portable JSON backup.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Run {
+    text: str,
+    bold: bool,
+    italic: bool,
+    strike: bool,
+    underline: bool,
+    code: bool,
+    highlight: bool,
+    href: str,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Block {
+    id: str,
+    type: str,
+    depth: u64,
+    checked: bool,
+    tone: str,
+    target: str,
+    runs: Vec<Run>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Column {
+    id: str,
+    label: str,
+    type: str,
+    options: Vec<str>,
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Cell { id: str, value: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Page {
+    title: str,
+    icon: str,
+    cover: str,
+    parent: str,
+    rank: f64,
+    trashed: bool,
+    wide: bool,
+    font: str,
+    kind: str,
+    fields: Vec<Column>,
+    values: Vec<Cell>,
+    blocks: Vec<Block>,
+}
+
+@derive(std.Json)
+struct PageMeta {
+    title: str,
+    icon: str,
+    parent: str,
+    rank: f64,
+    trashed: bool,
+    kind: str,
+    values: Vec<Cell>,
+    author: str,
+}
+
+@derive(std.Json)
+struct Overview {
+    id: str,
+    revision: u64,
+    updated: i64,
+    title: str,
+    icon: str,
+    parent: str,
+    rank: f64,
+    trashed: bool,
+    kind: str,
+    values: Vec<Cell>,
+    author: str,
+}
+
+fn page_key(key: str) -> bool {
+    if key.is_empty() || key.len() > 64 { return false }
+    for ch in key.chars() {
+        if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') &&
+            ch != '-' && ch != '_' { return false }
+    }
+    true
+}
+
+priv fn link_ok(href: str) -> bool {
+    if href.is_empty() { return true }
+    if href.len() > 2048 || href.contains("\\") { return false }
+    if href.starts_with("/p/") { return page_key(href[3..].clone()) }
+    for ch in href.chars() {
+        if ch <= ' ' || ch == '\u{7f}' { return false }
+    }
+    let url = href.ascii_lower_str()
+    (url.starts_with("https://") && url.len() > 8) ||
+    (url.starts_with("http://") && url.len() > 7) ||
+    (url.starts_with("mailto:") && url.len() > 7)
+}
+
+priv fn valid_column(field: Column) -> bool {
+    if !page_key(field.id) || field.label.trim().is_empty() || field.label.len() > 80 ||
+        field.label.contains("\0") || field.options.len() > 24 { return false }
+    match field.type {
+        "select" | "status" => {},
+        "number" | "url" | "date" | "checkbox" | "text" => return field.options.is_empty(),
+        _ => return false,
+    }
+    let seen: Set<str> = Set.new()
+    for value in field.options {
+        if value.contains("\0") || value.trim().is_empty() || value.len() > 80 || seen.contains(value) {
+            return false
+        }
+        seen.insert(value.clone())
+    }
+    true
+}
+
+priv fn valid_block(b: Block) -> bool {
+    if !page_key(b.id) || b.depth > 6 || b.target.len() > 80 || b.target.contains("\0") { return false }
+    match b.tone {
+        "default" | "blue" | "orange" | "green" | "rose" | "violet" | "grey" => {},
+        _ => return false,
+    }
+    match b.type {
+        "paragraph" | "h1" | "h2" | "h3" | "bullet" | "number" | "todo" | "quote" | "callout" |
+        "code" | "toggle" | "divider" => {},
+        "page" | "database" | "image" => if !page_key(b.target) { return false },
+        _ => return false,
+    }
+    for r in b.runs {
+        if !link_ok(r.href) || r.text.contains("\0") { return false }
+    }
+    true
+}
+
+fn page_error(page: Page) -> Option<str> {
+    if page.title.len() > 240 || page.title.contains("\0") || page.title.contains("\n") ||
+        page.title.contains("\r") { return .Some("Keep the page title on one line, up to 240 bytes.") }
+    if (!page.parent.is_empty() && !page_key(page.parent)) ||
+        (!page.icon.is_empty() && !page_key(page.icon)) || (!page.cover.is_empty() && !page_key(page.cover)) ||
+        (page.font != "sans" && page.font != "serif" && page.font != "mono") ||
+        (page.kind != "page" && page.kind != "database") ||
+        !page.rank.is_finite() || page.rank < -1.0e12 || page.rank > 1.0e12 {
+        return .Some("Check the page settings.")
+    }
+    if page.fields.len() > 16 || page.values.len() > 16 ||
+        (page.kind == "page" && !page.fields.is_empty()) || std.json.encode(page.values).len() > 2500 {
+        return .Some("Use up to 16 properties and 2,500 bytes of values per page.")
+    }
+    let columns: Set<str> = Set.new()
+    for field in page.fields {
+        if !valid_column(field) || columns.contains(field.id) { return .Some("Check the property name and options.") }
+        columns.insert(field.id.clone())
+    }
+    let cells: Set<str> = Set.new()
+    for cell in page.values {
+        if !page_key(cell.id) || cell.value.len() > 512 || cell.value.contains("\0") || cells.contains(cell.id) {
+            return .Some("Use a single value of up to 512 bytes for each property.")
+        }
+        cells.insert(cell.id.clone())
+    }
+    if page.blocks.is_empty() || page.blocks.len() > 2000 { return .Some("Use between 1 and 2,000 blocks.") }
+    let ids: Set<str> = Set.new()
+    let count: u64 = 0
+    for b in page.blocks {
+        count += b.runs.len()
+        if count > 16000 || !valid_block(b) || ids.contains(b.id) {
+            return .Some("Check the page blocks and links, or reduce the amount of formatting.")
+        }
+        ids.insert(b.id.clone())
+    }
+    .None
+}
+
+fn metadata(page: Page, author: str) -> str {
+    std.json.encode(PageMeta {
+        title: page.title.clone(), icon: page.icon.clone(), parent: page.parent.clone(), rank: page.rank,
+        trashed: page.trashed, kind: page.kind.clone(), values: page.values.clone(), author: author.clone(),
+    })
+}
+
+fn overview(info: plasma.sqlite.RevisionInfo) -> Result<Overview, str> {
+    let m = std.json.decode<PageMeta>(info.metadata) catch { _ => return .Err("Invalid page metadata") }
+    .Ok(Overview {
+        id: info.id.clone(), updated: info.updated_ms, revision: info.revision,
+        title: m.title.clone(), icon: m.icon.clone(), parent: m.parent.clone(), rank: m.rank,
+        trashed: m.trashed, kind: m.kind.clone(), values: m.values.clone(), author: m.author.clone(),
+    })
+}

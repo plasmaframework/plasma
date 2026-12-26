@@ -1,0 +1,63 @@
+namespace app
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ImportPage { id: str, state: Page }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ImportBatch { pages: Vec<ImportPage> }
+
+@derive(std.Json)
+priv struct Imported { id: str, count: u64 }
+
+priv const IMPORT_REJECTED: str = "A page in the import was rejected."
+
+// Parent-first order lets each ordinary save validate its ancestors against
+// the pages already written in this transaction. Turn HTTP refusals into an
+// Err so a late failure rolls back earlier pages, their index and history.
+fn import_pages(mut db: plasma.sqlite.Database, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let input = match req.json_action<ImportBatch>(2_097_152) {
+        .Ok(value) => value,
+        .Err(reply) if reply.status == 413 => return .Ok(plasma.error(422, "Use an import of up to 2 MiB.")),
+        .Err(reply) => return .Ok(reply),
+    }
+    let pages = input.state.pages
+    let count = pages.len()
+    if input.revision != 0 || count == 0 || count > 201 {
+        return .Ok(plasma.error(422, "Import 1 to 201 new pages at revision zero."))
+    }
+    let ids: Set<str> = Set.new()
+    for item in pages {
+        if !page_key(item.id) || ids.contains(item.id) {
+            return .Ok(plasma.error(422, "Give each imported page a valid, unique id."))
+        }
+        ids.insert(item.id.clone())
+    }
+    let author = author_name(req)
+    let refusal: Option<plasma.Response> = .None
+    let saved: Result<(), str> = db.transaction_immediate() { mut tx =>
+        for item in pages {
+            let reply = save_page(mut tx, item.id, 0, item.state, author)?
+            if reply.status != 200 {
+                refusal = .Some(match reply.status {
+                    409 => plasma.error(409, "A page with id ${item.id} already exists."),
+                    413 => plasma.error(422, "Reduce the size of page ${item.id} or its properties."),
+                    _ => move reply,
+                })
+                return .Err(IMPORT_REJECTED)
+            }
+        }
+        .Ok(())
+    }
+    if saved is .Err(reason) {
+        if reason == IMPORT_REJECTED && refusal is .Some(reply) { return .Ok(reply) }
+        return .Err(reason.clone())
+    }
+    let first = pages[0].id
+    let res = plasma.json(Imported { id: first.clone(), count })
+    let _ = res.set_header("X-Folio-Id", first)
+    let _ = res.set_header("X-Folio-Revision", "1")
+    .Ok(move res)
+}

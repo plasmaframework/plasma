@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#193654">
+  <title>Folio</title>
+  <link rel="icon" type="image/svg+xml" href="/folio.svg">
+  <link rel="preload" as="font" href="/inter.woff2" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/engine.css">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/blocks.css">
+  <link rel="modulepreload" href="/editor-engine.js">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#workspace">Skip to page</a>
+  <div id="shell">
+    <button id="scrim" aria-label="Dismiss sidebar" tabindex="-1"></button>
+    <aside id="sidebar" aria-label="Workspace navigation"></aside>
+    <main id="workspace" tabindex="-1">
+      <header id="topbar"></header>
+      <div id="save-alert" role="status" hidden></div>
+      <div id="desk">
+        <div id="scroll" tabindex="-1">
+          <div id="page">
+            <div class="loading" role="status">Opening Folio…</div>
+            <noscript>Enable JavaScript to edit this workspace.</noscript>
+          </div>
+        </div>
+        <aside id="panel" hidden></aside>
+      </div>
+    </main>
+  </div>
+  <div id="notices" role="status" aria-live="polite"></div>
+</body>
+</html>

@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 344" preserveAspectRatio="xMidYMid slice">
+  <title>Rainforest at dawn</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1"><stop stop-color="#e9d1a2"/><stop offset=".75" stop-color="#fff6d7"/></linearGradient>
+    <path id="fir" d="M0 0-5 22-2 20-10 40-6 37-15 60-10 58-21 81-14 78-26 102-18 100-31 126-12 120-16 127-2 124-1 143H1L2 124 16 127 12 120 31 126 18 100 26 102 14 78 21 81 10 58 15 60 6 37 10 40 2 20 5 22Z"/>
+    <g id="copse">
+      <use href="#fir" transform="translate(10 30) scale(.9)"/><use href="#fir" x="52" y="21"/>
+      <use href="#fir" transform="translate(102 0) scale(1.2)"/><use href="#fir" transform="translate(141 60) scale(.74)"/>
+      <use href="#fir" x="177" y="32"/>
+    </g>
+    <pattern id="trees" width="196" height="135" patternUnits="userSpaceOnUse"><use href="#copse"/></pattern>
+  </defs>
+  <path fill="url(#sky)" d="M0 0h1600v344H0z"/>
+  <circle cx="981" cy="129" r="89" fill="#fff7d6"/>
+  <path d="M0 48Q290 9 716 160t884-91v275H0Z" fill="#b1b58a"/>
+  <path d="M0 48q74 8 251 72t336 51q425-26 472 21 220-91 541-155v307H0Z" fill="#849c79"/>
+  <path d="m145 105 109 17-30-17h665l-206 28-241-5ZM852 216l164-14 251-14 95 5Z" fill="#fff2c6" opacity=".48"/>
+  <path d="M0 147q259-57 801 72l253 62 259-125 287-68v256H0Z" fill="#537c67"/>
+  <g fill="#537c67">
+    <use href="#copse" transform="translate(30 66) scale(.71)"/><use href="#copse" transform="translate(168 41) scale(.78)"/>
+    <use href="#copse" transform="translate(321 95) scale(.52)"/><use href="#copse" transform="translate(429 112) scale(.5)"/>
+    <use href="#copse" transform="translate(505 114) scale(.55)"/><use href="#copse" transform="translate(600 138) scale(.5)"/>
+    <use href="#copse" transform="translate(727 174) scale(.37)"/><use href="#copse" transform="translate(1171 118) scale(.76)"/>
+    <use href="#copse" transform="translate(1264 56) scale(.84)"/><use href="#copse" transform="translate(1428 12) scale(1.02)"/>
+  </g>
+  <path d="M0 113q357 35 721 195l136 10q363-103 743-215v241H0Z" fill="#315e54"/>
+  <g fill="#315e54">
+    <use href="#copse" transform="translate(84 50) scale(1.4)"/><use href="#copse" transform="translate(326 83) scale(1.28)"/>
+    <use href="#copse" transform="translate(557 159) scale(.92)"/><use href="#copse" transform="translate(704 220) scale(.76)"/>
+    <use href="#copse" transform="translate(922 213) scale(.8)"/><use href="#copse" transform="translate(1082 141) scale(1.1)"/>
+    <use href="#copse" transform="translate(1250 69) scale(1.25)"/>
+  </g>
+  <g fill="#143e3e">
+    <path d="M0 229q220-24 673 115H0Zm1071 115q219-97 529-171v171Z"/>
+    <use href="#copse" transform="translate(-96 -51) scale(2.76)"/><use href="#copse" transform="translate(355 169) scale(1.28)"/>
+    <use href="#copse" transform="translate(1135 159) scale(1.45)"/><use href="#copse" transform="translate(1374 -85) scale(2.68)"/>
+  </g>
+  <path d="M966 109q16-3 20 7 6-13 18-14m20-21q8 1 12 10 2-8 13-11m-143 18q7-1 11 6 3-8 10-10" fill="none" stroke="#244949" stroke-linecap="round" stroke-width="2.5"/>
+</svg>

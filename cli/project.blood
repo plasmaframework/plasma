@@ -15,7 +15,7 @@ fn project(lesson: u64) -> Project {
 }
 
 @derive(std.Eq, Copy)
-enum Example { Default, Albums, Stream, Uploads, Airspace }
+enum Example { Default, Albums, Stream, Uploads, Airspace, Workspace }
 
 /// The generic starter can opt into either package. Cirrus introduces each
 /// dependency at the lesson that first needs it.
@@ -39,6 +39,27 @@ fn load_project() -> Result<Project, str> needs { std.sys.Fs } {
     if p.lesson >= 1 && p.lesson <= 8 && p == airspace_project(p.lesson) { return .Ok(p) }
     if p.lesson > 7 || p != project(p.lesson) { return .Err("Unrecognised Plasma project") }
     .Ok(p)
+}
+
+/// Use the same paths to pack the CLI and write Folio projects. Only the app
+/// source templates change names. Keep public files in sync with app/assets.
+fn workspace_files() -> Vec<(str, str)> {
+    let files = [
+        ("README.md", "tutorial/workspace/README.md"),
+        ("data/seed.json", "tutorial/workspace/data/seed.json"),
+    ]
+    for name in ["assets", "discussion", "discussion_tests", "imports", "main", "media", "media_tests", "model", "store"] {
+        files.push(("app/$name.blood", "tutorial/workspace/app/$name.blood.in"))
+    }
+    for name in [
+        "index.html", "app.js", "editor.js", "blocks.js", "tables.js", "ui.js", "transfers.js",
+        "merge.js", "model.js", "dialogs.js", "style.css", "blocks.css", "editor-engine.js", "markdown-engine.js",
+        "engine.css", "inter.woff2", "symbols.svg", "folio.svg", "coast.svg", "dusk.svg", "ridge.svg", "grove.svg",
+        "third-party.txt",
+    ] {
+        files.push(("public/$name", "tutorial/workspace/public/$name"))
+    }
+    files
 }
 
 /// A closed input list keeps build caches, local databases and examples out of the CLI.
@@ -83,6 +104,7 @@ fn inputs() -> Vec<str> {
         "tutorial/weather.md", "tutorial/hello.md", "tutorial/AGENTS.md.in", "bin/tutorial.html",
     ]
     for path in airspace_inputs() { files.push(path.clone()) }
+    for (_, source) in workspace_files() { files.push(source.clone()) }
     for (name, _) in skills() { files.push(skill_path(name)) }
     files
 }
@@ -209,6 +231,8 @@ fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
     }
     if plan.example is .Airspace {
         airspace_files(mut files, n)?
+    } else if plan.example is .Workspace {
+        for (path, source) in workspace_files() { include(mut files, path, source)? }
     } else if plan.example is .Uploads {
         include(mut files, "app/main.blood", "tutorial/uploads/main.blood.in")?
         include(mut files, "public/parcel.css", "tutorial/uploads/parcel.css")?

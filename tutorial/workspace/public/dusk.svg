@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 344" preserveAspectRatio="xMidYMid slice">
+  <title>Twilight on the bay</title>
+  <defs>
+    <linearGradient id="sky" x2=".08" y2="1">
+      <stop stop-color="#31376d"/><stop offset=".39" stop-color="#906ca2"/>
+      <stop offset=".61" stop-color="#e68b94"/><stop offset=".81" stop-color="#ffb981"/>
+    </linearGradient>
+    <linearGradient id="water" x2=".12" y2="1">
+      <stop stop-color="#cd88a1"/><stop offset="1" stop-color="#45487f"/>
+    </linearGradient>
+    <path id="light" d="M0-5 1-1 5 0 1 1 0 5-1 1-5 0-1-1Z" fill="#fff5d2"/>
+    <g id="boat">
+      <path d="M0 0h65l-6 6H9Zm36-88L9-4h27Zm4 20 17 64H40Z" fill="#26294f"/>
+      <path d="M36-88 9-4h10Z" fill="#f3b089"/><circle cx="36" cy="-88" r="2" fill="#fff0ac"/>
+    </g>
+  </defs>
+  <path d="M0 0h1600v344H0Z" fill="url(#sky)"/>
+  <g fill="#ffebc6">
+    <path d="M1132 65a57 57 0 1 0 68 75 51 51 0 1 1-68-75Z"/>
+    <use href="#light" x="593" y="102"/><use href="#light" x="788" y="88"/><use href="#light" x="1028" y="116"/>
+    <use href="#light" x="1330" y="65"/><use href="#light" x="175" y="48"/>
+    <path stroke="#f7daca" stroke-width="3" stroke-linecap="round" d="M248 120h.1M367 73h.1M553 54h.1M498 36h.1M683 59h.1M727 126h.1M859 46h.1M981 71h.1M1244 42h.1M1280 118h.1M1450 95h.1M1516 58h.1"/>
+  </g>
+  <path d="M0 155q132-16 214-4t182 18q-51 7-205-4Zm538 16 105-10h71l75 10Zm628 12 110-17h89l133 15Z" fill="#ffb18c" opacity=".67"/>
+  <path d="M0 79q98 17 239 92l87 1 124 28 82-3 82 27 87 10 51 26H0ZM1600 143l-144 22-191 41-138 39-82 3-111 21h666Z" fill="#765280"/>
+  <path d="M0 240h1600v104H0Z" fill="url(#water)"/>
+  <path d="M0 124q113 15 227 70l132 17 80 25 154 11H0ZM1600 168l-79 3-182 61-129 25h390Z" fill="#403865"/>
+  <path d="m1044 241 95 1-66 5Zm-26 11 107 1-21 3Zm-338 23 144-3 62 1-53 4Zm393-8 77 2-26 2Zm-63 24 125-4 58 4-63 4Zm-769-20 327-4 56 4Zm313 39 152-3 52 3-144 4Z" fill="#efa1a0"/>
+  <use href="#boat" transform="translate(947 293)"/><use href="#boat" transform="translate(709 259) scale(.43)"/>
+  <path d="m936 301 63 1-19 3Zm35 11 28-1-8 3Zm-261-47 28-2 10 2ZM0 166l207 67 167 23 25 14-115 6 110 36 178 32H0ZM1600 213l-153 6-127 47-75 16-89 62h444Z" fill="#24294e"/>
+</svg>

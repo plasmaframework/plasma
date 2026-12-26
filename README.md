@@ -48,6 +48,20 @@ The default port is **8055**, because it spells **BOSS** if you squint. This con
 
 The [framework guide](site/docs.md) includes runnable examples for routes, forms, middleware, HTTP and SQLite. [Working with agents](site/docs.md#working-with-agents) includes a first prompt.
 
+### Run Folio
+
+Build [a shared workspace](FOLIO.md) with nested pages, a rich text editor, linked databases and live comments. Open the same page in two browsers to try autosave and conflict handling.
+
+```sh
+cd "$(mktemp -d)"
+plasma new folio --workspace
+cd folio
+blood pkg fetch
+plasma dev
+```
+
+Folio keeps the studio’s pages, images and version history in `folio.sqlite`. Use `FOLIO_EMPTY=1` with a new `FOLIO_DB` path for a blank workspace. Anyone who can reach the server can read and edit the whole workspace. Use only disposable data on a trusted network. See [the starter guide](tutorial/workspace/README.md).
+
 ### Fly around Earth in a minute
 
 [Play the one-minute tour](https://plasmaweb.dev/globe/#tour) or [follow eight lessons](https://plasmaweb.dev/airspace/). Airspace replays 25 December 2026 UTC using 1,237,756 sampled positions from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical). The globe, Earth imagery, flight data and eight lessons are in the CLI.

@@ -1,0 +1,256 @@
+namespace app
+
+priv const MEDIA_FILE_LIMIT: u64 = 4_194_304
+priv const MEDIA_TOTAL_LIMIT: i64 = 134_217_728
+priv const MEDIA_TABLE: str = """
+CREATE TABLE IF NOT EXISTS folio_media(
+    id TEXT PRIMARY KEY NOT NULL,
+    mime TEXT NOT NULL CHECK(mime IN ('image/jpeg','image/png','image/webp')),
+    size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 4194304),
+    content BLOB NOT NULL CHECK(length(content)=size)
+)
+"""
+
+@derive(std.Json)
+priv struct MediaId { id: str }
+
+priv fn media_setup(mut db: plasma.sqlite.Database) -> Result<(), str> needs { std.sys.Clock, std.sys.Fs } {
+    let _ = db.execute(MEDIA_TABLE, [])?
+    let _ = db.query("SELECT id,mime,size,content FROM folio_media LIMIT 0", [])?
+    .Ok(())
+}
+
+priv fn media_before(mut req: plasma.Request) -> Option<plasma.Response> {
+    if req.headers("Content-Type").len() != 1 || req.media_type() != "multipart/form-data" ||
+        req.headers("Content-Encoding").len() > 1 || !(req.header("Content-Encoding") ?? "identity").eq_ignore_ascii_case("identity") {
+        return .Some(plasma.error(415, "Choose one image in a multipart form."))
+    }
+    .None
+}
+
+priv fn media_after(mut _req: plasma.Request, mut res: plasma.Response) {
+    if res.status == 400 || res.status == 413 {
+        if res.header("Content-Type") == .Some("application/json") { return }
+        res = if res.status == 413 { plasma.error(413, "Select one image up to 4 MiB.") }
+              else { plasma.error(400, "The image upload was incomplete.") }
+        let _ = res.set_header("Cache-Control", "no-store")
+    }
+}
+
+fn media_uploads(mut chain: plasma.Chain) {
+    chain.add(.After(media_after), "mediaAdd")
+    chain.add(.Before(media_before), "mediaAdd")
+    chain.add(.Multipart { limits: plasma.UploadLimits {
+        max_parts: 1, max_files: 1, max_file_size: MEDIA_FILE_LIMIT, max_total_size: MEDIA_FILE_LIMIT,
+    } }, "mediaAdd")
+}
+
+// Check container boundaries, image headers and dimensions without expanding
+// pixels on the server. The browser decodes the compressed pixel data.
+priv fn media_dimensions(width: u64, height: u64) -> bool {
+    width > 0 && height > 0 && width <= 8192 && height <= 8192 && width * height <= 24_000_000
+}
+
+priv fn media_png(bytes: [u8]) -> bool {
+    if bytes.len < 45 || !std.bytes.starts_with(bytes, [137, 80, 78, 71, 13, 10, 26, 10]) { return false }
+    if !media_dimensions(std.bytes.load_u32_be(bytes, 16).to_u64(), std.bytes.load_u32_be(bytes, 20).to_u64()) ||
+        bytes[26] != 0 || bytes[27] != 0 || bytes[28] > 1 { return false }
+    let depth = bytes[24]
+    let colour = bytes[25]
+    let valid = match colour {
+        0 => depth == 1 || depth == 2 || depth == 4 || depth == 8 || depth == 16,
+        3 => depth == 1 || depth == 2 || depth == 4 || depth == 8,
+        2 | 4 | 6 => depth == 8 || depth == 16,
+        _ => false,
+    }
+    if !valid { return false }
+    let at: u64 = 8
+    let palette = false
+    let ended = false
+    let compressed: u64 = 0
+    let header: u64 = 0
+    while at + 12 <= bytes.len {
+        let size = std.bytes.load_u32_be(bytes, at).to_u64()
+        let end = at + 8 + size
+        if end + 4 > bytes.len || std.hash.crc32(bytes[at + 4..end]) != std.bytes.load_u32_be(bytes, end) {
+            return false
+        }
+        let chunk = bytes[at + 4..at + 8]
+        if at == 8 {
+            if size != 13 || !std.bytes.eq(chunk, "IHDR") { return false }
+        } else if std.bytes.eq(chunk, "PLTE") {
+            if palette || compressed != 0 || colour == 0 || colour == 4 || size == 0 || size > 768 || size % 3 != 0 {
+                return false
+            }
+            palette = true
+        } else if std.bytes.eq(chunk, "IDAT") {
+            if ended || (colour == 3 && !palette) { return false }
+            for i in 0..std.num.min<u64>(size, 2) {
+                if compressed + i < 2 { header = header * 256 + bytes[at + 8 + i].to_u64() }
+            }
+            compressed += size
+        } else if std.bytes.eq(chunk, "IEND") {
+            // RFC 1950 deflate stream, no preset dictionary.
+            return end + 4 == bytes.len && size == 0 && compressed >= 8 &&
+                   header % 31 == 0 && header / 256 < 128 && (header / 256) % 16 == 8 && header & 32 == 0
+        } else {
+            if chunk[0] < 'a' || chunk[0] > 'z' || std.bytes.eq(chunk, "acTL") ||
+                std.bytes.eq(chunk, "fcTL") || std.bytes.eq(chunk, "fdAT") { return false }
+            if compressed > 0 { ended = true }
+        }
+        at = end + 4
+    }
+    false
+}
+
+priv fn media_jpeg(bytes: [u8]) -> bool {
+    if !std.bytes.starts_with(bytes, [0xff, 0xd8]) { return false }
+    let at: u64 = 2
+    let components: u64 = 0
+    let quantised = false
+    let huffman = false
+    let scanning = false
+    let scanned = false
+    while at < bytes.len {
+        if scanning {
+            let marker = std.bytes.find_byte(bytes, at, bytes.len, 0xff)
+            if marker > at { scanned = true }
+            at = marker
+        }
+        if at == bytes.len || bytes[at] != 0xff { return false }
+        while at < bytes.len && bytes[at] == 0xff { at += 1 }
+        if at == bytes.len { return false }
+        let kind = bytes[at]
+        at += 1
+        if scanning && (kind == 0 || (kind >= 0xd0 && kind <= 0xd7)) { continue }
+        if kind == 0xd9 { return scanned && at == bytes.len }
+        scanning = false
+        if at + 2 > bytes.len { return false }
+        let size = std.bytes.load_u16_be(bytes, at).to_u64()
+        if size < 2 || at + size > bytes.len { return false }
+        if kind == 0xc0 || kind == 0xc1 || kind == 0xc2 {
+            if components != 0 || size < 11 || bytes[at + 2] != 8 { return false }
+            let height = std.bytes.load_u16_be(bytes, at + 3).to_u64()
+            let width = std.bytes.load_u16_be(bytes, at + 5).to_u64()
+            components = bytes[at + 7].to_u64()
+            if !media_dimensions(width, height) || components > 4 || size != 8 + 3 * components { return false }
+        } else if kind == 0xda {
+            if !quantised || !huffman || size < 8 { return false }
+            let channels = bytes[at + 2].to_u64()
+            if channels > components || size != 6 + 2 * channels { return false }
+            scanning = true
+            scanned = false
+        } else if kind == 0xdb {
+            if size < 67 { return false }
+            quantised = true
+        } else if kind == 0xc4 {
+            if size < 20 { return false }
+            huffman = true
+        } else if kind != 0xdd && kind != 0xfe && !(kind >= 0xe0 && kind <= 0xef) {
+            return false
+        }
+        at += size
+    }
+    false
+}
+
+priv fn media_webp(bytes: [u8]) -> bool {
+    if bytes.len < 26 || !std.bytes.starts_with(bytes, "RIFF") || !std.bytes.eq(bytes[8..12], "WEBP") ||
+        std.bytes.load_u32_le(bytes, 4).to_u64() != bytes.len - 8 { return false }
+    let at: u64 = 12
+    let width: u64 = 0
+    let height: u64 = 0
+    let canvas_w: u64 = 0
+    let canvas_h: u64 = 0
+    while at + 8 <= bytes.len {
+        let name = bytes[at..at + 4]
+        let size = std.bytes.load_u32_le(bytes, at + 4).to_u64()
+        let end = at + 8 + size
+        if end + size % 2 > bytes.len || (size % 2 == 1 && bytes[end] != 0) { return false }
+        let data = bytes[at + 8..end]
+        if std.bytes.eq(name, "VP8X") {
+            if at != 12 || size != 10 || data[0] & 0xc3 != 0 || std.bytes.load_u24_le(data, 1) != 0 { return false }
+            canvas_w = std.bytes.load_u24_le(data, 4).to_u64() + 1
+            canvas_h = std.bytes.load_u24_le(data, 7).to_u64() + 1
+        } else if std.bytes.eq(name, "VP8 ") {
+            if width != 0 || size <= 10 || data[0] & 1 != 0 || !std.bytes.eq(data[3..6], [0x9d, 1, 0x2a]) { return false }
+            width = std.bytes.load_u16_le(data, 6).to_u64() & 0x3fff
+            height = std.bytes.load_u16_le(data, 8).to_u64() & 0x3fff
+        } else if std.bytes.eq(name, "VP8L") {
+            if width != 0 || size <= 5 || data[0] != 0x2f || data[4] & 0xe0 != 0 { return false }
+            let bits = std.bytes.load_u32_le(data, 1).to_u64()
+            width = (bits & 0x3fff) + 1
+            height = (bits / 16384 & 0x3fff) + 1
+        } else if canvas_w == 0 || !(std.bytes.eq(name, "ALPH") || std.bytes.eq(name, "ICCP") ||
+            std.bytes.eq(name, "EXIF") || std.bytes.eq(name, "XMP ")) { return false }
+        at = end + size % 2
+    }
+    at == bytes.len && media_dimensions(width, height) &&
+        (canvas_w == 0 || (canvas_w == width && canvas_h == height))
+}
+
+priv fn media_type_for(bytes: [u8]) -> Option<str> {
+    if media_png(bytes) { return .Some("image/png") }
+    if media_jpeg(bytes) { return .Some("image/jpeg") }
+    if media_webp(bytes) { return .Some("image/webp") }
+    .None
+}
+
+priv fn media_room(count: i64, used: i64, size: i64) -> bool {
+    count >= 0 && count < 1024 && used >= 0 && used <= MEDIA_TOTAL_LIMIT &&
+        size > 0 && size <= MEDIA_TOTAL_LIMIT - used
+}
+
+priv fn media_add(mut db: plasma.sqlite.Database, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    if req.method != "POST" || req.original_method() != "POST" || req.media_type() != "multipart/form-data" {
+        return .Ok(plasma.error(415, "Use a multipart upload."))
+    }
+    if req.form.files.len() != 1 || req.form.files[0].field != "file" || !req.form.entries.is_empty() {
+        return .Ok(plasma.error(422, "Choose one image."))
+    }
+    let file = req.form.files[0]
+    let bytes = file.bytes.view_of()
+    if bytes.len > MEDIA_FILE_LIMIT { return .Ok(plasma.error(413, "Choose an image up to 4 MiB.")) }
+    let .Some(mime) = media_type_for(bytes) else {
+        return .Ok(plasma.error(415, "Choose a static PNG, JPEG or WebP up to 24 megapixels and 8192 pixels per side."))
+    }
+    if file.media_type != mime && file.media_type != "application/octet-stream" {
+        return .Ok(plasma.error(415, "The image type does not match its contents."))
+    }
+    let id = std.enc.hex_32(std.hash.blake3(bytes))
+    db.transaction_immediate() { mut tx =>
+        if tx.one("SELECT id FROM folio_media WHERE id=?", [.Text(id.clone())])?.is_some() {
+            return .Ok(plasma.json(MediaId { id: id.clone() }))
+        }
+        let .Some(row) = tx.one("SELECT count(*),coalesce(sum(size),0) FROM folio_media", [])?
+            else { return .Err("Missing upload totals") }
+        let count = row.values[0].as_i64() ?? -1
+        let used = row.values[1].as_i64() ?? -1
+        if !media_room(count, used, bytes.len.to_i64()) {
+            return .Ok(plasma.error(507, "The workspace image store is full (128 MiB or 1,024 images)."))
+        }
+        let n = tx.execute("INSERT INTO folio_media(id,mime,size,content) VALUES(?,?,?,?)",
+            [.Text(id.clone()), .Text(mime.clone()), .Int(bytes.len.to_i64()), .Blob(bytes.to_vec())])?
+        if n != 1 { return .Err("Cannot store image") }
+        .Ok(plasma.json(MediaId { id: id.clone() }))
+    }
+}
+
+priv fn media_get(mut db: plasma.sqlite.Database, id: str)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    if id.len() != 64 || !std.enc.is_lower_hex(id) { return .Ok(plasma.error(404, "Image not found.")) }
+    let .Some(row) = db.one("SELECT mime,content FROM folio_media WHERE id=?", [.Text(id.clone())])?
+        else { return .Ok(plasma.error(404, "Image not found.")) }
+    let mime = row.values[0].as_str() ?? { return .Err("Invalid image type") }
+    let .Blob(data) = row.values[1] else { return .Err("Invalid image data") }
+    if data.len() > MEDIA_FILE_LIMIT || !(mime == "image/png" || mime == "image/jpeg" || mime == "image/webp") {
+        return .Err("Invalid stored image")
+    }
+    let res = plasma.bytes(data.clone(), mime)
+    let _ = res.set_header("X-Content-Type-Options", "nosniff")
+    let _ = res.set_header("Cross-Origin-Resource-Policy", "same-origin")
+    let _ = res.set_header("Content-Security-Policy", "default-src 'none'; sandbox")
+    let _ = res.set_header("Cache-Control", "private, max-age=86400, immutable")
+    .Ok(move res)
+}

@@ -1,0 +1,82 @@
+# Build a workspace with Plasma
+
+[Folio](tutorial/workspace/README.md) is a local workspace for notes, linked pages and databases. Open the sample studio in two windows to try collaboration. This guide follows one edit from a browser to SQLite and back.
+
+Use the [development CLI from this checkout](README.md#get-started). This starter is available in `0.1.0-alpha.3+workspace`. Earlier release binaries have their own embedded templates. Blood 0.0.23 and Plasma are experimental. Anyone with access to the shared server can read and change the workspace. Keep it on a trusted network with disposable data.
+
+## 1. Create the app
+
+```sh
+plasma new folio --workspace
+cd folio
+blood pkg fetch
+plasma dev
+```
+
+Open the printed URL. In **Studio home**, click **Board**, move a project to a different column and open its title. You’re editing a page. Its status, owner and due date also appear in the linked view on the home page.
+
+The first launch reads [the seed data](tutorial/workspace/data/seed.json) in parent-first order. Initialisation writes the full set in one transaction. For a blank workspace, start the server with `FOLIO_EMPTY=1` and a fresh `FOLIO_DB` path. Keep this database outside the public directory.
+
+## 2. Add content
+
+Choose **New page**, enter a title and press Enter. Type `/` for the block menu. Choose a heading, then add a task by typing `[]` followed by a space. Enter `@` and choose an existing page. The target now lists a backlink.
+
+The editor has three boundaries.
+
+- [blocks.js](tutorial/workspace/public/blocks.js) translates between ProseMirror nodes and the application’s blocks. Each block has a durable ID, type, indentation and formatted text runs. Splitting a block creates another ID.
+- [editor.js](tutorial/workspace/public/editor.js) manages editing, selection and commands. Database views, file uploads and page references live in non-editable objects inside the editor. They have their own controls.
+- [model.blood.in](tutorial/workspace/app/model.blood.in) defines the wire types and validates incoming data. The browser renders plain text and selected marks. The stored value contains no executable HTML.
+
+In the generated project, `.blood.in` source templates become ordinary `.blood` files under `app/`.
+
+## 3. Save a version
+
+Change a paragraph and inspect the POST to `/api/pages/:id`. Each edit sends a complete page and the revision it was based on. The application supplies a same-origin header and a display name. Display names are editable, so they give no proof of identity.
+
+The native [request handler](tutorial/workspace/app/main.blood.in) calls [`req.json_action<Page>(PAGE_BYTES)`](JSON-ACTIONS.md). The handler checks the method, origin, content type, JSON shape and byte limit. A create uses revision zero. An edit uses the latest revision the editor knows.
+
+In [store.blood.in](tutorial/workspace/app/store.blood.in), `save_page` uses an immediate transaction to validate the parent chain, compare the revision, insert history and update search terms and links. This matters when two people simultaneously move pages into each other. One move can succeed and the second has to see the new parent chain. A failed write leaves the search results and history unchanged.
+
+The [version store](REVISIONS.md) returns one of three outcomes.
+
+| Result | Browser response |
+| --- | --- |
+| Saved | A new revision and its page, followed by a live notification |
+| Conflict | HTTP 409 with the latest server page and revision |
+| Missing | HTTP 404 when the requested page has no version |
+
+## 4. Work in two windows
+
+Give each window a different profile name by using separate browser profiles. Open the same page in both and edit one paragraph. Once the first window reports **Saved**, the second follows the change. If the channel disconnects, the app fetches the index again on reconnect.
+
+The [application](tutorial/workspace/public/app.js) creates one [draft](DRAFTS.md) per active page. It stores unsent edits and their base revision in a per-tab journal. A pending save coalesces later edits. [Server-sent events](EVENTS.md) carry the page ID and revision, so clients can fetch current data after missed notifications.
+
+Try changing two different paragraphs before either copy saves. [The merge function](tutorial/workspace/public/merge.js) compares the common base, the local page and the server page. It can combine edits to distinct blocks or record properties. The result goes through the same conditional save. If both editors change one block, Folio lets you compare, use the server copy, keep your edits or save a separate page.
+
+This is block-level collaboration. There is no shared cursor, automatic merging within a paragraph or identity system. Local recovery needs browser storage. The journal is unencrypted and scoped to one workspace and browser origin.
+
+## 5. Make a database
+
+Open **Templates → Project tracker**. Add a new record, then use the plus button in the table header to add a number property. Open the record, change that number, return to the database and sort by the new column. In another note, type `/linked` and choose the same collection.
+
+A database is a page with an array of fields. Its immediate children are separate pages. Each cell refers to a field by ID, so renaming a column keeps the values. [tables.js](tutorial/workspace/public/tables.js) renders the same records as a table or grouped board. Favourites, sort order, filters and appearance are browser preferences.
+
+To test transfer, choose **Database options → Export view as CSV**, then **Import → CSV database**. Folio creates an independent set of records. The [batch handler](tutorial/workspace/app/imports.blood.in) creates the collection and up to 200 rows together. A duplicate page ID or invalid record rolls back all earlier rows, including their history and search entries.
+
+## 6. Keep a record
+
+Select text and click **Comment on selection**. Reply from the other browser and resolve the discussion. The [thread](tutorial/workspace/app/discussion.blood.in) keeps the block ID and the quoted passage. The [image store](tutorial/workspace/app/media.blood.in) retains original uploaded bytes so an old version can still show its cover.
+
+Choose **Page options → Version history**. Restoring a version saves another revision of that page. Individual records, images and discussions have their own lifetimes. To back up a complete workspace, stop the server and copy its SQLite database and any companion files.
+
+## 7. Build and check
+
+Stop the development server, then run these commands from the project directory.
+
+```sh
+plasma test
+plasma build
+./bin/app
+```
+
+The standalone app needs the binary, its `public/` files and the initial `data/` directory. The browser editor, fonts and icons ship locally. No remote font or JavaScript service is needed. See [Folio’s operating limits](tutorial/workspace/README.md#data-and-limits), the [browser component licences](tutorial/workspace/public/third-party.txt) and the [development checks](CONTRIBUTING.md#test-folio).

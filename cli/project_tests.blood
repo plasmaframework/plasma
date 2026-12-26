@@ -204,3 +204,13 @@ test "the multipart example uses no optional packages" {
         assert new_starter(["new", "demo", flag.clone(), "--uploads"]) is .Err(_)
     }
 }
+
+test "Folio uses SQLite and the server runtime without additional flags" {
+    let plan = Starter { lesson: 0, client: false, sqlite: true, example: .Workspace }
+    assert new_starter(["new", "folio", "--workspace"]) == .Ok(plan)
+    for flag in ["--client", "--sqlite", "--weather", "--airspace", "--albums", "--stream", "--uploads", "--workspace"] {
+        assert new_starter(["new", "folio", "--workspace", flag.clone()]) is .Err(_)
+        assert new_starter(["new", "folio", flag.clone(), "--workspace"]) is .Err(_)
+    }
+    assert new_starter(["new", "folio", "--workspace", "--lesson", "1"]) is .Err(_)
+}

@@ -1,0 +1,125 @@
+namespace app
+
+priv fn media_sample() -> Vec<u8> {
+    // A complete one-pixel greyscale PNG with an alpha channel.
+    std.enc.base64_decode_vec("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", .Standard) ?? []
+}
+
+priv fn media_request(bytes: [u8], mime: str = "image/png") -> plasma.Request {
+    let req = plasma.Request.new("POST", "/api/media")
+    req.set_header("Content-Type", "multipart/form-data; boundary=x")
+    req.route = "mediaAdd"
+    req.form.files.push(plasma.Upload {
+        field: "file", name: "../../ignore-me.svg", media_type: mime.clone(), bytes: bytes.to_vec(),
+    })
+    req
+}
+
+priv fn media_lookup(id: str) -> plasma.Request {
+    let req = plasma.Request.new("GET", "/api/media/$id")
+    req.route = "mediaGet"
+    req.params.push(plasma.Param { name: "id", value: id.clone() })
+    req
+}
+
+test "media stores by content, ignores filenames and recovers exact bytes after reopen" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let png = media_sample()
+        let req = media_request(png)
+        let saved = {
+            let db = discussion_ok(plasma.sqlite.Database.open("/photos"))?
+            defer plasma.sqlite.Database.close(move db)
+            discussion_ok(setup_extras(mut db))?
+            let add = discussion_ok(extras(mut db, req))?
+            assert add.status == 200
+            let id = std.json.decode<MediaId>(add.body_text())?.id
+            assert id.len() == 64 && std.enc.is_lower_hex(id)
+            let again = discussion_ok(extras(mut db, req))?
+            assert again.status == 200 && again.body_text() == add.body_text()
+            let rows = discussion_ok(db.query("SELECT id FROM folio_media", []))?
+            assert rows.len() == 1 && rows[0].values[0].as_str() == .Some(id.clone())
+            id
+        }
+        let db = discussion_ok(plasma.sqlite.Database.open("/photos"))?
+        defer plasma.sqlite.Database.close(move db)
+        discussion_ok(setup_extras(mut db))?
+        let result = discussion_ok(extras(mut db, media_lookup(saved)))?
+        assert result.status == 200 && result.body == png
+        assert result.header("Content-Type") == .Some("image/png")
+        assert result.header("X-Content-Type-Options") == .Some("nosniff")
+        assert result.header("Cross-Origin-Resource-Policy") == .Some("same-origin")
+        assert discussion_ok(extras(mut db, media_lookup("../photos")))?.status == 404
+        assert discussion_ok(extras(mut db, media_lookup(std.text.repeat("a", 64))))?.status == 404
+    }
+}
+
+test "media rejects malformed and oversized pictures, enforces quotas and honours rollback" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
+        defer plasma.sqlite.Database.close(move db)
+        discussion_ok(setup_extras(mut db))?
+        let png = media_sample()
+        for size in 0..png.len() { assert !media_png(png[0..size]) }
+        let changed = png.clone()
+        changed[19] = 0
+        assert !media_png(changed)
+        changed[19] = 1
+        changed[43] = 0
+        assert !media_png(changed)
+        assert !media_jpeg([0xff, 0xd8, 0xff, 0xd9])
+        assert !media_webp("RIFFxxxxWEBP")
+        assert !media_dimensions(8193, 1) && !media_dimensions(6000, 5000)
+        assert media_dimensions(6000, 4000)
+        for mime in ["image/jpeg", "image/svg+xml", "image/webp"] {
+            assert discussion_ok(extras(mut db, media_request(png, mime)))?.status == 415
+        }
+        let wrong = media_request(png)
+        wrong.form.files[0].field = "other"
+        assert discussion_ok(extras(mut db, wrong))?.status == 422
+        assert discussion_ok(extras(mut db, media_request("<svg/>")))?.status == 415
+        let too_big = std.text.repeat("x", 4_194_305)
+        assert discussion_ok(extras(mut db, media_request(too_big)))?.status == 413
+        let rollback: Result<(), str> = db.transaction_immediate() { mut tx =>
+            if extras(mut tx, media_request(png))?.status != 200 { return .Err("save failed") }
+            .Err("undo")
+        }
+        assert rollback is .Err("undo")
+        assert discussion_ok(db.query("SELECT id FROM folio_media", []))?.is_empty()
+        assert !media_room(1024, 0, 1)
+        assert !media_room(1, 134_217_727, 2)
+        assert media_room(1023, 134_217_727, 1)
+    }
+}
+
+test "media middleware publishes exactly one file and returns JSON on a malformed form" {
+    provide { std.sys.MemFs } {
+        let router = plasma.Router.new()
+        router.max_body = 4_300_000
+        router.add("POST", "/api/media", "mediaAdd")
+        let chain = plasma.Chain.new()
+        media_uploads(mut chain)
+        let valid = plasma.Request.new("POST", "/api/media")
+        valid.set_header("Content-Type", "multipart/form-data; boundary=x")
+        let start = "--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n"
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(start)
+        bytes.push_bytes(media_sample())
+        bytes.push_str("\r\n--x--")
+        valid.set_body(bytes.view_of())
+        let actual = router.fetch_child(move valid, chain, || -> bool { false }) { req, _stop =>
+            assert req.form.files.len() == 1
+            assert req.form.files[0].bytes == media_sample()
+            plasma.text("ok")
+        }
+        assert actual.status == 200
+        for status in [400u16, 413u16, 415u16] {
+            let req = plasma.Request.new("POST", "/api/media")
+            if status != 415 { req.set_header("Content-Type", "multipart/form-data; boundary=x") }
+            if status == 413 { req.set_body("${start}a\r\n${start}b\r\n--x--") }
+            let result = router.fetch_child(move req, chain, || -> bool { false }) { _req, _stop =>
+                plasma.text("unexpected")
+            }
+            assert result.status == status && result.header("Content-Type") == .Some("application/json")
+        }
+    }
+}

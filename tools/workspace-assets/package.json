@@ -1,0 +1,21 @@
+{
+  "name": "plasma-workspace-assets",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@fontsource-variable/inter": "6.0.0",
+    "esbuild": "0.27.7",
+    "lucide": "1.96.0",
+    "markdown-it": "15.2.1",
+    "prosemirror-commands": "1.7.3",
+    "prosemirror-dropcursor": "1.8.4",
+    "prosemirror-gapcursor": "1.4.1",
+    "prosemirror-history": "1.5.3",
+    "prosemirror-inputrules": "1.7.0",
+    "prosemirror-keymap": "1.2.3",
+    "prosemirror-model": "1.26.0",
+    "prosemirror-state": "1.4.4",
+    "prosemirror-transform": "1.13.1",
+    "prosemirror-view": "1.45.0"
+  }
+}

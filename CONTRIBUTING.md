@@ -59,6 +59,20 @@ python -B tests/browser.py --app "$work/cirrus" --binary "$work/cirrus/bin/weath
 
 Use `--engine chromium` for a focused browser run. The [site checks](site/README.md#check-the-site) cover the intro and the static reader. The site build requires `wasm-ld`.
 
+## Test Folio
+
+Build the CLI and install the browser engines as above. Run these checks from the repository root. They use fresh SQLite files and temporary loopback servers.
+
+```sh
+node framework/parity/blood-merge.mjs tutorial/workspace/public/merge.js
+node framework/parity/blood-transfers.mjs tutorial/workspace/public/transfers.js
+python -B tests/workspace.py
+```
+
+Use `--suite native` for the HTTP and storage checks. Use `--engine chromium --suite editor` for focused editing. The other browser groups are `gestures`, `pages`, `tables` and `sync`. The full run generates a project, checks and builds it, then verifies each flow on Chromium, Firefox and WebKit. Use `--app PATH` for an existing disposable build of that same source.
+
+The [asset tool](tools/workspace-assets/README.md) reproduces the tracked browser files. Keep the application’s asset list, the CLI inventory and licences in sync. The generated [Folio project](tutorial/workspace/README.md) requires no npm installation.
+
 ## Test the global flight explorer
 
 Build the CLI first. These checks use the committed [replay](tutorial/airspace/data/README.md), temporary databases and a local replacement for the live provider. Leave public feeds out of automated tests.

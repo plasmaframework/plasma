@@ -1,0 +1,73 @@
+# Folio
+
+Folio is a shared notebook, wiki and project tracker built with Plasma. Each page, including each database record, has a link you can open in another browser. The first visit shows a small design studio with a project board and a few pages to edit.
+
+**Use disposable data on a trusted network.** Anyone who can reach this server can read and edit every page, including history, comments and images. Display names are labels. This starter has no accounts or access controls. Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps and its cryptography and TLS are unaudited. Keep it out of production.
+
+## Start a new workspace
+
+With the Plasma development CLI and Blood 0.0.23 on your path, run these commands from a directory for new projects. If you already have a generated project, start with the third command inside it.
+
+```sh
+plasma new folio --workspace
+cd folio
+blood pkg fetch
+plasma dev
+```
+
+Open the address printed by the server. The default is `http://127.0.0.1:8055/`. Plasma embeds the starter in the CLI. The first build needs native build tools and a verified Blood package cache or access to the pinned dependencies. No JavaScript build step, hosted backend or API key is required.
+
+For a standalone server, stop development and run the next commands from the project directory.
+
+```sh
+plasma test
+plasma build
+./bin/app
+```
+
+You can also run `blood test` and `blood run app.main` without installing Plasma. Keep `public/` and `data/` beside the project’s `bin/` directory. The binary serves the current files on disk. Use `HOST` and `PORT` to set the address.
+
+## Take a tour
+
+1. In **Settings**, choose a display name. Open **Studio home** and click **Board** above Projects. Move Harbour identity to In review, then click its title. The record opens as a page with its own notes.
+2. Under **Project notes**, type `/` on a fresh line to add a task, quotation, image or linked database. Try `@` followed by a page title. Select a phrase to add a link, style it or start a comment.
+3. To rearrange a block, drag its grip. The grip menu also offers Move up, Move down, Duplicate, Turn into and Colour. Press Tab to indent under a toggle. Fold the toggle to hide the indented section.
+4. Choose **Templates** and start a creative brief or a reading list. Open the page menu to change its width or typeface, move or duplicate the page, export Markdown or review previous versions. Moving a page to Trash hides its descendants until you restore it.
+5. Open the same page in a second window and edit a different block. Folio follows saved changes and combines compatible edits. If two edits overlap, compare both versions and keep one or save a separate copy. Select **Version history** to restore an earlier page as a new version.
+6. Choose **Share** to copy a link. On another device the link needs a server address that device can reach. A loopback address works only on the server’s own machine.
+
+Use ⌘ on macOS or Ctrl on other platforms.
+
+| Keys | Action |
+| --- | --- |
+| ⌘ K | Find a page or link selected text |
+| ⌘ S | Save now |
+| ⌘ Enter | Complete a task, fold a toggle or exit a code block |
+| ⌘ Shift M | Start a comment |
+| ⌘ D | Duplicate the current block |
+| Shift Enter | Insert a line break |
+| ⌘ Z or ⌘ Shift Z | Undo or redo an editor change |
+
+## Data and limits
+
+The server uses `folio.sqlite` in the current directory by default. Set `FOLIO_DB` to choose another file. Keep it outside `public/`. A new file receives the sample pages once. To start without sample pages, choose a new name.
+
+```sh
+FOLIO_DB=blank.sqlite FOLIO_EMPTY=1 ./bin/app
+```
+
+Stop the server cleanly before copying its SQLite file and any companion files for a backup. Use one server process per workspace. The live notification channel is in memory. Page revisions and the search index are persisted together in SQLite.
+
+- Each workspace holds up to 750 pages including the trash. Each page has up to 2,000 blocks and 16,000 text runs. A normal save includes the revision and page in a JSON request of up to 1 MiB. The server retains the latest 30 versions of each page.
+- A database defines up to 16 properties and each record has its own history. Deleted properties, comments and linked records are outside the scope of restoring a page’s text. A duplicated branch gets new page IDs and links between its copies. Existing discussions and versions stay with the original pages.
+- A page can have up to 250 comments including replies and resolved discussions. Comments allow one reply level. Attach a comment to a passage to keep its quote even after the words change.
+- Upload still PNG, JPEG and WebP files up to 4 MiB, 8,192 pixels per side and 24 megapixels. The browser decodes the image. The server checks the file structure and keeps its original bytes for old revisions. Duplicate uploads reuse storage. The workspace limit is 1,024 distinct files or 128 MiB.
+- **Import** accepts UTF-8 Markdown, plain text or CSV up to 500 KiB. CSV uses the first column for names and supports 200 records and 16 properties. Importing a collection or duplicating a branch saves at most 201 pages together within 2 MiB. Failed batches leave no partial rows.
+- Markdown preserves ordinary formatting and page links. Images reference this workspace, remote images become captions and styles such as highlights and folded state are lost. CSV exports matching rows in view order. Text that looks like a spreadsheet formula gets a leading apostrophe, which remains on reimport. These exports are for transfer. Use SQLite for a complete backup.
+- The display name, theme, favourites, view settings and unsent draft copies live in the current browser. Local drafts are unencrypted. Review them in **Settings → Recover local drafts**. Avoid confidential material and shared devices. Keep the page open until it shows **Saved**.
+
+## Where to make changes
+
+In the generated project, start at `app/main.blood` for routes, `app/model.blood` for data and `app/store.blood` for page transactions and search. The source templates in the framework checkout have an additional `.in` suffix. `public/app.js` connects the editor to Plasma’s autosave module and events. `public/blocks.js` defines the rich text schema, `public/editor.js` handles editing and `public/tables.js` renders table and board views.
+
+The generated project includes the Plasma licence under `licenses/`. Keep the [browser component licences](public/third-party.txt) with redistributions. The illustrations and example studio are part of this starter.

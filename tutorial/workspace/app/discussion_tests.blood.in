@@ -1,0 +1,137 @@
+namespace app
+
+@derive(std.Show)
+priv struct DiscussionError { message: str }
+
+priv fn discussion_ok<T: ?Discard>(move result: Result<T, str>) -> T fails { DiscussionError } {
+    match move result {
+        .Ok(value) => move value
+        .Err(message) => fail DiscussionError { message }
+    }
+}
+
+priv fn discussion_req(page: str, body: str = "", id: str = "") -> plasma.Request {
+    let req = plasma.Request.new(if body.is_empty() { "GET" } else { "POST" }, "/")
+    req.route = if body.is_empty() { "comments" } else if id.is_empty() { "commentAdd" } else { "commentResolve" }
+    req.params.push(plasma.Param { name: "id", value: page.clone() })
+    if !id.is_empty() { req.params.push(plasma.Param { name: "comment", value: id.clone() }) }
+    if !body.is_empty() {
+        req.set_header("Content-Type", "application/json")
+        req.set_body(body)
+    }
+    req
+}
+
+priv fn discussion_new(body: str, parent: str = "") -> str {
+    let state = DiscussionPost {
+        body: body.clone(), author: "Jo", quote: "Original", block: "b1", parent: parent.clone(),
+    }
+    std.json.encode(plasma.ActionSnapshot<DiscussionPost> { revision: 0, state })
+}
+
+test "discussion orders replies after roots and rejects stale resolutions" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
+        defer plasma.sqlite.Database.close(move db)
+        discussion_ok(setup_extras(mut db))?
+        let page = "notes-2"
+        let created = discussion_req(page, discussion_new("Plan ☁\nAren't we early?"))
+        let add = discussion_ok(extras(mut db, created))?
+        assert add.status == 200
+        let root = std.json.decode<DiscussionComment>(add.body_text())?
+        assert root.body == "Plan ☁\nAren't we early?" && root.author == "Jo"
+        assert root.revision == 1 && !root.resolved && root.parent.is_empty()
+        assert root.block == "b1" && root.quote == "Original" && root.created == 0
+        let respond = discussion_req(page, discussion_new("Agreed", root.id))
+        let follow = discussion_ok(extras(mut db, respond))?
+        assert follow.status == 200
+        let reply = std.json.decode<DiscussionComment>(follow.body_text())?
+        assert reply.parent == root.id && reply.created == root.created
+        let nested = discussion_req(page, discussion_new("Nested", reply.id))
+        assert discussion_ok(extras(mut db, nested))?.status == 422
+        let resolve = "{\"revision\":1,\"state\":{\"resolved\":true}}"
+        let close = discussion_req(page, resolve, root.id)
+        let amended = discussion_ok(extras(mut db, close))?
+        assert amended.status == 200
+        let latest = std.json.decode<DiscussionComment>(amended.body_text())?
+        assert latest.resolved && latest.revision == 2
+        let conflict = discussion_ok(extras(mut db, close))?
+        assert conflict.status == 409 && conflict.body_text() == amended.body_text()
+        assert discussion_ok(extras(mut db, respond))?.status == 409
+        assert discussion_ok(extras(mut db, discussion_req(page, resolve, reply.id)))?.status == 422
+        let reopen = discussion_req(page, "{\"revision\":2,\"state\":{\"resolved\":false}}", root.id)
+        assert discussion_ok(extras(mut db, reopen))?.status == 200
+        std.sys.Clock.Test.advance(std.time.millis(1500))
+        assert discussion_ok(extras(mut db, respond))?.status == 200
+        let list = discussion_ok(extras(mut db, discussion_req(page)))?
+        let items = std.json.decode<DiscussionList>(list.body_text())?.comments
+        assert items.len() == 3 && items[0].revision == 3 && !items[0].resolved
+        assert items[1].id == reply.id && items[2].created == 1500
+        assert items[2].parent == root.id
+    }
+}
+
+test "discussion isolates pages and validates input before writing anything" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
+        defer plasma.sqlite.Database.close(move db)
+        discussion_ok(setup_extras(mut db))?
+        let post = discussion_new("Hello")
+        let saved = discussion_ok(extras(mut db, discussion_req("one", post)))?
+        let item = std.json.decode<DiscussionComment>(saved.body_text())?
+        let other = discussion_req("two", "{\"revision\":1,\"state\":{\"resolved\":true}}", item.id)
+        assert discussion_ok(extras(mut db, other))?.status == 404
+        assert discussion_ok(extras(mut db, discussion_req("two", discussion_new("reply", item.id))))?.status == 404
+        for body in ["{}", "{}[]", "{\"revision\":0,\"state\":{}}", post.replace("\"revision\":0", "\"revision\":1")] {
+            let res = discussion_ok(extras(mut db, discussion_req("two", body)))?
+            assert res.status == 400 || res.status == 422
+        }
+        for body in [discussion_new("  \n  "), discussion_new(std.text.repeat("é", 2049)),
+                     post.replace("Jo", ""), post.replace("b1", "../path"), post.replace("Original", std.text.repeat("x", 1025))] {
+            assert discussion_ok(extras(mut db, discussion_req("two", body)))?.status == 422
+        }
+        let wrong = discussion_req("two", post)
+        wrong.set_header("Content-Type", "text/plain")
+        assert discussion_ok(extras(mut db, wrong))?.status == 415
+        let bad = discussion_req("two", post)
+        bad.set_header("Sec-Fetch-Site", "cross-site")
+        assert discussion_ok(extras(mut db, bad))?.status == 403
+        assert discussion_ok(extras(mut db, discussion_req("two")))?.body_text() == "{\"comments\":[]}"
+        let list = discussion_ok(extras(mut db, discussion_req("one")))?
+        let items = std.json.decode<DiscussionList>(list.body_text())?.comments
+        assert items.len() == 1 && !items[0].resolved
+    }
+}
+
+test "discussion respects the page bound and an outer rollback, then reopens" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let _ = {
+            let db = discussion_ok(plasma.sqlite.Database.open("/shared"))?
+            defer plasma.sqlite.Database.close(move db)
+            discussion_ok(setup_extras(mut db))?
+            let req = discussion_req("one", discussion_new("A"))
+            let result: Result<(), str> = db.transaction_immediate() { mut tx =>
+                if extras(mut tx, req)?.status != 200 { return .Err("save failed") }
+                .Err("undo")
+            }
+            assert result is .Err("undo")
+            assert discussion_ok(extras(mut db, discussion_req("one")))?.body_text() == "{\"comments\":[]}"
+            let many = db.transaction_immediate() { mut tx =>
+                for _i in 0..DISCUSSION_LIMIT {
+                    let _ = tx.execute("INSERT INTO folio_comments(page,body,author,quote,block,parent,created,resolved,revision) VALUES('one','a','Jo','','','',0,0,1)", [])?
+                }
+                .Ok(())
+            }
+            discussion_ok(many)?
+            assert discussion_ok(extras(mut db, req))?.status == 422
+            assert discussion_ok(extras(mut db, discussion_req("two", discussion_new("B"))))?.status == 200
+        }
+        let db = discussion_ok(plasma.sqlite.Database.open("/shared"))?
+        defer plasma.sqlite.Database.close(move db)
+        discussion_ok(setup_extras(mut db))?
+        let list = discussion_ok(extras(mut db, discussion_req("one")))?
+        assert std.json.decode<DiscussionList>(list.body_text())?.comments.len() == DISCUSSION_LIMIT
+        let other = discussion_ok(extras(mut db, discussion_req("two")))?
+        assert std.json.decode<DiscussionList>(other.body_text())?.comments[0].body == "B"
+    }
+}
