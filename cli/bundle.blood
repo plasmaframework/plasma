@@ -2,7 +2,7 @@ namespace plasmac
 
 /// Package trusted inputs at build time. The CLI can then be moved to any
 /// directory without carrying this checkout or a second archive.
-fn packed_source() -> Result<str, str> needs { std.sys.Fs } {
+fn packed_source(root: str) -> Result<str, str> needs { std.sys.Fs } {
     let src = """
     namespace plasmac
 
@@ -11,11 +11,24 @@ fn packed_source() -> Result<str, str> needs { std.sys.Fs } {
     fn stock(path: str) -> Result<Vec<u8>, str> {
         let encoded = match path {
     """
+    let serial: u64 = 0
     for name in inputs() {
         let raw = stock(name)?
+        if raw.len() > 4_194_304 { return .Err("Starter input exceeds 4 MiB: $name") }
         let data = std.compress.gzip.compress(raw)
         let encoded = std.enc.base64_str(data, .Standard)
-        src.push("\n        \"$name\" => \"$encoded\",")
+        // Large literals in a single match can exceed the compiler's access
+        // analysis budget. Keep each substantial payload in its own source
+        // file, still linked into the one portable command.
+        if encoded.len > 131_072 {
+            serial += 1
+            let symbol = "starter_input_$serial"
+            let code = "namespace plasmac\n\nfn $symbol() -> str { \"$encoded\" }\n"
+            std.sys.write_text("$root/$symbol.blood", code) catch { e => return .Err("$e") }
+            src.push("\n        \"$name\" => $symbol(),")
+        } else {
+            src.push("\n        \"$name\" => \"$encoded\",")
+        }
     }
     src.push("\n")
     src.push("""
@@ -42,10 +55,10 @@ fn prepare(args: Vec<str>) -> Result<Option<u8>, str> needs { std.sys.Env, std.s
 }
 
 fn bundle() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let source = packed_source()?
     let dir = std.r#test.TempDir.with_prefix("plasma-build") catch { e => return .Err("$e") }
     defer std.r#test.TempDir.close_quiet(move dir)
     let root = dir.path()
+    let source = packed_source(root)?
     std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
     let out = std.sys.Fs.resolve("bin") catch { e => return .Err("$e") }
     let files = std.sys.Fs.list("cli") catch { e => return .Err("$e") }
