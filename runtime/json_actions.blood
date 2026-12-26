@@ -1,0 +1,79 @@
+namespace plasma
+
+priv fn json_problem(status: u16, message: str) -> Response {
+    let res = error(status, message)
+    let _ = res.set_header("Cache-Control", "no-store")
+    if status == 405 { let _ = res.set_header("Allow", "POST") }
+    res
+}
+
+// The text accessors omit non-UTF-8 fields. Count raw occurrences before
+// accessing values so an invalid field cannot look like an absent header.
+priv fn unambiguous_json_header(req: Request, name: str) -> bool {
+    let seen = false
+    for field in req.fields.entries() {
+        if !field.name.eq_ignore_ascii_case(name) { continue }
+        if seen || !std.bytes.is_ascii(field.value.view_of()) { return false }
+        seen = true
+    }
+    true
+}
+
+// Limit parameters to one optional UTF-8 charset. Reject comma lists,
+// duplicate parameters and ambiguous encodings before reading the body.
+priv fn json_media_type(header: str) -> bool {
+    let end = header.find(";") ?? header.len()
+    if !header[0..end].trim().eq_ignore_ascii_case("application/json") { return false }
+    if end == header.len() { return true }
+    let param = header[end + 1..].trim()
+    let eq = param.find("=") ?? { return false }
+    if !param[0..eq].trim().eq_ignore_ascii_case("charset") { return false }
+    let charset = param[eq + 1..].trim()
+    charset.eq_ignore_ascii_case("utf-8") || charset.eq_ignore_ascii_case("\"utf-8\"")
+}
+
+/// Decode one complete JSON body. Apply the local limit to buffered bytes,
+/// including an optional leading UTF-8 BOM. Router.max_body still applies.
+pub fn Request.read_json<T: std.Json>(req: Request, max_bytes: u64 = 8192) -> Result<T, Response> {
+    if req.invalid { return .Err(json_problem(400, "Invalid request")) }
+    if req.body.len() > max_bytes { return .Err(json_problem(413, "Body too large")) }
+    for name in ["Content-Type", "Content-Encoding", "Content-Length"] {
+        if !unambiguous_json_header(req, name) { return .Err(json_problem(400, "Invalid or duplicate content header")) }
+    }
+    if !json_media_type(req.header("Content-Type") ?? "") {
+        return .Err(json_problem(415, "Expected application/json with UTF-8"))
+    }
+    if !(req.header("Content-Encoding") ?? "identity").trim().eq_ignore_ascii_case("identity") {
+        return .Err(json_problem(415, "Expected uncompressed JSON"))
+    }
+    let body = req.body.view_of()
+    let skip: u64 = if body.len >= 3 && body[0] == 0xef && body[1] == 0xbb && body[2] == 0xbf { 3 } else { 0 }
+    let data = std.json.decode_bytes<T>(body[skip..]) catch { _ => return .Err(json_problem(400, "Invalid JSON")) }
+    .Ok(move data)
+}
+
+// Require exactly two named members, even if T permits null. The derived
+// decoder rejects repeated fields after unescaping their keys.
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct JsonActionInput<T> {
+    revision: u64,
+    state: T,
+}
+
+/// Read a direct JSON POST containing one revision and one typed state.
+/// The caller still authorises the writer and compares revisions atomically.
+pub fn Request.json_action<T: std.Json>(req: Request, max_bytes: u64 = 8192) -> Result<ActionSnapshot<T>, Response> {
+    if req.method != "POST" || req.original_method() != "POST" {
+        return .Err(json_problem(405, "Expected POST"))
+    }
+    for name in ["Origin", "Host", "Sec-Fetch-Site"] {
+        if !unambiguous_json_header(req, name) { return .Err(json_problem(400, "Invalid or duplicate origin header")) }
+    }
+    if req.cross_site() || (req.header("Sec-Fetch-Site") ?? "same-origin") != "same-origin" {
+        return .Err(json_problem(403, "Expected a same-origin request"))
+    }
+    let JsonActionInput { revision, state } = req.read_json<JsonActionInput<T>>(max_bytes)?
+    if revision > MAX_ACTION_REVISION { return .Err(json_problem(400, "Revision out of range")) }
+    .Ok(ActionSnapshot<T> { revision, state: move state })
+}

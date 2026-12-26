@@ -1,0 +1,142 @@
+namespace plasma
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct JsonNote {
+    title: str,
+    done: bool,
+}
+
+priv fn note_request() -> Request {
+    let req = Request.new("POST", "/notes/1")
+    req.set_header("Content-Type", "application/json")
+    req.set_body(r#"{"revision":4,"state":{"title":"A & B","done":false}}"#)
+    req
+}
+
+priv fn note_failure(req: Request, status: u16, limit: u64 = 8192) -> bool {
+    let .Err(res) = req.json_action<JsonNote>(limit) else { return false }
+    res.status == status && res.header("Content-Type") == .Some("application/json") &&
+        res.header("Cache-Control") == .Some("no-store") &&
+        (status != 405 || res.header("Allow") == .Some("POST"))
+}
+
+test "JSON requests decode complete typed bodies without consuming them" {
+    let req = Request.new("PUT", "/notes/1")
+    req.set_header("Content-Type", "Application/JSON; Charset=\"utf-8\"")
+    req.set_body(" { \"title\": \"☁\", \"done\": true }\r\n")
+    let .Ok(item) = req.read_json<JsonNote>(req.body.len()) else { assert false; return }
+    assert item.title == "☁" && item.done
+    assert req.read_json<std.json.Value>().is_ok()
+    let .Err(small) = req.read_json<JsonNote>(req.body.len() - 1) else { assert false; return }
+    assert small.status == 413 && small.header("Cache-Control") == .Some("no-store")
+    assert req.read_json<JsonNote>(0).is_err()
+    for body in ["", "true", "{}", "{\"title\":1,\"done\":false}",
+                 "{\"title\":\"x\",\"done\":false,\"extra\":true}",
+                 "{\"title\":\"ok\",\"done\":false} {}", "[1,]"] {
+        req.set_body(body)
+        assert req.read_json<JsonNote>().is_err()
+    }
+    req.set_body([0x22, 0xff, 0x22])
+    assert req.read_json<str>().is_err()
+    req.set_body([0xef, 0xbb, 0xbf, 0x31])
+    assert req.read_json<u64>() is .Ok(1)
+    assert req.read_json<u64>(3).is_err()
+}
+
+test "JSON actions accept exactly one state and one safe revision" {
+    let req = note_request()
+    let .Ok(item) = req.json_action<JsonNote>() else { assert false; return }
+    assert item.revision == 4 && item.state.title == "A & B" && !item.state.done
+    assert req.json_action<JsonNote>(req.body.len()).is_ok()
+    assert note_failure(req, 413, req.body.len() - 1)
+    req.set_body(r#"{"state":{"title":"hi","done":true},"revi\u0073ion":9007199254740991}"#)
+    let .Ok(last) = req.json_action<JsonNote>() else { assert false; return }
+    assert last.revision == 9007199254740991 && last.state.done
+    req.set_body(action_snapshot(0, "first").body)
+    let .Ok(first) = req.json_action<str>() else { assert false; return }
+    assert first.revision == 0 && first.state == "first"
+    req.set_body(r#"{"revision":0,"state":null}"#)
+    assert req.json_action<Option<str>>().is_ok()
+    assert req.json_action<str>().is_err()
+    req.set_body(r#"{"revision":0}"#)
+    assert req.json_action<Option<str>>().is_err()
+}
+
+test "JSON actions reject ambiguous fields and non-decimal revisions" {
+    let req = note_request()
+    for raw in ["-1", "-0", "1.0", "2e0", "2E2", "1.5", "null", "false", "01", "\"1\"",
+                "9007199254740992", "18446744073709551615", "18446744073709551616"] {
+        req.set_body("{\"revision\":$raw,\"state\":{\"title\":\"hi\",\"done\":true}}")
+        assert note_failure(req, 400)
+    }
+    for raw in [
+        r#"{"revision":1,"revision":2,"state":{}}"#,
+        r#"{"revision":1,"revis\u0069on":1,"state":{}}"#,
+        r#"{"revision":1,"state":{},"state":{}}"#,
+        r#"{"state":{},"st\u0061te":{},"revision":1}"#,
+        r#"{"state":{},"revision":1,"extra":true}"#,
+        r#"{"state":{}}"#, r#"{"revision":1}"#, "[]", "null", "{}", "",
+    ] {
+        req.set_body(raw)
+        assert req.json_action<std.json.Value>().is_err()
+    }
+    req.set_body(r#"{"revision":1,"state":{"title":"a","title":"b","done":false}}"#)
+    assert note_failure(req, 400)
+}
+
+test "JSON actions check original method, browser origin and ambiguous headers" {
+    let req = note_request()
+    req.method = "PATCH"
+    assert note_failure(req, 405)
+    req.method = "POST"
+    req.original = "PUT"
+    assert note_failure(req, 405)
+    req.original = "POST"
+    req.set_header("Origin", "http://author.test:8055")
+    assert note_failure(req, 403)
+    req.set_header("Host", "author.test:8056")
+    assert note_failure(req, 403)
+    req.set_header("Host", "author.test:8055")
+    req.set_header("Sec-Fetch-Site", "same-origin")
+    assert req.json_action<JsonNote>().is_ok()
+    for signal in ["cross-site", "same-site", "none", ""] {
+        req.set_header("Sec-Fetch-Site", signal)
+        assert note_failure(req, 403)
+    }
+    req.set_header("Sec-Fetch-Site", "same-origin")
+    req.set_header("Content-Encoding", "identity")
+    req.set_header("Content-Length", "${req.body.len()}")
+    for name in ["Origin", "Host", "Sec-Fetch-Site", "Content-Type", "Content-Encoding", "Content-Length"] {
+        let duplicate = req.clone()
+        let .Some(value) = req.header(name) else { assert false; return }
+        duplicate.fields.append(name, value)?
+        assert note_failure(duplicate, 400)
+        let malformed = note_request()
+        malformed.fields.append_bytes(name, [0xff])?
+        assert note_failure(malformed, 400)
+    }
+}
+
+test "JSON actions require an unambiguous UTF-8 media type" {
+    let req = note_request()
+    for mime in ["application/json", "Application/Json; charset=UTF-8", "application/json;CHARSET=\"UTF-8\""] {
+        req.set_header("Content-Type", mime)
+        assert req.json_action<JsonNote>().is_ok()
+    }
+    for mime in ["", "text/plain", "application/jsonp", "application/vnd.fake+json",
+                 "application/json;", "application/json, text/plain", "application/json; charset",
+                 "application/json; charset=ascii", "application/json; charset=UTF-8; charset=UTF-8",
+                 "application/json; charset=\"utf-8", "application/json; x=y"] {
+        req.set_header("Content-Type", mime)
+        assert note_failure(req, 415)
+    }
+    req.set_header("Content-Type", "application/json")
+    req.set_header("Content-Encoding", "identity")
+    assert req.json_action<JsonNote>().is_ok()
+    req.set_header("Content-Encoding", "gzip")
+    assert note_failure(req, 415)
+    let bare = Request.new("POST", "/")
+    bare.set_body(req.body)
+    assert note_failure(bare, 415)
+}

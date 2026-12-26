@@ -1,0 +1,55 @@
+namespace app
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Note { title: str, done: bool }
+
+layer Notes: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "read" {
+            let value = req.read_json<std.json.Value>()
+            return match move value {
+                .Ok(data) => plasma.json(data),
+                .Err(res) => move res,
+            }
+        }
+        let action = req.json_action<Note>(32_768)
+        match move action {
+            .Ok(input) => plasma.action_snapshot(input.revision, input.state),
+            .Err(res) => move res,
+        }
+    }
+}
+
+@derive(std.Json)
+struct Observation { status: u16, body: str, media: str, cache: str }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Notes, plasma.Local } {
+        let routes = plasma.Router.new()
+        routes.max_body = 65_536
+        routes.add("ANY", "/json", "read")
+        routes.add("ANY", "/notes", "write")
+        let args = std.os.args()
+        if args.len() == 4 {
+            let req = plasma.Request.new(args[0], args[1])
+            req.set_header("Content-Type", args[2])
+            let .Ok(bytes) = (try std.enc.hex_decode_vec(args[3])) else { return 2 }
+            req.set_body(bytes.view_of())
+            let res = routes.fetch(req)
+            let output = Observation { status: res.status, body: res.body_text(),
+                media: res.header("Content-Type") ?? "", cache: res.header("Cache-Control") ?? "" }
+            if (try std.sys.Stdio.write_out(std.json.encode(output))) is .Err(_) { return 3 }
+            return 0
+        }
+        let outcome = if args.is_empty() {
+            plasma.serve(routes, "Notes", "127.0.0.1", 0)
+        } else {
+            plasma.serve_concurrent(routes, "Notes", "127.0.0.1", 0)
+        }
+        match outcome {
+            .Ok(_) => 0,
+            .Err(message) => { std.sys.Stdio.eprintln(message); 1 },
+        }
+    }
+}

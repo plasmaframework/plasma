@@ -1,0 +1,82 @@
+/// Exercise the installed Plasma APIs with one editable document and a real file.
+namespace app
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Note { title: str, body: str }
+
+fn snapshot(row: plasma.sqlite.Revision, status: u16) -> Result<plasma.Response, str> {
+    let note = std.json.decode<Note>(row.body) catch { _ => return .Err("Invalid stored note") }
+    .Ok(plasma.action_snapshot(row.revision, note, status))
+}
+
+fn handle(mut db: plasma.sqlite.Database, req: plasma.Request) -> Result<plasma.Response, str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    if req.route == "read" {
+        if db.document("notes", "today")? is .Some(row) { return snapshot(row, 200) }
+        return .Ok(plasma.action_snapshot(0, Note { title: "", body: "" }))
+    }
+    if req.route == "history" { return .Ok(plasma.json(db.history("notes", "today")?)) }
+    let data = match req.json_action<Note>(32768) {
+        .Ok(value) => value,
+        .Err(reply) => return .Ok(reply),
+    }
+    match db.save_document("notes", "today", data.revision, std.json.encode(data.state))? {
+        .Saved(row) => snapshot(row, 200),
+        .Conflict(row) => snapshot(row, 409),
+        .Missing => .Ok(plasma.error(404, "No note")),
+    }
+}
+
+fn close_store(move store: std.sync.Mutex<plasma.sqlite.Database>) needs { std.sys.Fs } {
+    plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store))
+}
+
+layer Notebook(move store: std.sync.Mutex<plasma.sqlite.Database>): plasma.WorkerApp
+    needs { plasma.Events, std.sys.Fs, std.sys.Clock } {
+    defer close_store(move store)
+
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "home" { return plasma.html("<!doctype html><title>Editor check</title>") }
+        if req.route == "module" { return req.drafts_script() }
+        if req.route == "events" { return plasma.event_stream(req, "today") }
+        let result = std.sync.Mutex.with<plasma.sqlite.Database, Result<plasma.Response, str>>(store) {
+            mut conn => handle(mut conn, req)
+        }
+        let .Ok(reply) = result else { return plasma.error(503, "Storage unavailable") }
+        if req.route == "write" && reply.status == 200 {
+            let _ = plasma.Events.publish("today", "changed", "{}")
+        }
+        reply
+    }
+}
+
+fn run() -> Result<(), str> needs { std.sys.Env, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll,
+    std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, plasma.Events } {
+    let options = plasma.ServerOptions.from_env()?
+    let db = plasma.sqlite.Database.open(std.sys.Env.var("WEATHER_DB") ?? ":memory:")?
+    if db.install_revisions() is .Err(e) {
+        plasma.sqlite.Database.close(move db)
+        return .Err(e.clone())
+    }
+    let router = plasma.Router.new()
+    router.max_body = 32768
+    router.add("GET", "/", "home")
+    router.add("GET", "/drafts.js", "module")
+    router.add("GET", "/events", "events")
+    router.add("GET", "/note", "read")
+    router.add("POST", "/note", "write")
+    router.add("GET", "/history", "history")
+    provide { Notebook(std.sync.Mutex.new<plasma.sqlite.Database>(move db)) } {
+        plasma.serve_live(router, "Notes", options.host, options.port)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, plasma.Events.Memory(plasma.EventOptions {}) } {
+        match run() {
+            .Ok(_) => 0,
+            .Err(error) => { std.sys.Stdio.eprintln(error); 1 },
+        }
+    }
+}

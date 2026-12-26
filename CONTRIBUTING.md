@@ -8,6 +8,8 @@ Blood 0.0.23 requires the new workspace pin and cache receipts. Fetch packages i
 
 ## Local checks
 
+See [document editing](EDITING.md) for the JSON and autosave checks. After rebuilding the CLI, `python3 -B tests/draft_store.py` exercises the full write, conflict and recovery flow in a temporary SQLite project.
+
 Run the smallest test that demonstrates the change. Include a failure case. For shared behaviour, compare the in-memory handler with a real HTTP request and check what a user sees in a generated app.
 
 ```sh

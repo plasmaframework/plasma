@@ -1,0 +1,257 @@
+namespace plasma
+
+/// A browser module for conditional saves of complete JSON documents.
+pub fn drafts_script() -> Response {
+    bytes(std.bytes.of_str(drafts_source()), "text/javascript; charset=utf-8")
+}
+
+/// Use the shared gzip and revalidation policy for a same-origin module.
+pub fn Request.drafts_script(req: Request) -> Response {
+    script_resource(req, drafts_source())
+}
+
+priv fn drafts_source() -> str {
+    let source = r#"
+// Keep the exact JSON data. A silent conversion such as NaN to null can make
+// an unsaved edit look identical to the last server copy.
+function copy(value, depth = 0) {
+  if (value === null || typeof value === 'string' || typeof value === 'boolean' ||
+      Number.isFinite(value)) return value
+  if (depth < 64 && typeof value === 'object') {
+    if (Array.isArray(value)) return Array.from(value, item => copy(item, depth + 1))
+    const proto = Object.getPrototypeOf(value)
+    if (proto === null || proto === Object.prototype)
+      return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, copy(v, depth + 1)]))
+  }
+  throw TypeError('Expected JSON data with at most 64 levels')
+}
+
+function snapshot(data) {
+  if (!Number.isSafeInteger(data?.revision) || data.revision < 0 || !Object.hasOwn(data, 'state'))
+    throw TypeError('Expected a revision and state')
+  return {revision: data.revision, state: copy(data.state)}
+}
+
+// A server can serialise object fields in a different order.
+function same(a, b) {
+  if (a === b) return true
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object' ||
+      Array.isArray(a) !== Array.isArray(b)) return false
+  const keys = Object.keys(a)
+  return keys.length === Object.keys(b).length && keys.every(k => Object.hasOwn(b, k) && same(a[k], b[k]))
+}
+
+// Limit the decompressed bytes, including when there is no Content-Length.
+async function readJSON(response, limit) {
+  if (!response.body || !/^application\/json\s*(?:;|$)/i.test(response.headers.get('Content-Type') ?? '')) {
+    response.body?.cancel().catch(() => {})
+    throw TypeError()
+  }
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8', {fatal: true})
+  let text = ''
+  try {
+    for (;;) {
+      const {value, done} = await reader.read()
+      if (done) return JSON.parse(text + decoder.decode())
+      limit -= value.byteLength
+      if (limit < 0) throw RangeError()
+      text += decoder.decode(value, {stream: true})
+    }
+  } finally {
+    reader.cancel().catch(() => {})
+  }
+}
+
+export function createDraft({url, snapshot: initial, delay = 600, timeout = 15000, headers, signal,
+                             onChange, maxBytes = 1048576, maxResponseBytes = 2097152}) {
+  const endpoint = new URL(url, location.href)
+  if (!url || endpoint.origin !== location.origin || !/^https?:$/.test(endpoint.protocol) ||
+      endpoint.username || endpoint.password || endpoint.hash)
+    throw TypeError('Expected a same-origin draft URL')
+  if (![delay, timeout, maxBytes, maxResponseBytes].every(n => Number.isInteger(n) && n >= 0 && n <= 2147483647) ||
+      !timeout || !maxBytes || !maxResponseBytes || (onChange !== undefined && typeof onChange !== 'function'))
+    throw TypeError('Expected valid draft limits and a change callback')
+  const fields = new Headers(headers)
+  fields.set('Accept', 'application/json')
+  fields.set('Content-Type', 'application/json')
+  let base = snapshot(initial)
+  let baseRevision = base.revision
+  let local = base.state
+  let status = 'saved'
+  let error = null
+  let dirty = false
+  let uncertain
+  let timer, active
+
+  function view() {
+    return {revision: base.revision, baseRevision, state: structuredClone(local), confirmed: structuredClone(base.state),
+            status, error, dirty}
+  }
+
+  function notify(next, message = null) {
+    status = next
+    error = message
+    dirty = next !== 'saved'
+    if (!onChange) return
+    try { onChange(view()) }
+    catch (cause) { globalThis.dispatchEvent?.(new CustomEvent('plasma:error', {detail: cause})) }
+  }
+
+  function finish(next, message) {
+    clearTimeout(timer)
+    active?.resolve(next === 'saved')
+    active = null
+    if (next === 'saved') {
+      baseRevision = base.revision
+      local = base.state
+    }
+    notify(next, message)
+  }
+
+  function conflict() {
+    finish('conflict', 'This document changed elsewhere.')
+  }
+
+  function schedule() {
+    clearTimeout(timer)
+    timer = setTimeout(flush, delay)
+    notify('pending')
+  }
+
+  // A lost HTTP response might hide a successful edit. Only continue its
+  // buffered successor on the exact next revision with identical content.
+  function acknowledged(state) {
+    return uncertain && uncertain.sent.revision + 1 === base.revision &&
+      same(base.state, uncertain.sent.state) && same(state, uncertain.queued)
+  }
+
+  function edit(state) {
+    if (status === 'disposed') return false
+    const next = copy(state)
+    if (same(local, next)) return false
+    local = next
+    // A change back to the original value during a save is still an edit.
+    // Until a response arrives that first write could already be committed.
+    if (active) notify('saving')
+    else if (!uncertain && same(local, base.state)) finish('saved')
+    else if (status === 'conflict') conflict()
+    else schedule()
+    return true
+  }
+
+  function receive(data) {
+    if (status === 'disposed' || !Number.isSafeInteger(data?.revision) || data.revision <= base.revision) return false
+    try { base = snapshot(data) } catch { return false }
+    if (active) {
+      notify('saving')
+      return true
+    }
+    const resume = acknowledged(local)
+    uncertain = null
+    if (!dirty || same(local, base.state)) finish('saved')
+    else if (resume) {
+      baseRevision = base.revision
+      schedule()
+    } else conflict()
+    return true
+  }
+
+  async function post(sent, controller) {
+    const body = JSON.stringify(sent)
+    if (body.length > maxBytes || new TextEncoder().encode(body).length > maxBytes)
+      return {error: 'This document is too large to save.'}
+    const alarm = setTimeout(() => controller.abort(), timeout)
+    try {
+      const response = await fetch(endpoint.href, {
+        method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+        cache: 'no-store', headers: fields, body, signal: controller.signal
+      })
+      const data = await readJSON(response, maxResponseBytes)
+      if (controller.signal.aborted) return {error: 'The save timed out.', unknown: true}
+      if (response.status !== 200 && response.status !== 409)
+        return {error: typeof data?.error === 'string' && data.error ? data.error : 'Save rejected.',
+                unknown: response.status < 400 || response.status >= 500}
+      const record = snapshot(data)
+      if (record.revision <= sent.revision) return {error: 'Expected a newer document revision.', unknown: true}
+      return {record, ok: response.status === 200}
+    } catch {
+      return {error: controller.signal.aborted ? 'The save timed out.' : 'Could not confirm the save.', unknown: true}
+    } finally {
+      clearTimeout(alarm)
+    }
+  }
+
+  // A batch holds at most one network request and one latest local value.
+  // A push may precede the HTTP reply, including a push from a different tab.
+  async function drain(batch) {
+    while (active === batch) {
+      baseRevision = base.revision
+      const sent = {revision: baseRevision, state: local}
+      batch.controller = new AbortController()
+      notify('saving')
+      if (active !== batch) return
+      const {record, ok, error, unknown} = await post(sent, batch.controller)
+      if (active !== batch) return
+      if (record && record.revision > base.revision) base = record
+      if (base.revision === sent.revision) {
+        // Transport failures can conceal a commit. Even undoing subsequent
+        // typing must not mark the old base saved without confirmation.
+        if (unknown) uncertain = {sent, queued: local}
+        return finish('error', error)
+      }
+      const resume = acknowledged(sent.state)
+      uncertain = null
+      // A 409 with exactly our content can acknowledge a lost success.
+      if (same(local, base.state)) return finish('saved')
+      const latest = ok && record.revision === base.revision && same(record.state, base.state)
+      if (same(local, sent.state) && (latest || (ok && record.revision < base.revision)))
+        return finish('saved')
+      if (!latest && !resume && !same(sent.state, base.state)) return conflict()
+      // More typing while our change was confirmed. Save it against that
+      // revision only, never silently rebase over a different writer.
+    }
+  }
+
+  function flush() {
+    if (status === 'disposed' || status === 'conflict') return Promise.resolve(false)
+    if (!dirty) return Promise.resolve(true)
+    if (active) return active.promise
+    clearTimeout(timer)
+    const batch = {}
+    batch.promise = new Promise(resolve => { batch.resolve = resolve })
+    active = batch
+    drain(batch)
+    return batch.promise
+  }
+
+  function acceptServer() {
+    if (status !== 'conflict') return false
+    finish('saved')
+    return true
+  }
+
+  function keepMine() {
+    if (status !== 'conflict') return Promise.resolve(false)
+    status = 'pending'
+    return flush()
+  }
+
+  function dispose() {
+    if (status === 'disposed') return
+    status = 'disposed'
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', dispose)
+    active?.controller.abort()
+    active?.resolve(false)
+    active = null
+  }
+
+  if (signal?.aborted) dispose()
+  else signal?.addEventListener('abort', dispose, {once: true})
+  return {get view() { return view() }, edit, flush, retry: flush, receive, acceptServer, keepMine, dispose}
+}
+"#
+    source.push(draft_journal_source())
+    move source
+}

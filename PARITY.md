@@ -1,6 +1,6 @@
 # Comparing Plasma with Remix 3.5
 
-Plasma v0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.23. The development fixtures use `remix@3.5.0` and `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
+Plasma 0.1.0-alpha.3+workspace implements a subset of the Remix workflow in Blood 0.0.23. The development fixtures use `remix@3.5.0` and `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
 
 ## What to check before moving an app
 
@@ -9,6 +9,7 @@ Plasma v0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.23.
 | [Route matching and links](ROUTING.md) | 53 declarations, 191 requests, 59 links and 16 invalid declarations. The cases include precedence, HEAD and 405, nested optional segments, escaped dots and slashes, terminal wildcards, repeated search keys and URL generation. | Routes receive origin-form paths and queries. Host, protocol and port patterns are outside the API. The HTTP parser returns 400 for `/assets/sky.` and `/files/%ZZ.json` where the in-memory routers return 404. |
 | [File responses](FILES.md) | 90 inputs through `Router.fetch`, serial HTTP and concurrent HTTP. These compare methods, status, conditional requests, headers, ranges, coding selection and the decoded body. | Register each path explicitly. With an equal date in `If-Range`, Plasma returns the whole file and Remix returns a range. Plasma keeps its cache policy and any representation variation on 304, and sends `no-store` on errors. Only single ranges and buffered gzip are available. |
 | [Frames and navigation](FRAMES.md) | Compare frame handles, form fields and encodings, navigation, named targets, lazy reads and selected failure paths in Chromium, Firefox and WebKit. Compare the streamed shell, markers and completion order separately. | Mark links and forms explicitly. A whole-page update requires a matching view. Scripts and styles stay in place. A write must use the local redirect helper to request a follow-up GET. A replacement is limited to 256 KiB. |
+| [Reading JSON](JSON-ACTIONS.md) | Fifteen decoded results agree with a Remix route after form middleware in memory and through both HTTP servers. | Plasma checks the media type, charset and UTF-8 bytes. The comparison includes three stricter rejections. Use typed records to reject duplicate known fields. |
 | [Forms and actions](ACTIONS.md) | Named actions, validation, middleware order, redirects, conflicts, rejected writes, repeated controls and multipart forms. | Incoming bodies are buffered and the default limit is 8 KiB. The native HTTP parser can reject malformed targets before a handler runs. |
 | [Packages](PACKAGES.md) | Selected Fetch and SQLite workflows and the seven-lesson Cirrus app, including invalid inputs and journal writes. | The database layer exposes bound SQLite statements. A complete table API, schema tools and network database adapters remain separate work. |
 
@@ -16,6 +17,7 @@ The route compiler indexes literal paths and eligible prefixes. It holds capture
 
 ## Checks specific to Plasma
 
+- [Editing](EDITING.md) combines a typed conditional write, bounded SQLite history, browser drafts and server-sent events. The integration test races two writes and covers explicit conflict choices in all three browsers, reload recovery and a restart. These features have their own contracts.
 - **Harbour** exercises a fare update during a pending timetable, Back and Forward across two boards, a preserved trip note, a failed GET with no second attempt, and the full board without JavaScript. Frame lifecycle tests cover replacement, cancellation and restoration of an interrupted lazy read.
 - **Airspace** checks the generated disk and single-executable servers, a static subdirectory and a module worker with a page fallback. The replay checks compare the original IDs and observations by digest, all 288 timeline positions, interval coverage, interrupted reads and a corrupt cached part. These are application tests.
 - **The guides** compare the hosted and offline readers at four viewport widths. The browser checks measure the space reserved for screenshots before and after deferred loading.
@@ -29,6 +31,9 @@ blood run plasmac.main -- bundle
 python -B tests/routing.py
 python -B tests/routing.py --alloc
 python -B tests/files.py
+python -B tests/json_actions.py
+python -B tests/drafts.py
+python -B tests/draft_store.py
 python -B tests/frames.py
 python -B tests/streams.py
 python -B tests/airspace_delivery.py

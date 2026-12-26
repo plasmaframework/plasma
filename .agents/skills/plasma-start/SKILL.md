@@ -10,7 +10,7 @@ Check for `plasma.json` first. In an existing app, read its `entry`, `binary` an
 
 ## Obtain the CLI
 
-Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.23. A first build needs Git, a C toolchain and access to pinned packages. For an existing CLI, check that `plasma --version` prints `0.1.0-alpha.3`. Otherwise [download the matching ARM64 archive](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3) and check its SHA-256 against `SHA256SUMS`, or build from the root of a Plasma v0.1.0-alpha.3 checkout.
+Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.23. A first build needs Git, a C toolchain and access to pinned packages. Check that `plasma --version` prints `0.1.0-alpha.3+workspace`. The workspace features are available in this development checkout. To build its CLI, start from the Plasma source root.
 
 ```sh
 blood pkg fetch

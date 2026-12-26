@@ -2,11 +2,13 @@
 
 A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](https://docs.remix.run/) as its design reference. Define named routes, return HTML or JSON, and test the same request handler in memory or over HTTP.
 
-[Play the Airspace tour](https://plasmaweb.dev/globe/#tour) · [Airspace tutorial](https://plasmaweb.dev/airspace/) · [Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/) · [Download v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3)
+[Play the Airspace tour](https://plasmaweb.dev/globe/#tour) · [Airspace tutorial](https://plasmaweb.dev/airspace/) · [Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/)
 
 > **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.23/.github/SECURITY.md). Use disposable data and keep this out of production.
 
 ## Get started
+
+This development build reports `0.1.0-alpha.3+workspace`. Use [typed JSON actions](JSON-ACTIONS.md), [document revisions](REVISIONS.md) and [autosave with local recovery](EDITING.md) to edit a document from several clients. Build the CLI from this checkout for these features.
 
 Plasma **v0.1.0-alpha.3** adds [route patterns and reverse links](ROUTING.md), [conditional file responses](FILES.md) and [named frames](FRAMES.md). Watch [Airspace](#fly-around-earth-in-a-minute) start the tour from its first two hours of observations while the rest of the day downloads.
 
@@ -14,16 +16,12 @@ Try `plasma new harbour --stream` to change a fare without losing a trip note. T
 
 To develop apps, install [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
 
-For Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.3`, then [start a small app](#start-a-small-app).
-
 ### Build from source
 
-To build the CLI yourself, start in a new directory.
+Start at the root of this checkout.
 
 ```sh
 blood --version
-git clone --branch v0.1.0-alpha.3 https://github.com/plasmaframework/plasma.git
-cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
 blood run plasmac.main -- bundle
@@ -31,7 +29,7 @@ export PATH="$PWD/bin:$PATH"
 plasma --version
 ```
 
-Expect `0.1.0-alpha.3`. This builds a native CLI and two illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
+Expect `0.1.0-alpha.3+workspace`. This builds a native CLI and two illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
 
 ### Start a small app
 

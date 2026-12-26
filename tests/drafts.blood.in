@@ -1,0 +1,51 @@
+namespace app
+
+struct Note {
+    revision: u64 = 0,
+    state: str = "Start",
+}
+
+priv fn close(move notes: std.sync.Mutex<Note>) {
+    let _ = std.sync.Mutex.into_inner<Note>(move notes)
+}
+
+layer Notes(move notes: std.sync.Mutex<Note>): plasma.WorkerApp {
+    defer close(move notes)
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "module" { return req.drafts_script() }
+        if req.route == "editor" { return plasma.html("<!doctype html><title>Drafts</title><textarea></textarea>") }
+        std.sync.Mutex.with<Note, plasma.Response>(notes) { mut note =>
+            if req.route == "read" { return plasma.action_snapshot(note.revision, note.state) }
+            if req.header("X-Editor") != .Some("test") ||
+               req.header("Content-Type") != .Some("application/json") ||
+               req.header("Accept") != .Some("application/json") { return plasma.error(403, "Expected a draft") }
+            let change = req.json_action<str>(1_048_576)
+            match move change {
+                .Err(res) => move res,
+                .Ok(input) => {
+                    if input.revision != note.revision { return plasma.action_snapshot(note.revision, note.state, 409) }
+                    if input.state.trim().is_empty() { return plasma.error(422, "Write a note.") }
+                    if input.state == "redirect" { return plasma.redirect("/elsewhere", 307) }
+                    note.revision += 1
+                    note.state = input.state.clone()
+                    plasma.action_snapshot(note.revision, note.state)
+                },
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Notes(std.sync.Mutex.new<Note>(Note {})) } {
+        let routes = plasma.Router.new()
+        routes.max_body = 1_048_576
+        routes.add("GET", "/drafts.js", "module")
+        routes.add("GET", "/", "editor")
+        routes.add("GET", "/note", "read")
+        routes.add("POST", "/note", "write")
+        match plasma.serve_concurrent(routes, "Drafts", "127.0.0.1", 0, plasma.Workers { count: 2 }) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

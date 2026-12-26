@@ -13,6 +13,10 @@ Check the entry package’s `package.blood`, `workspace.blood` and `package.lock
 - For HTTP, provide `plasma.client.Live` at the app boundary. Build a `plasma.client.Request`, set reasonable `timeout_ms` and `max_response_bytes`, then call `plasma.client.fetch`. Handle transport errors separately from unsuccessful HTTP responses. Check `reply.ok()` before decoding.
 - For SQLite, open a private path outside public assets. Bind values with `?` placeholders and `plasma.sqlite.Value` variants. Use `execute`, `one` or `query`. Close the linear connection exactly once. A transaction callback commits on `.Ok` and rolls back on `.Err`. Check the affected row count when matching a version for an edit.
 
+For versioned documents, call `db.install_revisions()` during setup. Save with `db.save_document(collection, id, expected, body, metadata)` using JSON strings and zero for a new document. Keep the expected revision attached to the edit. Return the current snapshot with status 409 on a conflict. Restore a retained revision by copying it to a new one. A surrounding immediate transaction can combine a save with updates to application tables.
+
+For browser editing, serve `req.drafts_script()` and accept `req.json_action<T>()` in a direct POST. Set both the router and the action limit if the document can exceed 8 KiB. A same-origin check alone does not establish identity. The optional local draft journal stores unencrypted copies on the current device. Exercise stale writes from two tabs and reopen the database in tests.
+
 ## Exercise both packages locally
 
 In a starter with both flags, save this as `app/import_tests.blood` and run `plasma test`. The test uses a fake service and an in-memory database.

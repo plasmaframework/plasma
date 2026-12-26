@@ -1,0 +1,222 @@
+/// Versioned JSON documents share the caller's connection and transactions.
+/// The small head table allows a collection scan without loading any bodies.
+namespace plasma.sqlite
+
+@derive(std.Json, std.Eq)
+pub struct RevisionInfo {
+    pub id: str,
+    pub revision: u64,
+    pub updated_ms: i64,
+    pub metadata: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct Revision {
+    pub id: str,
+    pub revision: u64,
+    pub updated_ms: i64,
+    pub metadata: str,
+    pub body: str,
+}
+
+pub enum RevisionWrite { Saved(Revision), Conflict(Revision), Missing }
+
+priv const MAX_REVISION: u64 = 9_007_199_254_740_991
+priv const HEADS: str = """
+CREATE TABLE plasma_documents(
+    collection TEXT NOT NULL,
+    id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
+    updated_ms INTEGER NOT NULL,
+    metadata TEXT NOT NULL,
+    PRIMARY KEY(collection,id)
+)
+"""
+priv const REVISIONS: str = """
+CREATE TABLE plasma_revisions(
+    collection TEXT NOT NULL,
+    id TEXT NOT NULL,
+    revision INTEGER NOT NULL CHECK(revision BETWEEN 1 AND 9007199254740991),
+    updated_ms INTEGER NOT NULL,
+    metadata TEXT NOT NULL,
+    body TEXT NOT NULL,
+    PRIMARY KEY(collection,id,revision)
+)
+"""
+
+/// Install both tables or verify the existing pair. Leave unrelated tables,
+/// user_version, journal mode and connection options alone.
+pub fn Database.install_revisions(mut db: Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    db.transaction_immediate() { mut tx =>
+        let tables = tx.query("SELECT sql FROM sqlite_schema WHERE name IN ('plasma_documents','plasma_revisions') ORDER BY name", [])?
+        if tables.is_empty() {
+            let _ = tx.execute(HEADS, [])?
+            let _ = tx.execute(REVISIONS, [])?
+        } else if tables.len() != 2 || tables[0].values[0].as_str() != .Some(HEADS) ||
+                  tables[1].values[0].as_str() != .Some(REVISIONS) {
+            return .Err("Missing or incompatible Plasma document tables")
+        }
+        .Ok(())
+    }
+}
+
+priv fn check_name(name: str) -> Result<(), str> {
+    if name.is_empty() || name.len() > 128 || name.contains("\0") {
+        return .Err("Expected a collection or document id of 1 to 128 bytes without NUL")
+    }
+    .Ok(())
+}
+
+// Validate exactly one value without allocating a JSON tree, reordering
+// object keys or converting numbers through floating point.
+priv fn check_json(text: str, limit: u64) -> Result<(), str> {
+    if text.len() > limit { return .Err("JSON exceeds $limit bytes") }
+    let cursor = std.json.Pull.with_surrogates(text, .Reject)
+    if (try cursor.skip_value()).is_err() || !cursor.at_end() {
+        return .Err("Expected a JSON value")
+    }
+    .Ok(())
+}
+
+priv fn revision_number(row: Row, index: u64) -> Result<u64, str> {
+    let n = row.values[index].as_i64() ?? 0
+    if n < 1 || n.to_u64() > MAX_REVISION { return .Err("Invalid document revision") }
+    .Ok(n.to_u64())
+}
+
+priv fn revision_info(row: Row) -> Result<RevisionInfo, str> {
+    let id = row.values[0].as_str() ?? { return .Err("Missing document id") }
+    let revision = revision_number(row, 1)?
+    let updated_ms = row.values[2].as_i64() ?? { return .Err("Missing revision timestamp") }
+    let metadata = row.values[3].as_str() ?? { return .Err("Missing document metadata") }
+    check_name(id)?
+    check_json(metadata, 4096)?
+    .Ok(RevisionInfo { id, revision, updated_ms, metadata })
+}
+
+priv fn revision_from_row(item: Option<Row>) -> Result<Option<Revision>, str> {
+    let .Some(row) = item else { return .Ok(.None) }
+    let info = revision_info(row)?
+    let body = row.values[4].as_str() ?? { return .Err("Missing document body") }
+    check_json(body, 1_048_576)?
+    .Ok(.Some(Revision {
+        id: info.id.clone(), revision: info.revision, updated_ms: info.updated_ms,
+        metadata: info.metadata.clone(), body,
+    }))
+}
+
+priv fn summaries(rows: Vec<Row>) -> Result<Vec<RevisionInfo>, str> {
+    let items: Vec<RevisionInfo> = Vec.with_capacity(rows.len())
+    for row in rows { items.push(revision_info(row)?) }
+    .Ok(move items)
+}
+
+/// Return the newest surviving revision. A JSON null body is still a document.
+pub fn Database.document(mut db: Database, collection: str, id: str)
+    -> Result<Option<Revision>, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_name(collection)?
+    check_name(id)?
+    let sql = "SELECT id,revision,updated_ms,metadata,body FROM plasma_revisions WHERE collection=? AND id=? ORDER BY revision DESC LIMIT 1"
+    revision_from_row(db.one(sql, [.Text(collection.clone()), .Text(id.clone())])?)
+}
+
+/// Return None for an absent document or a revision outside the retained window.
+pub fn Database.document_at(mut db: Database, collection: str, id: str, revision: u64)
+    -> Result<Option<Revision>, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_name(collection)?
+    check_name(id)?
+    if revision == 0 || revision > MAX_REVISION { return .Err("Invalid document revision") }
+    let sql = "SELECT id,revision,updated_ms,metadata,body FROM plasma_revisions WHERE collection=? AND id=? AND revision=?"
+    revision_from_row(db.one(sql, [.Text(collection.clone()), .Text(id.clone()), .Int(revision.to_i64())])?)
+}
+
+/// Ordered by id, with an exclusive cursor. Pass the final id as the next cursor.
+pub fn Database.documents(mut db: Database, collection: str, after: str = "", limit: u64 = 200)
+    -> Result<Vec<RevisionInfo>, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_name(collection)?
+    if !after.is_empty() { check_name(after)? }
+    if limit == 0 || limit > 1000 { return .Err("Expected a page size from 1 to 1000") }
+    let sql = "SELECT id,revision,updated_ms,metadata FROM plasma_documents WHERE collection=? AND id>? ORDER BY id LIMIT ?"
+    summaries(db.query(sql, [.Text(collection.clone()), .Text(after.clone()), .Int(limit.to_i64())])?)
+}
+
+/// Newest first, including the current revision. Wall timestamps need not be unique.
+pub fn Database.history(mut db: Database, collection: str, id: str)
+    -> Result<Vec<RevisionInfo>, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_name(collection)?
+    check_name(id)?
+    let sql = "SELECT id,revision,updated_ms,metadata FROM plasma_revisions WHERE collection=? AND id=? ORDER BY revision DESC LIMIT 100"
+    summaries(db.query(sql, [.Text(collection.clone()), .Text(id.clone())])?)
+}
+
+priv fn append_revision(mut db: Database, collection: str, id: str, expected: u64,
+                        body: str, metadata: str, keep: u64) -> Result<RevisionWrite, str> needs { std.sys.Fs, std.sys.Clock } {
+    if expected >= MAX_REVISION { return .Err("Document revision limit reached") }
+    let revision = expected + 1
+    let updated_ms = std.sys.Clock.wall().ns / 1_000_000
+    let insert = "INSERT INTO plasma_revisions(collection,id,revision,updated_ms,metadata,body) VALUES(?,?,?,?,?,?)"
+    let changed = db.execute(insert, [
+        .Text(collection.clone()), .Text(id.clone()), .Int(revision.to_i64()), .Int(updated_ms),
+        .Text(metadata.clone()), .Text(body.clone()),
+    ])?
+    if changed != 1 { return .Err("Cannot append document revision") }
+    let head = if expected == 0 {
+        db.execute("INSERT INTO plasma_documents(collection,id,revision,updated_ms,metadata) VALUES(?,?,?,?,?)",
+            [.Text(collection.clone()), .Text(id.clone()), .Int(1), .Int(updated_ms), .Text(metadata.clone())])?
+    } else {
+        db.execute("UPDATE plasma_documents SET revision=?,updated_ms=?,metadata=? WHERE collection=? AND id=? AND revision=?",
+            [.Int(revision.to_i64()), .Int(updated_ms), .Text(metadata.clone()),
+             .Text(collection.clone()), .Text(id.clone()), .Int(expected.to_i64())])?
+    }
+    if head != 1 { return .Err("Cannot advance document revision") }
+    if revision > keep {
+        let _ = db.execute("DELETE FROM plasma_revisions WHERE collection=? AND id=? AND revision<=?",
+            [.Text(collection.clone()), .Text(id.clone()), .Int((revision - keep).to_i64())])?
+    }
+    .Ok(.Saved(Revision {
+        id: id.clone(), revision, updated_ms, metadata: metadata.clone(), body: body.clone(),
+    }))
+}
+
+priv fn write_revision(mut db: Database, collection: str, id: str, expected: u64,
+                       body: str, metadata: str, source: Option<u64>, keep: u64)
+    -> Result<RevisionWrite, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_name(collection)?
+    check_name(id)?
+    if expected > MAX_REVISION { return .Err("Invalid document revision") }
+    if keep == 0 || keep > 100 { return .Err("Keep between 1 and 100 revisions") }
+    db.transaction_immediate() { mut tx =>
+        let head = tx.one("SELECT revision FROM plasma_documents WHERE collection=? AND id=?",
+            [.Text(collection.clone()), .Text(id.clone())])?
+        if head is .Some(row) {
+            let latest = revision_number(row, 0)?
+            if expected != latest {
+                let .Some(current) = tx.document_at(collection, id, latest)? else { return .Err("Missing head revision") }
+                return .Ok(.Conflict(current))
+            }
+        } else if expected != 0 { return .Ok(.Missing) }
+        if source is .Some(version) {
+            let .Some(old) = tx.document_at(collection, id, version)? else { return .Ok(.Missing) }
+            return append_revision(mut tx, collection, id, expected, old.body, old.metadata, keep)
+        }
+        append_revision(mut tx, collection, id, expected, body, metadata, keep)
+    }
+}
+
+/// Create with expected=0, otherwise require the caller's last observed revision.
+/// Every accepted save advances the revision, including byte-identical writes.
+pub fn Database.save_document(mut db: Database, collection: str, id: str, expected: u64,
+                              body: str, metadata: str = "{}", keep: u64 = 30)
+    -> Result<RevisionWrite, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_json(body, 1_048_576)?
+    check_json(metadata, 4096)?
+    write_revision(mut db, collection, id, expected, body, metadata, .None, keep)
+}
+
+/// Copy a retained body and its metadata to a new revision after checking the head.
+pub fn Database.restore_document(mut db: Database, collection: str, id: str, expected: u64,
+                                 source: u64, keep: u64 = 30)
+    -> Result<RevisionWrite, str> needs { std.sys.Fs, std.sys.Clock } {
+    if source == 0 || source > MAX_REVISION { return .Err("Invalid source revision") }
+    write_revision(mut db, collection, id, expected, "", "", .Some(source), keep)
+}

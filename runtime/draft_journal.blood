@@ -1,0 +1,67 @@
+namespace plasma
+
+/// Optional browser-local recovery for the drafts module. Never choose a
+/// version on the user's behalf. A second editor has its own storage key.
+fn draft_journal_source() -> str {
+    r#"
+export function createDraftJournal({namespace, storage, onError = () => {}} = {}) {
+  function name(value) {
+    if (typeof value !== 'string' || !value.length || value.length > 512)
+      throw TypeError('Expected a nonempty draft name of at most 512 characters')
+    return encodeURIComponent(value)
+  }
+  const prefix = 'plasma:draft:1:' + name(namespace) + ':'
+  const nonce = () => Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    v => v.toString(16).padStart(2, '0')).join('')
+  const writer = nonce()
+  const key = (id, owner = writer) => prefix + name(id) + ':' + owner
+  function access(work, fallback = false) {
+    try { return work(storage ?? globalThis.localStorage) }
+    catch (error) { onError(error); return fallback }
+  }
+  function parse(k, value) {
+    if (!value) return null
+    try {
+      const item = JSON.parse(value)
+      if (typeof item.writer !== 'string' || !/^[a-f0-9]{32}$/.test(item.writer) ||
+          typeof item.token !== 'string' || !/^[a-f0-9]{32}$/.test(item.token) ||
+          !Number.isSafeInteger(item.updated) || item.updated < 0 ||
+          key(item.id, item.writer) !== k) return null
+      return {id:item.id, writer:item.writer, token:item.token, updated:item.updated, ...snapshot(item)}
+    } catch { return null }
+  }
+  function remember(id, revision, state) {
+    const k = key(id)
+    const data = JSON.stringify({id, ...snapshot({revision, state}), writer, token:nonce(), updated:Date.now()})
+    return access(store => { store.setItem(k, data); return true })
+  }
+  function forget(id) {
+    const k = key(id)
+    return access(store => { store.removeItem(k); return true })
+  }
+  function entries() {
+    return access(store => {
+      const result = []
+      for (let i = 0, count = store.length; i < count; i++) {
+        const k = store.key(i)
+        if (!k?.startsWith(prefix)) continue
+        const entry = parse(k, store.getItem(k))
+        if (entry) result.push(entry)
+      }
+      return result.sort((a, b) => b.updated - a.updated)
+    }, [])
+  }
+  function discard(entry) {
+    if (typeof entry?.writer !== 'string' || !/^[a-f0-9]{32}$/.test(entry.writer)) return false
+    const k = key(entry.id, entry.writer)
+    return access(store => {
+      const saved = parse(k, store.getItem(k))
+      if (!saved || saved.token !== entry.token) return false
+      store.removeItem(k)
+      return true
+    })
+  }
+  return {remember, forget, entries, discard, writer}
+}
+"#
+}
