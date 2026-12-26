@@ -260,9 +260,7 @@ priv fn frame_client_source() -> str {
       frame.handle.dispatchEvent(start)
       if (signal.aborted) return signal
       const { body, redirect } = await resolveFrame(input, frame.name, signal, visit.referrer)
-      if (redirect && !signal.aborted) frame.src = redirect
-      await renderFrame(frame, body, signal, visit)
-      if (redirect && !signal.aborted) visit.redirect?.(redirect)
+      await renderFrame(frame, body, signal, visit, redirect)
       return signal
     } catch (error) {
       if (signal.aborted) return signal
@@ -299,7 +297,7 @@ priv fn frame_client_source() -> str {
     }
     return /^(?:<!doctype\b|<html(?=[\s/>]))/i.test(markup.slice(index))
   }
-  async function renderFrame(frame, content, signal, visit) {
+  async function renderFrame(frame, content, signal, visit, redirect) {
     const frames = registry()
     const parser = new DOMParser()
     const decoder = new TextDecoder('utf-8', { fatal:true })
@@ -321,6 +319,7 @@ priv fn frame_client_source() -> str {
           if (matches.length > 1 || !fragment && !matches.length) throw Error('Different frame')
           const next = matches[0] || doc.body
           frames.index(next, doc)
+          if (redirect) frame.src = redirect
           const region = document.createDocumentFragment()
           region.append(...next.childNodes)
           const root = frame.root
@@ -331,6 +330,16 @@ priv fn frame_client_source() -> str {
               old.dataset.plasmaView !== incoming[0].dataset.plasmaView) throw new IncompatibleView('Different document')
           const next = incoming[0]
           frames.index(next, doc)
+          // Relative controls and canonical metadata need the final URL on
+          // first paint. Wait for a compatible shell, never for its tail.
+          if (redirect) {
+            // replaceState itself aborts the initiating Navigation API event.
+            // From here the frame owns this stream, including deferred data.
+            visit.committed = true
+            frame.src = redirect
+            visit.redirect?.(redirect)
+            if (!current()) return
+          }
           superseded = true
           initial.clear()
           replaceRegion([old], next, () => old.replaceWith(next))

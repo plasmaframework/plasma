@@ -251,6 +251,54 @@ def writes(browser, origin):
         ], requests
 
 
+def redirected_shell(page, origin):
+    """Relative metadata and controls must use the final URL at the shell commit."""
+    visits = []
+    name = page.locator('[data-plasma-view]').get_attribute('data-plasma-view')
+
+    def respond(route):
+        path = urlsplit(route.request.url).path
+        visits.append((path, route.request.method))
+        if path.startswith('/orders/'):
+            destination = '/receipts/42' if path == '/orders/save' else '/receipts/bad'
+            route.fulfill(status=204, headers={'X-Plasma-Redirect': destination})
+            return
+        view = name if path == '/receipts/42' else 'incompatible'
+        route.fulfill(content_type='text/html', body=f'''<!doctype html>
+          <head><title>Receipt</title><link rel="canonical" href="42"></head>
+          <body><main data-plasma-view="{view}"><a id="edit" href="edit">Edit</a></main></body>
+          </html><!-- rmx:flush document -->''')
+
+    page.route('**/orders/*', respond)
+    page.route('**/receipts/*', respond)
+    page.evaluate("""() => {
+      addEventListener('plasma:error', e => document.documentElement.dataset.receiptError = e.detail.message)
+      const observer = new MutationObserver(() => {
+        const edit = document.getElementById('edit')
+        if (!edit) return
+        observer.disconnect()
+        window.receipt = [location.href, edit.href, document.querySelector('link[rel=canonical]')?.href]
+      })
+      observer.observe(document.body, {childList:true, subtree:true})
+      const form = document.createElement('form')
+      form.method = 'post'
+      form.setAttribute('data-plasma-nav','')
+      form.action = '/orders/bad'
+      document.body.append(form)
+      window.order = form
+      form.requestSubmit()
+    }""")
+    expect(page.locator('html')).to_have_attribute('data-receipt-error', 'Different document')
+    expect(page).to_have_url(origin + '/orders/bad')
+    expect(page.locator('#edit')).to_have_count(0)
+    page.evaluate("() => { order.action = '/orders/save'; order.requestSubmit() }")
+    expect(page.locator('#edit')).to_have_text('Edit')
+    values = page.evaluate('window.receipt')
+    assert values == [origin + '/receipts/' + leaf for leaf in ('42', 'edit', '42')], values
+    assert visits == [('/orders/bad', 'POST'), ('/receipts/bad', 'GET'),
+                      ('/orders/save', 'POST'), ('/receipts/42', 'GET')], visits
+
+
 def controls(browser, origin):
     with session(browser, origin, {}) as (page, requests):
         page.evaluate("""() => {
@@ -332,6 +380,8 @@ def check(app):
                     ownership(browser, origin)
                     lifecycle(browser, origin)
                     writes(browser, origin)
+                    with session(browser, origin, {}) as (page, _):
+                        redirected_shell(page, origin)
                     controls(browser, origin)
                     enhancement(browser, origin)
                     print(engine.name, browser.version,
