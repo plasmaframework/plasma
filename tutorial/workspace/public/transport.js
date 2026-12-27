@@ -1,6 +1,8 @@
 // Studio replaces this module with its browser-local adapter. Only the
 // native server can mark a response private and supply a per-session token.
-const member = document.body.dataset.folioPrivate ? document.body.dataset : null
+// The Markdown and CSV converters also use the model outside a browser.
+const profile = globalThis.document?.body?.dataset
+const member = profile?.folioPrivate ? profile : null
 export const networked = true
 export const asset = name => '/' + name
 export const media = id => '/api/media/' + id
