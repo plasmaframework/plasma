@@ -1,0 +1,115 @@
+/// Register named collection and singleton routes using the router's normal index.
+namespace plasma
+
+pub struct ResourceOptions {
+    /// Collection member capture, without the leading colon.
+    pub param: str = "id",
+    /// A present but empty list selects no actions. Use at most one filter.
+    pub only: Option<Vec<str>> = .None,
+    pub exclude: Option<Vec<str>> = .None,
+    /// Map a standard action to a local name. The HTTP method and path stay the same.
+    pub names: Vec<Param> = [],
+}
+
+priv fn resource_identifier(value: str, label: bool) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    let bytes: [u8] = value
+    if !identifier_begin(bytes[0]) { return false }
+    for i in 1..bytes.len() {
+        if !identifier_tail(bytes[i]) && !(label && bytes[i] == '-') { return false }
+    }
+    true
+}
+
+priv fn resource_filter(filter: Option<Vec<str>>, actions: Vec<str>) -> Result<(), str> {
+    if filter is .Some(items) {
+        if items.len() > 32 { return .Err("Too many resource selectors") }
+        for item in items {
+            if !actions.contains(item) { return .Err("Unknown resource action") }
+        }
+    }
+    .Ok(())
+}
+
+// Preflight every selected action, including the outer group and the shared
+// source budget. An invalid member must not leave a working index link.
+priv fn resource_plan(router: Router, base: str, name: str, options: ResourceOptions,
+                      many: bool, mut bytes: u64) -> Result<Vec<Route>, str> {
+    if !resource_identifier(name, true) { return .Err("Invalid resource name") }
+    if !resource_identifier(options.param, false) || (!many && options.param != "id") {
+        return .Err("Invalid resource parameter")
+    }
+    if options.only.is_some() && options.exclude.is_some() {
+        return .Err("Cannot combine only and exclude on $name")
+    }
+    if compile_route(base).is_none() || (!router.base.is_empty() && compile_route(nested_path(router, base)).is_none()) {
+        return .Err("Invalid resource pattern")
+    }
+    let actions: Vec<str> = []
+    if many { actions.push("index") }
+    for action in ["new", "show", "create", "edit", "update", "destroy"] { actions.push(action.clone()) }
+    resource_filter(options.only, actions)?
+    resource_filter(options.exclude, actions)?
+    if options.names.len() > actions.len() { return .Err("Too many resource aliases") }
+    let renamed: Vec<str> = []
+    for pair in options.names {
+        if !actions.contains(pair.name) || renamed.contains(pair.name) || !resource_identifier(pair.value, true) {
+            return .Err("Invalid resource alias on $name")
+        }
+        renamed.push(pair.name.clone())
+    }
+
+    let member = if many { "/:${options.param}" } else { "/" }
+    let used: Vec<str> = []
+    let rules: Vec<Route> = []
+    for action in actions {
+        if options.only is .Some(items) && !items.contains(action) { continue }
+        if options.exclude is .Some(items) && items.contains(action) { continue }
+        let label = lookup(options.names, action) ?? action.clone()
+        let local = "$name.$label"
+        let full = "${router.scope}$local"
+        if used.contains(full) || router.index.names.lookup(full).is_some() {
+            return .Err("Duplicate resource action $full")
+        }
+        used.push(move full)
+        let method = match action {
+            "create" => "POST",
+            "update" => "PUT",
+            "destroy" => "DELETE",
+            _ => "GET",
+        }
+        let path = match action {
+            "index" | "create" => join_patterns(base, "/")?,
+            "new" => join_patterns(base, "/new")?,
+            "edit" => join_patterns(base, if many { "$member/edit" } else { "/edit" })?,
+            _ => join_patterns(base, member)?,
+        }
+        let rule = prepare_route(router, method, path, local, mut bytes)?
+        rules.push(move rule)
+    }
+    .Ok(move rules)
+}
+
+priv fn register_resource(mut router: Router, base: str, name: str, options: ResourceOptions, many: bool) {
+    if !router.problem.is_empty() { return }
+    let bytes = router.index.source_bytes
+    match resource_plan(router, base, name, options, many, mut bytes) {
+        .Err(message) => { router.problem = move message },
+        .Ok(rules) => {
+            router.index.source_bytes = bytes
+            for rule in move rules { install_route(mut router, move rule) }
+        },
+    }
+}
+
+/// Index and create use the base. Show, update and destroy take a member ID.
+/// New and edit are GET pages. Updates use PUT.
+pub fn Router.resources(mut router: Router, base: str, name: str, options: ResourceOptions = ResourceOptions {}) {
+    register_resource(mut router, base, name, options, true)
+}
+
+/// A singleton has no index or member ID. Show, create, update and destroy
+/// operate on the base URL. The new and edit pages are its children.
+pub fn Router.resource(mut router: Router, base: str, name: str, options: ResourceOptions = ResourceOptions {}) {
+    register_resource(mut router, base, name, options, false)
+}

@@ -1,0 +1,129 @@
+namespace plasma
+
+test "resource defaults keep literal pages, member methods and singleton pages distinct" {
+    let router = Router.new()
+    router.resources("/cards", "cards")
+    router.resource("/profile", "profile")
+    assert router.validate().is_ok()
+    assert router.routes.len() == 13
+    assert router.href("cards.index", []) == .Some("/cards")
+    assert router.href("cards.show", []).is_none()
+    assert router.href("cards.edit", [Param { name: "id", value: "a/b.c" }]) == .Some("/cards/a%2Fb%2Ec/edit")
+    assert router.href("profile.index", []).is_none()
+    assert router.href("profile.show", []) == .Some("/profile")
+    assert router.href("profile.update", []) == .Some("/profile")
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        expect_route(router, "GET", "/cards/new", 200, "cards.new")
+        expect_route(router, "PUT", "/cards/new", 200, "cards.update")
+        expect_route(router, "PATCH", "/cards/42", 405, "Method Not Allowed: PATCH", "GET, HEAD, PUT, DELETE")
+        expect_route(router, "POST", "/cards", 200, "cards.create")
+        expect_route(router, "GET", "/profile/edit", 200, "profile.edit")
+        expect_route(router, "DELETE", "/profile", 200, "profile.destroy")
+        expect_route(router, "GET", "/profile/42", 404, "Not Found: /profile/42")
+    }
+}
+
+test "resource selectors keep standard order, child paths and sibling names" {
+    let router = Router.new()
+    router.group("/teams/:team", "teams") { mut team =>
+        team.resources("/cards?mode=board", "cards", ResourceOptions {
+            param: "card", only: .Some(["update", "show", "index", "show"]),
+            names: [Param { name: "update", value: "save-card" }],
+        })
+        team.resource("/", "home", ResourceOptions { exclude: .Some(["destroy"]) })
+        team.add("GET", "/about", "about")
+    }
+    router.resources("/empty", "empty", ResourceOptions { only: .Some([]) })
+    router.add("GET", "/outside", "outside")
+    assert router.validate().is_ok()
+    assert router.routes.len() == 10
+    assert router.routes[0].name == "teams.cards.index"
+    assert router.routes[1].name == "teams.cards.show"
+    assert router.routes[2].name == "teams.cards.save-card"
+    let args = [Param { name: "team", value: "north" }, Param { name: "card", value: "45" }]
+    assert router.href("teams.cards.save-card", args) == .Some("/teams/north/cards/45?mode=board")
+    assert router.href("teams.cards.update", args).is_none()
+    assert router.href("teams.home.destroy", args).is_none()
+    assert router.href("teams.home.show", args) == .Some("/teams/north")
+    assert router.href("teams.about", args) == .Some("/teams/north/about")
+    assert router.href("outside", []) == .Some("/outside")
+    assert router.href("empty.index", []).is_none()
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        expect_route(router, "GET", "/teams/north/cards/new?mode=board", 200, "teams.cards.show")
+        expect_route(router, "PUT", "/teams/north/cards/45?mode=board", 200, "teams.cards.save-card")
+        expect_route(router, "GET", "/teams/north/cards/45", 404, "Not Found: /teams/north/cards/45")
+    }
+}
+
+test "resource declaration mistakes do not install a partial map" {
+    let many: Vec<ResourceOptions> = [
+        ResourceOptions { only: .Some([]), exclude: .Some([]) },
+        ResourceOptions { param: "" },
+        ResourceOptions { param: "id/path" },
+        ResourceOptions { param: "id?filter" },
+        ResourceOptions { only: .Some(["patch"]) },
+        ResourceOptions { exclude: .Some(["missing"]) },
+        ResourceOptions { names: [Param { name: "destroy", value: "update" }] },
+        ResourceOptions { names: [Param { name: "new", value: "open.form" }] },
+        ResourceOptions { names: [Param { name: "other", value: "read" }] },
+        ResourceOptions { names: [Param { name: "show", value: "one" }, Param { name: "show", value: "two" }] },
+    ]
+    for options in many {
+        let router = Router.new()
+        router.resources("/cards", "cards", options)
+        assert router.validate().is_err()
+        assert router.routes.is_empty()
+        assert router.index.source_bytes == 0
+    }
+    let singleton = Router.new()
+    singleton.resource("/account", "profile", ResourceOptions { only: .Some(["index"]) })
+    assert singleton.validate().is_err()
+    let duplicate = Router.new()
+    duplicate.add("GET", "/before", "cards.destroy")
+    duplicate.resources("/cards", "cards")
+    assert duplicate.validate().is_err()
+    assert duplicate.routes.len() == 1
+    assert duplicate.href("cards.index", []).is_none()
+    assert duplicate.href("cards.destroy", []) == .Some("/before")
+    let child = Router.new()
+    child.group("/teams/:id", "teams") { mut team => team.resources("/cards", "cards") }
+    assert child.validate().is_err()
+    assert child.routes.is_empty()
+    let almost = Router.new()
+    almost.index.source_bytes = 16_777_206
+    almost.resources("/cards", "cards")
+    assert almost.validate().is_err()
+    assert almost.index.source_bytes == 16_777_206
+    assert almost.routes.is_empty()
+}
+
+test "resource labels and selectors enforce the documented boundaries" {
+    let key = ""
+    let choices: Vec<str> = []
+    for _ in 0..128 { key.push("a") }
+    for _ in 0..32 { choices.push("show") }
+    let options = ResourceOptions {
+        param: key.clone(), only: .Some(choices.clone()),
+        names: [Param { name: "show", value: key.clone() }],
+    }
+    let router = Router.new()
+    router.resources("/cards", key, options)
+    assert router.validate().is_ok()
+    assert router.routes.len() == 1
+    assert router.href("$key.$key", [Param { name: key.clone(), value: "42" }]) == .Some("/cards/42")
+    choices.push("show")
+    let crowded = Router.new()
+    crowded.resources("/cards", "cards", ResourceOptions { only: .Some(move choices) })
+    assert crowded.validate().is_err()
+    key.push("a")
+    for name in ["", "group.one", "1leading", key.clone()] {
+        let invalid = Router.new()
+        invalid.resource("/account", name)
+        assert invalid.validate().is_err()
+    }
+    let bare = Router.new()
+    bare.group("/teams", "teams") { mut team =>
+        team.resources("//other", "cards", ResourceOptions { only: .Some([]) })
+    }
+    assert bare.validate().is_err()
+}

@@ -6,7 +6,9 @@ A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](ht
 
 > **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md). Use disposable data and keep this out of production.
 
-**Development checkout.** Build the CLI here to try the session, migration, table and hot update APIs. The published alpha.3 downloads and tagged sources predate those changes. See the [comparison scope](PARITY.md) before moving an app.
+**Development checkout.** Use a CLI built from this checkout for the examples below. The published alpha.3 downloads predate the new APIs. See [the comparison with Remix](PARITY.md) for tested behaviour and remaining differences.
+
+For a record editor, [register a collection or singleton](ROUTING.md#register-a-collection-or-a-singleton), [filter the rows](PREDICATES.md) and [confirm a change](DIALOGS.md). If many clients edit the same journal, see how [Cirrus shares a commit](REVISION-WORKER.md) while checking each version.
 
 ## Get started
 

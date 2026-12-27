@@ -81,25 +81,40 @@ priv fn nested_path(router: Router, path: str) -> str {
     "${router.base}$path"
 }
 
+// Resource groups stage several routes before changing the index. Use
+// exactly the same validation, budget and name scoping for a single add.
+priv fn prepare_route(router: Router, method: str, path: str, action: str, mut bytes: u64) -> Result<Route, str> {
+    let pattern = nested_path(router, path)
+    let name = "${router.scope}$action"
+    if !valid_method(method) || action.is_empty() || bytes + pattern.len() > 16_777_216 {
+        return .Err("Invalid route $method $pattern ($name)")
+    }
+    let .Some(program) = compile_route(pattern) else {
+        return .Err("Invalid route pattern $pattern ($name)")
+    }
+    bytes += pattern.len()
+    .Ok(Route { method: method.clone(), name, program, previous: 0 })
+}
+
+priv fn install_route(mut router: Router, move rule: Route) {
+    let id = router.routes.len() + 1
+    if router.index.names.lookup(rule.name).is_none() { let _ = router.index.names.put(rule.name.clone(), id) }
+    rule.previous = index_route(mut router.index, rule.program, id)
+    router.routes.push(move rule)
+}
+
 /// Register an origin-form pattern. Optional groups, affixes, variables,
 /// terminal wildcards and search constraints share one compiled declaration.
 pub fn Router.add(mut router: Router, method: str, path: str, action: str) {
     if router.problem.len() > 0 { return }
-    let pattern = nested_path(router, path)
-    let name = "${router.scope}$action"
-    if !valid_method(method) || action.is_empty() || router.index.source_bytes + pattern.len() > 16_777_216 {
-        router.problem = "Invalid route $method $pattern ($name)"
-        return
+    let bytes = router.index.source_bytes
+    match prepare_route(router, method, path, action, mut bytes) {
+        .Err(message) => { router.problem = move message },
+        .Ok(rule) => {
+            router.index.source_bytes = bytes
+            install_route(mut router, move rule)
+        },
     }
-    let .Some(program) = compile_route(pattern) else {
-        router.problem = "Invalid route pattern $pattern ($name)"
-        return
-    }
-    router.index.source_bytes += pattern.len()
-    let id = router.routes.len() + 1
-    if router.index.names.lookup(name).is_none() { let _ = router.index.names.put(name.clone(), id) }
-    let previous = index_route(mut router.index, program, id)
-    router.routes.push(Route { method: method.clone(), name, program, previous })
 }
 
 /// The file path comes exclusively from the trusted application manifest.

@@ -304,3 +304,61 @@ priv fn route_link(program: RoutePattern, params: [Param], search: [Param]) -> O
     add_search(mut path, program, search)
     .Some(move path)
 }
+
+// Remove one structural slash, even inside trailing optionals. Escaped
+// delimiters are text tokens. Remove only groups emptied by this change.
+priv fn mount_prefix(source: str, end: u64, tokens: [RouteToken]) -> str {
+    let limit = tokens.len()
+    while limit > 1 && tokens[limit - 1].op == .Close { limit -= 1 }
+    if limit <= 1 || tokens[limit - 1].op != .Slash { return source[0..end].clone() }
+    let left = limit - 1
+    let right = limit
+    let after = end - (tokens.len() - limit)
+    let before = after - 1
+    while left > 1 && right < tokens.len() && tokens[left - 1].op == .Open && tokens[right].op == .Close {
+        left -= 1
+        right += 1
+        before -= 1
+        after += 1
+    }
+    let prefix = source[0..before].clone()
+    prefix.push(source[after..end])
+    prefix
+}
+
+/// Compose two local route declarations before registration. Both take
+/// a leading slash. A root child retains its parent's path. Required
+/// search values from both sides are merged in first-seen key order.
+pub fn join_patterns(base: str, child: str) -> Result<str, str> {
+    let .Some(parent) = compile_route(base) else { return .Err("Invalid parent route pattern") }
+    let .Some(next) = compile_route(child) else { return .Err("Invalid child route pattern") }
+    let a = base.find("?") ?? base.len()
+    let b = child.find("?") ?? child.len()
+    let path = if a == 1 {
+        child[0..b].clone()
+    } else if b == 1 {
+        base[0..a].clone()
+    } else {
+        let prefix = mount_prefix(base, a, parent.tokens)
+        let i = 1u64
+        while i < next.tokens.len() && next.tokens[i].op == .Open { i += 1 }
+        let start = if i < next.tokens.len() && next.tokens[i].op == .Slash { 1u64 } else { 0u64 }
+        prefix.push(child[start..b])
+        move prefix
+    }
+
+    // Reparse the combined path and search using the same rules as add.
+    // This also rejects a repeated capture or a now non-terminal wildcard.
+    let size = path.len()
+    if a < base.len() { path.push(base[a..]) }
+    if b < child.len() {
+        path.push(if a < base.len() { "&" } else { "?" })
+        path.push(child[b + 1..])
+    }
+    let .Some(program) = compile_route(path) else { return .Err("Invalid joined route pattern") }
+    if path.len() == size { return .Ok(move path) }
+    let canonical = path[0..size].clone()
+    add_search(mut canonical, program, [])
+    if canonical.len() > 65_536 { return .Err("Joined route pattern exceeds 65536 bytes") }
+    .Ok(move canonical)
+}

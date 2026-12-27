@@ -2,10 +2,11 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 from tempfile import TemporaryDirectory
@@ -31,7 +32,9 @@ def request(origin, row):
 
 def compare(row, actual, adapter):
     action = actual['action']
-    wire_head = adapter == 'HTTP' and row['method'] == 'HEAD'
+    assert adapter in ('Router.fetch', 'serial HTTP', 'concurrent HTTP')
+    wire = adapter != 'Router.fetch'
+    wire_head = wire and row['method'] == 'HEAD'
     if action:
         assert bool(actual['body']) == (row['body'] and not wire_head), (adapter, row, actual)
     params = json.loads(actual['body']) if action and actual['body'] else {}
@@ -39,49 +42,87 @@ def compare(row, actual, adapter):
     expected = {k: row[k] for k in actual}
     if wire_head:
         expected['params'] = {}
-    # Blood checks segment endings and malformed escapes before dispatch.
-    if adapter == 'HTTP' and (row['target'].endswith('.') or '%ZZ' in row['target']):
+    # Both HTTP adapters check escapes. Only the worker checks segment endings.
+    malformed = wire and row['target'] == '/files/%ZZ.json'
+    worker_rejection = adapter == 'concurrent HTTP' and row['target'] == '/assets/sky.'
+    if malformed or worker_rejection:
         assert expected == dict(status=404, action='', params={}, allow='')
         expected['status'] = 400
     assert actual == expected, (adapter, row, actual)
+
+
+def observe(app, binary, declarations, command, values):
+    return json.loads(subprocess.check_output(
+        [binary, json.dumps(declarations), command, json.dumps(values, ensure_ascii=False)],
+        cwd=app, timeout=30
+    ))
+
+
+def dispatch(app, binary, declarations, links, cases):
+    args = [{key: row[key] for key in ('name', 'params', 'search')} for row in links]
+    for row, actual in zip(links, observe(app, binary, declarations, 'href', args), strict=True):
+        assert row['href'] == actual, (row, actual)
+    args = [dict(method=row['method'], target=row['target']) for row in cases]
+    for row, actual in zip(cases, observe(app, binary, declarations, 'match', args), strict=True):
+        compare(row, actual, 'Router.fetch')
+    for extra in [['serial'], []]:
+        with serve(app, binary, name='Routing', args=[json.dumps(declarations), *extra],
+                   clean_path=True, check_exit=True) as origin:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                jobs = [(row, pool.submit(request, origin, row)) for row in cases]
+                for row, job in jobs:
+                    compare(row, job.result(), 'serial HTTP' if extra else 'concurrent HTTP')
+    print(f'{len(links)} links and {len(cases)} requests each over Router.fetch, serial and concurrent HTTP')
+
+
+@contextmanager
+def generated(guides=False):
+    """All three comparisons can share one independently generated application."""
+    with TemporaryDirectory(prefix='plasma-routing-') as tmp:
+        app = Path(tmp).resolve() / 'probe'
+        subprocess.run([CLI, 'new', app.name], cwd=tmp, check=True)
+        for name in ('routes', 'route_pattern', 'route_match', 'resources', 'resources_tests'):
+            path = f'runtime/{name}.blood'
+            assert (app / path).read_bytes() == (ROOT / path).read_bytes(), path
+        lock = (app / 'package.lock').read_bytes()
+        shutil.copyfile(ROOT / 'tests/routing.blood.in', app / 'app/main.blood')
+        if guides:
+            snippets = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'ROUTING.md').read_text(), re.DOTALL)
+            assert len(snippets) == 3
+            source = ['namespace app']
+            for index, code in enumerate(snippets, start=1):
+                assert 'assert ' in code
+                source.append(f'test "routing guide example {index}" {{\n{code}\n}}')
+            (app / 'app/guide_tests.blood').write_text('\n\n'.join(source) + '\n')
+            subprocess.run([CLI, 'test'], cwd=app, check=True, timeout=600)
+        subprocess.run([CLI, 'build'], cwd=app, check=True, timeout=600)
+        assert (app / 'package.lock').read_bytes() == lock
+        yield app, app / 'bin/app'
 
 
 def check(app, binary):
     fixtures = json.loads(subprocess.check_output(['node', ORACLE], cwd=ROOT, timeout=30))
     expected = {'routes': 53, 'observations': 191, 'links': 59, 'invalid': 16}
     assert {name: len(rows) for name, rows in fixtures.items()} == expected
-    routes = json.dumps(fixtures['routes'])
+    routes = fixtures['routes']
     cases, links, invalid = (fixtures[key] for key in ('observations', 'links', 'invalid'))
 
-    def observe(command, values):
-        return json.loads(subprocess.check_output(
-            [binary, routes, command, json.dumps(values, ensure_ascii=False)], cwd=app, timeout=30
-        ))
-
+    assert [r['target'] for r in cases if r['target'].endswith('.') or '%ZZ' in r['target']] == [
+        '/assets/sky.', '/files/%ZZ.json',
+    ]
     query = json.loads(subprocess.check_output(['node', ORACLE.with_name('blood-query.mjs')], cwd=ROOT, timeout=30))
     assert (len(query['keys']), len(query['cases'])) == (15, 30)
     lookups = dict(keys=query['keys'], targets=[r['target'] for r in query['cases']])
-    for row, results in zip(query['cases'], observe('query', lookups), strict=True):
+    for row, results in zip(query['cases'], observe(app, binary, routes, 'query', lookups), strict=True):
         for key, expected, actual in zip(query['keys'], row['expected'], results, strict=True):
             assert expected == actual, (row['target'], key, expected, actual)
     print('450 first query values matched the Remix request context')
 
-    for pattern, rejected in zip(invalid, observe('reject', invalid), strict=True):
+    for pattern, rejected in zip(invalid, observe(app, binary, routes, 'reject', invalid), strict=True):
         assert rejected, pattern
-    values = [{k: row[k] for k in ('name', 'params', 'search')} for row in links]
-    for row, actual in zip(links, observe('href', values), strict=True):
-        assert row['href'] == actual, (row, actual)
-    values = [{k: row[k] for k in ('method', 'target')} for row in cases]
-    for row, actual in zip(cases, observe('match', values), strict=True):
-        compare(row, actual, 'Router.fetch')
-    with serve(app, binary, clean_path=True, name='Routing', args=[routes], check_exit=True) as origin:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            jobs = [(row, pool.submit(request, origin, row)) for row in cases]
-            for row, job in jobs:
-                compare(row, job.result(), 'HTTP')
-    print(f'Remix 3.5.0 compared {len(cases)} requests over Router.fetch and HTTP '
-          f'(Blood rejects trailing dots and malformed escapes), '
-          f'{len(links)} links and {len(invalid)} invalid declarations')
+    dispatch(app, binary, routes, links, cases)
+    print(f'Remix 3.5.0 compared {len(invalid)} invalid declarations. '
+          'Both servers refused the malformed escape. The worker also refused the trailing dot.')
 
 
 def profile_allocations(app, *args):
@@ -117,17 +158,22 @@ if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--alloc', action='store_true',
-                        help='profile capture allocations instead of the HTTP comparisons')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--alloc', action='store_true', help='profile capture allocations')
+    group.add_argument('--all', action='store_true', help='include joined patterns and resources')
     args = parser.parse_args()
-    with TemporaryDirectory(prefix='plasma-routing-') as tmp:
-        app = Path(tmp).resolve() / 'probe'
-        subprocess.run([CLI, 'new', app.name], cwd=tmp, check=True)
-        fixture = 'routing_alloc.blood.in' if args.alloc else 'routing.blood.in'
-        shutil.copyfile(ROOT / 'tests' / fixture, app / 'app/main.blood')
-        if args.alloc:
+    if args.alloc:
+        with TemporaryDirectory(prefix='plasma-routing-') as tmp:
+            app = Path(tmp).resolve() / 'probe'
+            subprocess.run([CLI, 'new', app.name], cwd=tmp, check=True)
+            shutil.copyfile(ROOT / 'tests/routing_alloc.blood.in', app / 'app/main.blood')
             subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=app, check=True)
             allocations(app)
-        else:
-            subprocess.run([CLI, 'build'], cwd=app, check=True, timeout=600)
-            check(app, app / 'bin/app')
+    else:
+        with generated(guides=args.all) as (app, binary):
+            check(app, binary)
+            if args.all:
+                import pattern_join
+                import resources
+                for suite in (pattern_join, resources):
+                    suite.check(app, binary, suite.reference())

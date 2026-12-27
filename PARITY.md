@@ -8,7 +8,9 @@ The [fixture import index](IMPORTS.md) links package paths to the development co
 
 | Area | Compared with the pinned reference | Boundaries in Plasma |
 | --- | --- | --- |
-| [Route matching and links](ROUTING.md) | 53 declarations, 191 requests, 59 links and 16 invalid declarations. Also [450 first-value lookups](framework/parity/blood-query.mjs) in memory. The cases include precedence, HEAD and 405, nested optional segments, escaped dots and slashes, terminal wildcards, repeated search keys and URL generation. | Routes receive origin-form paths and queries. Host, protocol and port patterns are outside the API. The HTTP parser returns 400 for `/assets/sky.` and `/files/%ZZ.json` where the in-memory routers return 404. |
+| [Route matching and links](ROUTING.md) | 53 declarations, 191 requests, 59 links and 16 invalid declarations. Also [450 first-value lookups](framework/parity/blood-query.mjs) in memory. The cases include precedence, HEAD and 405, nested optional segments, escaped dots and slashes, terminal wildcards, repeated search keys and URL generation. | Routes receive origin-form paths and queries. Host, protocol and port patterns are outside the API. Both HTTP servers return 400 for `/files/%ZZ.json`. For `/assets/sky.` only the concurrent server returns 400. The serial server returns 404. Both in-memory routers return 404 for both paths. |
+| [Joined routes](ROUTING.md#combine-two-route-patterns) | [30 joins and 42 links](tests/pattern_join.py), 207 requests per adapter, including competing GET matches and method refusals. 14 invalid declarations. | Two local patterns at a time. Ten extra restrictions include origin, name and wildcard checks. The public API compares precedence through dispatch. |
+| [Resource routes](ROUTING.md#register-a-collection-or-a-singleton) | [11 declarations and 85 links](tests/resources.py), 336 requests per adapter and ten shared refusals. Includes grouped collections, singletons, action filters, aliases and PUT updates. | Runtime maps only. Eleven extra local refusals cover selector, identifier, alias and size checks. |
 | [Media, language and encoding choices](PREFERENCES.md) | [441 combinations](tests/preferences.py) for selecting, ranking and merging `Vary` fields against four pinned Remix classes, on both HTTP servers. | Read-only weighted choices. Nine parameter and three malformed `Vary` differences. At most 128 ranges and 8,192 bytes across values for a field. |
 | [Conditional requests](CONDITIONS.md) | [216 cases](tests/conditions.py) for an existing representation against the locked `IfMatch` and `IfNoneMatch` classes, through both servers. | Six explicit differences. A further 16 list checks include nine differences. Thirteen date cases on Plasma. A write still needs an atomic version check. |
 | [File responses](FILES.md) | 365 inputs including six documented weight differences through `Router.fetch`, serial HTTP and concurrent HTTP, repeated on both HTTP adapters with prepared assets. These compare methods, status, conditional requests, headers, ranges, coding selection and the decoded body. | Register each path explicitly. Generic downloads default to byte ranges. Remix negotiates compression for `application/octet-stream` by default. With an equal date in `If-Range`, Plasma returns the whole file and Remix returns a range. Plasma keeps its cache policy and any representation variation on 304, and sends `no-store` on errors. Only single ranges and buffered gzip are available. |
@@ -53,7 +55,7 @@ Follow the [contributor setup](CONTRIBUTING.md) in this checkout. Install the pi
 
 ```sh
 blood run plasmac.main -- bundle
-python -B tests/routing.py
+python -B tests/routing.py --all
 python -B tests/routing.py --alloc
 python -B tests/files.py
 node --test framework/parity/blood-imports.test.mjs

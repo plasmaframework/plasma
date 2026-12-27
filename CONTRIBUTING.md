@@ -146,7 +146,7 @@ python -B tests/dialogs.py
 python -B tests/json_actions.py
 python -B tests/public_json.py
 python -B tests/files.py
-python -B tests/routing.py
+python -B tests/routing.py --all
 python -B tests/routing.py --alloc
 python -B tests/uploads.py
 python -B tests/streams.py

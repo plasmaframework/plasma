@@ -1,6 +1,8 @@
 namespace app
 
 @derive(std.Json)
+struct Mount { base: str, child: str }
+@derive(std.Json)
 struct Rule { method: str, pattern: str, name: str }
 @derive(std.Json)
 struct Entry { name: str, value: str }
@@ -19,6 +21,51 @@ fn params(values: [Entry]) -> Vec<plasma.Param> {
     pairs
 }
 
+@derive(std.Json)
+struct ResourceDeclaration {
+    many: bool,
+    base: str,
+    name: str,
+    param: str,
+    only: Option<Vec<str>>,
+    exclude: Option<Vec<str>>,
+    names: Vec<Entry>,
+}
+@derive(std.Json)
+struct ResourceGroup {
+    prefix: str,
+    scope: str,
+    items: Vec<ResourceDeclaration>,
+    siblings: Vec<Rule>,
+}
+@derive(std.Json)
+struct ResourceMap { groups: Vec<ResourceGroup> }
+
+fn add_resources(mut router: plasma.Router, group: ResourceGroup) {
+    for item in group.items {
+        let options = plasma.ResourceOptions { param: item.param.clone(), names: params(item.names) }
+        if item.only is .Some(items) { options.only = .Some(items.clone()) }
+        if item.exclude is .Some(items) { options.exclude = .Some(items.clone()) }
+        if item.many { router.resources(item.base, item.name, options) }
+        else { router.resource(item.base, item.name, options) }
+    }
+    for rule in group.siblings { router.add(rule.method, rule.pattern, rule.name) }
+}
+
+fn register(mut router: plasma.Router, source: str) -> bool {
+    if source.starts_with("{") {
+        let maps = std.json.decode<ResourceMap>(source) catch { _ => return false }
+        for group in maps.groups {
+            if group.prefix.is_empty() { add_resources(mut router, group) }
+            else { router.group(group.prefix, group.scope) { mut child => add_resources(mut child, group) } }
+        }
+    } else {
+        let rules = std.json.decode<Vec<Rule>>(source) catch { _ => return false }
+        for rule in rules { router.add(rule.method, rule.pattern, rule.name) }
+    }
+    true
+}
+
 layer Demo: plasma.WorkerApp {
     fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
         let object = std.json.object()
@@ -34,11 +81,13 @@ pub fn main() -> u8 {
         let args = std.os.args()
         if args.len() < 1 { return 2 }
         let router = plasma.Router.new()
-        let rules = std.json.decode<Vec<Rule>>(args[0]) catch { _ => return 3 }
-        for rule in rules { router.add(rule.method, rule.pattern, rule.name) }
+        if !register(mut router, args[0]) { return 3 }
         if router.validate() is .Err(message) { std.sys.Stdio.eprintln(message); return 4 }
-        if args.len() == 1 {
-            match plasma.serve_concurrent(router, "Routing", "127.0.0.1", 0) {
+        if args.len() == 1 || (args.len() == 2 && args[1] == "serial") {
+            let result = if args.len() == 1 {
+                plasma.serve_concurrent(router, "Routing", "127.0.0.1", 0)
+            } else { plasma.serve(router, "Routing", "127.0.0.1", 0) }
+            match result {
                 .Ok(_) => return 0,
                 .Err(message) => { std.sys.Stdio.eprintln(message); return 5 },
             }
@@ -71,6 +120,17 @@ pub fn main() -> u8 {
                 let row: Vec<Option<str>> = []
                 for key in input.keys { row.push(req.query(key)) }
                 replies.push(move row)
+            }
+            output = std.json.encode(replies)
+        } else if args[1] == "join" {
+            let values: Option<Vec<Mount>> = try std.json.decode<Vec<Mount>>(args[2])
+            let .Some(mounts) = move values else { return 12 }
+            let replies: Vec<Option<str>> = []
+            for pair in mounts {
+                match plasma.join_patterns(pair.base, pair.child) {
+                    .Ok(joined) => replies.push(.Some(move joined)),
+                    .Err(_) => replies.push(.None),
+                }
             }
             output = std.json.encode(replies)
         } else if args[1] == "reject" {

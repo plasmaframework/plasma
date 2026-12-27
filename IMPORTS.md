@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 34 fixtures import **41 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 36 fixtures import **43 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -28,6 +28,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-lookup.mjs](framework/parity/blood-lookup.mjs) | [lookup.py](tests/lookup.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-migrations.mjs](framework/parity/blood-migrations.mjs) | [migrations.py](tests/migrations.py) | `remix/data-table/migrations`, `remix/data-table/sqlite` | 0 |
 | [blood-outbound.mjs](framework/parity/blood-outbound.mjs) | [outbound.py](tests/outbound.py) | `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
+| [blood-pattern-join.mjs](framework/parity/blood-pattern-join.mjs) | [pattern_join.py](tests/pattern_join.py) | `remix/route-pattern`, `remix/route-pattern/href`, `remix/route-pattern/join`, `remix/route-pattern/match`, `remix/route-pattern/specificity`, `remix/router` | 0 |
 | [blood-predicates.mjs](framework/parity/blood-predicates.mjs) | [predicates.py](tests/predicates.py) | `remix/data-table`, `remix/data-table/operators`, `remix/data-table/sqlite` | 0 |
 | [blood-preferences.mjs](framework/parity/blood-preferences.mjs) | [preferences.py](tests/preferences.py) | `remix/headers/accept`, `remix/headers/accept-encoding`, `remix/headers/accept-language`, `remix/headers/vary` | 0 |
 | [blood-projection.mjs](framework/parity/blood-projection.mjs) | [projection.py](tests/projection.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
@@ -35,6 +36,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-query.mjs](framework/parity/blood-query.mjs) | [routing.py](tests/routing.py) | `remix/router` | 0 |
 | [blood-related-nested.mjs](framework/parity/blood-related-nested.mjs) | [nested.py](tests/nested.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-relations.mjs](framework/parity/blood-relations.mjs) | [relations.py](tests/relations.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-route-resources.mjs](framework/parity/blood-route-resources.mjs) | [resources.py](tests/resources.py) | `remix/router`, `remix/routes` | 0 |
 | [blood-routing.mjs](framework/parity/blood-routing.mjs) | [routing.py](tests/routing.py) | `remix/route-pattern`, `remix/route-pattern/href`, `remix/route-pattern/match`, `remix/router` | 0 |
 | [blood-schema.mjs](framework/parity/blood-schema.mjs) | [schema.py](tests/schema.py) | `remix/data-table/sqlite` | 0 |
 | [blood-session-notices.mjs](framework/parity/blood-session-notices.mjs) | [sessions.py](tests/sessions.py) | `remix/cookie`, `remix/middleware/csrf`, `remix/middleware/session`, `remix/router`, `remix/session-storage/memory` | 0 |
@@ -45,7 +47,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [packages.mjs](framework/parity/packages.mjs) | [packages.py](tests/packages.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [server.mjs](framework/parity/server.mjs) | [history_windows.py](tests/history_windows.py), [weather.py](tests/weather.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/middleware/render`, `remix/middleware/static`, `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
 
-## Paths without a direct import (90)
+## Paths without a direct import (88)
 
 - `@remix-run/ui/anchor`
 - `@remix-run/ui/animation`
@@ -126,8 +128,6 @@ Each row links a fixture named by a Python test to its static imports and litera
 - `remix/package.json`
 - `remix/response/compress`
 - `remix/response/html`
-- `remix/route-pattern/join`
-- `remix/route-pattern/specificity`
 - `remix/session`
 - `remix/session-storage/cookie`
 - `remix/session-storage/memcache`

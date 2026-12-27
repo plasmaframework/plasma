@@ -267,3 +267,60 @@ test "route index falls back when an optional can change its preceding segment" 
         expect_route(router, "GET", "/chart", 404, "Not Found: /chart")
     }
 }
+
+priv fn expect_join(base: str, child: str, expected: str) {
+    let .Ok(joined) = join_patterns(base, child) else { assert false; return }
+    assert joined == expected
+}
+
+test "joined route patterns retain the root and merge inherited search before dispatch" {
+    expect_join("/", "/", "/")
+    expect_join("/teams/", "/", "/teams/")
+    expect_join("/?only", "/:id", "/:id?only=")
+    expect_join("/search?tab=1&empty", "/?tab=2&tab=1&empty=x", "/search?tab=1&tab=2&empty=x")
+    expect_join("/q?a=one+two", "/?%61=one%20two&%2B=%2B", "/q?a=one+two&%2B=%2B")
+    let .Ok(team) = join_patterns("/teams/:team?mode=board", "/cards?tag=a&open") else { assert false; return }
+    let .Ok(card) = join_patterns(team, "/:id?tag=b&tag=a") else { assert false; return }
+    let router = Router.new()
+    router.add("GET", "/teams/:team/cards/:id?mode=board&tag=a&tag=b", "other")
+    router.form(card, "card")
+    let values = [Param { name: "team", value: "north" }, Param { name: "id", value: "x/y" }]
+    let link = "/teams/north/cards/x%2Fy?mode=board&tag=a&tag=b&open="
+    assert router.validate().is_ok()
+    assert router.href("card.action", values) == .Some(link.clone())
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        expect_route(router, "GET", link, 200, "card.index")
+        expect_route(router, "POST", link, 200, "card.action")
+        expect_route(router, "GET", "/teams/north/cards/x?tag=b&tag=a&mode=board", 200, "other")
+        expect_route(router, "GET", "/teams/north/cards/x?tag=a&open&mode=board", 404,
+                     "Not Found: /teams/north/cards/x")
+    }
+}
+
+test "joined route patterns respect structural separators and escaped literals" {
+    expect_join("/a", "/b", "/a/b")
+    expect_join("/a/", "/b", "/a/b")
+    expect_join("/a(/)", "/b", "/a/b")
+    expect_join("/a((/))", "/b", "/a/b")
+    expect_join("/a(/:id/)", "/b", "/a(/:id)/b")
+    expect_join("/a(/:id(/))", "/b", "/a(/:id)/b")
+    expect_join("/a(/:id/)", "/(/v:version)", "/a(/:id)(/v:version)")
+    expect_join("/a\\/", "/b", "/a\\//b")
+    expect_join("/a\\)", "/b", "/a\\)/b")
+    expect_join("/a%2F", "/b", "/a%2F/b")
+}
+
+test "joined route patterns validate both inputs and the combined declaration" {
+    for bad in ["", "child", "//host", "https://example.org", "/../x", "/%2E", "/#ref", "/()", "/:", "/bad\\"] {
+        assert join_patterns(bad, "/valid").is_err()
+        assert join_patterns("/valid", bad).is_err()
+    }
+    assert join_patterns("/:id", "/:id").is_err()
+    assert join_patterns("/*path", "/details").is_err()
+    assert join_patterns("/a(/:id)", "/(/:num)").is_err()
+    let letters = std.text.repeat("x", 65_533)
+    assert join_patterns("/$letters", "/a").is_ok()
+    assert join_patterns("/$letters", "/ab").is_err()
+    let expansion = std.text.repeat("/", 21_845)
+    assert join_patterns("/?q=$expansion", "/").is_err()
+}

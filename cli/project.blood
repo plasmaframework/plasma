@@ -81,6 +81,7 @@ fn inputs() -> Vec<str> {
         "runtime/forms.blood", "runtime/forms_tests.blood", "runtime/middleware.blood",
         "runtime/html.blood", "runtime/html_tests.blood", "runtime/routes.blood", "runtime/routes_tests.blood",
         "runtime/route_pattern.blood", "runtime/route_match.blood", "runtime/route_pattern_tests.blood",
+        "runtime/resources.blood", "runtime/resources_tests.blood",
         "runtime/server_options.blood", "runtime/server_options_tests.blood",
         "runtime/transport.blood", "runtime/transport_tests.blood", "runtime/workers.blood",
         "runtime/read_check.blood", "runtime/revisions.blood", "runtime/revisions_tests.blood",
