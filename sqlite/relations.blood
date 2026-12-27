@@ -11,6 +11,7 @@ pub struct Relation {
     pub page: FindMany,
 }
 
+priv const RELATED_SOURCES: u64 = 1000
 priv const RELATED_ROWS: u64 = 10000
 priv const RELATED_BYTES: u64 = 16 * 1024 * 1024
 
@@ -84,13 +85,21 @@ priv struct LinkGroup {
     rows: Vec<Row> = [],
 }
 
+// A nested read keeps one allowance while it moves from one page to
+// the next. Count repeated keys once for each returned position.
+@derive(Copy)
+priv struct LinkBudget {
+    rows: u64 = 0,
+    bytes_left: u64 = RELATED_BYTES,
+    middle: bool = false,
+}
+
 // Decode only the selected fields. The statement supplies one borrowed row
 // at a time, so the driver need not retain a second copy of the whole page.
 priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, params: [Value],
-    names: Vec<str>, mut groups: Map<str, LinkGroup>) -> Result<(), str> needs { std.sys.Fs } {
+    names: Vec<str>, mut groups: Map<str, LinkGroup>, mut allowance: LinkBudget)
+    -> Result<(), str> needs { std.sys.Fs } {
     bind_plan(mut plan, params)?
-    let total = 0u64
-    let remaining = RELATED_BYTES
     let labels = 0u64
     for name in names { labels += name.len() }
     while true {
@@ -100,11 +109,12 @@ priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, param
         let link = plan.column(names.len().to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
         let key = link_key(decode(link)?)?
         let .Some(group) = groups.remove(key) else { continue }
-        total += group.copies
-        if total > RELATED_ROWS { return .Err("Related result exceeds 10000 rows") }
+        allowance.rows += group.copies
+        if allowance.middle && allowance.rows > RELATED_SOURCES { return .Err("Relation exceeds 1000 middle rows") }
+        if allowance.rows > RELATED_ROWS { return .Err("Related result exceeds 10000 rows") }
         // A repeated key returns this row once per source position. Charge
         // names and each borrowed field before copying them out of SQLite.
-        let budget = remaining / group.copies
+        let budget = allowance.bytes_left / group.copies
         let size = labels
         if size > budget { return .Err("Related fields exceed 16 MiB") }
         let values: Vec<Value> = Vec.with_capacity(names.len())
@@ -114,7 +124,7 @@ priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, param
             if size > budget { return .Err("Related fields exceed 16 MiB") }
             values.push(decode(cell)?)
         }
-        remaining -= size * group.copies
+        allowance.bytes_left -= size * group.copies
         group.rows.push(Row { columns: names.clone(), values: move values })
         let _ = groups.put(move key, move group)
     }
@@ -122,13 +132,13 @@ priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, param
 }
 
 priv fn collect_links(mut db: Database, sql: str, params: [Value], names: Vec<str>,
-    mut groups: Map<str, LinkGroup>) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    mut groups: Map<str, LinkGroup>, mut allowance: LinkBudget) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
     let _ = statement(mut db, sql)?
     // A one-use SELECT. Finalise even on an early size or decoding error.
     // Leave the connection's cached statements alone and withhold all groups
     // until the final step and close have both succeeded.
     let query = acquire(mut db.raw, .None, sql)?
-    let result = read_links(mut db.raw, mut query.plan, params, names, mut groups)
+    let result = read_links(mut db.raw, mut query.plan, params, names, mut groups, mut allowance)
     let closed = release_cached(mut db.raw, .Some(move query))
     result?
     move closed
@@ -138,8 +148,14 @@ priv fn collect_links(mut db: Database, sql: str, params: [Value], names: Vec<st
 /// Use a transaction for a single snapshot across both application reads.
 pub fn Database.related(mut db: Database, source: TableInfo, rows: [Row], target: TableInfo,
     relation: Relation) -> Result<Vec<Vec<Row>>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let allowance = LinkBudget {}
+    read_related(mut db, source, rows, target, relation, mut allowance)
+}
+
+priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: TableInfo,
+    relation: Relation, mut allowance: LinkBudget) -> Result<Vec<Vec<Row>>, str> needs { std.sys.Fs, std.sys.Clock } {
     ready(db)?
-    if rows.len > 1000 { return .Err("Relation exceeds 1000 source rows") }
+    if rows.len > RELATED_SOURCES { return .Err("Relation exceeds 1000 source rows") }
     check_page(relation.page)?
     let reverse = relation.kind == .BelongsTo
     let field = if reverse { relation.foreign_key.clone() } else { relation.target_key.clone() }
@@ -186,7 +202,7 @@ pub fn Database.related(mut db: Database, source: TableInfo, rows: [Row], target
         params.push(.Int(relation.page.offset.to_i64()))
         params.push(.Int(relation.page.offset.to_i64()))
         params.push(.Int(count))
-        collect_links(mut db, sql, params, names, mut groups)?
+        collect_links(mut db, sql, params, names, mut groups, mut allowance)?
     }
     let out: Vec<Vec<Row>> = Vec.with_capacity(rows.len)
     for key in move keys {

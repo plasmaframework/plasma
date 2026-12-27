@@ -1,0 +1,57 @@
+/// Load a second direct relationship for the rows in the first page.
+namespace plasma.sqlite
+
+/// Keep application columns separate from the ordered rows of the next link.
+pub struct NestedRow {
+    pub row: Row,
+    pub related: Vec<Row>,
+}
+
+// Do not follow a different column supplied under the source key's name.
+priv fn preserves_key(projection: Projection, relation: Relation) -> bool {
+    let key = if relation.kind == .BelongsTo { relation.foreign_key.clone() } else { relation.target_key.clone() }
+    match projection {
+        .All => return true,
+        .Columns(fields) => {
+            for field in fields { if field == key { return true } }
+        },
+        .Aliases(pairs) => {
+            for pair in pairs { if pair.0 == key && pair.1 == key { return true } }
+        },
+    }
+    false
+}
+
+/// Return a group per source position. Each link applies its own per-key
+/// ordering and page before the next read. Keep the source key unchanged
+/// in the input rows. For a shared snapshot use a transaction for all reads.
+pub fn Database.related_nested(mut db: Database, source: TableInfo, rows: [Row], middle: TableInfo,
+    outer: Relation, target: TableInfo, inner: Relation) -> Result<Vec<Vec<NestedRow>>, str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    ready(db)?
+    if !preserves_key(outer.page.select, inner) { return .Err("Keep the middle relation key unchanged") }
+    let allowance = LinkBudget { middle: true }
+    let groups = read_related(mut db, source, rows, middle, outer, mut allowance)?
+    let lengths: Vec<u64> = Vec.with_capacity(rows.len)
+    let items: Vec<Row> = Vec.with_capacity(allowance.rows)
+    for group in move groups {
+        lengths.push(group.len())
+        for row in move group { items.push(move row) }
+    }
+    allowance.middle = false
+    let leaves = read_related(mut db, middle, items, target, inner, mut allowance)?
+    if leaves.len() != items.len() { return .Err("Missing child group") }
+    let out: Vec<Vec<NestedRow>> = Vec.with_capacity(rows.len)
+    let index = 0u64
+    for size in lengths {
+        let bucket: Vec<NestedRow> = Vec.with_capacity(size)
+        for _ in 0..size {
+            let row = std.mem.replace(mut items[index], Row { columns: [], values: [] })
+            let children = std.mem.replace(mut leaves[index], [])
+            bucket.push(NestedRow { row: move row, related: move children })
+            index += 1
+        }
+        out.push(move bucket)
+    }
+    .Ok(move out)
+}

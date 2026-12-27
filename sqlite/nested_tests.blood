@@ -1,0 +1,143 @@
+namespace plasma.sqlite
+
+test "nested relations keep projected order, aliases and predicates at both levels" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, parent INTEGER, related TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO docs VALUES(1,NULL,'root'),(2,1,'a'),(3,1,'b'),(4,2,'c'),(5,2,'d'),(6,3,'e')", []))?
+        let docs = expect(db.inspect_table("docs"))?.get()?
+        let roots = expect(db.query("SELECT id FROM docs WHERE id IN (1,4) ORDER BY id DESC", []))?
+        let first = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany {
+                select: .Aliases([("title", "related"), ("id", "id")]),
+                order_by: [("id", .Desc)], predicates: [("id", .Between(.Int(2), .Int(3)))],
+            },
+        }
+        let last = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany {
+                select: .Aliases([("item", "related")]), order_by: [("id", .Asc)],
+                predicates: [("id", .Gt(.Int(4)))],
+            },
+        }
+        let groups = expect(db.related_nested(docs, roots, docs, first, docs, last))?
+        assert groups.len() == 2 && groups[0].is_empty() && groups[1].len() == 2
+        assert groups[1][0].row.get("title").get()?.as_str() == .Some("b")
+        assert groups[1][0].related.len() == 1 && groups[1][1].related.len() == 1
+        assert groups[1][0].related[0].get("item").get()?.as_str() == .Some("e")
+        assert groups[1][1].related[0].get("item").get()?.as_str() == .Some("d")
+        first.page.select = .Columns(["related"])
+        assert db.related_nested(docs, roots, docs, first, docs, last) is .Err("Keep the middle relation key unchanged")
+        first.page.select = .Aliases([("id", "parent")])
+        first.page.limit = 0
+        assert db.related_nested(docs, roots, docs, first, docs, last) is .Err("Keep the middle relation key unchanged")
+        first.page.select = .Columns(["id"])
+        last.page.order_by = [("missing", .Desc)]
+        assert db.related_nested(docs, roots, docs, first, docs, last) is .Err("Unknown list column")
+        last.page.order_by = [("id", .Asc)]
+        let empty = expect(db.related_nested(docs, roots, docs, first, docs, last))?
+        assert empty.len() == 2 && empty[0].is_empty() && empty[1].is_empty()
+    }
+}
+
+test "nested relations charge all source positions and both levels against one row limit" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, owner INTEGER)", []))?
+        let _ = expect(db.execute("CREATE TABLE tags(id INTEGER PRIMARY KEY, owner INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO docs VALUES(1,1),(2,2)", []))?
+        for _ in 0..9u64 {
+            let _ = expect(db.execute("INSERT INTO tags(owner) VALUES(1),(2)", []))?
+        }
+        let docs = expect(db.inspect_table("docs"))?.get()?
+        let tags = expect(db.inspect_table("tags"))?.get()?
+        let roots: Vec<Row> = []
+        for _ in 0..999u64 { roots.push(Row { columns: ["id"], values: [.Int(1)] }) }
+        roots.push(Row { columns: ["id"], values: [.Int(2)] })
+        let rel = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)] },
+        }
+        // 1,000 middle rows plus 9,000 leaves. One additional leaf has one owner.
+        let full = expect(db.related_nested(docs, roots, docs, rel, tags, rel))?
+        assert full.len() == 1000 && full[999].len() == 1
+        assert full[0][0].related.len() == 9 && full[999][0].related.len() == 9
+        let _ = expect(db.execute("INSERT INTO tags(owner) VALUES(2)", []))?
+        assert db.related_nested(docs, roots, docs, rel, tags, rel) is .Err("Related result exceeds 10000 rows")
+        assert expect(db.related(docs, roots, tags, rel))?[999].len() == 10
+        let _ = expect(db.execute("INSERT INTO docs VALUES(3,2)", []))?
+        assert db.related_nested(docs, roots, docs, rel, tags, rel) is .Err("Relation exceeds 1000 middle rows")
+        roots.push(Row { columns: ["id"], values: [.Null] })
+        assert db.related_nested(docs, roots, docs, rel, tags, rel) is .Err("Relation exceeds 1000 source rows")
+        assert !db.is_in_transaction()
+    }
+}
+
+test "nested relations charge repeated field and label bytes before copying at either level" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, p TEXT, q BLOB)", []))?
+        let _ = expect(db.execute("INSERT INTO docs VALUES(1,?,?)", [.Text(std.text.repeat("é", 16381)), .Blob([1,2])]))?
+        let _ = expect(db.execute("INSERT INTO docs SELECT 2,p,q FROM docs WHERE id=1", []))?
+        let docs = expect(db.inspect_table("docs"))?.get()?
+        let roots: Vec<Row> = []
+        for _ in 0..511u64 { roots.push(Row { columns: ["id"], values: [.Int(1)] }) }
+        roots.push(Row { columns: ["id"], values: [.Int(2)] })
+        let first = Relation {
+            kind: .BelongsTo, foreign_key: "id", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], select: .Columns(["id"]) },
+        }
+        let last = first.clone()
+        last.page.select = .Columns(["p", "q"])
+        // Per position 2 + 1 + 1 label bytes, 32,762 text bytes and two binary bytes.
+        let exact = expect(db.related_nested(docs, roots, docs, first, docs, last))?
+        assert exact.len() == 512 && exact[511][0].related.len() == 1
+        let _ = expect(db.execute("UPDATE docs SET q=? WHERE id=2", [.Blob([1,2,3])]))?
+        assert db.related_nested(docs, roots, docs, first, docs, last) is .Err("Related fields exceed 16 MiB")
+        last.page.select = .Columns(["q"])
+        assert expect(db.related_nested(docs, roots, docs, first, docs, last))?.len() == 512
+    }
+}
+
+test "nested relation failures close both reads and leave the outer transaction usable" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, parent INTEGER, msg TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO docs VALUES(1,NULL,'root'),(2,1,'row'),(3,2,'good')", []))?
+        let docs = expect(db.inspect_table("docs"))?.get()?
+        let roots = expect(db.query("SELECT id FROM docs WHERE id=1", []))?
+        let rel = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)] },
+        }
+        let result: Result<(), str> = db.transaction() { mut tx =>
+            let redo: Result<(), str> = tx.transaction() { mut inner =>
+                let _ = inner.execute("UPDATE docs SET msg=CAST(? AS TEXT) WHERE id=3", [.Blob([0xff])])?
+                let _ = inner.related_nested(docs, roots, docs, rel, docs, rel)?
+                .Ok(())
+            }
+            assert redo is .Err("Invalid SQLite text")
+            let restored = tx.related_nested(docs, roots, docs, rel, docs, rel)?
+            assert restored[0][0].related[0].values[2].as_str() == .Some("good")
+            let _ = tx.execute("INSERT INTO docs VALUES(4,2,'second')", [])?
+            .Ok(())
+        }
+        assert result.is_ok() && !db.is_in_transaction()
+        let after = expect(db.related_nested(docs, roots, docs, rel, docs, rel))?
+        assert after[0][0].related.len() == 2
+        let _ = expect(db.execute("CREATE TABLE leaf(id INTEGER PRIMARY KEY, parent INTEGER)", []))?
+        let stale = expect(db.inspect_table("leaf"))?.get()?
+        let _ = expect(db.execute("DROP TABLE leaf", []))?
+        assert db.related_nested(docs, roots, docs, rel, stale, rel).is_err()
+        let none = rel.clone()
+        none.page.limit = 0
+        let empty = expect(db.related_nested(docs, roots, docs, none, stale, rel))?
+        assert empty.len() == 1 && empty[0].is_empty()
+        assert db.execute("UPDATE docs SET msg='saved' WHERE id=4", []).is_ok()
+    }
+}

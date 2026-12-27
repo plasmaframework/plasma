@@ -142,6 +142,8 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 [Load related rows](RELATIONS.md) with `db.related(source, rows, target, relation)`. Use `.HasMany` for a page per parent, `.HasOne` for the first match, or `.BelongsTo` to look up the parent of each row. A missing match leaves an empty group in the corresponding position.
 
+[Follow two links](NESTED.md) with `db.related_nested(source, rows, middle, outer, target, inner)`. Each middle row carries its own group of child rows. Both levels share one result budget.
+
 ### Upgrade a schema
 
 [Inspect a SQLite schema](SCHEMA.md) with `has_table` and `has_column`. For a complete list of visible columns, indexes and foreign key references on one table, call `inspect_table` with the exact name from `table_names`.

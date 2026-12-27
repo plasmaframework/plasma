@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 33 fixtures import **41 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 34 fixtures import **41 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -33,6 +33,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-projection.mjs](framework/parity/blood-projection.mjs) | [projection.py](tests/projection.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-public-json.mjs](framework/parity/blood-public-json.mjs) | [public_json.py](tests/public_json.py) | `remix/middleware/compression` | 0 |
 | [blood-query.mjs](framework/parity/blood-query.mjs) | [routing.py](tests/routing.py) | `remix/router` | 0 |
+| [blood-related-nested.mjs](framework/parity/blood-related-nested.mjs) | [nested.py](tests/nested.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-relations.mjs](framework/parity/blood-relations.mjs) | [relations.py](tests/relations.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-routing.mjs](framework/parity/blood-routing.mjs) | [routing.py](tests/routing.py) | `remix/route-pattern`, `remix/route-pattern/href`, `remix/route-pattern/match`, `remix/router` | 0 |
 | [blood-schema.mjs](framework/parity/blood-schema.mjs) | [schema.py](tests/schema.py) | `remix/data-table/sqlite` | 0 |

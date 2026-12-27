@@ -141,7 +141,7 @@ Choose the packages when you create an app. They work independently of the weath
 | `plasma new journal --sqlite` | Bound queries, transactions and savepoints |
 | `plasma new inventory --client --sqlite` | Both packages and their tests |
 
-The SQLite starter includes [migrations](MIGRATIONS.md) and [schema inspection](SCHEMA.md). Use the inspected table to [look up a primary key](LOOKUP.md) or [read an ordered page](FIND-MANY.md) with equality and null filters. For ranges, sets and patterns, add [predicates](PREDICATES.md) to the page. Both can [select and rename columns](PROJECTION.md). [Count matching rows](COUNTS.md) or check for a match using the same filters. Use [direct relations](RELATIONS.md) to fetch a page for each parent in a single target query.
+The SQLite starter includes [migrations](MIGRATIONS.md) and [schema inspection](SCHEMA.md). Use the inspected table to [look up a primary key](LOOKUP.md) or [read an ordered page](FIND-MANY.md) with equality and null filters. For ranges, sets and patterns, add [predicates](PREDICATES.md) to the page. Both can [select and rename columns](PROJECTION.md). [Count matching rows](COUNTS.md) or check for a match using the same filters. Use [direct relations](RELATIONS.md) to fetch a page for each parent in a single target query, or [follow a second link](NESTED.md) to retrieve the children on each page.
 
 For a protected application, see [signed sessions and CSRF](SESSIONS.md). The guide covers login, secret rotation, expiry and logout in a generated SQLite project.
 

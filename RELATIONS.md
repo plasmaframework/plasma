@@ -61,4 +61,4 @@ After [building the CLI and installing the locked development packages](CONTRIBU
 
 The 54 matching cases include ten refusals. The comparison sets page sizes explicitly. Seven differences are checked separately. Plasma validates the target fields and direction even for an empty source page. It refuses pages above 1,000 rows, requires an explicit target order and accepts exact column names without table qualifiers.
 
-The comparison covers direct links with one explicit integer or text key, equality filters, ordered pages and reads after edits. Composite keys, inferred names, projections, hooks, type conversions, nested and through relations remain outside this comparison.
+The comparison covers direct links with one explicit integer or text key, equality filters, ordered pages and reads after edits. Composite keys, inferred names, projections, hooks, type conversions, nested and through relations remain outside this comparison. See [two levels of relations](NESTED.md) for the separate nested read and comparison.
