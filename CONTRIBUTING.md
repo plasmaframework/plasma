@@ -130,6 +130,10 @@ python -B tools/render-airspace.py "$flight/sky/bin/airspace" still.jpg --frame 
 
 Each silent MP4 spans one UTC day in 1,800 frames at 30 fps. The landscape cut is 1920 × 1080 and the portrait cut is 1080 × 1920. The camera visits twelve regions. Each frame advances 48 seconds of the recording, independent of the time taken to render. Include the [data credits and licence](tutorial/airspace/data/README.md) with any shared copy.
 
+## Check uploads on a server
+
+With the CLI and Node dependencies ready, `python -B tests/uploads.py --http-only` and `python -B tests/upload_stream.py --http-only` compare the native handlers and exercise both HTTP body formats without installing Playwright. Use `python -B tests/upload_policy.py` for the authenticated path. For the full browser and retry flows, run both upload suites without `--http-only`.
+
 ## Check S3
 
 Run `python -B tests/s3.py` with [a local MinIO executable](S3.md#reproduce-the-checks), the CLI from this source and the pinned development dependencies below. It creates two temporary buckets. It also runs the [read-only key example](examples/bucket/main.blood) in an app with HTTP, SQLite and S3 together.

@@ -1,4 +1,5 @@
 """Replay locked parsers and a native filesystem consumer, then exercise Parcel."""
+import argparse
 from hashlib import sha256
 from http.client import HTTPResponse
 import json
@@ -10,8 +11,6 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 from urllib.parse import urlsplit
-
-from playwright.sync_api import expect, sync_playwright
 
 from server import ROOT, request, wait_for, serve
 from uploads import CLI, ORACLE, TYPE, post, start, upload, verify
@@ -224,6 +223,8 @@ def parcels(app):
 
 
 def browsers(app):
+    from playwright.sync_api import expect, sync_playwright
+
     with serve(app, app / 'bin/app', clean_path=True, name='Parcel', check_exit=True) as origin, sync_playwright() as pw:
         for engine in (pw.chromium, pw.firefox, pw.webkit):
             browser = engine.launch()
@@ -270,6 +271,9 @@ def browsers(app):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--http-only', action='store_true', help='Run the native and HTTP checks without Playwright')
+    args = parser.parse_args()
     with TemporaryDirectory(prefix='plasma-stream-upload-') as tmp:
         base = Path(tmp)
         subprocess.run([CLI, 'new', 'app'], cwd=base, check=True)
@@ -285,4 +289,7 @@ if __name__ == '__main__':
         parcel = base / 'parcel'
         subprocess.run([CLI, 'build'], cwd=parcel, check=True, timeout=600)
         parcels(parcel)
-        browsers(parcel)
+        if args.http_only:
+            print('HTTP checks complete. Run again without --http-only to check the browser forms.')
+        else:
+            browsers(parcel)

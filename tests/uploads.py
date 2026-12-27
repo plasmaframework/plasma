@@ -1,4 +1,5 @@
 """Compare multipart forms in memory and on the wire, then interrupt an atomic save."""
+import argparse
 from contextlib import closing
 from http.client import HTTPConnection
 import json
@@ -8,8 +9,6 @@ import socket
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
-
-from playwright.sync_api import expect, sync_playwright
 
 from server import ROOT, request, wait_for, serve
 
@@ -106,6 +105,8 @@ def check(app, binary):
 
 
 def parcel(app):
+    from playwright.sync_api import expect, sync_playwright
+
     def sample(name, data):
         return {'name': name, 'mimeType': 'application/octet-stream', 'buffer': data}
 
@@ -148,6 +149,9 @@ def parcel(app):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--http-only', action='store_true', help='Run the native and HTTP checks without Playwright')
+    args = parser.parse_args()
     with TemporaryDirectory(prefix='plasma-uploads-') as temp:
         subprocess.run([CLI, 'new', 'app'], cwd=temp, check=True)
         app = Path(temp) / 'app'
@@ -158,4 +162,7 @@ if __name__ == '__main__':
         demo = Path(temp) / 'parcel'
         for command in ['test', 'build']:
             subprocess.run([CLI, command], cwd=demo, check=True, timeout=600)
-        parcel(demo)
+        if args.http_only:
+            print('HTTP checks complete. Run again without --http-only to check the browser forms.')
+        else:
+            parcel(demo)

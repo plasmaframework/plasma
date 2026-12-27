@@ -79,7 +79,7 @@ The [protected upload example](tests/upload_policy.blood.in) checks a bearer cre
 
 ## Read without loading the whole file
 
-`file.size()` and `file.read_chunk(offset, limit)` work with buffered and staged uploads. The default limit is 65,536 bytes. Reads at or beyond the end return an empty vector. A staged file has an empty `bytes` vector even when its size is non-zero. To wrap bytes already in memory, use `plasma.Upload.from_bytes(field, name, media_type, move bytes)`.
+`file.size()` and `file.read_chunk(offset, limit)` work with buffered and staged uploads. The default limit is 65,536 bytes. Reads at or beyond the end return an empty vector. A staged file has an empty `bytes` vector even when its size is non-zero. To wrap bytes already in memory, use `plasma.Upload.from_bytes(field, name, media_type, move bytes)`. This replaces direct `plasma.Upload` literals in application code and tests because the staging fields are private. The [Folio media test](tutorial/workspace/app/media_tests.blood.in) shows the change for a buffered upload.
 
 Reuse one descriptor when iterating. This example runs in a helper returning `Result<(), plasma.SaveError>` with `std.sys.Fs` available.
 

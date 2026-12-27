@@ -9,9 +9,7 @@ priv fn media_request(bytes: [u8], mime: str = "image/png") -> plasma.Request {
     let req = plasma.Request.new("POST", "/api/media")
     req.set_header("Content-Type", "multipart/form-data; boundary=x")
     req.route = "mediaAdd"
-    req.form.files.push(plasma.Upload {
-        field: "file", name: "../../ignore-me.svg", media_type: mime.clone(), bytes: bytes.to_vec(),
-    })
+    req.form.files.push(plasma.Upload.from_bytes("file", "../../ignore-me.svg", mime, bytes.to_vec()))
     req
 }
 
@@ -26,6 +24,8 @@ test "media stores by content, ignores filenames and recovers exact bytes after 
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let png = media_sample()
         let req = media_request(png)
+        let .Some(file) = req.form.file("file") else { assert false; return }
+        assert file.staged_path().is_none() && file.size() == png.len() && file.bytes == png
         let saved = {
             let db = discussion_ok(plasma.sqlite.Database.open("/photos"))?
             defer plasma.sqlite.Database.close(move db)
