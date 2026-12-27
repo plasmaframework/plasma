@@ -136,6 +136,12 @@ npm ci --prefix framework/parity --include=dev --ignore-scripts
 python -B tests/actions.py
 python -B tests/actions_live.py
 python -B tests/chains.py
+node --test framework/parity/blood-imports.test.mjs
+node framework/parity/blood-imports.mjs --check
+python -B tests/preferences.py
+python -B tests/conditions.py
+python -B tests/controls.py
+python -B tests/json_actions.py
 python -B tests/public_json.py
 python -B tests/files.py
 python -B tests/routing.py
@@ -159,6 +165,7 @@ blood build cirrus.main --release -o bin/weather
 python -B tests/history_windows.py
 python -B tests/journal.py
 python -B tests/journal_reads.py
+python -B tests/journal_mixed.py
 ```
 
 The action comparison runs 24 requests through Remix 3.5.0 and a generated Plasma app over HTTP. It compares named routes, redirects, custom unmatched responses, repeated form fields, validation failures and the order of middleware calls. In the malformed `/%ZZ` case, both in-memory routers can use the default handler. Blood’s HTTP parser rejects the request with 400 before dispatch. The other 23 requests match. The package comparison exercises Fetch and the Remix SQLite adapter. The Cirrus comparison checks eleven requests, including invalid inputs. It compares JSON, the main element, the exact remaining HTML differences, static assets and journal behaviour. Pass `--reference PATH` to `tests/weather.py` to add a full-document comparison with an independently supplied native Cirrus executable.

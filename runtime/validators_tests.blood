@@ -1,0 +1,36 @@
+namespace plasma
+
+test "representation validators reject unquoted, multiple and malformed tags" {
+    for tag in ["", "*", "v1", "W/", "W/abc", "w/\"x\"", "\"missing", "\"\"\"", "\"a\",\"b\"",
+                "\"a b\"", "\"\x7f\"", "\"a\r\nb\"", "\"é\""] {
+        assert Validators.new(tag) is .Err(_)
+    }
+    for tag in ["\"\"", "W/\"\"", "\"one\"", "\"a,b\"", "\"a\\b\"", "W/\"!~\""] {
+        let .Ok(v) = Validators.new(tag) else { assert false; return }
+        let res = v.attach(text("rendered"))
+        assert res.header("ETag") == .Some(tag.clone()) && res.header("Last-Modified").is_none()
+    }
+}
+
+test "representation validators use the transport method and decline stale edits" {
+    let .Ok(v) = Validators.new("\"abc\"") else { assert false; return }
+    let req = Request.new("POST", "/")
+    assert v.check(req).is_none()
+    req.set_header("If-None-Match", "W/\"abc\"")
+    assert v.check(req).get()?.status == 412
+    req.method = "GET"
+    assert v.check(req).get()?.status == 412
+    req.method = "DELETE"
+    req.set_header("If-Match", "\"abc\"")
+    assert v.check(req).get()?.status == 412
+    req.set_header("If-None-Match", "\"older\"")
+    assert v.check(req).is_none()
+    let get = Request.new("GET", "/")
+    get.set_header("If-Modified-Since", "Thu, 01 Jan 1970 00:00:01 GMT")
+    assert v.check(get).is_none()
+    get.set_header("If-None-Match", "\"abc\"")
+    let early = v.check(get).get()?
+    assert early.status == 304 && early.body.is_empty()
+    assert early.header("ETag") == .Some("\"abc\"")
+    assert early.header("Content-Type").is_none()
+}

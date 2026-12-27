@@ -47,6 +47,7 @@ export function Peer({ root, signal }) {
 """,
         'shared.js': "export const heading = 'local '\n",
         'cycle.js': "import './leaf.js?unit=label#text'\n",
+        'limits.js': '//' + 'x' * 30,
         'lazy.js': "export const prefix = 'lazy '\n",
     }
     main = project / 'app/main.blood'
@@ -55,8 +56,10 @@ export function Peer({ root, signal }) {
     assert text.count(marker) == 1
     assets = ''.join(
         f'    router.asset("/{name}", "public/{name}", "text/javascript; charset=utf-8", policy)\n'
-        for name in files if name != 'board.js'
+        for name in files if name not in ('board.js','limits.js')
     )
+    assets += ('    router.asset("/limits.js", "public/limits.js", "text/javascript; charset=utf-8", '
+               'plasma.FileOptions { max_bytes: 32 })\n')
     text = text.replace(marker, assets + marker)
     marker = '        page.trusted(plasma.component("TripNote"'
     assert text.count(marker) == 1
@@ -83,13 +86,13 @@ def save(path, source, replace=False):
     assert path.stat().st_mtime_ns == before.st_mtime_ns
 
 
-def state(origin, tag=None, expect_status=200):
+def state(origin, tag=None, expect_status=200, *, field='If-None-Match'):
     with closing(HTTPConnection('127.0.0.1', urlsplit(origin).port, timeout=12)) as client:
-        headers = {'If-None-Match': tag} if tag else {}
+        headers = {field: tag} if tag else {}
         client.request('GET', '/__plasma/state', headers=headers)
         reply = client.getresponse()
         raw = reply.read()
-        assert reply.status == expect_status and reply.getheader('Cache-Control') == 'no-store'
+        assert reply.status == expect_status and reply.getheader('Cache-Control') == 'no-store', (field, tag, reply.status)
         received = reply.getheader('ETag')
         if expect_status == 304:
             assert raw == b'' and received == tag
@@ -106,6 +109,25 @@ def validators(origin, public, files, reference):
     assert snapshot[child]['imports'] == []
     assert snapshot['/plain.js']['imports'] == [root]
     assert tag and tag.startswith('W/"'), tag
+    # Exercise the real development route as well as the app helper.
+    with closing(HTTPConnection('127.0.0.1', urlsplit(origin).port, timeout=12)) as http:
+        for key, value, expected in [
+            ('If-None-Match', tag[2:], 304),
+            ('If-None-Match', '"old", ' + tag, 304),
+            ('If-None-Match', '*', 304),
+            ('If-Match', tag, 412),
+            ('If-Match', '*', 200),
+            ('If-None-Match', '"old"', 200),
+        ]:
+            http.request('GET', '/__plasma/state', headers={key: value})
+            with http.getresponse() as reply:
+                raw = reply.read()
+                assert reply.status == expected and reply.getheader('ETag') == tag
+                assert reply.getheader('Cache-Control') == 'no-store'
+                if expected == 200:
+                    assert {item['path']: item for item in json.loads(raw)['files']} == snapshot
+                else:
+                    assert raw == b''
     for _ in range(15):
         state(origin, tag, 304)
     path = public / 'leaf.js'
@@ -125,7 +147,36 @@ def validators(origin, public, files, reference):
     restored, initial = state(origin, renamed)
     assert restored != renamed and initial == snapshot
     state(origin, restored, 304)
-    print('Idle polls returned 304, same-length writes, rename, deletion and repair passed')
+    capped = public / 'limits.js'
+    assert capped.stat().st_size == 32 and initial['/limits.js']['digest']
+    capped.write_text(files['limits.js'] + 'x')
+    for cached in (None, '*', restored):
+        marker, incomplete = state(origin, cached)
+        assert marker is None and incomplete['/limits.js']['digest'] == ''
+    capped.write_text(files['limits.js'].replace('x', 'y'))
+    recovered, current = state(origin, restored)
+    assert recovered and recovered != restored and current['/limits.js']['digest']
+    assert current['/limits.js']['digest'] != initial['/limits.js']['digest']
+    state(origin, recovered, 304)
+    if os.name == 'posix':
+        updated_limit = current
+        permissions = capped.stat().st_mode & 0o777
+        try:
+            capped.chmod(0)
+            if not os.access(capped, os.R_OK):
+                for field, cached in [('If-None-Match', None), ('If-None-Match', recovered),
+                                      ('If-None-Match', '*'), ('If-Match', recovered)]:
+                    marker, incomplete = state(origin, cached, field=field)
+                    assert marker is None and incomplete['/limits.js']['digest'] == ''
+                print('No stale conditional response for an unreadable regular module')
+        finally:
+            capped.chmod(permissions)
+        after, current = state(origin)
+        assert after and current == updated_limit
+        state(origin, after, 304)
+    capped.write_text(files['limits.js'])
+    assert state(origin, recovered)[1] == initial
+    print('Idle polls returned 304, same-length writes, rename, deletion, byte limits and repair passed')
 
 
 def browser_check(origin, public, files, browser, reference):
@@ -463,6 +514,7 @@ def main():
     cli = ROOT / 'bin/plasma'
     reference = json.loads(subprocess.check_output(
         ['node', ROOT / 'framework/parity/blood-hot.mjs'], timeout=30))
+    assert set(reference) == {'graph', 'direct', 'reexport', 'leaf', 'broken', 'repaired', 'plain', 'mixed'}, reference
     print('Remix', reference, flush=True)
     with TemporaryDirectory(prefix='plasma-hot-') as temp:
         subprocess.run([cli, 'new', 'harbour', '--stream'], cwd=temp, check=True)

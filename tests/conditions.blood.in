@@ -1,0 +1,42 @@
+namespace app
+
+fn edition(req: plasma.Request, tag: str, changed: std.time.Timestamp) -> plasma.Response {
+    let .Ok(validators) = plasma.Validators.new(tag, .Some(changed)) else {
+        return plasma.text("Invalid validator", 500)
+    }
+    if validators.check(req) is .Some(early) { return move early }
+    let res = plasma.text("Current edition")
+    let _ = res.set_header("X-Rendered", "yes")
+    validators.attach(move res)
+}
+
+layer Editions: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        let tag = match req.path {
+            "/weak" => "W/\"edition-3\"",
+            "/revision" => "\"v/1.12-a\"",
+            "/comma" => "\"current,three\"",
+            _ => "\"edition-3\"",
+        }
+        edition(req, tag, std.time.Timestamp { ns: 1_900_000_000 })
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Editions, plasma.Local } {
+        let router = plasma.Router.new()
+        for method in ["GET", "PUT", "DELETE"] {
+            for path in ["edition", "weak", "revision", "comma"] {
+                router.add(method, "/$path", "$method.$path")
+            }
+        }
+        let args = std.os.args()
+        let result = if args.is_empty() {
+            plasma.serve_concurrent(router, "Conditions", "127.0.0.1", 0)
+        } else { plasma.serve(router, "Conditions", "127.0.0.1", 0) }
+        match result {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 }
+        }
+    }
+}

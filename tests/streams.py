@@ -42,6 +42,7 @@ def chunk(reader):
 def compare(app, origin, port):
     expected = json.loads(subprocess.check_output(
         ['node', ROOT / 'framework/parity/blood-streams.mjs'], timeout=15))
+    assert set(expected) == {'document', 'fragment', 'failure', 'blocked'}, expected
     for mode, ref in expected.items():
         reset(app)
         if mode == 'blocked':

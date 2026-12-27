@@ -1,0 +1,48 @@
+/// Header values for an existing representation. Check access and
+/// ordinary request errors before deciding whether a response is needed.
+namespace plasma
+
+pub struct Validators {
+    priv tag: str,
+    priv modified: Option<std.time.Timestamp>,
+}
+
+priv fn valid_entity_tag(tag: str) -> bool {
+    let raw: [u8] = tag
+    let start: u64 = if tag.starts_with("W/") { 2 } else { 0 }
+    if raw.len < start + 2 || raw[start] != '"' || raw[raw.len - 1] != '"' { return false }
+    let end = raw.len - 1
+    for i in (start + 1)..end {
+        if raw[i] < 0x21 || raw[i] == '"' || raw[i] > 0x7e { return false }
+    }
+    true
+}
+
+/// Supply the complete quoted tag. Use W/"..." when different response
+/// bytes can represent the same value.
+pub fn Validators.new(tag: str, modified: Option<std.time.Timestamp> = .None) -> Result<Validators, str> {
+    if !valid_entity_tag(tag) { return .Err("Expected a quoted ASCII entity tag") }
+    .Ok(Validators { tag: tag.clone(), modified })
+}
+
+/// Apply the same fields to a fresh successful response.
+pub fn Validators.attach(fields: Validators, move res: Response) -> Response {
+    if !res.set_header("ETag", fields.tag) { return error(500, "Invalid entity tag") }
+    if fields.modified is .Some(stamp) {
+        if !res.set_header("Last-Modified", http.format_date(stamp)) {
+            return error(500, "Invalid modification time")
+        }
+    }
+    move res
+}
+
+/// A matching If-None-Match on a read produces 304. Failed preconditions
+/// produce 412, including a matching If-None-Match on an unsafe method.
+/// Only a successful check allows normal rendering or mutation.
+pub fn Validators.check(fields: Validators, req: Request) -> Option<Response> {
+    let verdict = file_condition(req, fields.modified, fields.tag)
+    if verdict == .Proceed { return .None }
+    let status: u16 = if verdict == .NotModified { 304 } else { 412 }
+    let early = Response { status, fields: http.HeaderBuf.new(), body: [] }
+    .Some(fields.attach(move early))
+}

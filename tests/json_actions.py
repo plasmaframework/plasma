@@ -8,6 +8,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from typed_values import same_json
 from server import ROOT, serve
 
 CLI = ROOT / 'bin/plasma'
@@ -41,14 +42,19 @@ def memory(app, binary):
     return submit
 
 
+def problem(data):
+    assert isinstance(data, dict) and isinstance(data.get('error'), str) and data['error'].strip(), data
+
+
 def compare(submit, cases):
     for row in cases:
         status, data = submit(row['method'], '/json', row['type'], bytes.fromhex(row['body']))
         assert status == row.get('plasmaStatus', row['status']), (row, status, data)
         if 'plasmaStatus' in row:
-            assert 'error' in data and row['status'] == 200 and status != row['status'], row
+            problem(data)
+            assert row['status'] == 200 and status != row['status'], row
         else:
-            assert data == row['value'], (row, data)
+            assert same_json(data, row['value']), (row, data)
     note = '{"title":"Page 📖","done":false}'
     for revision, expected in [('0', 200), ('9007199254740991', 200), ('9007199254740992', 400),
                                ('null', 400), ('1.0', 400), ('1e0', 400), ('-1', 400),
@@ -57,9 +63,9 @@ def compare(submit, cases):
         status, data = submit('POST', '/notes', JSON, body)
         assert status == expected, (revision, data)
         if status == 200:
-            assert data == json.loads(body)
+            assert same_json(data, json.loads(body)), data
         else:
-            assert 'error' in data
+            problem(data)
 
 
 def check_action(origin):
@@ -67,9 +73,9 @@ def check_action(origin):
         status, body = post(origin, method, path, media, data, headers)
         assert status == expected, (path, method, headers, status, body)
         if status == 200:
-            assert body == json.loads(data)
+            assert same_json(body, json.loads(data)), body
         else:
-            assert 'error' in body
+            problem(body)
 
     note = b'{"revision":7,"state":{"title":"draft","done":true}}'
     send(note, 200, [('Origin', origin), ('Sec-Fetch-Site', 'same-origin')])
@@ -98,6 +104,8 @@ def check_action(origin):
 def check(app, binary):
     cases = json.loads(subprocess.check_output(['node', ORACLE], cwd=ROOT, timeout=30))
     assert len(cases) == 18 and sum('plasmaStatus' in row for row in cases) == 3
+    assert sum(row['status'] == 200 and 'plasmaStatus' not in row for row in cases) == 8
+    assert sum(row['status'] == 400 for row in cases) == 7
     compare(memory(app, binary), cases)
     for flags in ((), ('--workers',)):
         with serve(app, binary, clean_path=True, name='Notes', args=flags, check_exit=True) as origin:

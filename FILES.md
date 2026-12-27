@@ -1,5 +1,9 @@
 # Serving files
 
+To select a media type, language or coding for an application response, see [request preferences](PREFERENCES.md). The built-in file handler uses the compression policy below.
+
+For a dynamic resource with a known entity tag, check [conditional requests](CONDITIONS.md) before rendering.
+
 Register one URL for each file you want to serve. The file names below are relative to the app's working directory. Keep the paths and their parent directories under your control. Never interpolate a URL, capture or form value into a file name.
 
 ```blood
@@ -41,7 +45,7 @@ Files must be regular files up to 16 MiB. The final path component cannot be a s
 
 ## Built-in scripts
 
-Serve `req.frame_script()` and `req.actions_script()` on separate GET routes to use the same compression and validation rules for these public modules. Both send `Cache-Control: no-cache` outside development. Existing code can keep using `plasma.frame_script()` and `plasma.actions_script()` for plain source. A shared playback room or action snapshot still sends `no-store`.
+Serve `req.frame_script()`, `req.actions_script()`, `req.drafts_script()` and [`req.controls_script()`](CONTROLS.md) on separate GET routes. They use the same compression and validation rules for public modules and send `Cache-Control: no-cache` outside development. Use the corresponding module functions, such as `plasma.frame_script()`, for plain source. A shared playback room or action snapshot still sends `no-store`.
 
 ## Public JSON
 

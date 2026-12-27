@@ -181,6 +181,9 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 - [Runtime](runtime/routes.blood) matches methods and paths, builds links and serves registered files. The starters use `plasma.WorkerApp` for bounded concurrency. The serial `plasma.App` layer remains available. `Router.fetch` and [the HTTP server](runtime/transport.blood) use the same dispatcher.
 - [Forms](runtime/forms.blood) decode URL-encoded fields and keep rejected values for redisplay. Group related routes, pair a GET page with its POST action and redirect to a named route after a save. [Middleware](runtime/middleware.blood) can share typed state within one request.
 - [HTML](runtime/html.blood) escapes text and keeps trusted markup explicit. [Cirrus](cirrus/controller.blood) maps requests to [forecast](cirrus/forecast.blood) and [journal](cirrus/notes.blood) actions.
+- [Choose a response](PREFERENCES.md) using `Accept`, `Accept-Language` or `Accept-Encoding` and merge `Vary` fields.
+- [Check preconditions](CONDITIONS.md) before rendering a response or applying a change to an existing representation.
+- [Browser controls](CONTROLS.md) add buttons, switches, tabs and accordions to an existing page. Load the optional module on the pages that use it.
 - [Parallel loaders](LOADERS.md) combine independent reads with per-source deadlines and bounded caching. [Event channels](EVENTS.md) let browsers reconnect, replay missed updates and recover from gaps. [Optimistic actions](ACTIONS.md) update a control immediately and reconcile rejected or conflicting writes.
 - [CLI](cli/main.blood) creates projects, watches Blood sources, runs tests and builds standalone applications. [Plasma ’88](site/README.md) is a separate site with a Blood renderer compiled to WebAssembly.
 

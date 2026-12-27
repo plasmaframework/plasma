@@ -1,0 +1,20 @@
+namespace plasma
+
+test "controls ES module uses the built-in script response path" {
+    let plain = controls_script()
+    assert plain.status == 200
+    assert plain.header("Content-Type") == .Some("text/javascript; charset=utf-8")
+    let req = Request.new("GET", "/controls.js")
+    let original = req.controls_script()
+    assert original.body == plain.body
+    assert original.header("Cache-Control") == .Some("no-cache")
+    assert original.header("Vary") == .Some("Accept-Encoding")
+    req.set_header("Accept-Encoding", "gzip")
+    let zipped = req.controls_script()
+    assert zipped.header("Content-Encoding") == .Some("gzip")
+    assert std.compress.gzip.decompress(zipped.body, plain.body.len())? == plain.body
+    req.set_header("If-None-Match", zipped.header("ETag").get()?)
+    let current = req.controls_script()
+    assert current.status == 304 && current.body.is_empty()
+    assert Request.new("POST", "/controls.js").controls_script().status == 405
+}

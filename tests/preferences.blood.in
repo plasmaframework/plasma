@@ -1,0 +1,63 @@
+namespace app
+
+@derive(std.Json)
+struct Choice {
+    preferred: str,
+    accepts: Vec<bool>,
+    weights: Vec<u64>,
+}
+
+fn negotiate(req: plasma.Request, field: plasma.AcceptField, offer: [str]) -> plasma.Response {
+    let .Ok(prefs) = req.preferences(field) else { return plasma.text("Malformed preferences", 400) }
+    let result = Choice { preferred: prefs.preferred(offer) ?? "", accepts: [], weights: [] }
+    for i in 0..offer.len {
+        result.accepts.push(prefs.accepts(offer[i]))
+        result.weights.push(prefs.quality(offer[i]))
+    }
+    let res = plasma.json(result)
+    for line in req.headers("X-Example-Vary") {
+        if !res.append_header("Vary", line) { return plasma.text("Header", 500) }
+    }
+    let name = field.name()
+    if !res.vary_on(name) || !res.vary_on(name.ascii_lower_str()) { return plasma.text("Vary", 500) }
+    move res
+}
+
+fn article(req: plasma.Request) -> plasma.Response {
+    let .Ok(prefs) = req.preferences(.Language) else { return plasma.text("Invalid language list", 400) }
+    let res = if prefs.preferred(["en-AU", "fr"]) is .Some(lang) {
+        let selected = plasma.text(if lang == "fr" { "Bonjour" } else { "Hello" })
+        let _ = selected.set_header("Content-Language", lang)
+        move selected
+    } else { plasma.text("No translation", 406) }
+    let _ = res.vary_on("Accept-Language")
+    move res
+}
+
+layer Choices: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        let offer = req.headers("X-Example-Offer")
+        if req.route == "media" { return negotiate(req, .Media, offer) }
+        if req.route == "language" { return negotiate(req, .Language, offer) }
+        if req.route == "coding" { return negotiate(req, .Encoding, offer) }
+        article(req)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Choices, plasma.Local } {
+        let router = plasma.Router.new()
+        router.add("GET", "/media", "media")
+        router.add("GET", "/language", "language")
+        router.add("GET", "/coding", "coding")
+        router.add("GET", "/example", "article")
+        let args = std.os.args()
+        let result = if args.is_empty() {
+            plasma.serve_concurrent(router, "Negotiation", "127.0.0.1", 0)
+        } else { plasma.serve(router, "Negotiation", "127.0.0.1", 0) }
+        match result {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 }
+        }
+    }
+}

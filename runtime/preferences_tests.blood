@@ -1,0 +1,84 @@
+namespace plasma
+
+test "preference matching keeps exact refusals, the highest weight and the order of tied offers" {
+    let req = Request.new("GET", "/")
+    req.set_header("Accept", "application/*;q=0.6, text/*;q=0.6, */*;q=1, text/plain;q=0")
+    let .Ok(choice) = req.preferences(.Media) else { assert false; return }
+    assert choice.preferred(["TEXT/html", "application/json", "text/plain"]) == .Some("TEXT/html")
+    assert !choice.accepts("text/plain") && choice.quality("image/webp") == 1000
+    assert choice.quality("text/html") == 600
+    assert choice.preferred([]).is_none()
+    assert choice.preferred(["bad", "text/plain"]).is_none()
+    req.set_header("Accept", "text/html;note=\"a,\\\";q=1\";q=0.001, */*;q=1.")
+    let .Ok(quoted) = req.preferences(.Media) else { assert false; return }
+    assert quoted.quality("text/html") == 1
+    assert quoted.quality("image/png") == 1000
+}
+
+test "language preferences include common subtag prefixes and later fields replace equal ranges" {
+    let req = Request.new("GET", "/")
+    req.set_header("Accept-Language", "en-US;q=0.9, en-AU;q=0, zh;q=0.8, zh-Hant;q=0.6, *;q=0.1")
+    assert (try req.fields.append("ACCEPT-LANGUAGE", "en-us;q=0.2, EN-gb;q=0.3")).is_ok()
+    let .Ok(choice) = req.preferences(.Language) else { assert false; return }
+    assert choice.quality("en") == 300 && choice.quality("en-US") == 200
+    assert choice.quality("en-AU") == 0 && choice.quality("en-NZ") == 100
+    assert choice.quality("zh-Hant-TW") == 600 && choice.quality("zh-Hans") == 800
+    assert choice.preferred(["en", "fr", "zh-Hant-TW"]) == .Some("zh-Hant-TW")
+}
+
+test "encoding preference distinguishes implicit identity from a weighted offer" {
+    let req = Request.new("GET", "/")
+    let .Ok(empty) = req.preferences(.Encoding) else { assert false; return }
+    assert empty.accepts("Identity") && empty.preferred(["gzip", "identity"]).is_none()
+    req.set_header("Accept-Encoding", "gzip;q=0.1, identity;q=1")
+    let .Ok(weighted) = req.preferences(.Encoding) else { assert false; return }
+    assert weighted.preferred(["gzip", "identity"]) == .Some("identity")
+    req.set_header("Accept-Encoding", "*;q=0, gzip;q=0.002")
+    let .Ok(explicit) = req.preferences(.Encoding) else { assert false; return }
+    assert !explicit.accepts("identity") && explicit.quality("GZIP") == 2
+}
+
+test "preference parsers bound input before selection and reject invalid weights" {
+    let req = Request.new("GET", "/")
+    for wrong in ["q=1.001", "q=", "q", "q=.5", "q=0.1000", "q=-1", "q=\"1\"", "q=1e0", "q=0x1"] {
+        req.set_header("Accept", "application/json;$wrong")
+        assert req.preferences(.Media).is_err()
+    }
+    req.set_header("Accept", std.text.repeat("a/b,", 128))
+    assert req.preferences(.Media).is_ok()
+    req.set_header("Accept", std.text.repeat("a/b,", 129))
+    assert req.preferences(.Media).is_err()
+    let padded = std.text.repeat("b", 8190)
+    req.set_header("Accept", "a/$padded")
+    assert req.preferences(.Media).is_ok()
+    req.set_header("Accept", "a/c$padded")
+    assert req.preferences(.Media).is_err()
+    for wrong in ["en--au", "-au", "en-", "en *", "*-TW", "zh_foo"] {
+        req.set_header("Accept-Language", wrong)
+        assert req.preferences(.Language).is_err()
+    }
+}
+
+test "Vary merges fields without duplicates and honours an existing wildcard" {
+    let res = text("one")
+    assert res.append_header("Vary", "Cookie, Accept")
+    assert res.append_header("VARY", "accept, User-Agent")
+    assert res.append_header("X-Extra", "kept")
+    assert res.vary_on("Accept-Language") && res.vary_on("cookie")
+    assert res.headers("Vary") == ["Cookie, Accept, User-Agent, Accept-Language"]
+    for invalid in ["", " ", "Bad Name", "Cookie, Foo", "x\r\nY: b"] {
+        assert !res.vary_on(invalid)
+        assert res.headers("Vary") == ["Cookie, Accept, User-Agent, Accept-Language"]
+    }
+    assert res.vary_on("*") && res.vary_on("Accept")
+    assert res.headers("Vary") == ["*"] && res.header("X-Extra") == .Some("kept")
+    for current in ["*, Bad Name", "Bad Name, *"] {
+        let original = text("unchanged")
+        assert original.append_header("Vary", current)
+        assert !original.vary_on("Accept")
+        assert original.headers("Vary") == [current.clone()]
+    }
+    let malformed = text("two")
+    assert malformed.append_header("Vary", "X-Feature, Bad Name")
+    assert !malformed.vary_on("Accept") && malformed.header("Vary") == .Some("X-Feature, Bad Name")
+}

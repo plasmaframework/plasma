@@ -1,0 +1,20 @@
+namespace app
+
+layer Controls: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "controls" { return req.controls_script() }
+        plasma.html("<!doctype html><meta charset=\"utf-8\"><form><main></main></form>")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Controls } {
+        let router = plasma.Router.new()
+        router.add("GET", "/", "home")
+        router.add("GET", "/controls.js", "controls")
+        match plasma.serve_concurrent(router, "Controls", "127.0.0.1", 0, plasma.Workers {}) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

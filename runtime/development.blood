@@ -60,6 +60,12 @@ priv fn revision(file: str, path: str, kind: str, paths: Set<str>, limit: u64) -
     move entry
 }
 
+// An oversized asset has no digest. Conditional polling must observe
+// the same cap as the complete snapshot, including wildcard requests.
+priv fn hot_limit(asset: Asset) -> u64 {
+    std.num.min<u64>(asset.options.max_bytes, MAX_FILE_BYTES)
+}
+
 // The request supplies no filesystem paths. Respect the static response
 // limits and examine only registered assets and explicit template inputs.
 priv fn snapshot(router: Router) -> Snapshot needs { std.sys.Fs } {
@@ -68,8 +74,7 @@ priv fn snapshot(router: Router) -> Snapshot needs { std.sys.Fs } {
     for asset in router.assets {
         let kind = hot_kind(asset)
         if kind.is_empty() { continue }
-        let limit = if asset.options.max_bytes < MAX_FILE_BYTES { asset.options.max_bytes } else { MAX_FILE_BYTES }
-        files.push(revision(asset.file, asset.path, kind, paths, limit))
+        files.push(revision(asset.file, asset.path, kind, paths, hot_limit(asset)))
     }
     for path in router.templates {
         files.push(revision(path, "", "template", paths, MAX_FILE_BYTES))
@@ -80,10 +85,10 @@ priv fn snapshot(router: Router) -> Snapshot needs { std.sys.Fs } {
 // A conditional poll needs only file metadata on supported filesystems.
 // Include inode and status-change time for rename saves and restored mtimes.
 // A missing, virtual or unreadable file bypasses the shortcut entirely.
-priv fn hot_stat(file: str, mut key: str) -> bool needs { std.sys.Fs } {
+priv fn hot_stat(file: str, limit: u64, mut key: str) -> bool needs { std.sys.Fs } {
     let stat = std.sys.Fs.stat(file) ?? { return false }
     if stat.kind != .File || stat.dev == 0 || (stat.inode == 0 && stat.inode_hi == 0) ||
-        stat.changed.ns == 0 || stat.len > MAX_FILE_BYTES { return false }
+        stat.changed.ns == 0 || stat.len > limit { return false }
     key.push("|${stat.dev}:${stat.inode_hi}:${stat.inode}:${stat.len}:${stat.mode}:${stat.modified.ns}:${stat.changed.ns}")
     true
 }
@@ -94,10 +99,10 @@ priv fn hot_validator(router: Router) -> str needs { std.sys.Fs } {
         let kind = hot_kind(asset)
         if kind.is_empty() { continue }
         key.push("$kind:${asset.path}")
-        if !hot_stat(asset.file, mut key) { return "" }
+        if !hot_stat(asset.file, hot_limit(asset), mut key) { return "" }
     }
     for path in router.templates {
-        if !hot_stat(path, mut key) { return "" }
+        if !hot_stat(path, MAX_FILE_BYTES, mut key) { return "" }
     }
     let raw: [u8] = key
     let hash = std.text.fmt_hex_u64(std.hash.xxh64(raw, 0), 16)
@@ -114,10 +119,19 @@ priv fn development_response(router: Router, req: Request) -> Response needs { s
         return bytes(std.bytes.of_str(hot_source()), "text/javascript; charset=utf-8")
     }
     let tag = hot_validator(router)
-    if !tag.is_empty() && req.header("If-None-Match") == .Some(tag.clone()) {
-        let res = Response { status: 304, fields: http.HeaderBuf.new(), body: [] }
-        let _ = res.set_header("ETag", tag)
-        return move res
+    if !tag.is_empty() {
+        if Validators.new(tag) is .Ok(validators) {
+            if validators.check(req) is .Some(early) {
+                // A stat can succeed for a module that cannot be read.
+                // Only an ordinary poll returning the current weak tag
+                // can skip the content check.
+                if early.status != 304 || req.headers("If-None-Match") != [tag.clone()] {
+                    let state = snapshot(router)
+                    if !complete_snapshot(state) { return json(state) }
+                }
+                return move early
+            }
+        }
     }
     let state = snapshot(router)
     let res = json(state)

@@ -1,0 +1,218 @@
+/// Select an application representation explicitly. Static files and
+/// middleware keep their own policies for content coding and caching.
+namespace plasma
+
+@derive(Copy)
+pub enum AcceptField { Media, Language, Encoding }
+
+pub fn AcceptField.name(field: AcceptField) -> str {
+    match field {
+        .Media => "Accept",
+        .Language => "Accept-Language",
+        .Encoding => "Accept-Encoding",
+    }
+}
+
+priv struct RangeWeight { name: str, score: u64 }
+
+pub struct Preferences {
+    priv field: AcceptField,
+    priv ranges: Vec<RangeWeight> = [],
+    priv identity_listed: bool = false,
+}
+
+priv fn single_token(value: str) -> bool {
+    !value.is_empty() && http.token_end(value, 0, value.len()) == value.len()
+}
+
+priv fn valid_range(field: AcceptField, value: str) -> bool {
+    if field is .Encoding { return single_token(value) }
+    if field is .Media {
+        let slash = value.find("/") ?? { return false }
+        return single_token(value[0..slash]) && single_token(value[slash + 1..])
+    }
+    if value == "*" { return true }
+    let data: [u8] = value
+    let start = true
+    for i in 0..data.len {
+        let c = data[i]
+        if c == '-' {
+            if start { return false }
+            start = true
+        } else {
+            if !(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') { return false }
+            start = false
+        }
+    }
+    !start
+}
+
+// Return an unquoted delimiter. An unterminated quoted value has no
+// reliable boundary, so decline the whole field on this error.
+priv fn pref_end(line: str, begin: u64, delim: u8) -> Result<u64, str> {
+    let bytes: [u8] = line
+    let quoted = false
+    let at = begin
+    while at < bytes.len {
+        let c = bytes[at]
+        if c == '"' { quoted = !quoted }
+        else if quoted && c == '\\' { at += 1 }
+        else if !quoted && c == delim { return .Ok(at) }
+        at += 1
+    }
+    if quoted { return .Err("Unclosed preference parameter") }
+    .Ok(bytes.len)
+}
+
+priv fn range_quality(member: str, begin: u64) -> Result<u64, str> {
+    let at = begin
+    while at < member.len() {
+        let end = pref_end(member, at + 1, ';')?
+        let param = member[at + 1..end].trim()
+        let eq = param.find("=") ?? param.len()
+        if param[0..eq].trim().eq_ignore_ascii_case("q") {
+            if eq == param.len() { return .Err("Missing quality value") }
+            let .Some(score) = quality_millis(param[eq + 1..].trim()) else { return .Err("Invalid quality value") }
+            return .Ok(score)
+        }
+        at = end
+    }
+    .Ok(1000)
+}
+
+/// Read the named HTTP field after middleware. Combine repeated fields
+/// in wire order and retain the last declaration of a repeated range.
+pub fn Request.preferences(req: Request, field: AcceptField) -> Result<Preferences, str> {
+    let key = field.name()
+    let result = Preferences { field }
+    let size = 0u64
+    let count = 0u64
+    let index: Map<str, u64> = Map.new()
+    for h in req.fields.entries() {
+        if !h.name.eq_ignore_ascii_case(key) { continue }
+        let bytes = h.value.view_of()
+        size += bytes.len
+        if size > 8192 { return .Err("Preferences exceed 8192 bytes") }
+        if !std.bytes.is_ascii(bytes) { return .Err("Expected ASCII preferences") }
+        let line = std.text.from_utf8_slice(bytes) catch { _ => return .Err("Invalid preferences") }
+        let at = 0u64
+        while at < line.len() {
+            let end = pref_end(line, at, ',')?
+            let member = line[at..end].trim()
+            at = end + 1
+            if member.is_empty() { continue }
+            count += 1
+            if count > 128 { return .Err("Too many preference ranges") }
+            let semi = member.find(";") ?? member.len()
+            let name = member[0..semi].trim().ascii_lower_str()
+            if !valid_range(field, name) { return .Err("Invalid preference range") }
+            let score = range_quality(member, semi)?
+            if field is .Encoding && (name == "identity" || name == "*") { result.identity_listed = true }
+            if index.lookup(name) is .Some(i) {
+                result.ranges[i].score = score
+            } else {
+                let _ = index.put(name.clone(), result.ranges.len())
+                result.ranges.push(RangeWeight { name: move name, score })
+            }
+        }
+    }
+    .Ok(move result)
+}
+
+priv fn subtag_prefix(short: str, long: str) -> bool {
+    let bytes: [u8] = long
+    short.len() < bytes.len && bytes[short.len()] == '-' && long.starts_with(short)
+}
+
+// Zero is no match, one is the least specific wildcard. Equal range
+// specificity favours the greater weight, because Remix visits the
+// weighted ranges in descending order.
+priv fn specificity(field: AcceptField, range: str, offer: str) -> u64 {
+    if field is .Media {
+        let a = range.find("/") ?? { return 0 }
+        let b = offer.find("/") ?? { return 0 }
+        let head = range[0..a]
+        let kind = offer[0..b]
+        let tail = range[a + 1..]
+        let subtype = offer[b + 1..]
+        let rank = 1u64
+        if head != "*" && kind != "*" {
+            if head != kind { return 0 }
+            rank += 1
+        }
+        if tail != "*" && subtype != "*" {
+            if tail != subtype { return 0 }
+            rank += 1
+        }
+        return rank
+    }
+    if offer == "*" || range == "*" { return 1 }
+    if field is .Encoding { return 0 }
+    if subtag_prefix(range, offer) { return 1 + range.split_views("-").len() }
+    if subtag_prefix(offer, range) { return 1 + offer.split_views("-").len() }
+    0
+}
+
+/// The weight in thousandths, from 0 to 1000. An exact zero always wins
+/// over a less specific positive match. An unmatched offer also scores zero.
+pub fn Preferences.quality(prefs: Preferences, offer: str) -> u64 {
+    if offer.len() > 8192 { return 0 }
+    let value = offer.ascii_lower_str()
+    if !valid_range(prefs.field, value) { return 0 }
+    let best = 0u64
+    let score = 0u64
+    for entry in prefs.ranges {
+        if entry.name == value { return entry.score }
+        let rank = specificity(prefs.field, entry.name, value)
+        if rank > best || (rank > 0 && rank == best && entry.score > score) {
+            best = rank
+            score = entry.score
+        }
+    }
+    score
+}
+
+/// Identity can be acceptable without an explicit weight. The reference
+/// distinguishes this question from ranking the supplied encodings.
+pub fn Preferences.accepts(prefs: Preferences, offer: str) -> bool {
+    if prefs.field is .Encoding && !prefs.identity_listed && offer.eq_ignore_ascii_case("identity") { return true }
+    prefs.quality(offer) > 0
+}
+
+/// Ties keep the order and spelling of the application's offers.
+pub fn Preferences.preferred(prefs: Preferences, offers: [str]) -> Option<str> {
+    let best = 0u64
+    let choice = 0u64
+    for i in 0..offers.len {
+        let value = prefs.quality(offers[i])
+        if value > best { best = value; choice = i }
+    }
+    if best > 0 { .Some(offers[choice].clone()) } else { .None }
+}
+
+/// Merge one name with the existing Vary fields. Preserve first spelling
+/// and insertion order. A wildcard absorbs all other field names.
+pub fn Response.vary_on(mut res: Response, name: str) -> bool {
+    let requested = name.trim()
+    if !single_token(requested) { return false }
+    let lines = res.headers("Vary")
+    lines.push(move requested)
+    let seen: Set<str> = Set.new()
+    let wildcard = false
+    let merged = ""
+    for line in lines {
+        for token in line.split_views(",") {
+            let part = token.trim()
+            if part.is_empty() { continue }
+            if part == "*" { wildcard = true; continue }
+            if !single_token(part) { return false }
+            let lower = part.ascii_lower_str()
+            if seen.contains(lower) { continue }
+            seen.insert(move lower)
+            if !merged.is_empty() { merged.push(", ") }
+            merged.push(part)
+        }
+    }
+    if wildcard { return res.set_header("Vary", "*") }
+    res.set_header("Vary", merged)
+}

@@ -10,6 +10,8 @@ import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 
+from typed_values import check_rows, same_json
+
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/plasma'
 ORACLE = ROOT / 'framework/parity/blood-lookup.mjs'
@@ -107,7 +109,7 @@ def check(answer, corpus):
             assert response['row'] is None and re.search(patterns[result], response['error']), (name, key, response)
         else:
             expected = None if result is None else [field(k, v) for k, v in result.items()]
-            assert response == dict(row=expected, error=None), (name, key, response, expected)
+            assert same_json(response, dict(row=expected, error=None)), (name, key, response, expected)
 
 
 def compare(root, binary):
@@ -125,7 +127,7 @@ def compare(root, binary):
                                        ([binary], dict(os.environ, PATH=''), native)]:
             output = subprocess.check_output([*command, data], cwd=root, timeout=30, env=env)
             assert path.read_bytes() == before, command
-            check(json.loads(output), expected)
+            check_rows(check, json.loads(output), expected)
     outcomes = [value for _, _, value in CASES + REOPEN]
     assert len(outcomes) == 33 and outcomes.count(None) == 9
     assert sum(isinstance(value, str) for value in outcomes) == 7

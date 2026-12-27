@@ -9,6 +9,8 @@ import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 
+from typed_values import check_rows, same_json
+
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/plasma'
 ORACLE = ROOT / 'framework/parity/blood-projection.mjs'
@@ -110,7 +112,7 @@ def check(answers, tables, reference):
             if fields is None:
                 fields = [dict(name=k, source=k) for k in row.keys()]
             rows.append([cell(f['name'], row[f['source']]) for f in fields])
-        assert answer == dict(rows=rows, error=None), (request, answer, rows)
+        assert same_json(answer, dict(rows=rows, error=None)), (request, answer, rows)
 
 
 def compare(root, binary):
@@ -129,7 +131,7 @@ def compare(root, binary):
     for command, env in [(['node', ORACLE], None), ([binary], dict(os.environ, PATH=''))]:
         raw = subprocess.check_output([*command, data], cwd=root, timeout=30, env=env)
         assert path.read_bytes() == before
-        check(json.loads(raw), tables, env is None)
+        check_rows(check, json.loads(raw), tables, env is None)
     outcomes = [v for _, v in CASES]
     assert len(outcomes) == 25 and outcomes.count([]) == 4
     assert outcomes.count('empty') == 2 and outcomes.count('column') == 4

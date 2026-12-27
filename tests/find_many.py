@@ -9,6 +9,8 @@ import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 
+from typed_values import check_rows, same_json
+
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/plasma'
 ORACLE = ROOT / 'framework/parity/blood-find-many.mjs'
@@ -86,7 +88,7 @@ def check(answer, corpus, rows):
             assert actual['rows'] is None and re.search(errors[expected], actual['error'], re.I), (request, actual)
         else:
             wanted = dict(error=None, rows=[rows[i] for i in expected])
-            assert actual == wanted, (request, actual, wanted)
+            assert same_json(actual, wanted), (request, actual, wanted)
 
 
 def compare(root, binary):
@@ -103,7 +105,7 @@ def compare(root, binary):
         for command, env in [(['node', ORACLE], None), ([binary], dict(os.environ, PATH=''))]:
             raw = subprocess.check_output([*command, data], cwd=root, timeout=30, env=env)
             assert path.read_bytes() == before, command
-            check(json.loads(raw), corpus, rows)
+            check_rows(check, json.loads(raw), corpus, rows)
     outcomes = [v for _, v in CASES + REOPEN]
     assert len(outcomes) == 32 and outcomes.count([]) == 5
     assert sum(isinstance(v, str) for v in outcomes) == 6

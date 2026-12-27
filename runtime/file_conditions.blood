@@ -19,8 +19,11 @@ priv fn file_condition(req: Request, modified: Option<std.time.Timestamp>, tag: 
     }
     if count == 0 { return .Proceed }
     let empty = std.bytes.Span { off: 0, len: 0 }
+    // The conditional request parser only distinguishes a retrieval
+    // from a mutation. A form override must never turn a POST into a 304.
+    let retrieval = (req.method == "GET" || req.method == "HEAD") && req.original_method() == req.method
     let head = http.RequestHead {
-        method: if req.method == "HEAD" { .Head } else { .Get }, target: empty, path_len: 0, minor: 1,
+        method: if retrieval { .Get } else { .Post }, target: empty, path_len: 0, minor: 1,
         headers: std.bytes.Span { off: 0, len: lines.len().to_u32() }, header_count: count,
         content_length: 0, chunked: false, keep_alive: false,
     }
@@ -61,23 +64,25 @@ priv fn select_range(req: Request, size: u64, modified: Option<std.time.Timestam
     .Ok(found)
 }
 
-// Only gzip and identity are available. Parse a qvalue without float
-// conversion. A malformed weight cannot re-enable a refused coding.
-priv fn positive_weight(value: str) -> bool {
+// Keep valid zero separate from malformed input. The file adapter
+// refuses both, while explicit application negotiation reports syntax errors.
+priv fn quality_millis(value: str) -> Option<u64> {
     let bytes: [u8] = value
-    if bytes.len() == 0 || bytes.len() > 5 || (bytes[0] != '0' && bytes[0] != '1') { return false }
-    let positive = bytes[0] == '1'
-    if bytes.len() == 1 { return positive }
-    if bytes[1] != '.' { return false }
-    for i in 2..bytes.len() {
-        if bytes[i] < '0' || bytes[i] > '9' { return false }
-        if bytes[i] != '0' {
-            if bytes[0] == '1' { return false }
-            positive = true
-        }
+    if bytes.len == 0 || bytes.len > 5 || (bytes[0] != '0' && bytes[0] != '1') { return .None }
+    let quality = if bytes[0] == '1' { 1000u64 } else { 0u64 }
+    if bytes.len == 1 { return .Some(quality) }
+    if bytes[1] != '.' { return .None }
+    let place = 100u64
+    for i in 2..bytes.len {
+        let c = bytes[i]
+        if c < '0' || c > '9' { return .None }
+        quality += (c.to_u64() - 48) * place
+        place = place / 10
     }
-    positive
+    if quality > 1000 { .None } else { .Some(quality) }
 }
+
+priv fn positive_weight(value: str) -> bool { (quality_millis(value) ?? 0) > 0 }
 
 priv fn select_gzip(req: Request) -> Option<bool> {
     let gzip: Option<bool> = .None

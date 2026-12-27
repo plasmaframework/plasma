@@ -1,0 +1,148 @@
+# Blood fixture imports
+
+The 31 fixtures import **39 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+
+This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
+
+## Direct references
+
+Each row links a fixture named by a Python test to its static imports and literal dynamic imports. Computed imports are counted separately. The index skips re-exports, transitive dependencies, file reads, browser aliases and code embedded in strings.
+
+| Fixture | Test | Public imports | Computed imports |
+| --- | --- | --- | ---: |
+| [actions.mjs](framework/parity/actions.mjs) | [actions.py](tests/actions.py) | `remix/data-schema`, `remix/data-schema/form-data`, `remix/middleware/form-data`, `remix/response/redirect`, `remix/router`, `remix/routes` | 0 |
+| [blood-actions-live.mjs](framework/parity/blood-actions-live.mjs) | [actions_live.py](tests/actions_live.py) | `remix/middleware/form-data`, `remix/response/redirect`, `remix/router` | 0 |
+| [blood-actions.mjs](framework/parity/blood-actions.mjs) | [chains.py](tests/chains.py) | `remix/form-data-parser`, `remix/middleware/form-data`, `remix/middleware/method-override`, `remix/response/redirect`, `remix/router`, `remix/routes` | 0 |
+| [blood-conditions.mjs](framework/parity/blood-conditions.mjs) | [conditions.py](tests/conditions.py) | `remix/headers/if-match`, `remix/headers/if-none-match` | 0 |
+| [blood-controls.mjs](framework/parity/blood-controls.mjs) | [controls.py](tests/controls.py) | `@remix-run/ui/accordion`, `@remix-run/ui/button`, `@remix-run/ui/tabs`, `@remix-run/ui/toggle` | 0 |
+| [blood-counts.mjs](framework/parity/blood-counts.mjs) | [counts.py](tests/counts.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-draft-journal.mjs](framework/parity/blood-draft-journal.mjs) | [draft_store.py](tests/draft_store.py) | — | 1 |
+| [blood-drafts.mjs](framework/parity/blood-drafts.mjs) | [drafts.py](tests/drafts.py) | — | 1 |
+| [blood-files.mjs](framework/parity/blood-files.mjs) | [files.py](tests/files.py) | `remix/middleware/compression`, `remix/middleware/static`, `remix/response/file`, `remix/router` | 0 |
+| [blood-find-many.mjs](framework/parity/blood-find-many.mjs) | [find_many.py](tests/find_many.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-frame-components.mjs](framework/parity/blood-frame-components.mjs) | [frames.py](tests/frames.py) | — | 0 |
+| [blood-frames.mjs](framework/parity/blood-frames.mjs) | [frames.py](tests/frames.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
+| [blood-hot.mjs](framework/parity/blood-hot.mjs) | [hot.py](tests/hot.py) | `remix/assets` | 0 |
+| [blood-json-actions.mjs](framework/parity/blood-json-actions.mjs) | [json_actions.py](tests/json_actions.py) | `remix/middleware/form-data`, `remix/router` | 0 |
+| [blood-lookup.mjs](framework/parity/blood-lookup.mjs) | [lookup.py](tests/lookup.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-migrations.mjs](framework/parity/blood-migrations.mjs) | [migrations.py](tests/migrations.py) | `remix/data-table/migrations`, `remix/data-table/sqlite` | 0 |
+| [blood-outbound.mjs](framework/parity/blood-outbound.mjs) | [outbound.py](tests/outbound.py) | `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
+| [blood-preferences.mjs](framework/parity/blood-preferences.mjs) | [preferences.py](tests/preferences.py) | `remix/headers/accept`, `remix/headers/accept-encoding`, `remix/headers/accept-language`, `remix/headers/vary` | 0 |
+| [blood-projection.mjs](framework/parity/blood-projection.mjs) | [projection.py](tests/projection.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-public-json.mjs](framework/parity/blood-public-json.mjs) | [public_json.py](tests/public_json.py) | `remix/middleware/compression` | 0 |
+| [blood-query.mjs](framework/parity/blood-query.mjs) | [routing.py](tests/routing.py) | `remix/router` | 0 |
+| [blood-relations.mjs](framework/parity/blood-relations.mjs) | [relations.py](tests/relations.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-routing.mjs](framework/parity/blood-routing.mjs) | [routing.py](tests/routing.py) | `remix/route-pattern`, `remix/route-pattern/href`, `remix/route-pattern/match`, `remix/router` | 0 |
+| [blood-schema.mjs](framework/parity/blood-schema.mjs) | [schema.py](tests/schema.py) | `remix/data-table/sqlite` | 0 |
+| [blood-session-notices.mjs](framework/parity/blood-session-notices.mjs) | [sessions.py](tests/sessions.py) | `remix/cookie`, `remix/middleware/csrf`, `remix/middleware/session`, `remix/router`, `remix/session-storage/memory` | 0 |
+| [blood-session-replicas.mjs](framework/parity/blood-session-replicas.mjs) | [sessions.py](tests/sessions.py) | `remix/cookie`, `remix/middleware/csrf`, `remix/middleware/session`, `remix/router`, `remix/session-storage/fs` | 0 |
+| [blood-sessions.mjs](framework/parity/blood-sessions.mjs) | [sessions.py](tests/sessions.py) | `remix/cookie`, `remix/middleware/auth`, `remix/middleware/csrf`, `remix/middleware/form-data`, `remix/middleware/session`, `remix/router`, `remix/session-storage/memory` | 0 |
+| [blood-streams.mjs](framework/parity/blood-streams.mjs) | [streams.py](tests/streams.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
+| [blood-uploads.mjs](framework/parity/blood-uploads.mjs) | [uploads.py](tests/uploads.py) | `remix/middleware/form-data`, `remix/middleware/method-override`, `remix/router` | 0 |
+| [packages.mjs](framework/parity/packages.mjs) | [packages.py](tests/packages.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [server.mjs](framework/parity/server.mjs) | [history_windows.py](tests/history_windows.py), [weather.py](tests/weather.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/middleware/render`, `remix/middleware/static`, `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
+
+## Paths without a direct import (92)
+
+- `@remix-run/ui/anchor`
+- `@remix-run/ui/animation`
+- `@remix-run/ui/autocomplete`
+- `@remix-run/ui/combobox`
+- `@remix-run/ui/dialog`
+- `@remix-run/ui/form`
+- `@remix-run/ui/listbox`
+- `@remix-run/ui/menu`
+- `@remix-run/ui/package.json`
+- `@remix-run/ui/popover`
+- `@remix-run/ui/select`
+- `@remix-run/ui/toast`
+- `@remix-run/ui/tooltip`
+- `remix`
+- `remix/assert`
+- `remix/assets/types/hmr`
+- `remix/auth`
+- `remix/bun-hmr`
+- `remix/bun-hmr/runtime`
+- `remix/bun-hmr/types`
+- `remix/cli`
+- `remix/component-hmr`
+- `remix/component-hmr/assets`
+- `remix/component-hmr/bun-hmr`
+- `remix/component-hmr/node`
+- `remix/component-hmr/runtime/browser`
+- `remix/component-hmr/runtime/server`
+- `remix/component/dev/refresh`
+- `remix/component/jsx-dev-runtime`
+- `remix/component/test`
+- `remix/data-schema/checks`
+- `remix/data-schema/coerce`
+- `remix/data-schema/experimental`
+- `remix/data-schema/experimental/form`
+- `remix/data-schema/lazy`
+- `remix/data-table/cli`
+- `remix/data-table/migrations/node`
+- `remix/data-table/mysql`
+- `remix/data-table/operators`
+- `remix/data-table/postgres`
+- `remix/data-table/sql-helpers`
+- `remix/fetch-proxy`
+- `remix/file-storage`
+- `remix/file-storage/fs`
+- `remix/file-storage/memory`
+- `remix/file-storage/s3`
+- `remix/form-data-parser/future`
+- `remix/fs`
+- `remix/headers`
+- `remix/headers/cache-control`
+- `remix/headers/content-disposition`
+- `remix/headers/content-range`
+- `remix/headers/content-security-policy`
+- `remix/headers/content-type`
+- `remix/headers/cookie`
+- `remix/headers/if-range`
+- `remix/headers/range`
+- `remix/headers/raw-headers`
+- `remix/headers/set-cookie`
+- `remix/html-template`
+- `remix/lazy-file`
+- `remix/middleware/async-context`
+- `remix/middleware/cop`
+- `remix/middleware/cors`
+- `remix/middleware/csp`
+- `remix/middleware/form-data/future`
+- `remix/middleware/logger`
+- `remix/mime`
+- `remix/multipart-parser`
+- `remix/multipart-parser/future`
+- `remix/multipart-parser/node`
+- `remix/multiple-import-maps-polyfill`
+- `remix/node-fetch-server/test`
+- `remix/node-hmr`
+- `remix/node-hmr/runtime`
+- `remix/node-hmr/types`
+- `remix/node-tsx`
+- `remix/node-tsx/load-module`
+- `remix/package.json`
+- `remix/response/compress`
+- `remix/response/html`
+- `remix/route-pattern/join`
+- `remix/route-pattern/specificity`
+- `remix/session`
+- `remix/session-storage/cookie`
+- `remix/session-storage/memcache`
+- `remix/session-storage/redis`
+- `remix/spa`
+- `remix/tar-parser`
+- `remix/terminal`
+- `remix/test`
+- `remix/test/cli`
+
+## Rebuild the index
+
+From the repository root, install the locked development dependencies and run [blood-imports.mjs](framework/parity/blood-imports.mjs) with Python 3.12 or later and Node 24.3 or later available. The script reads sources without executing the tests. Replace `--check` with `--write` to refresh this file after review.
+
+```sh
+npm ci --prefix framework/parity
+node --test framework/parity/blood-imports.test.mjs
+node framework/parity/blood-imports.mjs --check
+```

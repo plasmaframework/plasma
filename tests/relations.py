@@ -9,6 +9,8 @@ import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 
+from typed_values import check_rows, same_json
+
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/plasma'
 ORACLE = ROOT / 'framework/parity/blood-relations.mjs'
@@ -172,7 +174,7 @@ def check(answers, corpus, people, posts):
             else:
                 result = None if related is None else target[related]
             rows.append(dict(source[sid], related=result))
-        assert answer == dict(error=None, rows=rows), (request, answer, rows)
+        assert same_json(answer, dict(error=None, rows=rows)), (request, answer, rows)
 
 
 def compare(root, binary):
@@ -196,7 +198,7 @@ def compare(root, binary):
                                        ([binary], dict(os.environ, PATH=''), native)]:
             raw = subprocess.check_output([*command, data], cwd=folder, timeout=30, env=env)
             assert path.read_bytes() == before, command
-            check(json.loads(raw), expected, people, posts)
+            check_rows(check, json.loads(raw), expected, people, posts)
     assert len(CASES + REOPEN) == 40
     assert sum(isinstance(expected, str) for _, expected in CASES + REOPEN) == 7
     assert len(EDGES) == 14 and len(DIFFERENCES) == 7
