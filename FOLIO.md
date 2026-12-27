@@ -25,6 +25,8 @@ For a read-only copy, open `/read` or follow a page at `/read/home`. The [native
 
 To restrict access, follow [Private workspace on the native server](tutorial/workspace/README.md#private-workspace-on-the-native-server). Use a separate SQLite file and access file for each workspace. Viewers always receive a read-only document. Editors and admins can save and comment. Private tabs check for changes every five seconds while visible and keep drafts in memory. Wait for **Saved** before leaving. The examples below use the default open workspace.
 
+The [private workspace checks](tests/workspace_access.py) use two accounts in separate browser profiles. The admin changes a status in a phone-sized window. The editor sees the change, begins an Owner edit and loses edit access. After signing in again, the new viewer sees the saved status and the original owner. An unsaved draft disappears when access changes.
+
 ## 2. Add content
 
 Choose **New page**, enter a title and press Enter. Type `/` for the block menu. Choose a heading, then add a task by typing `[]` followed by a space. Enter `@` and choose an existing page. The target now lists a backlink.

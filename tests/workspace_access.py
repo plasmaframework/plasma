@@ -18,8 +18,10 @@ from playwright.sync_api import expect, sync_playwright
 
 from server import serve
 from workspace import BROWSERS, generate
+from workspace_controls import status_button
 from workspace_import import batch, item
 from workspace_store import page
+from workspace_tables import HARBOUR, button, table, title
 
 
 def key():
@@ -274,6 +276,57 @@ def persistence(space):
     print('Private Folio • restart, signing-key rotation, key retirement and expiry passed.')
 
 
+def sign_in(tab, account, code):
+    tab.get_by_label('Account', exact=True).fill(account)
+    tab.get_by_label('Access key', exact=True).fill(code)
+    button(tab, 'Sign in').click()
+
+
+def linked_editors(browser, space):
+    errors = []
+
+    def open_editor(tab, role):
+        tab.on('pageerror', lambda e: errors.append(type(e).__name__))
+        tab.goto(space.origin + '/p/home')
+        sign_in(tab, role, space.members[role]['key'])
+        title(tab, 'Studio home')
+        expect(status_button(tab, 'In progress')).to_be_visible()
+
+    # Independent accounts in separate profiles. Private mode polls while
+    # visible, so explicitly foreground the browser waiting for each update.
+    with (space.running(), browser.new_page(viewport={'width': 390, 'height': 844}) as admin,
+          browser.new_page(viewport={'width': 1250, 'height': 900}) as editor):
+        open_editor(editor, 'editor')
+        open_editor(admin, 'admin')
+        status_button(admin, 'In progress').press('Enter')
+        admin.get_by_role('option', name='In review', exact=True).click()
+        expect(status_button(admin, 'In review')).to_be_focused()
+        editor.bring_to_front()
+        expect(status_button(editor, 'In review')).to_be_visible(timeout=12000)
+        owner = button(table(editor), f'Owner for {HARBOUR}, Maya Chen')
+        owner.click()
+        draft = editor.get_by_label('Owner', exact=True)
+        draft.fill('Unsaved change')
+        expect(draft).to_be_focused()
+        assert editor.evaluate('!localStorage.length && !sessionStorage.length')
+        space.members['editor']['role'] = 'viewer'
+        space.publish()
+        expect(editor.get_by_label('Access key', exact=True)).to_be_visible(timeout=12000)
+        expect(draft).to_have_count(0)
+        sign_in(editor, 'editor', space.members['editor']['key'])
+        row = table(editor).get_by_role('row').filter(has_text=HARBOUR)
+        expect(row).to_contain_text('In review')
+        expect(row).to_contain_text('Maya Chen')
+        expect(row.get_by_role('button')).to_have_count(0)
+        assert 'Unsaved change' not in editor.content()
+        admin.bring_to_front()
+        admin.reload()
+        expect(status_button(admin, 'In review')).to_be_visible()
+        expect(button(table(admin), f'Owner for {HARBOUR}, Maya Chen')).to_be_visible()
+        assert admin.evaluate('!localStorage.length && !sessionStorage.length')
+        assert not errors, errors
+
+
 def browser_flow(browser, space, screenshots=None):
     member = space.members['editor']
     with space.running(), browser.new_context(viewport={'width': 390, 'height': 844}) as context:
@@ -294,15 +347,10 @@ def browser_flow(browser, space, screenshots=None):
         guest, = context.cookies()
         assert guest['httpOnly'] and guest['sameSite'] == 'Lax'
 
-        def enter(account, code):
-            tab.get_by_label('Account', exact=True).fill(account)
-            tab.get_by_label('Access key', exact=True).fill(code)
-            tab.get_by_role('button', name='Sign in', exact=True).click()
-
-        enter('editor', key())
+        sign_in(tab, 'editor', key())
         expect(tab.get_by_role('alert')).to_have_text('Check your account and access key.')
         with tab.expect_request(lambda request: urlsplit(request.url).path == '/api/changes') as first_poll:
-            enter('editor', member['key'])
+            sign_in(tab, 'editor', member['key'])
         title = tab.get_by_role('textbox', name='Page title')
         expect(title).to_have_value('Weekly notes')
         assert tab.url == space.origin + '/p/notes'
@@ -338,7 +386,7 @@ def browser_flow(browser, space, screenshots=None):
             assert 'Private editor note' not in other.content()
         tab.bring_to_front()
         tab.set_viewport_size({'width': 390, 'height': 844})
-        enter('admin', space.members['admin']['key'])
+        sign_in(tab, 'admin', space.members['admin']['key'])
         expect(tab.get_by_role('textbox', name='Page title')).to_be_visible()
         assert tab.evaluate('!localStorage.length && !sessionStorage.length')
         space.members['admin']['key'] = key()
@@ -352,9 +400,7 @@ def reader_flow(browser, space):
     with space.running(), browser.new_context(java_script_enabled=False, viewport={'width': 390, 'height': 844}) as context:
         tab = context.new_page()
         tab.goto(space.origin + '/read/home')
-        tab.get_by_label('Account', exact=True).fill('viewer')
-        tab.get_by_label('Access key', exact=True).fill(space.members['viewer']['key'])
-        tab.get_by_role('button', name='Sign in', exact=True).click()
+        sign_in(tab, 'viewer', space.members['viewer']['key'])
         expect(tab.get_by_role('heading', name='Studio home', exact=True)).to_be_visible()
         assert tab.url == space.origin + '/read/home'
         assert tab.locator('[contenteditable],textarea').count() == 0
@@ -382,7 +428,8 @@ def check(app, engines=BROWSERS):
                     space = Workspace(app, Path(tmp))
                     browser_flow(browser, space)
                     reader_flow(browser, space)
-                    print(engine, '• private edits, mobile, sign-out, live revocation and no-script reading passed.')
+                    linked_editors(browser, space)
+                    print(engine, '• private edits, phone status update, role change, sign-out, live revocation and no-script reading passed.')
 
 
 if __name__ == '__main__':
