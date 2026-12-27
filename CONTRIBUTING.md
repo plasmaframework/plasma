@@ -26,6 +26,8 @@ The tutorial reader has its own workspace and lockfile. In Blood 0.0.24, `blood 
 
 The CLI embeds an explicit [file list](cli/project.blood). Add new starter files there and check the generated project. Rebuild `bin/plasma` after changing a template, package, tutorial or asset. Check both a new app and an in-place lesson upgrade.
 
+Run `python -B tests/check_starters.py --only workspace` for Folio or omit `--only` to type-check every [portable variant](tests/portable.py) with frozen dependencies. This catches application code and tests that no longer compile against the runtime. A byte-for-byte copy can still contain a broken example. Run the relevant behaviour checks below as well.
+
 ## Integration tests
 
 The test drivers use Python 3.12 or later, SQLite and POSIX process groups. Browser checks use Playwright. A tested combination is Python 3.14 and Playwright 1.66.0 on Apple silicon macOS.
@@ -40,6 +42,7 @@ python -B tests/outbound.py
 python -B tests/packages.py
 python -B tests/installed.py
 python -B tests/portable.py
+python -B tests/check_starters.py
 python -B tests/skills.py
 python -B tests/workers.py
 python -B tests/read_check.py
