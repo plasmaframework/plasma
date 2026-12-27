@@ -1,6 +1,6 @@
 # Comparing Plasma with Remix 3.5
 
-This development checkout after 0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.24. The development fixtures run `remix@3.5.0`. The frame comparison uses `@remix-run/component`. The control comparison loads the button, toggle, tabs, accordion and dialog modules from `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
+This development checkout after 0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.24. The development fixtures run `remix@3.5.0`. The frame comparison uses `@remix-run/component`. The control comparison loads the button, toggle, tabs, accordion, dialog and listbox modules from `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
 
 The [fixture import index](IMPORTS.md) links package paths to the development comparisons that reference them.
 
@@ -17,6 +17,7 @@ The [fixture import index](IMPORTS.md) links package paths to the development co
 | [Public JSON](FILES.md#public-json) | [16 GET and HEAD outcomes](tests/public_json.py) for gzip, identity and unacceptable encodings against the pinned compression middleware. | Public buffered JSON only. The application opts in. Protected workspaces skip this path. |
 | [Browser controls](CONTROLS.md) | [158 control observations](tests/controls.py) per engine across Chromium, Firefox and WebKit. Pointer and keyboard activation, disabled controls, submitted inputs, selection, focus, updates and change events. | DOM controllers on authored HTML. Component contexts, mixin signatures, automatic IDs and server rendering are outside this comparison. |
 | [Inline dialogs](DIALOGS.md) | [140 paired observations](tests/dialogs.py) per engine in 13 workflows across Chromium, Firefox and WebKit. Six change reasons, three modes, vetoes, keyboard focus, animation and disposal. Additional Plasma checks cover replacing or removing a controller. | Authored HTML panels in one document. No nested dialog ownership, portals, shadow roots or component mixins. |
+| [Standalone listboxes](LISTBOX.md) | [101 paired states](tests/listbox.py), including two differences in Backspace handling, per engine in Chromium, Firefox and WebKit. Keyboard and mouse input, typeahead, disabled and hidden choices, reference methods, controlled updates, focus and disposal. | Single selection only in the pinned UI. Plasma handles Backspace, lets both Tab directions leave the control and sets `aria-activedescendant`. Multi-selection has separate Plasma checks. |
 | [Frames and navigation](FRAMES.md) | Compare frame handles, form fields and encodings, navigation, named targets, lazy reads and selected failure paths in Chromium, Firefox and WebKit. Compare the streamed shell, markers and completion order separately. | Mark links and forms explicitly. A whole-page update requires a matching view. Scripts and styles stay in place. A write must use the local redirect helper to request a follow-up GET. A replacement is limited to 256 KiB. |
 | [Reading JSON](JSON-ACTIONS.md) | Eight successful JSON values and seven invalid JSON responses agree with a Remix route after form middleware, in memory and through both HTTP servers. | Plasma checks the media type, charset and UTF-8 bytes. The comparison includes three stricter rejections. Use typed records to reject duplicate known fields. |
 | [Forms and actions](ACTIONS.md) | Named actions, validation, middleware order, redirects, conflicts, rejected writes, repeated controls and multipart forms. | Incoming bodies are buffered and the default limit is 8 KiB. The native HTTP parser can reject malformed targets before a handler runs. |
@@ -64,6 +65,7 @@ python -B tests/preferences.py
 python -B tests/conditions.py
 python -B tests/controls.py
 python -B tests/dialogs.py
+python -B tests/listbox.py
 python -B tests/json_actions.py
 python -B tests/hot.py
 python -B tests/sessions.py

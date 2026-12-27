@@ -143,6 +143,7 @@ python -B tests/preferences.py
 python -B tests/conditions.py
 python -B tests/controls.py
 python -B tests/dialogs.py
+python -B tests/listbox.py
 python -B tests/json_actions.py
 python -B tests/public_json.py
 python -B tests/files.py

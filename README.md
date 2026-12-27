@@ -186,6 +186,7 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 - [Choose a response](PREFERENCES.md) using `Accept`, `Accept-Language` or `Accept-Encoding` and merge `Vary` fields.
 - [Check preconditions](CONDITIONS.md) before rendering a response or applying a change to an existing representation.
 - [Dialogs](DIALOGS.md) manage focus, dismissal, scrolling and keyboard interaction in an inline panel.
+- [Standalone listboxes](LISTBOX.md) support keyboard navigation, prefix search and controlled selection.
 - [Browser controls](CONTROLS.md) add buttons, switches, tabs and accordions to an existing page. Load the optional module on the pages that use it.
 - [Parallel loaders](LOADERS.md) combine independent reads with per-source deadlines and bounded caching. [Event channels](EVENTS.md) let browsers reconnect, replay missed updates and recover from gaps. [Optimistic actions](ACTIONS.md) update a control immediately and reconcile rejected or conflicting writes.
 - [CLI](cli/main.blood) creates projects, watches Blood sources, runs tests and builds standalone applications. [Plasma ’88](site/README.md) is a separate site with a Blood renderer compiled to WebAssembly.

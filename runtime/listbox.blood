@@ -1,0 +1,271 @@
+namespace plasma
+
+/// Serve the optional listbox ES module.
+pub fn listbox_script() -> Response {
+    bytes(std.bytes.of_str(listbox_source()), "text/javascript; charset=utf-8")
+}
+
+/// Use the shared script cache, conditional response and compression rules.
+pub fn Request.listbox_script(req: Request) -> Response {
+    script_resource(req, listbox_source())
+}
+
+priv fn listbox_source() -> str {
+    r#"const owners = new WeakMap()
+let serial = 0
+
+function collect(root, textValue) {
+  const scope = root.getRootNode()
+  const options = new Map()
+  const ids = new Set()
+  for (const node of root.children) {
+    const value = node.dataset.value
+    if (value === undefined) continue
+    if (options.size >= 1024) throw new RangeError('Use at most 1024 listbox options')
+    if (options.has(value)) throw new TypeError('Duplicate listbox value')
+    let id = node.id
+    if (!id) {
+      do { id = 'plasma-option-' + ++serial } while (scope.getElementById(id) || ids.has(id))
+    } else if (/\s/.test(id) || ids.has(id) || scope.getElementById(id) !== node) {
+      throw new TypeError('Use distinct listbox option IDs without spaces')
+    }
+    ids.add(id)
+    const label = node.dataset.label ?? node.textContent.trim()
+    let text = textValue?.(node) ?? node.dataset.textValue
+    if (Array.isArray(text)) text = Object.freeze([...text])
+    if (text !== undefined && typeof text !== 'string' &&
+        !(Array.isArray(text) && text.every(part => typeof part === 'string'))) {
+      throw new TypeError('Expected a string or array of strings for typeahead')
+    }
+    options.set(value, Object.freeze({
+      id, value, node, label, textValue:text,
+      get hidden() { return node.hidden },
+      get disabled() { return node.getAttribute('aria-disabled') === 'true' }
+    }))
+  }
+  return options
+}
+
+function validate(value, many) {
+  if (many) {
+    if (Array.isArray(value) && value.length <= 1024 && [...value].every(v => typeof v === 'string') &&
+        new Set(value).size === value.length) return [...value]
+  } else if (value === null || typeof value === 'string') return value
+  throw new TypeError('Invalid listbox value')
+}
+
+export function listbox(root, options={}) {
+  if (!root.isConnected) throw new TypeError('Connect the listbox before mounting')
+  const multiple = options.multiple ?? root.getAttribute('aria-multiselectable') === 'true'
+  if (typeof multiple !== 'boolean') throw new TypeError('Expected a boolean listbox mode')
+  const abort = new AbortController()
+  const {signal} = abort
+  let config = {...options}
+  let rows = collect(root, config.textValue)
+  const initial = [...rows.values()]
+  const marked = initial.filter(o => o.node.getAttribute('aria-selected') === 'true').map(o => o.value)
+  let value = validate(config.value !== undefined ? config.value :
+    config.defaultValue !== undefined ? config.defaultValue : multiple ? marked : marked[0] ?? null, multiple)
+  let active = validate(config.activeValue !== undefined ? config.activeValue :
+    config.defaultActiveValue !== undefined ? config.defaultActiveValue :
+    initial.find(o => o.node.dataset.highlighted === 'true')?.value ?? null, false)
+  let query = '', timeout
+  const usable = () => !signal.aborted && root.isConnected && !root.hidden
+  const visible = o => usable() && o?.node.parentElement === root && !o.hidden
+  const enabled = o => visible(o) && !o.disabled
+  const choices = () => [...rows.values()].filter(enabled)
+
+  function attr(node, name, next) {
+    if (node.getAttribute(name) !== next) node.setAttribute(name, next)
+  }
+  function paint() {
+    const selected = new Set(multiple ? value : [value])
+    attr(root,'role','listbox')
+    if (!root.hasAttribute('tabindex')) root.tabIndex = -1
+    if (multiple) attr(root,'aria-multiselectable','true')
+    else root.removeAttribute('aria-multiselectable')
+    for (const row of rows.values()) {
+      const {node, id, value:key} = row
+      if (node.parentElement !== root) continue
+      if (node.id !== id) node.id = id
+      attr(node,'role','option')
+      attr(node,'aria-disabled',String(row.disabled))
+      attr(node,'aria-selected',String(selected.has(key)))
+      attr(node,'data-highlighted',String(active === key))
+    }
+    linkActive(rows.get(active))
+  }
+
+  function linkActive(row) {
+    if (visible(row)) attr(root,'aria-activedescendant',row.id)
+    else root.removeAttribute('aria-activedescendant')
+  }
+
+  function scroll(row) {
+    if (visible(row)) row.node.scrollIntoView({block:'nearest', inline:'nearest'})
+  }
+  function highlight(next) {
+    if (!usable()) return
+    validate(next, false)
+    const row = rows.get(next)
+    if (config.activeValue === undefined) {
+      const previous = rows.get(active)
+      if (previous !== row && previous?.node.parentElement === root) attr(previous.node, 'data-highlighted', 'false')
+      active = next
+      if (row?.node.parentElement === root) attr(row.node, 'data-highlighted', 'true')
+      linkActive(row)
+    }
+    config.onHighlight?.(next, row)
+  }
+  function visit(row) {
+    if (!row) return
+    highlight(row.value)
+    if (rows.get(row.value)?.node === row.node) scroll(row)
+  }
+  function select(key) {
+    const row = rows.get(key)
+    if (!enabled(row)) return
+    const next = !multiple ? key : value.includes(key) ? value.filter(v => v !== key) : [...value,key]
+    if (multiple && next.length > 1024) throw new RangeError('Too many selected values')
+    if (config.value === undefined) {
+      const previous = multiple ? null : rows.get(value)
+      if (previous && previous !== row && previous.node.parentElement === root) {
+        attr(previous.node, 'aria-selected', 'false')
+      }
+      value = multiple ? [...next] : next
+      attr(row.node, 'aria-selected', String(!multiple || next.includes(key)))
+    }
+    config.onSelect?.(next, row)
+  }
+  function choice(node) {
+    const row = node && rows.get(node.dataset.value)
+    return row?.node === node && enabled(row) ? row : null
+  }
+  // A move normally checks just the adjacent choice. Recheck disabled and
+  // hidden flags as we walk. Down can wrap, Up stops at the first choice.
+  function step(direction, edge=false) {
+    const row = rows.get(active)
+    const start = !edge && enabled(row) ? row.node : null
+    const adjacent = node => direction > 0 ? node.nextElementSibling : node.previousElementSibling
+    const first = direction > 0 ? root.firstElementChild : root.lastElementChild
+    let node = start ? adjacent(start) : first
+    while (node) {
+      const match = choice(node)
+      if (match) return visit(match)
+      node = adjacent(node)
+    }
+    if (start && direction > 0) step(1,true)
+  }
+  function matchSearchText(text, from=active) {
+    if (!text) return null
+    const list = choices()
+    const start = list.findIndex(o => o.value === from) + 1
+    const prefix = text.toLowerCase()
+    for (let i = 0; i < list.length; i++) {
+      const row = list[(start+i) % list.length]
+      const entry = row.textValue ?? row.label
+      const words = Array.isArray(entry) ? entry : [entry]
+      if (words.some(word => word.toLowerCase().startsWith(prefix))) return row
+    }
+    return null
+  }
+  function clear() {
+    clearTimeout(timeout)
+    query = ''
+  }
+
+  const api = {
+    get value() { return multiple ? [...value] : value },
+    get active() { return rows.get(active) },
+    get selected() { return multiple ? value.map(v => rows.get(v)).filter(Boolean) : rows.get(value) },
+    get options() { return [...rows.values()] },
+    highlight, select, matchSearchText,
+    selectActive() { select(active) },
+    highlightSearchMatch(text) { visit(matchSearchText(text)) },
+    navigateFirst() { step(1,true) },
+    navigateLast() { step(-1,true) },
+    navigateNext() { step(1) },
+    navigatePrevious() { step(-1) },
+    scrollActiveOptionIntoView() { scroll(rows.get(active)) },
+    update(patch={}) {
+      if (signal.aborted || !root.isConnected) return
+      const revised = {...config, ...patch}
+      if (revised.multiple !== undefined && revised.multiple !== multiple) {
+        throw new TypeError('Remount to change listbox mode')
+      }
+      const next = revised.value === undefined ? value : validate(revised.value, multiple)
+      const target = revised.activeValue === undefined ? active : validate(revised.activeValue, false)
+      const items = collect(root, revised.textValue)
+      if (signal.aborted) return
+      config = revised
+      rows = items
+      value = next
+      active = target
+      paint()
+    },
+    destroy() {
+      if (signal.aborted) return
+      abort.abort()
+      clear()
+      rows.clear()
+      config = {}
+      owners.delete(root)
+    }
+  }
+
+  function optionAt(event) {
+    return choice(event.target.closest?.('[data-value]'))
+  }
+  owners.get(root)?.destroy()
+  owners.set(root, api)
+  paint()
+  root.addEventListener('click', event => {
+    const row = optionAt(event)
+    if (row) select(row.value)
+  }, {signal})
+  root.addEventListener('mousemove', event => {
+    const row = optionAt(event)
+    if (row && row.value !== active) highlight(row.value)
+  }, {signal})
+  root.addEventListener('mouseleave', event => {
+    const row = optionAt(event)
+    if (row && row.node === event.target && row.value === active) highlight(null)
+  }, {signal, capture:true})
+  root.addEventListener('focus', api.scrollActiveOptionIntoView, {signal})
+  root.addEventListener('focusout', event => {
+    if (!root.contains(event.relatedTarget)) clear()
+  }, {signal})
+  root.addEventListener('keydown', event => {
+    if (!usable() || event.defaultPrevented || event.isComposing) return
+    const key = event.key
+    const command = key === 'ArrowDown' ? api.navigateNext : key === 'ArrowUp' ? api.navigatePrevious :
+      key === 'Home' ? api.navigateFirst : key === 'End' ? api.navigateLast :
+      key === 'Enter' || key === ' ' ? api.selectActive : null
+    if (command) { event.preventDefault(); command() }
+    if (signal.aborted) return
+    // Standalone controls must leave Tab and Shift+Tab to the page.
+    if (key === 'Escape') { clear(); return }
+    if (key === 'Backspace' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      // Unhandled Backspace can navigate out of the document in WebKit.
+      event.preventDefault()
+      if (!query) return
+      query = query.slice(0,-1)
+    } else if (key.length === 1 && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      query = (query + key.toLowerCase()).slice(0,256)
+    } else return
+    clearTimeout(timeout)
+    timeout = setTimeout(clear,750)
+    api.highlightSearchMatch(query)
+  }, {signal})
+  return api
+}
+
+export function mount(container=document) {
+  const all = new Map()
+  for (const root of container.querySelectorAll('[data-plasma-ui="listbox"]')) {
+    all.set(root, owners.get(root) ?? listbox(root))
+  }
+  return all
+}
+"#
+}

@@ -1,0 +1,20 @@
+namespace app
+
+layer Listbox: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "listbox" { return req.listbox_script() }
+        plasma.html("<!doctype html><meta charset=\"utf-8\"><form><main></main></form>")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Listbox } {
+        let router = plasma.Router.new()
+        router.add("GET", "/", "home")
+        router.add("GET", "/listbox.js", "listbox")
+        match plasma.serve_concurrent(router, "Listbox", "127.0.0.1", 0, plasma.Workers {}) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}
