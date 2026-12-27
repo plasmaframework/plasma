@@ -85,10 +85,15 @@ The [Cloudflare configuration](cloudflare.config.ts) uses directory URLs and ser
 
 ```sh
 cd site
-cf deploy out --dry-run
+stage=$(mktemp -d)
+cp -R out/. "$stage/"
+cp _headers "$stage/"
+cf deploy "$stage" --dry-run
 ```
 
-The dry run writes the static package to `site/.cloudflare/output/`. It leaves live traffic untouched. The upload only needs the contents of `out/`. Check a direct visit to `/docs/working-with-agents/` and confirm that a missing chapter returns the error page. Keep the example databases and local binaries out of the upload.
+The dry run writes the static package to `site/.cloudflare/output/`. It leaves live traffic untouched. Use the same staged directory for the live deployment. Cloudflare reads [`_headers`](_headers) as configuration. Its `no-transform` directive keeps Cloudflare Web Analytics from injecting a third-party script into `/studio/`. The editor’s content security policy allows scripts from its own origin only.
+
+After deployment, check for `no-transform` on `/studio/` and a 404 response on `/_headers`. Run `python3 -B tests/studio.py --url https://plasmaweb.dev/` from the checkout root to check the hosted editor in all three browser engines. Check a direct visit to `/docs/working-with-agents/` and confirm that a missing chapter returns the error page. Keep the example databases and local binaries out of the upload.
 
 ## Check the site
 
