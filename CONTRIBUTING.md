@@ -30,6 +30,8 @@ Run `python -B tests/check_starters.py --only workspace` for Folio or omit `--on
 
 ## Integration tests
 
+The [external package test](tests/installed.py) usually resolves the Blood tag from GitHub. With the locked dependencies already cached, run `python -B tests/installed.py --workspace-lock` to start both consumers with the workspace pins. Blood still resolves the new Plasma packages from a temporary local Git repository. Both consumers use frozen builds.
+
 The test drivers use Python 3.12 or later, SQLite and POSIX process groups. Browser checks use Playwright. A tested combination is Python 3.14 and Playwright 1.66.0 on Apple silicon macOS.
 
 ```sh

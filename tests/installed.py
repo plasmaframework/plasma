@@ -4,6 +4,7 @@ Workspace members and external dependencies have different capability checks in
 Blood. Stage only the package sources in a private, temporary Git repository.
 """
 
+import argparse
 import os
 import re
 import shutil
@@ -38,7 +39,7 @@ def copy_package(path, name):
         shutil.copyfile(source, dest / source.name)
 
 
-def check(folder):
+def check(folder, *, workspace_lock=False):
     repo = folder / 'framework'
     repo.mkdir()
     members = [*PACKAGES.values(), 's3']
@@ -78,10 +79,13 @@ def check(folder):
     manifest.write_text(source)
     for name in ('shared', 'data', 'public'):
         shutil.copytree(ROOT / name, app / name)
+    # Resolve the new local package even when the upstream tag is offline.
+    if workspace_lock:
+        shutil.copyfile(ROOT / 'package.lock', app / 'package.lock')
     run(app, 'blood', 'pkg', 'lock')
-    run(app, 'blood', 'check')
-    run(app, 'blood', 'test')
-    run(app, 'blood', 'build', 'cirrus.main', '-o', 'weather')
+    run(app, 'blood', 'check', '--frozen')
+    run(app, 'blood', 'test', '--frozen')
+    run(app, 'blood', 'build', '--frozen', 'cirrus.main', '-o', 'weather')
     print('Built and tested Cirrus using the external runtime, client and SQLite packages.')
     bucket = folder / 'bucket'
     (bucket / 'app').mkdir(parents=True)
@@ -95,6 +99,8 @@ def check(folder):
         'Package {\n    name: "app"\n    entry: "app.main"\n    deps: [\n'
         + runtime + '\n' + storage + '\n    ]\n}\n'
     )
+    if workspace_lock:
+        shutil.copyfile(ROOT / 'package.lock', bucket / 'package.lock')
     # Only this private fixture may resolve a transitive file:// URL.
     env = dict(os.environ, BLOOD_PKG_ALLOW_LOCAL='1')
     for args in [('pkg', 'lock'), ('check', '--frozen'), ('build', '--frozen', 'app.main', '-o', 'bucket')]:
@@ -103,5 +109,8 @@ def check(folder):
 
 
 if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--workspace-lock', action='store_true', help='Start with the pinned Blood dependencies')
+    args = parser.parse_args()
     with TemporaryDirectory(prefix='plasma-packages-') as temp:
-        check(Path(temp).resolve())
+        check(Path(temp).resolve(), workspace_lock=args.workspace_lock)
