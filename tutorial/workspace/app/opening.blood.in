@@ -1,0 +1,120 @@
+namespace app
+
+// Browser navigations can reuse one small visible document. The index remains
+// authoritative for visibility, workspace identity and the latest revision.
+priv const FIRST_PAGE_LIMIT: u64 = 64 * 1024
+
+fn wants_document(req: plasma.Request) -> bool {
+    for accept in req.headers("Accept") {
+        for raw in accept.split(",") {
+            let parts = raw.split(";")
+            if parts.is_empty() || !std.text.eq_ignore_ascii_case(parts[0].trim(), "text/html") { continue }
+            for piece in parts {
+                let pair = piece.split("=")
+                if pair.len() == 2 && std.text.eq_ignore_ascii_case(pair[0].trim(), "q") {
+                    let .Ok(weight) = (try std.num.parse_f64(pair[1].trim())) else { return false }
+                    return weight > 0.0 && weight <= 1.0
+                }
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv struct Opening {
+    title: str = "Folio",
+    content: str = "",
+}
+
+priv fn opening_content(page: Page) -> str {
+    let out = "<div class=\"opening"
+    if page.wide { out.push(" wide") }
+    if !page.icon.is_empty() { out.push(" with-icon") }
+    let cover = page.cover
+    let source = match cover {
+        "coast" | "ridge" | "grove" | "dusk" => "/$cover.svg",
+        _ => if cover.len() == 64 && std.enc.is_lower_hex(cover) { "/api/media/$cover" } else { "" },
+    }
+    if !source.is_empty() { out.push(" with-cover") }
+    out.push("\" data-font=\"${page.font}\">")
+    if !source.is_empty() {
+        let style = if cover == "coast" { " class=\"coast\"" } else { "" }
+        out.push("<div id=\"banner\"><img src=\"$source\"$style alt=\"\" fetchpriority=\"high\"></div>")
+    }
+    out.push("<article id=\"article\"><div class=\"document-header\">")
+    if !page.icon.is_empty() {
+        out.push("<div id=\"identity\"><span class=\"page-emblem\" aria-hidden=\"true\">")
+        if page.icon == "compass" {
+            out.push("<span class=\"compass-face\"><span class=\"compass-dial\"></span></span>")
+        } else {
+            out.push("<svg class=\"icon\"><use href=\"/symbols.svg#${page.icon}\"></use></svg>")
+        }
+        out.push("</span></div>")
+    }
+    out.push("<h1 class=\"page-title\">${reader_title(page.title)}</h1></div>")
+    // Keep the complete document, linked records and media available at /read.
+    for block in page.blocks {
+        if block.type != "paragraph" || block.depth != 0 { break }
+        let text = ""
+        for run in block.runs { text.push(run.text) }
+        if text.len() > 2048 { break }
+        if !text.trim().is_empty() {
+            out.push("<p>${plasma.escape_html(text)}</p>")
+            break
+        }
+    }
+    out.push("</article></div>")
+    move out
+}
+
+priv fn first_page(mut db: plasma.sqlite.Database, id: str, identity: str)
+    -> Result<Opening, str> needs { std.sys.Fs, std.sys.Clock } {
+    if !page_key(id) { return .Ok(Opening {}) }
+    let .Some(record) = db.document(COLLECTION, id)? else { return .Ok(Opening {}) }
+    if record.body.len() > FIRST_PAGE_LIMIT { return .Ok(Opening {}) }
+    let .Ok(page) = (try std.json.decode<Page>(record.body)) else { return .Ok(Opening {}) }
+    if page.trashed || page_error(page).is_some() || check_parent(mut db, id, page)?.is_some() {
+        return .Ok(Opening {})
+    }
+    let space = plasma.escape_html(identity)
+    let revision = record.revision
+    // Inert template text needs escaping for character references and tags.
+    // Quotes in JSON remain ordinary text. No inline script is necessary.
+    let json = record.body.replace("&", "&amp;").replace("<", "&lt;")
+    let content = opening_content(page)
+    content.push("<template id=\"folio-revision\" data-page=\"$id\" data-space=\"$space\" data-revision=\"$revision\">$json</template>")
+    .Ok(Opening { title: "${reader_title(page.title)} · Folio", content: move content })
+}
+
+fn editor_document(mut db: plasma.sqlite.Database, req: plasma.Request, space: str, profile: Option<AccessProfile>)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("public/index.html", 65_536) ?? { return .Err("Cannot open Folio.") }
+    let page = raw.to_str() ?? { return .Err("Cannot read Folio.") }
+    let id = req.param("id") ?? ""
+    let reader = if page_key(id) { "/read/$id" } else { "/read" }
+    let opening = if wants_document(req) {
+        first_page(mut db, if req.param("id").is_some() { id.clone() } else { "home" }, space)?
+    } else { Opening {} }
+    let template = page.replace("<body>", "@@body@@")
+        .replace("<title>Folio</title>", "<title>@@title@@</title>")
+        .replace("<!--folio:page-->", "@@page@@")
+        .replace("<!--folio:header-->", "@@header@@")
+    let fields = plasma.HtmlFields.new()
+    let body = if profile is .Some(member) {
+        let name = plasma.escape_html(member.name)
+        let workspace = plasma.escape_html(member.workspace)
+        let role = plasma.escape_html(member.role)
+        let csrf = plasma.escape_html(member.csrf)
+        "<body data-folio-private=\"true\" data-workspace=\"$workspace\" data-name=\"$name\" data-role=\"$role\" data-csrf=\"$csrf\">"
+    } else { "<body>" }
+    fields.trusted("body", move body)
+    let header = "<a class=\"opening-brand\" href=\"/read\"><img src=\"/folio.svg\" width=\"27\" height=\"27\" alt=\"\">Folio</a>"
+    header.push("<a class=\"opening-read\" href=\"$reader\" aria-label=\"Read this page without JavaScript\">Read full page</a>")
+    fields.trusted("header", move header)
+    fields.trusted("title", move opening.title)
+    fields.trusted("page", move opening.content)
+    let reply = plasma.html(fields.render(template)?)
+    let _ = reply.set_header("Cache-Control", "no-store")
+    .Ok(move reply)
+}

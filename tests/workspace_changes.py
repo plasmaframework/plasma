@@ -15,8 +15,9 @@ from playwright.sync_api import expect, sync_playwright
 
 from server import HOST, serve
 from workspace import BROWSERS, generate, instance
-from workspace_extras import fetch as discussion
+from workspace_extras import fetch as discussion, upload
 from workspace_import import batch, item, submit
+from workspace_pages import PNG
 from workspace_store import block, page, read, save
 
 
@@ -44,6 +45,7 @@ def replay(origin):
     empty = dict(space=space, pages=[], total=0)
     assert index(origin, start) == (empty, start)
     save(origin, 'one', 0, page('First'), headers={'X-Folio-Space': space})
+    guarded_reads(origin, space)
     save(origin, 'two', 0, page('Other'))
     save(origin, 'one', 1, page('Renamed'))
     delta, cursor = index(origin, start)
@@ -100,25 +102,48 @@ def replay(origin):
     return cursor, read(origin)
 
 
-def check(app):
-    @contextmanager
-    def run(db):
-        with patch.dict(os.environ, FOLIO_DB=str(db), FOLIO_EMPTY='1'):
-            with serve(app, app / 'bin/app', name='Folio', clean_path=True, check_exit=True) as origin:
-                yield origin
+def guarded_reads(origin, space):
+    correct = {'X-Folio-Space': space}
+    duplicate = {**correct, 'x-folio-space': space}
+    stale = {'X-Folio-Space': 'different'}
+    save(origin, 'one', 1, page('Duplicate header'), 400, headers=duplicate)
+    media = '/api/media/' + upload(origin, PNG, **correct)['id']
+    for path in ('/api/pages/one', '/api/pages/one/history', '/api/pages/one/history/1',
+                 '/api/pages/one/backlinks', '/api/pages/one/comments', '/api/search?q=First',
+                 '/api/pages', '/api/changes?after=invalid', media):
+        # Older clients and ordinary browser image requests omit the header.
+        assert discussion(origin, path) == discussion(origin, path, **correct)
+        discussion(origin, path, (400,), **duplicate)
+        _, rejected = discussion(origin, path, (412,), **stale)
+        assert set(rejected) == {'error'} and 'workspace' in rejected['error']
+    discussion(origin, '/api/events', (400,), **duplicate)
+    discussion(origin, '/api/events', (412,), **stale)
+    with closing(HTTPConnection(HOST, urlsplit(origin).port, timeout=10)) as client:
+        client.request('HEAD', media, headers=stale)
+        with client.getresponse() as response:
+            assert response.status == 412 and not response.read()
 
+
+@contextmanager
+def run(app, db, port=0):
+    with patch.dict(os.environ, FOLIO_DB=str(db), FOLIO_EMPTY='1'):
+        with serve(app, app / 'bin/app', name='Folio', clean_path=True, check_exit=True, port=port) as origin:
+            yield origin
+
+
+def check(app):
     with TemporaryDirectory(prefix='folio-cursors-') as tmp:
         source = Path(tmp) / 'original.sqlite'
-        with run(source) as origin:
+        with run(app, source) as origin:
             cursor, snapshot = replay(origin)
-        with run(source) as origin:
+        with run(app, source) as origin:
             data, current = index(origin, cursor)
             assert current != cursor and data == snapshot
-        with run(Path(tmp) / 'other.sqlite') as origin:
+        with run(app, Path(tmp) / 'other.sqlite') as origin:
             data, replaced = index(origin, current)
             assert replaced != current and data['space'] != snapshot['space']
             assert data == read(origin)
-    print('Index replay passed coalescing, conflicts, imports, retention, races and restarts.', flush=True)
+    print('Index replay passed bound reads, coalescing, conflicts, imports, retention, races and restarts.', flush=True)
 
 
 def record(i):
@@ -299,6 +324,49 @@ def interruptions(browser, origin):
           flush=True)
 
 
+def interrupted_navigation(browser, app):
+    # Suspend a document read while replacing the database at the same
+    # origin. No change poll or event can tell the tab about the switch.
+    with TemporaryDirectory(prefix='folio-switch-') as tmp, browser.new_context() as context:
+        tab = context.new_page()
+        tab.set_default_timeout(10000)
+        held, errors, polls = [], [], []
+        tab.on('pageerror', lambda error: errors.append(str(error)))
+        tab.on('request', lambda req: polls.append(req) if is_change(req) else None)
+        title = tab.get_by_role('textbox', name='Page title')
+        with run(app, Path(tmp) / 'first.sqlite') as origin:
+            save(origin, 'home', 0, page('First workspace'))
+            save(origin, 'notes', 0, page('First notes'))
+            first = read(origin)['space']
+            with tab.expect_response(is_change):
+                tab.goto(origin + '/p/home')
+            expect(title).to_have_value('First workspace')
+            tab.evaluate("window.dispatchEvent(new Event('pagehide'))")
+            tab.route('**/api/pages/notes', held.append, times=1)
+            with tab.expect_request(origin + '/api/pages/notes'):
+                tab.locator('.nav-row[data-id="notes"] a').click()
+            assert len(held) == 1
+
+        with run(app, Path(tmp) / 'second.sqlite', urlsplit(origin).port) as replacement:
+            assert replacement == origin
+            save(origin, 'home', 0, page('Second workspace'))
+            save(origin, 'notes', 0, page('Second notes'))
+            assert read(origin)['space'] != first and read(origin, 'notes')['revision'] == 1
+            with tab.expect_response(origin + '/api/pages/notes') as blocked:
+                held.pop().continue_()
+            assert blocked.value.status == 412, blocked.value.status
+            assert blocked.value.request.headers.get('x-folio-space') == first
+            warning = tab.get_by_role('dialog', name='Workspace changed')
+            expect(warning).to_be_visible()
+            expect(title).to_have_value('First workspace')
+            assert tab.url == origin + '/p/home' and len(polls) == 1
+            assert 'Second notes' not in tab.content()
+            warning.get_by_role('button', name='Reload workspace').click()
+            expect(title).to_have_value('Second workspace')
+            assert not errors, errors
+    print(browser.browser_type.name, 'rejected a navigation across a same-origin workspace restart.', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, help='Use an existing disposable built Folio project')
@@ -317,6 +385,7 @@ def main():
                         transfer(browser, origin, args.pages)
                     with instance(app, empty=True) as origin:
                         interruptions(browser, origin)
+                    interrupted_navigation(browser, app)
 
 
 if __name__ == '__main__':

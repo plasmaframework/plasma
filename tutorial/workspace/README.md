@@ -4,9 +4,11 @@ Folio is a shared notebook, wiki and project tracker built with Plasma. Each pag
 
 **Use disposable data on a trusted network.** The default starter lets anyone who can reach the server read and edit every page, including history, comments and images. Display names are labels. To require a login, configure a [private workspace](#private-workspace-on-the-native-server). Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps and its cryptography and TLS are unaudited. Keep it out of production.
 
+The native server shows the start of a page while the editor loads. Follow **Read full page** or open `/read` to browse without JavaScript. Use `/read/notes` for a direct link to the sample notes. Each opening is checked against the workspace index before editing starts.
+
 ## Start a new workspace
 
-With the Plasma v0.1.0-alpha.3 CLI and Blood 0.0.24 on your path, run these commands from a directory for new projects. If you already have a generated project, start with the third command inside it.
+With the Plasma CLI from this checkout and Blood 0.0.24 on your path, run these commands from a directory for new projects. If you already have a generated project, start with the third command inside it.
 
 ```sh
 plasma new folio --workspace

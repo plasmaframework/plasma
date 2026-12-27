@@ -59,7 +59,7 @@ fn workspace_files() -> Vec<(str, str)> {
         ("data/seed.json", "tutorial/workspace/data/seed.json"),
         ("public/tutorial.html", "bin/folio.html"),
     ]
-    for name in ["access", "access_tests", "assets", "changes", "discussion", "discussion_tests", "imports", "main", "media", "media_tests", "model", "store", "viewer"] {
+    for name in ["access", "access_tests", "assets", "changes", "discussion", "discussion_tests", "imports", "main", "media", "media_tests", "model", "opening", "store", "viewer"] {
         files.push(("app/$name.blood", "tutorial/workspace/app/$name.blood.in"))
     }
     for name in workspace_assets() {

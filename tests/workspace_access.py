@@ -189,6 +189,16 @@ def wire(space):
         file, _ = call('/api/media', 200, editor, body=upload, media=media)
         url = '/api/media/' + file['id']
         assert call(url, 200, viewer)[0] == image
+        workspace = call('/api/pages', 200, editor)[0]['space']
+        bound = [('X-Folio-Space', workspace), ('X-CSRF-Token', editor[1])]
+        stale = [('X-Folio-Space', 'different')]
+        for path in [base, url, '/api/changes?after=none', '/api/events']:
+            call(path, 204 if path == '/api/events' else 200, editor, headers=bound)
+            call(path, 400, editor, headers=bound + [('x-folio-space', workspace)])
+            call(path, 412, viewer, headers=stale)
+            # Authentication and the signed-in tab still take precedence.
+            call(path, 401, headers=stale)
+            call(path, 401, editor, headers=stale + [('X-CSRF-Token', viewer[1])])
         for path in ['/api/pages', '/api/changes?after=none', base, base + '/comments', base + '/backlinks',
                      base + '/history', base + '/history/1', '/api/search?q=Private', url, '/api/events']:
             call(path, 401)
@@ -275,7 +285,8 @@ def browser_flow(browser, space, screenshots=None):
 
         enter('editor', key())
         expect(tab.get_by_role('alert')).to_have_text('Check your account and access key.')
-        enter('editor', member['key'])
+        with tab.expect_request(lambda request: urlsplit(request.url).path == '/api/changes') as first_poll:
+            enter('editor', member['key'])
         title = tab.get_by_role('textbox', name='Page title')
         expect(title).to_have_value('Weekly notes')
         assert tab.url == space.origin + '/p/notes'
@@ -295,6 +306,8 @@ def browser_flow(browser, space, screenshots=None):
         assert saved.value.status == 200
         fields = saved.value.request.headers
         assert fields.get('x-folio-space') and fields.get('x-csrf-token')
+        for name in ('x-folio-space', 'x-csrf-token'):
+            assert first_poll.value.headers.get(name) == fields[name]
         expect(tab.locator('#save-state')).to_have_text('Saved')
         assert '/api/events' not in paths
         assert tab.evaluate('!localStorage.length && !sessionStorage.length')

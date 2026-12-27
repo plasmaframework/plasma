@@ -235,20 +235,23 @@ export function confirmChoice(heading, message, submit, danger = false) {
   })
 }
 
-let workspace
-export function bindWorkspace(space) {
+let workspace, onWorkspaceChanged
+export function bindWorkspace(space, onChange) {
   workspace = space
+  onWorkspaceChanged = onChange
 }
 
 export async function request(path, { body, name = 'Guest', signal, onHeaders } = {}) {
-  const options = { cache: 'no-store', redirect: 'error', signal: signal || AbortSignal.timeout(20000) }
+  const headers = {}
+  if (workspace) headers['X-Folio-Space'] = workspace
+  const options = { cache: 'no-store', redirect: 'error', signal: signal || AbortSignal.timeout(20000), headers }
   if (body !== undefined) {
     options.method = 'POST'
-    options.headers = { 'X-Folio': '1', 'X-Folio-Name': encodeURIComponent(name) }
-    if (workspace) options.headers['X-Folio-Space'] = workspace
+    headers['X-Folio'] = '1'
+    headers['X-Folio-Name'] = encodeURIComponent(name)
     if (body instanceof FormData) options.body = body
     else {
-      options.headers['Content-Type'] = 'application/json'
+      headers['Content-Type'] = 'application/json'
       options.body = JSON.stringify(body)
     }
   }
@@ -258,6 +261,7 @@ export async function request(path, { body, name = 'Guest', signal, onHeaders } 
     if (err.name === 'AbortError') throw err
     throw new Error('Folio can’t reach this workspace. Check your connection and try again.')
   }
+  if (response.status === 412 && workspace) onWorkspaceChanged?.()
   const data = await response.json().catch(() => null)
   if (!response.ok || !data) {
     const error = new Error(data?.error || (response.status === 409 ?

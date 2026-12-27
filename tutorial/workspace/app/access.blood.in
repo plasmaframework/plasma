@@ -222,22 +222,6 @@ priv fn login(mut db: plasma.sqlite.Database, access: PrivateAccess, grants: Gra
     .Ok(sign_in(record.csrf, next, 401))
 }
 
-priv fn editor(req: plasma.Request, profile: AccessProfile) -> Result<plasma.Response, str> needs { std.sys.Fs } {
-    let raw = std.sys.Fs.read_regular_bounded_nofollow("public/index.html", 65_536) ?? { return .Err("Cannot open Folio.") }
-    let page = raw.to_str() ?? { return .Err("Cannot read Folio.") }
-    if !page.contains("<body>") { return .Err("Expected Folio shell.") }
-    let name = plasma.escape_html(profile.name)
-    let workspace = profile.workspace
-    let role = profile.role
-    let csrf = profile.csrf
-    let attributes = "<body data-folio-private=\"true\" data-workspace=\"$workspace\" data-name=\"$name\" data-role=\"$role\" data-csrf=\"$csrf\">"
-    let id = req.param("id") ?? ""
-    let reader = if page_key(id) { "/read/$id" } else { "/read" }
-    let document = page.replace("<body>", attributes).replace("Enable JavaScript to edit this workspace.",
-        "<a href=\"$reader\">Read this page without JavaScript</a>")
-    .Ok(plasma.html(document))
-}
-
 priv fn live_profile(access: PrivateAccess, grants: Grants, record: plasma.sqlite.Session)
     -> Option<AccessProfile> needs { std.sys.Clock } {
     for member in grants.members {
@@ -254,7 +238,7 @@ priv fn live_profile(access: PrivateAccess, grants: Grants, record: plasma.sqlit
 // All data routes, including media and the incremental index, pass through
 // this gate. Check account grants before each operation and never leave an
 // event stream subscribed after a membership change.
-fn private_request(mut db: plasma.sqlite.Database, access: PrivateAccess, mut req: plasma.Request)
+fn private_request(mut db: plasma.sqlite.Database, access: PrivateAccess, mut req: plasma.Request, space: str)
     -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.Events } {
     if !access.policy.accepts_host(req) { return .Ok(plasma.error(400, "Unexpected Host.")) }
     if req.route == "login" && (req.body.len() > 2048 || !req.has_media_type("application/x-www-form-urlencoded")) {
@@ -288,9 +272,10 @@ fn private_request(mut db: plasma.sqlite.Database, access: PrivateAccess, mut re
     } else if req.header("X-CSRF-Token") is .Some(token) && !std.crypto.ct_eq(token, profile.csrf) {
         return .Ok(plasma.error(401, "Account changed."))
     }
+    if check_workspace(req, space) is .Some(denied) { return .Ok(move denied) }
     req.put(plasma.ContextKey<AccessProfile> { name: "folio.account" }, profile)
     if req.route == "events" { return .Ok(plasma.text("", 204)) }
     if req.route == "viewer" || (html && profile.role == "viewer") { return viewer(mut db, req) }
-    if html { return editor(req, profile) }
+    if html { return editor_document(mut db, req, space, .Some(profile.clone())) }
     database_request(mut db, req)
 }

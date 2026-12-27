@@ -64,9 +64,16 @@ priv fn policy(mut req: plasma.Request, mut res: plasma.Response) {
     let _ = res.set_header("X-Content-Type-Options", "nosniff")
     let _ = res.set_header("Referrer-Policy", "same-origin")
     let _ = res.set_header("Cross-Origin-Resource-Policy", "same-origin")
-    if req.path.starts_with("/api/") && !req.path.starts_with("/api/media/") && !res.is_streaming() {
-        let _ = res.set_header("Cache-Control", "no-store")
+    if req.path.starts_with("/api/") && !res.is_streaming() {
+        if req.route == "mediaGet" && res.status == 200 {
+            // Images use content digests. Keep a cached <img> response
+            // separate from an explicit workspace-bound API request.
+            let _ = res.set_header("Vary", "X-Folio-Space")
+        } else {
+            let _ = res.set_header("Cache-Control", "no-store")
+        }
     }
+    if req.route == "shell" { let _ = res.set_header("Vary", "Accept") }
     if res.header("Content-Security-Policy").is_some() { return }
     if req.path == "/" || req.path.starts_with("/p/") {
         let _ = res.set_header("Content-Security-Policy",
@@ -133,15 +140,19 @@ priv fn read_page(mut db: plasma.sqlite.Database, req: plasma.Request, id: str)
     extras(mut db, req)
 }
 
+// A pending navigation or autosave may reach a replacement server before
+// the next index refresh, even when both page IDs and revisions match.
+fn check_workspace(req: plasma.Request, space: str) -> Option<plasma.Response> {
+    let values = req.headers("X-Folio-Space")
+    if values.len() > 1 { return .Some(plasma.error(400, "Invalid headers.")) }
+    if !values.is_empty() && values[0] != space {
+        return .Some(plasma.error(412, "The workspace has changed. Reload to switch databases."))
+    }
+    .None
+}
+
 fn database_request(mut db: plasma.sqlite.Database, req: plasma.Request)
     -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, plasma.Events } {
-    // A pending autosave may reach a replacement server before its first
-    // index refresh. Reject it even if the page ID and revision match.
-    if req.method == "POST" && req.header("X-Folio-Space") is .Some(space) {
-        if space != workspace_id(mut db)? {
-            return .Ok(plasma.error(412, "The workspace has changed. Reload to switch databases."))
-        }
-    }
     match req.route {
         "index" | "changes" => page_index(mut db, req),
         "viewer" => viewer(mut db, req),
@@ -163,14 +174,15 @@ priv fn close_library(move store: std.sync.Mutex<plasma.sqlite.Database>) needs 
     plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store))
 }
 
-layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Option<PrivateAccess>): plasma.WorkerApp
+layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Option<PrivateAccess>, move space: str): plasma.WorkerApp
     needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.Events } {
     defer close_library(move store)
 
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
         if req.route == "drafts" { return req.drafts_script() }
+        if access.is_none() && check_workspace(req, space) is .Some(denied) { return move denied }
         if access.is_none() && req.route == "events" { return plasma.event_stream(req, "folio") }
-        if access.is_none() && req.route == "shell" {
+        if access.is_none() && req.route == "shell" && !wants_document(req) {
             return plasma.file_response(req, "public/index.html", "text/html; charset=utf-8",
                 plasma.FileOptions { cache_control: "no-cache" })
         }
@@ -179,10 +191,11 @@ layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Opt
             if cancelled() { return .Ok(plasma.error(408, "Request cancelled.")) }
             if access is .Some(settings) {
                 let request = req.clone()
-                let reply = private_request(mut conn, settings, mut request)?
+                let reply = private_request(mut conn, settings, mut request, space)?
                 let _ = reply.set_header("Cache-Control", "no-store")
                 return .Ok(move reply)
             }
+            if req.route == "shell" { return editor_document(mut conn, req, space, .None) }
             database_request(mut conn, req)
         }
         let .Ok(res) = output else { return plasma.error(503, "Could not reach the workspace. Try again.") }
@@ -212,7 +225,16 @@ fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
         plasma.sqlite.Database.close(move db)
         return .Err(reason.clone())
     }
-    provide { Folio(std.sync.Mutex.new<plasma.sqlite.Database>(move db), move access), Web(protected) } {
+    // The database identity is immutable for the life of this connection.
+    // Read it once so binding a tab adds no query to navigation or polling.
+    let space = match workspace_id(mut db) {
+        .Ok(value) => value.clone(),
+        .Err(reason) => {
+            plasma.sqlite.Database.close(move db)
+            return .Err(reason.clone())
+        },
+    }
+    provide { Folio(std.sync.Mutex.new<plasma.sqlite.Database>(move db), move access, move space), Web(protected) } {
         plasma.serve_live_pipeline(router(protected), "Folio", options.host, options.port,
             plasma.Workers { count: 3, max_in_flight: 16 })
     }

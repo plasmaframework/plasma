@@ -70,6 +70,7 @@ node framework/parity/blood-transfers.mjs tutorial/workspace/public/transfers.js
 python -B tests/workspace.py
 python -B tests/workspace_changes.py
 python -B tests/workspace_access.py
+python -B tests/workspace_opening.py
 python -B tests/viewer.py
 python -B tests/folio_tutorial.py
 ```
@@ -77,6 +78,8 @@ python -B tests/folio_tutorial.py
 Use `--suite native` for the HTTP and storage checks. Use `--engine chromium --suite editor` for focused editing. The other browser groups are `gestures`, `pages`, `blank`, `tables` and `sync`. The `blank` group starts without example data and checks two windows as the last page moves to Trash and back. The full run generates a project, checks and builds it, then verifies each flow on Chromium, Firefox and WebKit. Use `--app PATH` for an existing disposable build of that same source.
 
 The [index replay check](tests/workspace_changes.py) covers concurrent writes, reconnects, server restarts and a change while a page opens. It measures decoded JSON from the index endpoints in a 750-page workspace. Use `--app PATH` to reuse a disposable build or `--pages 8 --engine chromium` for a small run.
+
+The [first document checks](tests/workspace_opening.py) exercise HTML and HEAD responses, escaping, visibility, page size, membership and three browser engines. They count page requests and change a document while its editor starts.
 
 The [access checks](tests/workspace_access.py) use temporary workspaces, membership files and signing keys. They exercise role changes, revocation, workspace binding and private editing. The [reader checks](tests/viewer.py) use the same starter with JavaScript disabled, including sign-in and sign-out.
 

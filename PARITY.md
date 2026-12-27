@@ -22,6 +22,7 @@ The route compiler indexes literal paths and eligible prefixes. It holds capture
 
 - [Folio](FOLIO.md) uses the editor, revision and event APIs in a generated application. [The browser and HTTP checks](tests/workspace.py) include simultaneous edits, selections during remote edits, local recovery, late history responses, restoring the last page, live discussions, table and board views, multiline transfers, uploads and restart persistence. These application results are separate from the Remix reference counts.
 
+- The [first document checks](tests/workspace_opening.py) verify Folio's native HTML preview and conditional reuse of the first page. They compare the starter with its own API and static fallback. They do not test a Remix component renderer.
 - The [index replay](tests/workspace_changes.py) covers late replies, bounded change history, reconnects and switching databases. The [membership checks](tests/workspace_access.py) and [native reader](tests/viewer.py) cover restricted access, expiry, revocation and read-only navigation in Chromium, Firefox and WebKit. The browser-only Studio keeps its own local data.
 
 - [Editing](EDITING.md) combines a typed conditional write, bounded SQLite history, browser drafts and server-sent events. The integration test races two writes and covers explicit conflict choices in all three browsers, reload recovery and a restart. These features have their own contracts.

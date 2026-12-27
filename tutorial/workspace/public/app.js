@@ -39,6 +39,24 @@ function rowLabels(page, expanded) {
     toggle: (expanded ? 'Collapse ' : 'Expand ') + title }
 }
 
+// The server can include the visible page as inert JSON. Always reconcile
+// with the independently loaded index before mounting the editor. A stale or
+// incomplete snapshot falls back to the normal page read.
+function initialPage(space, index, id) {
+  const node = document.getElementById('folio-revision')
+  if (!node) return
+  node.remove()
+  if (!(node instanceof HTMLTemplateElement) || node.dataset.space !== space ||
+      node.dataset.page !== id || !index.visible(id)) return
+  const revision = Number(node.dataset.revision)
+  if (!Number.isSafeInteger(revision) || revision !== index.find(id).revision) return
+  try {
+    const state = JSON.parse(node.content.textContent)
+    if (typeof state?.title === 'string' && state.trashed === false && Array.isArray(state.blocks))
+      return { revision, state }
+  } catch { /* Fetch the document after a truncated response. */ }
+}
+
 // Only the native app supplies a replay cursor. Studio uses its existing
 // IndexedDB snapshot through the same transport abstraction.
 async function readIndex(previous, after, watch) {
@@ -101,7 +119,7 @@ class Workspace {
   async start() {
     const { index, space, cursor } = await readIndex()
     this.space = space
-    bindWorkspace(space)
+    bindWorkspace(space, () => this.workspaceChanged())
     this.index = index
     this.cursor = cursor
     if (this.member) {
@@ -118,7 +136,8 @@ class Workspace {
     }
     this.preferences({})
     // go() renders both the selected page and its tree, including empty workspaces.
-    await this.go(pageId(pathOf(location)) || this.index.home?.id || '', { replace: true })
+    const id = pageId(pathOf(location)) || index.home?.id || ''
+    await this.go(id, { replace: true, initial: initialPage(space, index, id) })
     this.connect()
     const entries = this.recoverable()
     if (entries.length) toast('Local edits found on this device', '', action('Review', () => tools.recovery(this)))
@@ -346,6 +365,7 @@ class Workspace {
           const previous = this.index
           const watch = this.id
           const { index, cursor, space, discussion } = await readIndex(previous, this.cursor, watch)
+          if (this.switched) return
           if (space !== this.space) {
             this.workspaceChanged()
             throw new Error('The workspace has changed. Reload to switch databases.')
@@ -359,6 +379,7 @@ class Workspace {
           let data
           if (session && meta && meta.revision > this.revision) {
             data = await this.load(this.id)
+            if (this.switched) return
             if (session !== this.session) {
               this.repeat = true
               continue
@@ -445,6 +466,7 @@ class Workspace {
   }
 
   workspaceChanged() {
+    if (this.switched) return
     this.switched = true
     this.target++
     this.disconnect()
@@ -470,7 +492,7 @@ class Workspace {
       }
     }
   }
-  async navigate(id, ticket, { focusTitle = false, replace = false, pop = false } = {}) {
+  async navigate(id, ticket, { focusTitle = false, replace = false, pop = false, initial } = {}) {
     const path = id ? pageUrl(id) : '/'
     const commitPath = () => {
       if (!pop && (pathOf(location) !== path || replace))
@@ -497,7 +519,7 @@ class Workspace {
       if (this.events && id && !this.index.find(id)) await this.refresh()
       if (ticket !== this.target) return false
       if (id && this.index.visible(id)) {
-        snapshot = await this.load(id)
+        snapshot = initial ?? await this.load(id)
         if (ticket !== this.target) return false
         // An index update may have overtaken the document while navigating.
         if (this.index.find(id)?.revision > snapshot.revision) snapshot = await this.load(id)
