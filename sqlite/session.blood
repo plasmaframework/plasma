@@ -1,0 +1,167 @@
+/// Revocable sessions for a single SQLite database. The application supplies
+/// independent random IDs and tokens, and authenticates users before rotation.
+namespace plasma.sqlite
+
+/// Omit old_id to create. Leave both identity fields empty for a guest.
+/// Generate id and csrf independently for every new or rotated session.
+pub struct SessionChange {
+    pub old_id: str = "",
+    pub id: str,
+    pub user: str = "",
+    pub workspace: str = "",
+    pub csrf: str,
+    pub ttl_seconds: u64,
+}
+
+/// A snapshot from Database.session. Never serialise IDs or CSRF tokens into
+/// logs, and re-read a live row for each protected operation.
+pub struct Session {
+    pub id: str,
+    pub user: str,
+    pub workspace: str,
+    pub csrf: str,
+    pub expires: i64,
+    priv created_ms: i64,
+    priv expires_ms: i64,
+}
+
+/// Check the identity and scope on a live snapshot. Recheck application grants
+/// separately. Anonymous sessions cannot confer membership in any workspace.
+pub fn Session.member(session: Session, workspace: str) -> bool needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    !workspace.is_empty() && !session.user.is_empty() && session.workspace == workspace &&
+        session.created_ms <= now && now < session.expires_ms
+}
+
+priv const SESSION_TABLE: str = """
+CREATE TABLE plasma_sessions(
+    id TEXT NOT NULL PRIMARY KEY,
+    user TEXT NOT NULL,
+    workspace TEXT NOT NULL,
+    csrf TEXT NOT NULL UNIQUE,
+    created_ms INTEGER NOT NULL,
+    expires_ms INTEGER NOT NULL,
+    notice TEXT NOT NULL DEFAULT '',
+    CHECK(length(id)=64 AND length(csrf)=64 AND id<>csrf),
+    CHECK((user='' AND workspace='') OR (user<>'' AND workspace<>'')),
+    CHECK(created_ms>=0 AND expires_ms>created_ms)
+)
+"""
+priv const SESSION_INDEX: str = "CREATE INDEX plasma_sessions_expiry ON plasma_sessions(expires_ms)"
+
+/// Never replace an existing, incompatible table. Install both schema objects
+/// atomically and leave the application's journal settings and version alone.
+pub fn Database.install_sessions(mut db: Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    db.transaction_immediate() { mut tx =>
+        let rows = tx.query("SELECT sql FROM sqlite_schema WHERE name IN ('plasma_sessions','plasma_sessions_expiry') ORDER BY name", [])?
+        if rows.is_empty() {
+            let _ = tx.execute(SESSION_TABLE, [])?
+            let _ = tx.execute(SESSION_INDEX, [])?
+        } else if rows.len() != 2 || rows[0].values[0].as_str() != .Some(SESSION_TABLE) ||
+                  rows[1].values[0].as_str() != .Some(SESSION_INDEX) {
+            return .Err("Missing or incompatible Plasma session schema")
+        }
+        .Ok(())
+    }
+}
+
+priv fn valid_session_token(token: str) -> bool {
+    if token.len() != 64 { return false }
+    for c in token.chars() {
+        if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+priv fn session_label(value: str) -> bool {
+    if value.len() > 256 || value.trim() != value { return false }
+    for c in value.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+priv fn session_identity(user: str, workspace: str) -> bool {
+    if user.is_empty() || workspace.is_empty() { return user.is_empty() && workspace.is_empty() }
+    session_label(user) && session_label(workspace)
+}
+
+/// Return None for an unknown, revoked, expired or not-yet-valid session.
+/// A storage failure is an error and must not become an anonymous login.
+pub fn Database.session(mut db: Database, id: str) -> Result<Option<Session>, str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_session_token(id) { return .Ok(.None) }
+    let sql = "SELECT user,workspace,csrf,created_ms,expires_ms FROM plasma_sessions WHERE id=?"
+    let .Some(row) = db.one(sql, [.Text(id.clone())])? else { return .Ok(.None) }
+    let user = row.values[0].as_str() ?? { return .Err("Invalid session identity") }
+    let workspace = row.values[1].as_str() ?? { return .Err("Invalid session scope") }
+    let csrf = row.values[2].as_str() ?? { return .Err("Invalid session token") }
+    let created_ms = row.values[3].as_i64() ?? { return .Err("Invalid session start") }
+    let expires_ms = row.values[4].as_i64() ?? { return .Err("Invalid session expiry") }
+    if !session_identity(user, workspace) || !valid_session_token(csrf) || csrf == id ||
+        created_ms < 0 || expires_ms <= created_ms || expires_ms - created_ms > 31_536_000_000 {
+        return .Err("Invalid stored session")
+    }
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    if now < created_ms || now >= expires_ms { return .Ok(.None) }
+    .Ok(.Some(Session { id: id.clone(), user, workspace, csrf, expires: expires_ms / 1000, created_ms, expires_ms }))
+}
+
+/// Create with an empty old ID. A rotation consumes one live ID and its token
+/// exactly once. Failed writes keep the previous session, even in a savepoint.
+pub fn Database.replace_session(mut db: Database, change: SessionChange) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_session_token(change.id) || !valid_session_token(change.csrf) || change.id == change.csrf ||
+        (!change.old_id.is_empty() && !valid_session_token(change.old_id)) || change.old_id == change.id || change.old_id == change.csrf {
+        return .Err("Expected independent session credentials")
+    }
+    if !session_identity(change.user, change.workspace) { return .Err("Invalid session identity or scope") }
+    if change.ttl_seconds == 0 || change.ttl_seconds > 31_536_000 { return .Err("Invalid session lifetime") }
+    db.transaction_immediate() { mut tx =>
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        if now < 0 { return .Err("Invalid session clock") }
+        let _ = tx.execute("DELETE FROM plasma_sessions WHERE expires_ms<=?", [.Int(now)])?
+        if !change.old_id.is_empty() {
+            let revoke = "DELETE FROM plasma_sessions WHERE id=? AND created_ms<=? AND expires_ms>? AND csrf<>? AND csrf<>?"
+            let changed = tx.execute(revoke, [.Text(change.old_id.clone()), .Int(now), .Int(now), .Text(change.id.clone()), .Text(change.csrf.clone())])?
+            if changed != 1 { return .Err("Session rotation refused") }
+        }
+        let insert = "INSERT INTO plasma_sessions(id,user,workspace,csrf,created_ms,expires_ms) VALUES(?,?,?,?,?,?)"
+        let expiry = now + change.ttl_seconds.to_i64() * 1000
+        let changed = tx.execute(insert, [.Text(change.id.clone()), .Text(change.user.clone()), .Text(change.workspace.clone()),
+            .Text(change.csrf.clone()), .Int(now), .Int(expiry)])?
+        if changed != 1 { return .Err("Session write refused") }
+        .Ok(())
+    }
+}
+
+/// Idempotent logout. A retained copy of the cookie will no longer resolve.
+pub fn Database.delete_session(mut db: Database, id: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_session_token(id) { return .Err("Invalid session ID") }
+    let changed = db.execute("DELETE FROM plasma_sessions WHERE id=?", [.Text(id.clone())])?
+    if changed == 0 && db.one("SELECT id FROM plasma_sessions WHERE id=?", [.Text(id.clone())])?.is_some() {
+        return .Err("Could not revoke session")
+    }
+    .Ok(())
+}
+
+/// One short text notice per session. Explicitly consume at the destination.
+pub fn Database.flash_session(mut db: Database, id: str, notice: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_session_token(id) || notice.len() > 4096 || notice.contains("\0") {
+        return .Err("Invalid session notice")
+    }
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let sql = "UPDATE plasma_sessions SET notice=? WHERE id=? AND created_ms<=? AND expires_ms>?"
+    let changed = db.execute(sql, [.Text(notice.clone()), .Text(id.clone()), .Int(now), .Int(now)])?
+    if changed != 1 { return .Err("No live session") }
+    .Ok(())
+}
+
+/// Read and clear the notice atomically. A rolled-back consumption is retriable.
+pub fn Database.take_session_flash(mut db: Database, id: str) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_session_token(id) { return .Err("Invalid session ID") }
+    db.transaction_immediate() { mut tx =>
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let sql = "SELECT notice FROM plasma_sessions WHERE id=? AND created_ms<=? AND expires_ms>?"
+        let .Some(row) = tx.one(sql, [.Text(id.clone()), .Int(now), .Int(now)])? else { return .Err("No live session") }
+        let notice = row.values[0].as_str() ?? { return .Err("Invalid session notice") }
+        if !notice.is_empty() { tx.flash_session(id, "")? }
+        .Ok(move notice)
+    }
+}

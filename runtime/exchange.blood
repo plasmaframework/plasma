@@ -15,6 +15,7 @@ pub struct Request {
     pub body: Vec<u8> = [],
     pub form: FormData = FormData {},
     priv original: str = "",
+    priv session_origin: str = "",
     priv context: Map<str, str> = Map.new(),
     priv fields: http.ClientHeaders = http.ClientHeaders.new(),
     priv invalid: bool = false,
@@ -31,8 +32,10 @@ pub fn Request.original_method(req: Request) -> str {
 pub fn Request.new(method: str, target: str) -> Request {
     let end = target.find("#") ?? target.len()
     let q = std.text.find_byte_in(target, 0, end, '?')
+    let transport = method.ascii_upper_str()
     Request {
-        method: method.ascii_upper_str(),
+        method: transport.clone(),
+        original: move transport,
         path: target[0..q].clone(),
         query_string: if q < end { target[q + 1..end].clone() } else { "" },
     }
@@ -50,9 +53,10 @@ pub fn Request.headers(req: Request, name: str) -> Vec<str> {
     req.fields.get_all(name)
 }
 
-/// Signals supplied by the browser for a direct HTTP connection. Missing
-/// headers do not authenticate a caller. A demo still needs a trusted network.
+/// Use a configured SessionPolicy when bound. Otherwise check only the
+/// browser's direct HTTP signals. Neither mode authenticates a caller.
 pub fn Request.cross_site(req: Request) -> bool {
+    if !req.session_origin.is_empty() { return !session_origin_matches(req, req.session_origin) }
     if req.header("sec-fetch-site") == .Some("cross-site") { return true }
     let .Some(origin) = req.header("origin") else { return false }
     let .Some(host) = req.header("host") else { return true }
@@ -101,6 +105,23 @@ pub fn Response.header(res: Response, name: str) -> Option<str> {
         .Some(v) => .Some(v.to_owned()),
         .None => .None,
     }
+}
+
+/// Preserve field order and boundaries, including multiple Set-Cookie lines.
+pub fn Response.headers(res: Response, name: str) -> Vec<str> {
+    let values: Vec<str> = []
+    if name.eq_ignore_ascii_case("Content-Type") {
+        if res.header(name) is .Some(value) { values.push(move value) }
+    } else {
+        let lines = res.fields.as_str().to_owned()
+        for line in lines.split_views("\r\n") {
+            let i = line.find(":") ?? { continue }
+            if line[0..i].eq_ignore_ascii_case(name) {
+                values.push(line[i + 1..].trim())
+            }
+        }
+    }
+    values
 }
 
 pub fn Response.body_text(res: Response) -> str {

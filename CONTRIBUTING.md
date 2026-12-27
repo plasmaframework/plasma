@@ -128,6 +128,7 @@ python -B tests/routing.py --alloc
 python -B tests/uploads.py
 python -B tests/streams.py
 python -B tests/frames.py
+python -B tests/sessions.py
 python -B tests/packages.py --remix
 python -B tests/weather.py --remix
 blood build cirrus.main --release -o bin/weather

@@ -1,0 +1,217 @@
+/// Signed opaque session identifiers. Identity, CSRF tokens and authorisation
+/// stay on the server. Never derive policy from a request or forwarded fields.
+namespace plasma
+
+pub struct SessionPolicy {
+    priv origin: str,
+    priv secret: str,
+    priv previous: str = "",
+    priv secure: bool,
+    priv lifetime: u64,
+}
+
+priv fn session_host(host: str) -> bool {
+    if host.len() > 253 || host.is_empty() { return false }
+    if host.starts_with("[") && host.ends_with("]") {
+        return http.parse_ip(host[1..host.len() - 1]) is .Some(.V6 { .. })
+    }
+    for label in host.split_views(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { return false }
+        for c in label.chars() {
+            if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+        }
+    }
+    true
+}
+
+priv fn session_key(secret: str) -> bool {
+    secret.len() >= 32 && secret.len() <= 4096 && secret.trim() == secret && !secret.contains("\0")
+}
+
+/// Use a fresh high-entropy signing key. HTTPS is mandatory outside loopback.
+/// Origins have no trailing slash, path, query, user information or default port.
+pub fn SessionPolicy.new(origin: str, secret: str, ttl_seconds: u64 = 3600) -> Result<SessionPolicy, str> {
+    if !session_key(secret) { return .Err("Expected a signing key of 32 to 4096 bytes") }
+    if ttl_seconds == 0 || ttl_seconds > 31_536_000 { return .Err("Invalid session lifetime") }
+    let canonical = origin.ascii_lower_str()
+    let url = try { http.parse_url(canonical)? } catch { _ => return .Err("Invalid public origin") }
+    let secure = url.scheme == .Https
+    if !secure && url.host != "localhost" && url.host != "127.0.0.1" && url.host != "[::1]" {
+        return .Err("Session origin requires HTTPS outside loopback")
+    }
+    let scheme = if secure { "https" } else { "http" }
+    let port = if url.port == http.default_port(url.scheme) { "" } else { ":${url.port}" }
+    if !session_host(url.host) || canonical != "$scheme://${url.host}$port" {
+        return .Err("Expected a canonical public origin")
+    }
+    .Ok(SessionPolicy { origin: move canonical, secret: secret.clone(), secure, lifetime: ttl_seconds })
+}
+
+/// Verify one previous key during a rolling deployment. Only sign with the new one.
+pub fn SessionPolicy.accept_previous(mut policy: SessionPolicy, previous: str) -> Result<(), str> {
+    if !session_key(previous) || std.crypto.ct_eq(policy.secret, previous) {
+        return .Err("Expected a distinct previous signing key")
+    }
+    policy.previous = previous.clone()
+    .Ok(())
+}
+
+pub fn SessionPolicy.ttl_seconds(policy: SessionPolicy) -> u64 { policy.lifetime }
+
+/// Generate a server-side session ID or an independent CSRF token. No fallback.
+pub fn session_token() -> Result<str, str> needs { std.sys.Random } {
+    let raw = try { std.sys.Random.bytes(32)? } catch { _ => return .Err("Session entropy unavailable") }
+    defer std.crypto.Wipe.wipe_in_place(mut raw)
+    if raw.len() != 32 { return .Err("Session entropy unavailable") }
+    let token = ""
+    std.enc.push_hex(mut token, raw.view_of(), 32)
+    .Ok(move token)
+}
+
+priv fn session_token_ok(value: str) -> bool {
+    if value.len() != 64 { return false }
+    for c in value.chars() {
+        if !(c >= 'a' && c <= 'f' || c >= '0' && c <= '9') { return false }
+    }
+    true
+}
+
+// Read raw entries first. Invalid bytes must not look like absent fields.
+priv fn session_single(req: Request, name: str) -> bool {
+    let found = false
+    for header in req.fields.entries() {
+        if !header.name.eq_ignore_ascii_case(name) { continue }
+        if found || !std.bytes.is_ascii(header.value.view_of()) { return false }
+        found = true
+    }
+    true
+}
+
+priv fn session_host_matches(req: Request, origin: str) -> bool {
+    if req.invalid || !session_single(req, "Host") { return false }
+    let .Some(host) = req.header("Host") else { return false }
+    let offset = if origin.starts_with("https://") { 8u64 } else { 7u64 }
+    host.eq_ignore_ascii_case(origin[offset..])
+}
+
+fn session_origin_matches(req: Request, origin: str) -> bool {
+    if !session_host_matches(req, origin) || !session_single(req, "Origin") ||
+        !session_single(req, "Sec-Fetch-Site") { return false }
+    let .Some(source) = req.header("Origin") else { return false }
+    source.eq_ignore_ascii_case(origin) && (req.header("Sec-Fetch-Site") ?? "same-origin") == "same-origin"
+}
+
+/// Require the configured public Host, including the non-default port.
+pub fn SessionPolicy.accepts_host(policy: SessionPolicy, req: Request) -> bool {
+    session_host_matches(req, policy.origin)
+}
+
+/// Apply the same trusted origin to downstream form and JSON action validation.
+pub fn SessionPolicy.bind(policy: SessionPolicy, mut req: Request) {
+    req.session_origin = policy.origin.clone()
+    if req.original.is_empty() { req.original = req.method.clone() }
+}
+
+priv fn session_name(policy: SessionPolicy) -> str {
+    if policy.secure { "__Host-plasma" } else { "plasma-local" }
+}
+
+priv fn session_cookie(policy: SessionPolicy, mut res: Response, value: str, age: u64) -> bool {
+    let options = http.CookieOptions { secure: policy.secure, max_age: .Some(age) }
+    let name = session_name(policy)
+    let .Some(line) = http.Cookie.format(name, value, options) else { return false }
+    if res.header("Set-Cookie").is_some() {
+        for prior in res.headers("Set-Cookie") {
+            let end = prior.find(";") ?? prior.len()
+            if http.Cookie.get(prior[0..end], name).is_some() { return false }
+        }
+    }
+    res.set_header("Cache-Control", "no-store") && res.append_header("Set-Cookie", line)
+}
+
+/// Append without combining other cookies. The signed expiry still applies if a
+/// client ignores Max-Age. Reject credentials minted for a different origin.
+pub fn SessionPolicy.set_cookie(policy: SessionPolicy, mut res: Response, id: str) -> bool needs { std.sys.Clock } {
+    if !session_token_ok(id) { return false }
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    if now < 0 { return false }
+    let expiry = now + policy.lifetime.to_i64() * 1000
+    let signed = http.Cookie.sign(policy.secret, "1|${policy.origin}|$now|$expiry|$id")
+    !signed.is_empty() && session_cookie(policy, mut res, signed, policy.lifetime)
+}
+
+/// Expire the browser cookie. Revoke its server-side record as well.
+pub fn SessionPolicy.clear_cookie(policy: SessionPolicy, mut res: Response) -> bool {
+    session_cookie(policy, mut res, "", 0)
+}
+
+/// Authenticate the identifier only. A live server-side record is required
+/// before treating it as a session, including after logout and ID rotation.
+pub fn SessionPolicy.session_id(policy: SessionPolicy, req: Request) -> Option<str> needs { std.sys.Clock } {
+    if !policy.accepts_host(req) || !session_single(req, "Cookie") { return .None }
+    let .Some(header) = req.header("Cookie") else { return .None }
+    let name = session_name(policy)
+    let signed: Option<str> = .None
+    for pair in header.split_views(";") {
+        if http.Cookie.get(pair, name) is .Some(value) {
+            if signed.is_some() || value.is_empty() || value.len() > 1024 { return .None }
+            signed = .Some(move value)
+        }
+    }
+    let .Some(value) = signed else { return .None }
+    let verified = http.Cookie.verify(policy.secret, value)
+    if verified.is_none() && !policy.previous.is_empty() {
+        verified = http.Cookie.verify(policy.previous, value)
+    }
+    let .Some(payload) = verified else { return .None }
+    let parts = payload.split_views("|")
+    if parts.len() != 5 || parts[0] != "1" || parts[1] != policy.origin || !session_token_ok(parts[4]) { return .None }
+    let issued: Option<i64> = try std.num.parse_i64(parts[2])
+    let expiry: Option<i64> = try std.num.parse_i64(parts[3])
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let .Some(start) = issued else { return .None }
+    let .Some(end) = expiry else { return .None }
+    if start < 0 || start > now || end <= now || now - start >= policy.lifetime.to_i64() * 1000 { return .None }
+    .Some(parts[4].to_owned())
+}
+
+priv fn session_safe(method: str) -> bool {
+    method == "GET" || method == "HEAD" || method == "OPTIONS"
+}
+
+/// Require one header or one form token on every unsafe request. A method
+/// override must never turn an unsafe transport into a safe request.
+pub fn SessionPolicy.check_csrf(policy: SessionPolicy, req: Request, token: str) -> bool {
+    if !session_token_ok(token) || !policy.accepts_host(req) { return false }
+    if session_safe(req.method) && session_safe(req.original_method()) {
+        return session_single(req, "Origin") && session_single(req, "Sec-Fetch-Site")
+    }
+    if !session_origin_matches(req, policy.origin) || !session_single(req, "X-CSRF-Token") ||
+        !session_single(req, "Content-Length") || !session_single(req, "Content-Type") || !session_single(req, "Content-Encoding") ||
+        (req.header("Content-Encoding") ?? "identity") != "identity" { return false }
+    let header = req.header("X-CSRF-Token")
+    let fields = if req.has_media_type(FORM_TYPE) {
+        req.form_data().get_all("_csrf")
+    } else {
+        if req.form.file("_csrf").is_some() { return false }
+        req.form.get_all("_csrf")
+    }
+    if header is .Some(value) { return fields.is_empty() && std.crypto.ct_eq(value, token) }
+    fields.len() == 1 && std.crypto.ct_eq(fields[0], token)
+}
+
+priv fn session_error(status: u16, message: str) -> Option<Response> {
+    let res = error(status, message)
+    let _ = res.set_header("Cache-Control", "no-store")
+    .Some(move res)
+}
+
+/// Run before dispatching a protected operation, passing the ID and CSRF
+/// token from a live server-side record. Resolve authorisation separately.
+pub fn SessionPolicy.guard(policy: SessionPolicy, mut req: Request, id: str, csrf: str) -> Option<Response> needs { std.sys.Clock } {
+    policy.bind(mut req)
+    let .Some(found) = policy.session_id(req) else { return session_error(401, "Session required") }
+    if !std.crypto.ct_eq(found, id) { return session_error(401, "Session required") }
+    if !policy.check_csrf(req, csrf) { return session_error(403, "Invalid request origin or CSRF token") }
+    .None
+}

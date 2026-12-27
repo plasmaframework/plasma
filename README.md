@@ -137,6 +137,8 @@ Choose the packages when you create an app. They work independently of the weath
 | `plasma new journal --sqlite` | Bound queries, transactions and savepoints |
 | `plasma new inventory --client --sqlite` | Both packages and their tests |
 
+For a protected application, see [signed sessions and CSRF](SESSIONS.md). The guide covers login, secret rotation, expiry and logout in a generated SQLite project.
+
 See the [package guide](PACKAGES.md) for a runnable example. Each starter includes Blood sources, a lockfile and tests. Node, Rust and Python are unnecessary for building and serving your app.
 
 ## Run a standalone build

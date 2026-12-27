@@ -1,0 +1,175 @@
+/// Disposable, loopback-only session server. Secrets and account grants come
+/// from the test driver. No defaults, password database or public deployment.
+namespace app
+
+struct Account { name: str, code: str, workspace: str }
+struct PortalConfig {
+    policy: plasma.SessionPolicy,
+    first: Account,
+    second: Account,
+}
+
+@derive(std.Json)
+struct Challenge { csrf: str }
+
+@derive(std.Json)
+struct Identity { user: str, notice: str }
+
+@derive(std.Json)
+struct Receipt { user: str }
+
+fn routes() -> plasma.Router {
+    let router = plasma.Router.new()
+    router.max_body = 4096
+    router.add("GET", "/", "home")
+    router.add("GET", "/start", "start")
+    router.add("POST", "/login", "login")
+    router.add("GET", "/who", "who")
+    router.add("POST", "/write", "write")
+    router.add("POST", "/logout", "logout")
+    router
+}
+
+fn account(prefix: str) -> Result<Account, str> needs { std.sys.Env } {
+    let name = std.sys.Env.var("${prefix}_NAME") ?? ""
+    let workspace = std.sys.Env.var("${prefix}_WORKSPACE") ?? ""
+    let code = std.sys.Env.var("${prefix}_CODE") ?? ""
+    if name.is_empty() || workspace.is_empty() || code.len() != 64 { return .Err("Invalid account") }
+    .Ok(Account { name, code, workspace })
+}
+
+fn configure() -> Result<PortalConfig, str> needs { std.sys.Env } {
+    let origin = std.sys.Env.var("PORTAL_ORIGIN") ?? ""
+    let key = std.sys.Env.var("PORTAL_KEY") ?? ""
+    let lifetime = std.sys.Env.var("PORTAL_TTL") ?? "600"
+    let parsed: Option<u64> = try std.num.parse_u64(lifetime)
+    let .Some(ttl) = parsed else { return .Err("Invalid session lifetime") }
+    let policy = plasma.SessionPolicy.new(origin, key, ttl)?
+    if std.sys.Env.var("PORTAL_PREVIOUS_KEY") is .Some(old) { policy.accept_previous(old)? }
+    let first = account("PORTAL_FIRST")?
+    let second = account("PORTAL_SECOND")?
+    if first.name == second.name || std.crypto.ct_eq(first.code, second.code) ||
+        std.crypto.ct_eq(first.code, key) || std.crypto.ct_eq(second.code, key) {
+        return .Err("Expected independent credentials")
+    }
+    .Ok(PortalConfig { policy, first, second })
+}
+
+fn resolve(config: PortalConfig, name: str) -> Option<view Account> from { config } {
+    if config.first.name == name { return .Some(config.first) }
+    if config.second.name == name { return .Some(config.second) }
+    .None
+}
+
+// Commit the fresh session, optional notice and invalidation of the previous
+// ID in one transaction. Nothing is sent before the commit succeeds.
+fn issue(mut db: plasma.sqlite.Database, policy: plasma.SessionPolicy, old_id: str, user: str, workspace: str)
+    -> Result<plasma.Response, str> needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+    let id = plasma.session_token()?
+    let csrf = plasma.session_token()?
+    let response = plasma.json(Challenge { csrf: csrf.clone() })
+    if !policy.set_cookie(mut response, id) { return .Err("Session cookie unavailable") }
+    let updated: Result<(), str> = db.transaction_immediate() { mut tx =>
+        tx.replace_session(plasma.sqlite.SessionChange {
+            old_id: old_id.clone(), id: id.clone(), user: user.clone(), workspace: workspace.clone(),
+            csrf: csrf.clone(), ttl_seconds: policy.ttl_seconds(),
+        })?
+        if !user.is_empty() { tx.flash_session(id, "Welcome")? }
+        .Ok(())
+    }
+    updated?
+    .Ok(move response)
+}
+
+fn dispatch(mut db: plasma.sqlite.Database, config: PortalConfig, mut req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
+    let policy = config.policy
+    if !policy.accepts_host(req) { return .Ok(plasma.error(400, "Unexpected Host")) }
+    if req.route == "home" { return .Ok(plasma.text("Portal")) }
+    let live: Option<plasma.sqlite.Session> = if policy.session_id(req) is .Some(id) { db.session(id)? } else { .None }
+    if req.route == "start" {
+        if live is .Some(record) { return .Ok(plasma.json(Challenge { csrf: record.csrf.clone() })) }
+        return issue(mut db, policy, "", "", "")
+    }
+    let .Some(record) = live else { return .Ok(plasma.error(401, "Session required")) }
+    if policy.guard(mut req, record.id, record.csrf) is .Some(denied) { return .Ok(move denied) }
+    if req.route == "login" {
+        let form = req.form_data()
+        let names = form.get_all("name")
+        let codes = form.get_all("code")
+        if names.len() != 1 || codes.len() != 1 { return .Ok(plasma.error(401, "Login failed")) }
+        let .Some(member) = resolve(config, names[0]) else { return .Ok(plasma.error(401, "Login failed")) }
+        if !std.crypto.ct_eq(member.code, codes[0]) { return .Ok(plasma.error(401, "Login failed")) }
+        return issue(mut db, policy, record.id, member.name, member.workspace)
+    }
+    let .Some(member) = resolve(config, record.user) else { return .Ok(plasma.error(401, "Login required")) }
+    if !record.member(member.workspace) { return .Ok(plasma.error(403, "Membership changed")) }
+    if req.route == "who" {
+        let notice = db.take_session_flash(record.id)?
+        return .Ok(plasma.json(Identity { user: record.user.clone(), notice }))
+    }
+    if req.route == "write" {
+        let sql = "INSERT INTO portal_writes(user,workspace) VALUES(?,?)"
+        let _ = db.execute(sql, [.Text(record.user.clone()), .Text(record.workspace.clone())])?
+        return .Ok(plasma.json(Receipt { user: record.user.clone() }))
+    }
+    if req.route == "logout" {
+        let response = plasma.text("", 204)
+        if !policy.clear_cookie(mut response) { return .Err("Session cookie unavailable") }
+        db.delete_session(record.id)?
+        return .Ok(move response)
+    }
+    .Ok(plasma.error(404, "Missing route"))
+}
+
+fn close_store(move store: std.sync.Mutex<plasma.sqlite.Database>) needs { std.sys.Fs } {
+    plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store))
+}
+
+layer Portal(move store: std.sync.Mutex<plasma.sqlite.Database>, move config: PortalConfig): plasma.WorkerApp
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    defer close_store(move store)
+
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        let result = std.sync.Mutex.with<plasma.sqlite.Database, Result<plasma.Response, str>>(store) { mut db =>
+            if cancelled() { return .Ok(plasma.error(408, "Request cancelled")) }
+            let request = req.clone()
+            dispatch(mut db, config, mut request)
+        }
+        let .Ok(response) = result else { return plasma.error(503, "Session unavailable") }
+        response
+    }
+}
+
+fn prepare(mut db: plasma.sqlite.Database) -> Result<(), str> needs { std.sys.Clock, std.sys.Fs } {
+    db.install_sessions()?
+    let _ = db.execute("CREATE TABLE IF NOT EXISTS portal_writes(user TEXT NOT NULL,workspace TEXT NOT NULL)", [])?
+    .Ok(())
+}
+
+fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
+    std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } {
+    let config = configure()?
+    let selected = std.sys.Env.var("PORTAL_BIND_PORT") ?? "0"
+    let parsed: Option<u64> = try std.num.parse_u64(selected)
+    let .Some(port) = parsed else { return .Err("Invalid port") }
+    if port > 65535 { return .Err("Invalid port") }
+    let path = std.sys.Env.var("PORTAL_DB") ?? { return .Err("Expected disposable database") }
+    let db = plasma.sqlite.Database.open(path)?
+    if prepare(mut db) is .Err(_) {
+        plasma.sqlite.Database.close(move db)
+        return .Err("Cannot initialise the session store")
+    }
+    provide { Portal(std.sync.Mutex.new<plasma.sqlite.Database>(move db), move config) } {
+        plasma.serve_concurrent(routes(), "Portal", "127.0.0.1", port.to_u16(), plasma.Workers { count: 3 })
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        match host() {
+            .Ok(_) => 0,
+            .Err(_) => { std.sys.Stdio.eprintln("Could not start Portal"); 1 },
+        }
+    }
+}

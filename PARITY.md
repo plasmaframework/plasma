@@ -11,6 +11,7 @@ Plasma 0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.24. 
 | [Frames and navigation](FRAMES.md) | Compare frame handles, form fields and encodings, navigation, named targets, lazy reads and selected failure paths in Chromium, Firefox and WebKit. Compare the streamed shell, markers and completion order separately. | Mark links and forms explicitly. A whole-page update requires a matching view. Scripts and styles stay in place. A write must use the local redirect helper to request a follow-up GET. A replacement is limited to 256 KiB. |
 | [Reading JSON](JSON-ACTIONS.md) | Fifteen decoded results agree with a Remix route after form middleware in memory and through both HTTP servers. | Plasma checks the media type, charset and UTF-8 bytes. The comparison includes three stricter rejections. Use typed records to reject duplicate known fields. |
 | [Forms and actions](ACTIONS.md) | Named actions, validation, middleware order, redirects, conflicts, rejected writes, repeated controls and multipart forms. | Incoming bodies are buffered and the default limit is 8 KiB. The native HTTP parser can reject malformed targets before a handler runs. |
+| [Sessions and CSRF](SESSIONS.md) | 28 outcomes, including 15 refusals, through a protected workflow with login, revocation and logout. | Plasma signs an opaque identifier tied to one configured origin and keeps a fixed session record in SQLite. Cookie formats and storage adapters differ. |
 | [Packages](PACKAGES.md) | Selected Fetch and SQLite workflows and the seven-lesson Cirrus app, including invalid inputs, [date ranges across archive restarts](tests/history_windows.py) and journal writes. | The database layer exposes bound SQLite statements. A complete table API, schema tools and network database adapters remain separate work. |
 
 The route compiler indexes literal paths and eligible prefixes. It holds capture offsets while matching, then allocates the named parameters for the winner. The allocation test isolates that binding step. It cannot predict end-to-end request time.
@@ -34,6 +35,7 @@ python -B tests/routing.py
 python -B tests/routing.py --alloc
 python -B tests/files.py
 python -B tests/json_actions.py
+python -B tests/sessions.py
 python -B tests/drafts.py
 python -B tests/draft_store.py
 python -B tests/frames.py

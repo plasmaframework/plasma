@@ -1,0 +1,131 @@
+namespace plasma.sqlite
+
+priv const TEST_A: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+priv const TEST_B: str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+priv const TEST_C: str = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+priv const TEST_D: str = "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+priv const TEST_E: str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+priv const TEST_F: str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+
+test "sessions persist, rotate once and stay scoped to each identity" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let _ = {
+            let db = expect(Database.open("/auth"))?
+            defer Database.close(move db)
+            expect(db.install_sessions())?
+            expect(db.enable_wal())?
+            expect(db.replace_session(SessionChange { id: TEST_A, csrf: TEST_B, ttl_seconds: 600 }))?
+            let guest = expect(db.session(TEST_A))?.get()?
+            assert !guest.member("") && !guest.member("space") && guest.user.is_empty()
+            assert db.replace_session(SessionChange { old_id: TEST_A, id: TEST_C, user: "Ada", workspace: "space", csrf: TEST_B, ttl_seconds: 600 }).is_err()
+            assert db.replace_session(SessionChange { old_id: TEST_A, id: TEST_B, user: "Ada", workspace: "space", csrf: TEST_D, ttl_seconds: 600 }).is_err()
+            expect(db.replace_session(SessionChange { old_id: TEST_A, id: TEST_C, user: "Ada", workspace: "space", csrf: TEST_D, ttl_seconds: 600 }))?
+            assert expect(db.session(TEST_A))?.is_none()
+            assert db.replace_session(SessionChange { old_id: TEST_A, id: TEST_E, user: "Bill", workspace: "other", csrf: TEST_F, ttl_seconds: 600 }).is_err()
+            expect(db.replace_session(SessionChange { id: TEST_E, user: "Bill", workspace: "other", csrf: TEST_F, ttl_seconds: 600 }))?
+            expect(db.flash_session(TEST_C, "Hello Ada"))?
+        }
+        let db = expect(Database.open("/auth"))?
+        defer Database.close(move db)
+        expect(db.install_sessions())?
+        let ada = expect(db.session(TEST_C))?.get()?
+        let bill = expect(db.session(TEST_E))?.get()?
+        assert ada.user == "Ada" && ada.workspace == "space" && ada.expires == 600 && ada.csrf == TEST_D
+        assert ada.member("space") && !ada.member("other") && !ada.member("")
+        assert bill.user == "Bill" && bill.member("other") && !bill.member("space")
+        assert expect(db.take_session_flash(TEST_E))?.is_empty()
+        assert expect(db.take_session_flash(TEST_C))? == "Hello Ada"
+        assert expect(db.take_session_flash(TEST_C))?.is_empty()
+        expect(db.delete_session(TEST_C))?
+        expect(db.delete_session(TEST_C))?
+        assert expect(db.session(TEST_C))?.is_none() && expect(db.session(TEST_E))?.is_some()
+    }
+}
+
+test "sessions expire at the exact lifetime and are collected on the next creation" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        expect(db.install_sessions())?
+        std.sys.Clock.Test.advance(std.time.millis(998))
+        expect(db.replace_session(SessionChange { id: TEST_A, user: "Ada", workspace: "space", csrf: TEST_B, ttl_seconds: 1 }))?
+        std.sys.Clock.Test.advance(std.time.millis(999))
+        let previous = expect(db.session(TEST_A))?.get()?
+        assert previous.member("space")
+        std.sys.Clock.Test.advance(std.time.millis(1))
+        assert expect(db.session(TEST_A))?.is_none() && !previous.member("space")
+        assert db.replace_session(SessionChange { old_id: TEST_A, id: TEST_C, user: "Ada", workspace: "space", csrf: TEST_D, ttl_seconds: 1 }).is_err()
+        assert db.flash_session(TEST_A, "no").is_err() && db.take_session_flash(TEST_A).is_err()
+        expect(db.replace_session(SessionChange { id: TEST_C, user: "Ada", workspace: "space", csrf: TEST_D, ttl_seconds: 1 }))?
+        let rows = expect(db.query("SELECT id FROM plasma_sessions", []))?
+        assert rows.len() == 1 && rows[0].values[0].as_str() == .Some(TEST_C)
+    }
+}
+
+test "session collisions and aborted transactions preserve the previous state" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        expect(db.install_sessions())?
+        let scope = "O'Brien 📖"
+        expect(db.replace_session(SessionChange { id: TEST_A, user: "Ada", workspace: scope.clone(), csrf: TEST_B, ttl_seconds: 300 }))?
+        expect(db.flash_session(TEST_A, "Continue"))?
+        expect(db.replace_session(SessionChange { id: TEST_C, user: "Bill", workspace: "other", csrf: TEST_D, ttl_seconds: 300 }))?
+        assert db.replace_session(SessionChange { old_id: TEST_A, id: TEST_C, user: "Ada", workspace: scope.clone(), csrf: TEST_F, ttl_seconds: 300 }).is_err()
+        assert db.replace_session(SessionChange { old_id: TEST_A, id: TEST_E, user: "Ada", workspace: scope.clone(), csrf: TEST_D, ttl_seconds: 300 }).is_err()
+        assert expect(db.session(TEST_A))?.get()?.member(scope)
+        assert expect(db.session(TEST_C))?.get()?.member("other")
+        let abort: Result<(), str> = db.transaction_immediate() { mut tx =>
+            if tx.take_session_flash(TEST_A)? != "Continue" { return .Err("missing") }
+            tx.replace_session(SessionChange { old_id: TEST_A, id: TEST_E, user: "Ada", workspace: scope.clone(), csrf: TEST_F, ttl_seconds: 300 })?
+            tx.delete_session(TEST_C)?
+            .Err("undo")
+        }
+        assert abort is .Err("undo")
+        assert !db.is_in_transaction()
+        assert expect(db.session(TEST_E))?.is_none() && expect(db.session(TEST_C))?.is_some()
+        assert expect(db.take_session_flash(TEST_A))? == "Continue"
+    }
+}
+
+test "sessions fail closed on bad identity, lifetime, token, schema and row contents" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        assert db.session(TEST_A).is_err()
+        expect(db.install_sessions())?
+        assert db.replace_session(SessionChange { id: TEST_A, user: "Ada", csrf: TEST_B, ttl_seconds: 60 }).is_err()
+        assert db.replace_session(SessionChange { id: TEST_A, workspace: "space", csrf: TEST_B, ttl_seconds: 60 }).is_err()
+        assert db.replace_session(SessionChange { id: TEST_A, user: " ", workspace: "space", csrf: TEST_B, ttl_seconds: 60 }).is_err()
+        assert db.replace_session(SessionChange { id: TEST_A, user: "Ada", workspace: "scope\0", csrf: TEST_B, ttl_seconds: 60 }).is_err()
+        assert db.replace_session(SessionChange { id: TEST_A, csrf: TEST_B, ttl_seconds: 0 }).is_err()
+        assert db.replace_session(SessionChange { id: TEST_A, csrf: TEST_B, ttl_seconds: 31_536_001 }).is_err()
+        assert db.replace_session(SessionChange { id: TEST_A, csrf: TEST_A, ttl_seconds: 60 }).is_err()
+        assert db.replace_session(SessionChange { id: "bad", csrf: TEST_B, ttl_seconds: 60 }).is_err()
+        assert db.replace_session(SessionChange { id: TEST_A, csrf: "bad", ttl_seconds: 60 }).is_err()
+        assert db.delete_session("").is_err()
+        assert expect(db.session("' OR 1=1 --"))?.is_none()
+        expect(db.replace_session(SessionChange { id: TEST_A, user: "Ada", workspace: "space", csrf: TEST_B, ttl_seconds: 60 }))?
+        let _ = expect(db.execute("UPDATE plasma_sessions SET user=' '", []))?
+        assert db.session(TEST_A).is_err()
+        let other = expect(Database.open("/existing"))?
+        defer Database.close(move other)
+        let _ = expect(other.execute("CREATE TABLE plasma_sessions (data TEXT)", []))?
+        let _ = expect(other.execute("INSERT INTO plasma_sessions VALUES('keep')", []))?
+        assert other.install_sessions().is_err()
+        assert expect(other.one("SELECT data FROM plasma_sessions", []))?.get()?.values[0].as_str() == .Some("keep")
+    }
+}
+
+test "session logout reports failed revocation instead of leaving a replayable ID" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        expect(db.install_sessions())?
+        expect(db.replace_session(SessionChange { id: TEST_A, csrf: TEST_B, ttl_seconds: 60 }))?
+        let trigger = "CREATE TRIGGER hold_session BEFORE DELETE ON plasma_sessions BEGIN SELECT RAISE(IGNORE); END"
+        let _ = expect(db.execute(trigger, []))?
+        assert db.delete_session(TEST_A).is_err()
+        assert expect(db.session(TEST_A))?.is_some()
+    }
+}

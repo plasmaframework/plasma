@@ -1,0 +1,181 @@
+namespace plasma
+
+priv const SESSION_TEST_ID: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+priv const SESSION_TEST_CSRF: str = "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+priv const SESSION_TEST_KEY: str = "local test signing key generated for this unit test"
+
+test "session policy accepts canonical HTTPS or loopback HTTP only" {
+    for origin in ["https://notes.example", "https://notes.example:8443", "http://localhost",
+                   "http://127.0.0.1:8999", "http://[::1]:8080"] {
+        assert SessionPolicy.new(origin, SESSION_TEST_KEY, 60).is_ok()
+    }
+    for origin in ["", "https://", "http://notes.example", "http://localhost.example:9999",
+                   "http://127.0.0.1@bad", "http://[::1].invalid", "https://notes.example/",
+                   "https://notes.example:443", "https://notes.example#fragment", "https://notes.example?q",
+                   "https://notes.example:0", "https://x|bad", "https://a,b", "https://x\r\nHost: bad"] {
+        assert SessionPolicy.new(origin, SESSION_TEST_KEY, 60).is_err()
+    }
+    assert SessionPolicy.new("https://notes.example", "", 60).is_err()
+    assert SessionPolicy.new("https://notes.example", "short", 60).is_err()
+    assert SessionPolicy.new("https://notes.example", SESSION_TEST_KEY, 0).is_err()
+    assert SessionPolicy.new("https://notes.example", SESSION_TEST_KEY, 31_536_001).is_err()
+}
+
+test "session cookie binds ID, expiry, signing keys and public origin" {
+    provide { std.sys.Clock.Test } {
+        let .Ok(policy) = SessionPolicy.new("https://notes.example", SESSION_TEST_KEY, 60) else { assert false; return }
+        let response = text("ok")
+        assert !policy.set_cookie(mut response, "missing")
+        assert policy.set_cookie(mut response, SESSION_TEST_ID)
+        let line = response.header("Set-Cookie").get()?
+        assert line.starts_with("__Host-plasma=")
+        assert line.ends_with("; Path=/; Max-Age=60; SameSite=Lax; Secure; HttpOnly")
+        assert response.header("Cache-Control") == .Some("no-store")
+        assert !line.contains(SESSION_TEST_KEY) && !line.contains(SESSION_TEST_ID)
+        let pair = line.split_views(";")[0].clone()
+        let req = Request.new("GET", "/")
+        req.set_header("Host", "notes.example")
+        assert policy.session_id(req).is_none()
+        req.set_header("Cookie", "x=1; $pair; y=2")
+        assert policy.session_id(req) == .Some(SESSION_TEST_ID)
+        let duplicate = req.clone()
+        duplicate.fields.append("cookie", pair)?
+        assert policy.session_id(duplicate).is_none()
+        duplicate.set_header("Cookie", "$pair; $pair")
+        assert policy.session_id(duplicate).is_none()
+        duplicate.set_header("Cookie", "${pair}00")
+        assert policy.session_id(duplicate).is_none()
+        let .Ok(other) = SessionPolicy.new("https://other.example", SESSION_TEST_KEY, 60) else { assert false; return }
+        let misdirected = req.clone()
+        misdirected.set_header("Host", "other.example")
+        assert other.session_id(misdirected).is_none()
+        let .Ok(next) = SessionPolicy.new("https://notes.example", "different rotating session signing key", 60) else { assert false; return }
+        assert next.session_id(req).is_none()
+        assert next.accept_previous("weak").is_err()
+        assert next.accept_previous(SESSION_TEST_KEY).is_ok()
+        assert next.session_id(req) == .Some(SESSION_TEST_ID)
+        let fresh = text("")
+        assert next.set_cookie(mut fresh, SESSION_TEST_ID)
+        let fresh_req = req.clone()
+        fresh_req.set_header("Cookie", fresh.header("Set-Cookie").get()?.split_views(";")[0].clone())
+        assert next.session_id(fresh_req).is_some() && policy.session_id(fresh_req).is_none()
+        std.sys.Clock.Test.advance(std.time.millis(59_999))
+        assert policy.session_id(req).is_some()
+        std.sys.Clock.Test.advance(std.time.millis(1))
+        assert policy.session_id(req).is_none() && next.session_id(req).is_none()
+        let logout = text("")
+        assert policy.clear_cookie(mut logout)
+        assert logout.header("Set-Cookie") == .Some("__Host-plasma=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly")
+    }
+}
+
+test "session guard checks the selected cookie and unsafe transport or effective methods" {
+    provide { std.sys.Clock.Fixed } {
+        let .Ok(policy) = SessionPolicy.new("https://notes.example", SESSION_TEST_KEY, 60) else { assert false; return }
+        let req = Request.new("GET", "/")
+        req.set_header("Host", "notes.example")
+        assert policy.guard(mut req, SESSION_TEST_ID, SESSION_TEST_CSRF).get()?.status == 401
+        let res = text("ok")
+        assert policy.set_cookie(mut res, SESSION_TEST_ID)
+        req.set_header("Cookie", res.header("Set-Cookie").get()?.split_views(";")[0].clone())
+        assert policy.guard(mut req, SESSION_TEST_ID, SESSION_TEST_CSRF).is_none()
+        assert policy.guard(mut req, SESSION_TEST_CSRF, SESSION_TEST_ID).get()?.status == 401
+        req.method = "POST"
+        assert policy.guard(mut req, SESSION_TEST_ID, SESSION_TEST_CSRF).get()?.status == 403
+        req.set_header("X-CSRF-Token", SESSION_TEST_CSRF)
+        req.set_header("X-Forwarded-Proto", "https")
+        req.set_header("X-Forwarded-Host", "notes.example")
+        assert !policy.check_csrf(req, SESSION_TEST_CSRF)
+        req.set_header("Origin", "https://notes.example")
+        req.set_header("Sec-Fetch-Site", "same-origin")
+        req.set_header("Content-Type", FORM_TYPE)
+        assert policy.guard(mut req, SESSION_TEST_ID, SESSION_TEST_CSRF).is_none()
+        assert !req.cross_site()
+        for name in ["Origin", "Host", "Sec-Fetch-Site", "Content-Type", "X-CSRF-Token"] {
+            let duplicate = req.clone()
+            duplicate.fields.append(name, req.header(name).get()?)?
+            assert !policy.check_csrf(duplicate, SESSION_TEST_CSRF)
+            let bad = req.clone()
+            bad.fields.append_bytes(name, [0xff])?
+            assert !policy.check_csrf(bad, SESSION_TEST_CSRF)
+        }
+        for name in ["Origin", "Host", "Sec-Fetch-Site"] {
+            let bad = req.clone()
+            bad.set_header(name, "cross-site")
+            assert bad.cross_site()
+            assert !policy.check_csrf(bad, SESSION_TEST_CSRF)
+        }
+        req.set_body("_csrf=$SESSION_TEST_CSRF")
+        assert !policy.check_csrf(req, SESSION_TEST_CSRF)
+        let form = Request.new("POST", "/submit")
+        form.set_header("Host", "notes.example")
+        form.set_header("Origin", "https://notes.example")
+        form.set_header("Content-Type", FORM_TYPE)
+        form.set_body("_csrf=$SESSION_TEST_CSRF")
+        assert policy.check_csrf(form, SESSION_TEST_CSRF)
+        form.set_body("_csrf=$SESSION_TEST_CSRF&_csrf=$SESSION_TEST_CSRF")
+        assert !policy.check_csrf(form, SESSION_TEST_CSRF)
+        form.set_body("")
+        form.original = "POST"
+        for method in ["GET", "HEAD", "OPTIONS", "post", "PATCH", "DELETE", "TRACE", "PUT", ""] {
+            form.method = method.clone()
+            assert !policy.check_csrf(form, SESSION_TEST_CSRF)
+        }
+        form.original = "GET"
+        form.method = "POST"
+        assert !policy.check_csrf(form, SESSION_TEST_CSRF)
+    }
+}
+
+test "session cookie responses retain other cookies and refuse ambiguous rewrites" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let .Ok(policy) = SessionPolicy.new("http://127.0.0.1:8888", SESSION_TEST_KEY, 42) else { assert false; return }
+        let .Ok(id) = session_token() else { assert false; return }
+        assert id.len() == 64
+        let response = text("ok")
+        assert response.append_header("Set-Cookie", "appearance=blue; Path=/")
+        assert policy.set_cookie(mut response, id)
+        assert !policy.clear_cookie(mut response)
+        let lines = response.headers("set-cookie")
+        assert lines.len() == 2 && lines[0] == "appearance=blue; Path=/"
+        assert lines[1].starts_with("plasma-local=")
+        assert lines[1].ends_with("; Path=/; Max-Age=42; SameSite=Lax; HttpOnly")
+        assert response.headers("Content-Type") == ["text/plain; charset=utf-8"]
+    }
+}
+
+priv layer NoSessionRandom: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: std.os.EIO } }
+}
+
+priv layer ShortSessionRandom: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { [42] }
+}
+
+test "session entropy has no fallback after failure or a short read" {
+    provide { NoSessionRandom } { assert session_token().is_err() }
+    provide { ShortSessionRandom } { assert session_token().is_err() }
+}
+
+test "session origin binding covers downstream form and JSON actions" {
+    let .Ok(policy) = SessionPolicy.new("https://notes.example", SESSION_TEST_KEY, 60) else { assert false; return }
+    let req = Request.new("post", "/save")
+    req.set_header("Host", "NOTES.EXAMPLE")
+    req.set_header("Origin", "https://notes.example")
+    req.set_header("Content-Type", FORM_TYPE)
+    req.set_body("revision=3&_csrf=$SESSION_TEST_CSRF")
+    assert req.cross_site() && req.action_revision().is_none()
+    policy.bind(mut req)
+    assert policy.check_csrf(req, SESSION_TEST_CSRF) && req.action_revision() == .Some(3)
+    req.set_header("Content-Type", "application/json")
+    req.set_header("X-CSRF-Token", SESSION_TEST_CSRF)
+    req.set_body(r#"{"revision":4,"state":"saved"}"#)
+    assert policy.check_csrf(req, SESSION_TEST_CSRF) && req.json_action<str>().is_ok()
+    req.set_header("Origin", "http://notes.example")
+    assert req.cross_site() && req.json_action<str>().is_err()
+    let unsafe = Request.new("post", "/save")
+    unsafe.set_header("Host", "notes.example")
+    unsafe.method = "GET"
+    assert unsafe.original_method() == "POST"
+    assert !policy.check_csrf(unsafe, SESSION_TEST_CSRF)
+}
