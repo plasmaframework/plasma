@@ -1,0 +1,158 @@
+"""Compare the generated server document and its live nodes with the locked renderer."""
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit, urlencode
+
+from playwright.sync_api import expect, sync_playwright
+
+from files import script
+from server import ROOT, serve
+
+
+PARITY = ROOT / 'framework/parity'
+DIST = (PARITY / 'node_modules/@remix-run/component/dist').resolve()
+ORACLE = 'https://reference.invalid'
+SAMPLE = ROOT / 'examples/shelf'
+PROBE = PARITY / 'blood-views.mjs'
+
+
+def drive(browser, reference, origin, order):
+    errors = []
+    with browser.new_context() as context:
+        page = context.new_page()
+        page.on('pageerror', lambda exc: errors.append(str(exc)))
+        page.set_default_timeout(6500)
+
+        def route(call):
+            url = urlsplit(call.request.url)
+            path = url.path
+            if not call.request.url.startswith(origin + '/'):
+                return call.abort()
+            if path == '/probe.mjs':
+                return call.fulfill(content_type='text/javascript', path=PROBE)
+            if origin == ORACLE:
+                if path == '/':
+                    return call.fulfill(content_type='text/html; charset=utf-8', body=reference[order])
+                if path.startswith('/reference/'):
+                    file = (DIST / path.removeprefix('/reference/')).resolve()
+                    if file.is_relative_to(DIST) and file.suffix == '.js' and file.is_file():
+                        return call.fulfill(content_type='text/javascript', path=file)
+                return call.abort()
+            if path == '/shelf.js':
+                # Hold only the module evaluation, while the browser owns the document.
+                reply = call.fetch()
+                return call.fulfill(content_type='text/javascript', body=(
+                    "await new Promise(r=>{window.release=r})\n" + reply.text()))
+            return call.continue_()
+
+        page.route('**/*', route)
+        query = urlencode(dict(order=order, title='<Reading> & "notes" ☁', coast='<img src=x>'))
+        page.goto(origin + '/?' + query, wait_until='domcontentloaded')
+        page.evaluate("""async () => {
+          window.probe = await import('/probe.mjs')
+          window.early = document.querySelector('[name=bay]')
+          window.item = early.closest('li')
+          window.list = item.closest('ol')
+        }""")
+        rows = []
+        def capture():
+            rows.append(page.evaluate('probe.capture()'))
+        capture()
+        field = page.locator('[name=bay]')
+        field.fill('A draft 🌿')
+        field.evaluate("el => el.setSelectionRange(2,6,'backward')")
+        capture()
+        if origin == ORACLE:
+            page.evaluate('probe.start()')
+        else:
+            page.wait_for_function("typeof window.release === 'function'")
+            page.evaluate('release()')
+        expect(page.locator('article')).to_have_attribute('data-ready', 'yes')
+        capture()
+        page.locator('[type=button]').evaluate('el => el.click()')
+        capture()
+        check = page.get_by_role('checkbox', name='海岸')
+        check.check()
+        expect(page.locator('output')).to_have_text('1 of 3 read')
+        capture()
+        field.focus()
+        field.evaluate("el => el.setSelectionRange(1,4,'backward')")
+        for label in ('Oldest first', 'Newest first') if order == 'first' else ('Newest first', 'Oldest first'):
+            page.locator('[type=submit]').evaluate('el => el.click()')
+            expect(page.locator('[type=submit]')).to_have_text(label)
+            capture()
+        page.get_by_role('button', name='Clear marks').click()
+        expect(check).not_to_be_checked()
+        capture()
+        life = page.evaluate('local => probe.lifecycle(local)', origin != ORACLE)
+        assert not errors, errors
+        return rows, life
+
+
+def reference_docs():
+    return json.loads(subprocess.check_output(['node', PROBE], cwd=PARITY, timeout=20))
+
+
+def compare(engine, docs, origin):
+    with engine.launch() as browser:
+        for order in ('first', 'last'):
+            expected, lifecycle = drive(browser, docs, ORACLE, order)
+            active, local = drive(browser, docs, origin, order)
+            assert len(active) == len(expected) == 8
+            for step, (a, b) in enumerate(zip(expected, active)):
+                assert a == b, (order, step, {k: (v, b[k]) for k, v in a.items() if v != b[k]})
+                assert b['originalField'] and b['originalItem'] and b['originalList']
+                assert not b['injected']
+                if step:
+                    assert next(r[6] for r in b['rows'] if r[0] == 'bay') == 'A draft 🌿'
+            assert local == lifecycle, (local, lifecycle)
+            assert local['renders'] == 3 and local['cancelled'] == 1 and local['same']
+            assert local['aborts'] == [True, False, False, True, False, True, True, True]
+        with browser.new_context(java_script_enabled=False) as no_script:
+            page = no_script.new_page()
+            page.goto(origin + '/')
+            expect(page.locator('h1')).to_have_text('Reading list')
+            page.locator('[name=bay]').fill('Pencil & paper')
+            page.get_by_role('checkbox', name='海岸').check()
+            page.get_by_role('button', name='Newest first').click()
+            expect(page.locator('li').first).to_have_attribute('data-book', 'sun')
+            expect(page.locator('output')).to_have_text('1 of 3 read')
+            expect(page.locator('[name=bay]')).to_have_value('Pencil & paper')
+        with browser.new_context() as ctx:
+            page = ctx.new_page()
+            page.route('**/probe.mjs', lambda call: call.fulfill(content_type='text/javascript', path=PROBE))
+            page.goto(origin + '/')
+            expect(page.locator('article')).to_have_attribute('data-ready', 'yes')
+            assert page.evaluate("async () => (await import('/probe.mjs')).boundaries()") == 14
+        print(engine.name, browser.version, '16 paired states, component lifecycle, native form and failure recovery')
+
+
+def check(app):
+    docs = reference_docs()
+    with serve(app, app / 'bin/app', name='Shelf', clean_path=True) as origin, sync_playwright() as pw:
+        script(origin, '/views.js')
+        for engine in (pw.chromium, pw.firefox, pw.webkit):
+            compare(engine, docs, origin)
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise RuntimeError('Run without -O')
+    with TemporaryDirectory(prefix='plasma-shelf-') as tmp:
+        cli = ROOT / 'bin/plasma'
+        app = Path(tmp) / 'shelf'
+        subprocess.run([cli, 'new', 'shelf'], cwd=tmp, check=True, env={'PATH': ''})
+        for file in ('runtime/views.blood', 'runtime/views_tests.blood'):
+            assert (app / file).read_bytes() == (ROOT / file).read_bytes()
+        shutil.copyfile(SAMPLE / 'main.blood', app / 'app/main.blood')
+        (app / 'public').mkdir(exist_ok=True)
+        for file in ('shelf.js', 'shelf.css'):
+            shutil.copyfile(SAMPLE / file, app / 'public' / file)
+        for args in (['blood', 'pkg', 'fetch', '--offline'], ['blood', 'check', '--frozen'],
+                     ['blood', 'lint', 'app/'], [cli, 'build']):
+            subprocess.run(args, cwd=app, check=True, timeout=600)
+        check(app)

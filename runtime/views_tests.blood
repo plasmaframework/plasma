@@ -1,0 +1,73 @@
+namespace plasma
+
+priv fn heading(mut tree: View, title: str) {
+    tree.open("article", [("title", title.clone())])
+    tree.element("h1", [], title)
+    tree.empty("input", [("value", title.clone()), ("disabled", "")])
+    tree.close()
+}
+
+test "a typed view renders once and escapes text, quoted fields and serialised props" {
+    let title = "<b>A & \"B\"</b>"
+    let .Ok(body) = render_component("Heading", "post-1", title, heading) else { assert false; return }
+    let escaped = escape_html(title)
+    assert body == component("Heading", "post-1", title,
+        "<article title=\"$escaped\"><h1>$escaped</h1><input value=\"$escaped\" disabled=\"\"></article>")
+    assert !body.contains("<b>")
+    assert render_component("Bad name", "abc", title, heading) is .Err(_)
+    assert render_component("Heading", "", title, heading) is .Err(_)
+}
+
+test "views reject unsupported markup before returning any HTML" {
+    for (name, value) in [("onclick", "ignored"), ("onLoad", "ignored"), ("data-view-key", "key"),
+        ("data-plasma-frame", "target"), ("href", "//wrong"), ("action", "/\\wrong"),
+        ("href", "javascript:void(0)"), ("src", "/a\nb"), ("style", ""), ("A B", "x")] {
+        let tree = View.new()
+        tree.text("Earlier")
+        tree.element("a", [(name.clone(), value.clone())], "test")
+        assert tree.finish() is .Err(_)
+    }
+    let missing = View.new()
+    missing.open("div", [])
+    assert missing.finish() is .Err(_)
+    let extra = View.new()
+    extra.close()
+    assert extra.finish() is .Err(_)
+    let duplicate = View.new()
+    duplicate.element("button", [("id", "a"), ("id", "b")], "x")
+    assert duplicate.finish() is .Err(_)
+    let void_tag = View.new()
+    void_tag.element("input", [], "child")
+    assert void_tag.finish() is .Err(_)
+    let executable = View.new()
+    executable.element("script", [], "ignored")
+    assert executable.finish() is .Err(_)
+    let deep = View.new()
+    for i in 0..65 { deep.open("div", [], "$i") }
+    for _ in 0..65 { deep.close() }
+    assert deep.finish() is .Err(_)
+}
+
+test "view keys are unique among siblings and can repeat under different parents" {
+    let list = View.new()
+    for id in ["first", "second"] {
+        list.open("section", [], id)
+        list.element("a", [("href", "/next?x=1&y=2")], "Next", "link")
+        list.close()
+    }
+    let .Ok(html) = list.finish() else { assert false; return }
+    assert html.contains("data-view-key=\"link\" href=\"/next?x=1&amp;y=2\"")
+    let bad = View.new()
+    bad.element("p", [], "One", "same")
+    bad.empty("br", [], "same")
+    assert bad.finish() is .Err(_)
+}
+
+test "view module supports conditional delivery and rejects mutation requests" {
+    let req = Request.new("GET", "/views.js")
+    let given = req.views_script()
+    assert given.status == 200 && given.body == views_script().body
+    req.set_header("If-None-Match", given.header("ETag").get()?)
+    assert req.views_script().status == 304
+    assert Request.new("POST", "/views.js").views_script().status == 405
+}

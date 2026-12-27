@@ -157,6 +157,7 @@ python -B tests/routing.py --alloc
 python -B tests/uploads.py
 python -B tests/streams.py
 python -B tests/frames.py
+python -B tests/views.py
 python -B tests/hot.py
 python -B tests/sessions.py
 python -B tests/outbound.py --remix

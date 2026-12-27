@@ -1,0 +1,93 @@
+namespace app
+
+@derive(std.Json)
+struct Book { id: str, title: str, note: str, done: bool }
+
+@derive(std.Json)
+struct List { title: str, books: Vec<Book>, reverse: bool }
+
+fn book(req: plasma.Request, id: str, title: str, note: str = "") -> Book {
+    Book { id: id.clone(), title: title.clone(), note: req.query(id) ?? note.clone(),
+        done: req.query("read-$id") == .Some(id.clone()) }
+}
+
+fn row(mut tree: plasma.View, item: Book) {
+    tree.open("li", [("data-book", item.id.clone())], item.id)
+    tree.open("label", [])
+    let attrs: Vec<(str, str)> = [("type", "checkbox"), ("name", "read-${item.id}"), ("value", item.id.clone())]
+    if item.done { attrs.push(("checked", "")) }
+    tree.empty("input", attrs)
+    tree.element("span", [], item.title)
+    tree.close()
+    tree.empty("input", [("name", item.id.clone()), ("aria-label", "Note for ${item.title}"),
+                        ("value", item.note.clone())])
+    tree.close()
+}
+
+fn shelf(mut tree: plasma.View, list: List) {
+    tree.open("article", [])
+    tree.element("h1", [], list.title)
+    tree.open("form", [("method", "get")])
+    let order = if list.reverse { "first" } else { "last" }
+    tree.element("button", [("name", "order"), ("value", order), ("type", "submit")],
+        if list.reverse { "Oldest first" } else { "Newest first" })
+    let count = 0u64
+    for item in list.books { if item.done { count += 1 } }
+    let size = list.books.len()
+    tree.element("output", [("aria-live", "polite")], "$count of $size read")
+    tree.open("ol", [])
+    for i in 0..size {
+        let index = if list.reverse { size - i - 1 } else { i }
+        row(mut tree, list.books[index])
+    }
+    tree.close()
+    tree.element("button", [("type", "button"), ("disabled", "")], "Clear marks")
+    tree.close()
+    tree.close()
+}
+
+layer ShelfApp: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "frames" { return req.frame_script() }
+        if req.route == "views" { return req.views_script() }
+        let list = List { title: req.query("title") ?? "Reading list", reverse: req.query("order") == .Some("last"),
+            books: [book(req, "bay", "Low tide & fog", "The \"Bay\""), book(req, "coast", "海岸"),
+                    book(req, "sun", "Solstice's end")] }
+        let .Ok(markup) = plasma.render_component("Shelf", "desk", list, shelf)
+            else { return plasma.error(422, "Unable to display that list") }
+        let page = plasma.Frames.new()
+        page.trusted("""
+            <!doctype html><html lang="en-AU"><head><meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <link rel="stylesheet" href="/shelf.css"><title>Reading list</title></head>
+            <body><main data-plasma-view="shelf">
+            """)
+        page.trusted(markup)
+        page.trusted("""
+            </main><script src="/frames.js" data-plasma-module="/shelf.js"></script></body></html>
+            """)
+        let response = page.document()
+        let _ = response.set_header("Content-Security-Policy",
+            "default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'")
+        response
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, ShelfApp } {
+        let .Ok(options) = plasma.ServerOptions.from_env() else {
+            std.sys.Stdio.eprintln("Check HOST and PORT")
+            return 1
+        }
+        let router = plasma.Router.new()
+        router.add("GET", "/", "list")
+        router.add("GET", "/views.js", "views")
+        router.add("GET", "/frames.js", "frames")
+        router.asset("/shelf.js", "public/shelf.js", "text/javascript; charset=utf-8")
+        router.asset("/shelf.css", "public/shelf.css", "text/css; charset=utf-8")
+        match plasma.serve_concurrent(router, "Shelf", options.host, options.port, plasma.Workers {}) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

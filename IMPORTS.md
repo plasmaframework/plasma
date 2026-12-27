@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 45 fixtures import **51 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 46 fixtures import **51 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -53,6 +53,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-streams.mjs](framework/parity/blood-streams.mjs) | [streams.py](tests/streams.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
 | [blood-through.mjs](framework/parity/blood-through.mjs) | [through.py](tests/through.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-uploads.mjs](framework/parity/blood-uploads.mjs) | [uploads.py](tests/uploads.py) | `remix/middleware/form-data`, `remix/middleware/method-override`, `remix/router` | 0 |
+| [blood-views.mjs](framework/parity/blood-views.mjs) | [views.py](tests/views.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
 | [packages.mjs](framework/parity/packages.mjs) | [packages.py](tests/packages.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [server.mjs](framework/parity/server.mjs) | [history_windows.py](tests/history_windows.py), [weather.py](tests/weather.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/middleware/render`, `remix/middleware/static`, `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
 

@@ -1,0 +1,408 @@
+namespace plasma
+
+// The structured view and its browser module share a small HTML vocabulary.
+// Application data can supply text and attribute values. It cannot register
+// a module, nominate a frame owner or install executable markup.
+const VIEW_TAGS: str = "a abbr address article aside b blockquote button caption cite code data dd del details div dl dt em fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header i kbd label legend li main mark meter nav ol optgroup option output p pre progress q s section select small span strong sub summary sup table tbody td textarea tfoot th thead time tr u ul"
+const VIEW_VOID: str = "br hr img input wbr"
+const VIEW_URLS: str = "href src action formaction"
+const VIEW_FLAGS: str = "autofocus checked disabled hidden inert multiple open readonly required selected"
+const VIEW_ATTRIBUTES: str = "accept alt autocomplete class cols colspan datetime dir download enctype for form height id inputmode lang max maxlength method min minlength name pattern placeholder rel role rows rowspan scope size spellcheck step tabindex title type value width"
+
+priv fn view_token(table: str, value: str) -> bool {
+    for token in table.split_views(" ") { if token == value { return true } }
+    false
+}
+
+priv fn view_attr(name: str, value: str) -> bool {
+    if value.contains("\0") { return false }
+    if view_token(VIEW_ATTRIBUTES, name) || view_token(VIEW_FLAGS, name) { return true }
+    if view_token(VIEW_URLS, name) {
+        if value.starts_with("//") || value.contains("\\") { return false }
+        for c in value.chars() { if c <= 32 || c == 127 { return false } }
+        return value.starts_with("/") || value.starts_with("#") || value.starts_with("?") ||
+            value.starts_with("https://") || value.starts_with("http://")
+    }
+    if name.len() < 6 || !(name.starts_with("aria-") || name.starts_with("data-")) ||
+        name.starts_with("data-plasma-") || name.starts_with("data-view-") { return false }
+    for c in name.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') { return false }
+    }
+    true
+}
+
+priv struct ViewParent {
+    tag: str,
+    keys: Set<str> = Set.new(),
+}
+
+/// A synchronous HTML fragment. Keys belong to siblings, including top-level
+/// siblings. No partial output escapes if the renderer rejects the fragment.
+pub struct View {
+    priv markup: str = "",
+    priv parents: Vec<ViewParent> = [],
+    priv problem: str = "",
+}
+
+pub fn View.new() -> View {
+    let tree = View {}
+    tree.parents.push(ViewParent { tag: "" })
+    tree
+}
+
+priv fn View.start(mut tree: View, tag: str, attrs: [(str, str)], key: str, leaf: bool) {
+    if !tree.problem.is_empty() { return }
+    if tree.parents.is_empty() || tree.parents.len() > 64 {
+        tree.problem = "Use at most 64 levels of view elements"
+        return
+    }
+    if !view_token(if leaf { VIEW_VOID } else { VIEW_TAGS }, tag) {
+        tree.problem = "Unsupported view element"
+        return
+    }
+    tree.markup.push("<$tag")
+    if !key.is_empty() {
+        let at = tree.parents.len() - 1
+        if key.contains("\0") || key.contains("\r") || tree.parents[at].keys.contains(key) {
+            tree.problem = "Invalid or repeated view key"
+            return
+        }
+        tree.parents[at].keys.insert(key.clone())
+        tree.markup.push(" data-view-key=\"${escape_html(key)}\"")
+    }
+    let seen: Set<str> = []
+    for (name, value) in attrs {
+        if seen.contains(name) || !view_attr(name, value) {
+            tree.problem = "Invalid or repeated view attribute"
+            return
+        }
+        seen.insert(name.clone())
+        tree.markup.push(" $name=\"${escape_html(value)}\"")
+    }
+    tree.markup.push(">")
+    if !leaf { tree.parents.push(ViewParent { tag: tag.clone() }) }
+}
+
+pub fn View.open(mut tree: View, tag: str, attrs: [(str, str)], key: str = "") {
+    tree.start(tag, attrs, key, false)
+}
+
+pub fn View.empty(mut tree: View, tag: str, attrs: [(str, str)], key: str = "") {
+    tree.start(tag, attrs, key, true)
+}
+
+pub fn View.text(mut tree: View, value: str) {
+    if !tree.problem.is_empty() { return }
+    if value.contains("\0") { tree.problem = "NUL in view text"; return }
+    tree.markup.push(escape_html(value))
+}
+
+pub fn View.close(mut tree: View) {
+    if !tree.problem.is_empty() { return }
+    if tree.parents.len() <= 1 { tree.problem = "Extra view close"; return }
+    let .Ok(parent) = (try tree.parents.pop()) else { tree.problem = "Missing view parent"; return }
+    tree.markup.push("</${parent.tag}>")
+}
+
+pub fn View.element(mut tree: View, tag: str, attrs: [(str, str)], text: str, key: str = "") {
+    tree.open(tag, attrs, key)
+    tree.text(text)
+    tree.close()
+}
+
+pub fn View.finish(move tree: View) -> Result<str, str> {
+    if !tree.problem.is_empty() { return .Err(move tree.problem) }
+    if tree.parents.len() != 1 { return .Err("Unclosed view element") }
+    .Ok(move tree.markup)
+}
+
+/// Pass exactly the same typed value to a server renderer and a named client
+/// entry. The page still chooses executable scripts via the frame API.
+pub fn render_component<T: std.Json>(
+    name: str, key: str, props: T, render: |mut View, T| -> (),
+) -> Result<str, str> {
+    if !frame_name(name) || key.is_empty() || key.contains("\0") || key.contains("\r") {
+        return .Err("Invalid component name or key")
+    }
+    let tree = View.new()
+    render(mut tree, props)
+    let body = tree.finish()?
+    .Ok(component(name, key, props, body))
+}
+
+/// The module is opt-in. Existing frame-only pages do not download it.
+pub fn views_script() -> Response {
+    bytes(std.bytes.of_str(views_source()), "text/javascript; charset=utf-8")
+}
+
+pub fn Request.views_script(req: Request) -> Response {
+    script_resource(req, views_source())
+}
+
+pub fn views_source() -> str {
+    let js = "const tags = new Set('$VIEW_TAGS'.split(' '))\n"
+    js.push("const empty = new Set('$VIEW_VOID'.split(' '))\n")
+    js.push("const urls = new Set('$VIEW_URLS'.split(' '))\n")
+    js.push("const flags = new Set('$VIEW_FLAGS'.split(' '))\n")
+    js.push("const attributes = new Set('$VIEW_ATTRIBUTES'.split(' '))\n")
+    js.push(r#"
+const elements = new WeakSet()
+let serial = 0
+
+function text(value) {
+  if (!['string','number','bigint','boolean'].includes(typeof value))
+    throw new TypeError('Expected a scalar view value')
+  const result = String(value)
+  if (result.includes('\0')) throw new TypeError('NUL in view value')
+  return result
+}
+
+function childrenOf(children) {
+  const output = [], keys = new Set()
+  function append(child, depth) {
+    if (child == null || typeof child === 'boolean') return
+    if (Array.isArray(child)) {
+      if (depth > 64) throw new RangeError('Too many nested arrays')
+      for (const item of child) append(item,depth+1)
+    } else if (elements.has(child)) {
+      if (child.key !== null) {
+        if (keys.has(child.key)) throw new TypeError('Repeated view key')
+        keys.add(child.key)
+      }
+      output.push(child)
+    } else {
+      const content = text(child)
+      if (typeof output.at(-1) === 'string') output[output.length-1] += content
+      else if (content) output.push(content)
+    }
+  }
+  append(children,0)
+  return Object.freeze(output)
+}
+
+function attribute(key,value) {
+  if (urls.has(key)) {
+    if (!/^(?:\/(?!\/)|#|\?|https?:\/\/)/.test(value) || /[\\\x00-\x20\x7f]/.test(value))
+      throw new TypeError('Invalid view URL')
+  } else if (!attributes.has(key) && !flags.has(key) &&
+      !/^(?:aria-|data-(?!plasma-|view-))[a-z0-9_-]+$/.test(key)) {
+    throw new TypeError('Unsupported view attribute')
+  }
+  return value
+}
+
+// Materialise data once. A late error, duplicate or getter must not let
+// reconciliation publish a partially validated tree.
+export function element(tag, props, ...content) {
+  if (!tags.has(tag) && !empty.has(tag)) throw new TypeError('Unsupported view element')
+  const attrs = Object.create(null), events = Object.create(null), fields = Object.create(null)
+  let key = null
+  for (const [name,value] of Object.entries(props ?? {})) {
+    if (value == null) continue
+    if (name === 'key') {
+      key = text(value)
+      if (!key || key.includes('\r')) throw new TypeError('Invalid view key')
+    } else if (name === 'on') {
+      if (typeof value !== 'object') throw new TypeError('Expected an event map')
+      for (const [event,listener] of Object.entries(value)) {
+        if (typeof listener !== 'function' || !event) throw new TypeError('Expected an event handler')
+        events[event] = listener
+      }
+    } else if ((name === 'value' || name === 'defaultValue') &&
+        (tag === 'input' || tag === 'textarea' || tag === 'select')) {
+      if (tag === 'select' && Array.isArray(value)) fields[name] = Object.freeze(value.map(text))
+      else fields[name] = text(value)
+    } else if (tag === 'input' && (name === 'checked' || name === 'defaultChecked')) {
+      fields[name] = Boolean(value)
+    } else if (flags.has(name)) {
+      if (value) attrs[name] = ''
+    } else attrs[name] = attribute(name,text(value))
+  }
+  if (tag === 'input' && attrs.type === 'file' && (fields.value || fields.defaultValue))
+    throw new TypeError('Cannot populate a file input')
+  if (key !== null) attrs['data-view-key'] = key
+  const children = childrenOf(content)
+  if ((empty.has(tag) || tag === 'textarea') && children.length)
+    throw new TypeError('Unexpected element children')
+  let depth = 1
+  for (const child of children) if (typeof child !== 'string') depth = Math.max(depth,child.depth+1)
+  if (depth > 64) throw new RangeError('Use at most 64 levels of view elements')
+  const item = Object.freeze({tag,key,children,depth,attrs:Object.freeze(attrs),
+    events:Object.freeze(events),fields:Object.freeze(fields)})
+  elements.add(item)
+  return item
+}
+
+function selected(node,value,initial) {
+  const wanted = new Set(Array.isArray(value) ? value : [value])
+  let found = false
+  for (const option of node.options) {
+    const match = (!found || node.multiple) && wanted.has(option.value)
+    if (match) found = true
+    if (initial) option.defaultSelected = match
+    if (option.selected !== match) option.selected = match
+  }
+  if (!node.multiple && !found) node.selectedIndex = -1
+}
+
+function configure(node,item,fresh,signal) {
+  const {tag,attrs,events,fields} = item
+  const input = tag === 'input'
+  const controlled = 'value' in fields || 'checked' in fields
+  for (const {name} of Array.from(node.attributes)) {
+    if (input && (name === 'value' || name === 'checked')) continue
+    if (!(name in attrs)) node.removeAttribute(name)
+  }
+  for (const name in attrs) {
+    if (node.getAttribute(name) !== attrs[name]) node.setAttribute(name,attrs[name])
+  }
+  for (const name in events) node.addEventListener(name,events[name],{signal})
+  if (tag !== 'textarea' && !empty.has(tag)) patch(node,item.children,signal)
+  if (tag !== 'select' && tag !== 'textarea' && !input) return
+  // On first attachment, the browser may already own a live draft. Setting
+  // a default must not reset it. Controlled fields use the current render.
+  const apply = () => {
+    if (signal.aborted) return
+    if (fields.checked !== undefined && node.checked !== fields.checked) node.checked = fields.checked
+    if (fields.value === undefined) return
+    if (tag === 'select') selected(node,fields.value,false)
+    else if (node.value !== fields.value) node.value = fields.value
+  }
+  if (fresh) {
+    if (fields.defaultChecked !== undefined) node.defaultChecked = fields.defaultChecked
+    if (fields.defaultValue !== undefined) {
+      if (tag === 'select') selected(node,fields.defaultValue,true)
+      else node.defaultValue = fields.defaultValue
+    }
+  }
+  if (controlled) {
+    apply()
+    const restore = () => queueMicrotask(apply)
+    // The checkbox and select value must reach change handlers before restoration.
+    if (tag !== 'select' && fields.checked === undefined) node.addEventListener('input',restore,{signal})
+    node.addEventListener('change',restore,{signal})
+  }
+}
+
+function patch(parent,items,signal) {
+  const doc = parent.ownerDocument
+  const keyed = new Map(), plain = [], old = Array.from(parent.childNodes)
+  for (const node of old) {
+    const key = node.getAttribute?.('data-view-key')
+    if (key == null) plain.push(node)
+    else keyed.set(key,keyed.has(key) ? null : node)
+  }
+  let index = 0, at = parent.firstChild
+  const keep = new Set()
+  for (const item of items) {
+    const isText = typeof item === 'string'
+    let node = isText || item.key === null ? plain[index++] : keyed.get(item.key)
+    const fresh = !node || (isText ? node.nodeType !== 3 : node.localName !== item.tag)
+    if (fresh) node = isText ? doc.createTextNode(item) : doc.createElement(item.tag)
+    keep.add(node)
+    if (isText) {
+      if (node.data !== item) node.data = item
+    } else configure(node,item,fresh,signal)
+    if (node !== at) {
+      if (!fresh && parent.moveBefore) parent.moveBefore(node,at)
+      else parent.insertBefore(node,at)
+    }
+    at = node.nextSibling
+  }
+  for (const node of old) if (!keep.has(node)) node.remove()
+}
+
+function commit(root,children,signal) {
+  if (root.querySelector('[data-plasma-component],[data-plasma-frame]'))
+    throw new TypeError('Use a separate view root for each component or frame')
+  const focused = root.ownerDocument.activeElement
+  const focus = focused && root.contains(focused)
+  const start = focus && focused.selectionStart
+  const end = focus && focused.selectionEnd
+  const direction = focus && focused.selectionDirection
+  patch(root,children,signal)
+  if (focus && focused.isConnected && focused !== root.ownerDocument.activeElement) {
+    focused.focus({preventScroll:true})
+    if (start != null) focused.setSelectionRange(start,end,direction)
+  }
+}
+
+// Export an entry through the existing component module loader. Each
+// installation has one lifetime signal and one shorter signal per commit.
+export function entry(setup) {
+  if (typeof setup !== 'function') throw new TypeError('Expected a component setup function')
+  return context => {
+    const {root,signal} = context
+    const props = Object.create(null)
+    const tasks = []
+    let phase = 'setup', pending, current, render
+    const sync = next => {
+      if (!next || typeof next !== 'object' || Array.isArray(next))
+        throw new TypeError('Use a JSON object for view props')
+      if (props === next) return
+      for (const name of Object.keys(props)) if (!Object.hasOwn(next,name)) delete props[name]
+      Object.assign(props,next)
+    }
+    const dispose = () => {
+      current?.abort()
+      tasks.length = 0
+      pending?.resolve(signal)
+      pending = null
+    }
+    const draw = next => {
+      if (signal.aborted) return
+      if (phase !== 'idle') throw Error('A component cannot render itself recursively')
+      const job = pending
+      pending = null
+      phase = 'render'
+      try {
+        sync(next)
+        const children = childrenOf(render())
+        if (signal.aborted) return job?.resolve(signal)
+        current?.abort()
+        if (signal.aborted) return job?.resolve(signal)
+        current = new AbortController()
+        commit(root,children,current.signal)
+      } catch (error) {
+        tasks.length = 0
+        job?.reject(error)
+        throw error
+      } finally { phase = 'idle' }
+      const done = current.signal
+      job?.resolve(done)
+      for (const task of tasks.splice(0)) {
+        if (signal.aborted) break
+        task(done)
+      }
+    }
+    const update = () => {
+      if (signal.aborted) return Promise.resolve(signal)
+      if (phase === 'render') throw Error('Call update outside the render function')
+      if (!pending) {
+        let resolve, reject
+        const promise = new Promise((ok,bad) => { resolve=ok; reject=bad })
+        const job = pending = {resolve,reject,promise}
+        if (phase !== 'setup') queueMicrotask(() => {
+          if (job !== pending) return
+          try { draw(props) }
+          catch (error) { root.ownerDocument.defaultView.dispatchEvent(
+            new CustomEvent('plasma:error',{detail:error})) }
+        })
+      }
+      return pending.promise
+    }
+    const queueTask = task => {
+      if (typeof task !== 'function') throw new TypeError('Expected a component task')
+      if (!signal.aborted) tasks.push(task)
+    }
+    sync(context.props)
+    signal.addEventListener('abort',dispose,{once:true})
+    render = setup({...context, id:'plasma-view-'+(++serial), props, update, queueTask})
+    if (typeof render !== 'function') throw new TypeError('Expected a component render function')
+    phase = 'idle'
+    return draw
+  }
+}
+"#)
+    js
+}

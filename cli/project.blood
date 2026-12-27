@@ -88,6 +88,7 @@ fn inputs() -> Vec<str> {
         "runtime/commits.blood", "runtime/commits_tests.blood",
         "runtime/streams.blood", "runtime/frames.blood", "runtime/frame_script.blood", "runtime/frames_tests.blood",
         "runtime/navigation.blood", "runtime/components.blood", "runtime/frame_client.blood",
+        "runtime/views.blood", "runtime/views_tests.blood",
         "runtime/controls.blood", "runtime/controls_tests.blood",
         "runtime/dialogs.blood", "runtime/dialogs_tests.blood",
         "runtime/listbox.blood", "runtime/listbox_tests.blood",
