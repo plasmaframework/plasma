@@ -144,7 +144,7 @@ export const action = (label, fn, cls = '') => btn('', label, fn, cls, label)
 export function item(icon, label, fn, hint = '', cls = '') {
   return el('button', { type: 'button', class: 'item ' + cls, 'data-label': label, onclick: guard(event => {
     const button = event.currentTarget
-    if (active?.box.contains(button)) closeMenu()
+    if (active?.box.contains(button)) closeMenu(active.portal)
     return fn(event, button)
   }) }, icon && svg(icon, 17), el('span', 'ellipsis', label), hint && el('span', 'item-end', hint))
 }
@@ -174,38 +174,70 @@ export function place(box, anchor, { align = 'left', offset = 6, above = false }
   const y = flip ? rect.top - box.offsetHeight - offset : rect.bottom + offset
   box.style.left = Math.round(Math.max(margin, Math.min(x, width - box.offsetWidth - margin))) + 'px'
   box.style.top = Math.round(Math.max(topEdge + margin, y)) + 'px'
+  return rect
 }
 
 let active
 export function closeMenu(focus = false) {
   if (!active) return
-  const { box, anchor, dismiss, handle } = active
+  const { box, anchor, dismiss, handle, redraw, watcher } = active
   active = undefined
+  watcher?.disconnect()
   handle.dispose()
   box.remove()
   dismiss?.()
   if (focus && anchor.isConnected) anchor.focus({ preventScroll: true })
+  if (anchor.isConnected) redraw?.()
+}
+
+// A live update can replace a whole view, including the popup's owner.
+// Keep an editor alive until dismissal, coalescing updates to the newest view.
+export function redrawAfterMenu(host, draw) {
+  if (active?.anchor instanceof Element && host.contains(active.anchor)) {
+    if (active.box.querySelector('form')) {
+      active.redraw = draw
+      return
+    }
+    closeMenu(active.box.contains(document.activeElement))
+  }
+  draw()
 }
 
 export function menu(anchor, content, options = {}) {
   closeMenu()
   const box = el('div', { class: 'menu popup ' + (options.cls || ''), role: 'group',
     'aria-label': options.label || 'Actions' }, content)
-  ;($$('dialog[open]').at(-1) || document.body).append(box)
+  const outlet = $$('dialog[open]').at(-1) || document.body
+  // The portal's declaration marker belongs next to the trigger. This keeps
+  // Tab in the local toolbar even though the surface floats above the editor.
+  const portal = options.portal && anchor instanceof Element
+  if (portal) anchor.after(box)
+  else outlet.append(box)
   const config = {
     anchor, manual: true, position: false, lockScroll: false,
     stopOutsideClickPropagation: false, closeOnFocusOut: true,
     onClose() { if (active?.box === box) closeMenu() },
   }
+  if (portal) config.portal = outlet
   let handle
   try {
     if (options.choices) handle = select(anchor, box, { ...config, ...options.choices })
     else if (options.commands) handle = commandMenu(box, config)
     else handle = popover(box, { ...config, initialFocus: options.focus ||
       $('input,select,textarea,button:not(:disabled),a[href]', box) })
-    active = { box, anchor, dismiss: options.dismiss, handle }
-    handle.open()
-    place(box, anchor, options)
+    const panel = { box, anchor, dismiss: options.dismiss, handle, portal }
+    active = panel
+    // A collaborator can remove a linked database or its parent block
+    // outright. The panel lives outside that subtree and needs releasing.
+    if (anchor instanceof Element) {
+      panel.watcher = new MutationObserver(() => {
+        if (active?.box === box && (!anchor.isConnected || !box.isConnected)) closeMenu()
+      })
+      panel.watcher.observe(document.body, { childList: true, subtree: true })
+    }
+    if (options.commands) handle.open({ strategy: options.strategy })
+    else handle.open()
+    panel.bounds = place(box, anchor, options)
     return box
   } catch (error) {
     if (active?.box === box) closeMenu()
@@ -214,10 +246,13 @@ export function menu(anchor, content, options = {}) {
   }
 }
 document.addEventListener('scroll', event => {
-  // A panel refresh or restored scroll position elsewhere in the workspace
-  // must not dismiss a menu attached to the fixed page toolbar.
-  if (active && active.anchor instanceof Element && event.target instanceof Element &&
-    event.target.contains(active.anchor) && !active.box.contains(event.target)) closeMenu()
+  // Focusing a cell can queue a scroll event before the menu opens. Only
+  // dismiss if the trigger has actually moved since we placed the panel.
+  if (active?.bounds && active.anchor instanceof Element && event.target instanceof Element &&
+    event.target.contains(active.anchor) && !active.box.contains(event.target)) {
+    const { top, left } = active.anchor.getBoundingClientRect()
+    if (top !== active.bounds.top || left !== active.bounds.left) closeMenu()
+  }
 }, true)
 window.addEventListener('resize', () => closeMenu())
 

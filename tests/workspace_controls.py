@@ -13,9 +13,16 @@ def highlighted(control, option):
     expect(control).to_have_attribute('aria-activedescendant', identifier)
 
 
+def closed(trigger, kind):
+    expect(trigger).to_have_attribute('aria-haspopup', kind)
+    expect(trigger).to_have_attribute('aria-expanded', 'false')
+    assert trigger.get_attribute('aria-controls') is None
+
+
 def commands(page):
     trigger = button(page, 'Sort')
     trigger.focus()
+    closed(trigger, 'menu')
     trigger.press('Enter')
     menu = page.get_by_role('menu', name='Sort by')
     items = menu.get_by_role('menuitem')
@@ -29,6 +36,23 @@ def commands(page):
     expect(menu.get_by_role('menuitem', name='Owner')).to_be_focused()
     page.keyboard.press('Escape')
     expect(menu).to_have_count(0)
+    expect(trigger).to_be_focused()
+    # Match the adjacent declaration used by the pinned menu.Portal in
+    # tests/menus.py, including inside the non-editable linked database.
+    for arrow, edge, key, target in [('ArrowDown', items.first, 'Tab', 'Database options'),
+                                     ('ArrowUp', items.last, 'Shift+Tab', 'Sort')]:
+        trigger.press(arrow)
+        expect(edge).to_be_focused()
+        expect(trigger).to_have_attribute('aria-expanded', 'true')
+        expect(trigger).to_have_attribute('aria-controls', menu.get_attribute('id'))
+        page.keyboard.press(key)
+        expect(menu).to_have_count(0)
+        expect(button(page, target)).to_be_focused()
+        closed(trigger, 'menu')
+    trigger.press('Enter')
+    page.keyboard.press('o')
+    page.keyboard.press('Enter')
+    expect(button(page, 'Remove sort')).to_be_visible()
     expect(trigger).to_be_focused()
     trigger.click()
     expect(menu).to_be_visible()
@@ -46,10 +70,20 @@ def commands(page):
     expect(field).to_have_count(0)
     expect(button(page, 'Filter')).to_be_focused()
     expect(table(page).get_by_role('link')).to_have_count(4)
+    button(page, 'Filter').press('Enter')
+    form = page.get_by_role('group', name='Filter rows')
+    button(form, 'Apply').press('Tab')
+    expect(trigger).to_be_focused()
+    expect(form).to_have_count(0)
+
+
+def status_button(page, value):
+    return button(table(page), f'Status for {HARBOUR}, {value}')
 
 
 def status(page):
-    start = button(table(page), f'Status for {HARBOUR}, In progress')
+    start = status_button(page, 'In progress')
+    closed(start, 'listbox')
     start.click()
     box = page.get_by_role('listbox', name='Status', exact=True)
     expect(box).to_be_focused()
@@ -61,17 +95,111 @@ def status(page):
     box.press('Escape')
     expect(box).to_have_count(0)
     expect(start).to_be_focused()
+    for key in ('ArrowUp', 'ArrowDown'):
+        start.press(key)
+        expect(box).to_be_focused()
+        expect(start).to_have_attribute('aria-expanded', 'true')
+        expect(start).to_have_attribute('aria-controls', box.get_attribute('id'))
+        highlighted(box, selected)
+        box.press('Escape')
+        closed(start, 'listbox')
     start.press('Enter')
     box.press('ArrowDown')
     box.press('Enter')
     expect(box).to_have_count(0)
-    updated = button(table(page), f'Status for {HARBOUR}, In review')
+    updated = status_button(page, 'In review')
     expect(updated).to_be_visible()
+    expect(updated).to_be_focused()
     page.reload()
     expect(updated).to_be_visible()
 
 
-def notices(page):
+def live_table(page, browser, origin, errors):
+    def change(peer, before, after):
+        field = status_button(peer, before)
+        field.focus()
+        field.press('Enter')
+        peer.get_by_role('option', name=after, exact=True).click()
+        expect(status_button(peer, after)).to_be_visible()
+
+    with browser.new_page(viewport={'width': 950, 'height': 500}, reduced_motion='reduce') as peer:
+        peer.set_default_timeout(7500)
+        peer.on('pageerror', lambda exc: errors.append(str(exc)))
+        peer.goto(origin + '/p/home')
+        title(peer, 'Studio home')
+        # A scroll queued by focus may arrive after the panel opens. A
+        # subsequent user scroll that moves the trigger must still dismiss it.
+        scrolled = status_button(peer, 'In review').evaluate("""async node => {
+            await document.fonts.ready
+            node.scrollIntoView({block: 'center'})
+            node.focus()
+            node.click()
+            await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))
+            return document.querySelector('#scroll').scrollTop
+        }""")
+        assert scrolled > 0
+        box = peer.get_by_role('listbox', name='Status', exact=True)
+        expect(box).to_be_focused()
+        peer.locator('#scroll').evaluate('scroller => scroller.scrollBy(0, -25)')
+        expect(box).to_have_count(0)
+        trigger = button(page, 'Sort')
+        trigger.press('Enter')
+        expect(page.get_by_role('menu', name='Sort by')).to_be_visible()
+        change(peer, 'In review', 'In progress')
+        field = status_button(page, 'In progress')
+        expect(field).to_be_visible()
+        expect(page.locator('.menu.popup')).to_have_count(0)
+        expect(trigger).to_be_focused()
+
+        field.focus()
+        field.press('Enter')
+        expect(page.get_by_role('listbox', name='Status', exact=True)).to_be_focused()
+        change(peer, 'In progress', 'In review')
+        expect(status_button(page, 'In review')).to_be_focused()
+        expect(page.locator('.menu.popup')).to_have_count(0)
+
+        # Keep unsaved input available. A stale submission must fail without
+        # replacing either the pending text or the collaborator's status.
+        owner = button(table(page), f'Owner for {HARBOUR}, Maya Chen')
+        owner.press('Enter')
+        editor = page.get_by_label('Owner', exact=True)
+        editor.fill('Draft owner')
+        with page.expect_response('**/api/changes?*') as update:
+            change(peer, 'In review', 'In progress')
+        assert update.value.status == 200
+        expect(editor).to_be_focused()
+        expect(editor).to_have_value('Draft owner')
+        editor.press('Enter')
+        expect(page.locator('#notices')).to_contain_text('This page has changed')
+        expect(editor).to_have_value('Draft owner')
+        editor.press('Escape')
+        expect(status_button(page, 'In progress')).to_be_visible()
+        expect(owner).to_be_focused()
+        button(page.locator('#notices'), 'Dismiss').click()
+
+        # Removing the entire linked database bypasses a table redraw.
+        # Its detached listbox must close and stay closed on restoration.
+        peer.goto(origin + '/p/projects')
+        title(peer, 'Projects')
+        button(peer, 'Page options').click()
+        button(peer, 'Move to trash').click()
+        confirm = peer.get_by_role('dialog', name='Move “Projects” to the trash?')
+        status_button(page, 'In progress').press('ArrowDown')
+        expect(page.get_by_role('listbox', name='Status', exact=True)).to_be_focused()
+        button(confirm, 'Move to trash').click()
+        expect(table(page)).to_have_count(0)
+        expect(page.locator('.menu.popup')).to_have_count(0)
+        button(peer.locator('#notices'), 'Undo').click()
+        expect(owner).to_be_visible()
+        expect(page.locator('.menu.popup')).to_have_count(0)
+
+    owner.press('Enter')
+    editor.fill('Draft owner')
+    editor.press('Enter')
+    expect(button(table(page), f'Owner for {HARBOUR}, Draft owner')).to_be_focused()
+
+
+def notices(page, module='/ui.js'):
     comments = button(page, 'Comments')
     comments.hover()
     hint = page.get_by_role('tooltip', name='Comments', exact=True)
@@ -80,11 +208,11 @@ def notices(page):
     page.keyboard.press('Escape')
     expect(hint).to_be_hidden()
     page.mouse.move(0, 0)
-    page.evaluate("""async () => {
-      const {toast, action} = await import('/ui.js')
+    page.evaluate("""async url => {
+      const {toast, action} = await import(url)
       toast('First message')
       toast('Latest message', '', action('Undo', () => toast('Restored')))
-    }""")
+    }""", module)
     notice = page.locator('#notices .notice')
     expect(notice).to_have_count(1)
     expect(notice).to_contain_text('Latest message')
@@ -108,7 +236,7 @@ def notices(page):
     assert field.get_attribute('aria-activedescendant') is None
     field.press('Enter')
     expect(move).to_be_visible()
-    page.evaluate("""async () => (await import('/ui.js')).toast('Try again', 'error')""")
+    page.evaluate("""async url => (await import(url)).toast('Try again', 'error')""", module)
     expect(move.locator('.notice')).to_have_text('Try again')
     expect(notice).to_have_count(0)
     field.press('Escape')
@@ -161,9 +289,15 @@ def search(page):
     expect(page.locator('.bar-hint:visible')).to_have_count(0)
 
 
-def touch(page, origin):
+def touch(page, origin, before, after):
     page.goto(origin + '/p/home')
     title(page, 'Studio home')
+    field = status_button(page, before)
+    field.scroll_into_view_if_needed()
+    field.tap()
+    page.get_by_role('option', name=after, exact=True).tap()
+    expect(status_button(page, after)).to_be_focused()
+    expect(page.locator('.menu.popup')).to_have_count(0)
     button(page, 'Open sidebar').tap()
     sidebar = page.get_by_role('complementary', name='Workspace navigation')
     sidebar.get_by_role('button', name=re.compile('^Search')).tap()
@@ -197,13 +331,14 @@ def check(browser, origin):
         expect(table(page).get_by_role('link')).to_have_count(4)
         commands(page)
         status(page)
+        live_table(page, browser, origin, errors)
         notices(page)
         search(page)
-    for width in (390, 320):
+    for width, before, after in [(390, 'In progress', 'In review'), (320, 'In review', 'In progress')]:
         with browser.new_context(viewport={'width': width, 'height': 760}, has_touch=True,
                                  reduced_motion='reduce') as context:
             page = context.new_page()
             page.set_default_timeout(7500)
             page.on('pageerror', lambda exc: errors.append(str(exc)))
-            touch(page, origin)
+            touch(page, origin, before, after)
     assert not errors, errors

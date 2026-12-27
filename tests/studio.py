@@ -7,6 +7,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from landing import ENGINES, static_site
+import workspace_controls as controls
 from workspace_pages import PNG
 from workspace_tables import HARBOUR, button, table, title
 
@@ -147,6 +148,8 @@ def trial(browser, origin, shots):
             expect(phone.locator('article h1')).to_have_text('Build Folio in Blood')
             phone.locator('header #open').tap()
             title(phone, 'Studio home')
+            phone.set_viewport_size({'width': 320, 'height': 750})
+            controls.touch(phone, origin + '/studio/#', 'In progress', 'In review')
         # A disconnected tab can save locally. The native app has its own transport.
         context.set_offline(True)
         page.locator('.page-title').fill('Saved in this browser')
@@ -169,6 +172,11 @@ def trial(browser, origin, shots):
           const { send } = await import('/studio/transport.js')
           return (await send('/api/pages')).status
         }""") == 410
+        # Exercise the same controllers and native keyboard order with the
+        # browser adapter and its fresh copy of the sample after reset.
+        controls.commands(page)
+        controls.status(page)
+        controls.notices(page, module='/studio/ui.js')
         assert not errors, errors
         assert not violations, violations
 
@@ -186,4 +194,4 @@ if __name__ == '__main__':
             with getattr(p, engine).launch() as browser:
                 print('Checking', engine, browser.version, flush=True)
                 trial(browser, root, opt.shots)
-                print('Passed links, board, local saves, comments, images, isolation, transactions and reset.')
+                print('Passed keyboard and touch controls, links, board, local saves, comments, images, isolation, transactions and reset.')

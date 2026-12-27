@@ -39,7 +39,11 @@ In the generated project, `.blood.in` source templates become ordinary `.blood` 
 
 ### Shared controls
 
-Open **Studio home** and choose **Sort**. Type `o` to focus Owner. Escape returns to the trigger. **Filter** opens a form instead, so the text field keeps its normal arrow keys. A status opens a [select](CHOICES.md) where Escape cancels and Enter saves. Reload the page to check the saved value.
+Open **Studio home** and focus **Sort**. Press ArrowDown to start at the first command or ArrowUp to start at the last. Type `o` to focus Owner. Enter applies the sort and Escape cancels. Both return focus to Sort. Tab moves to Database options and Shift+Tab returns to Sort. **Filter** opens a form where the text field keeps its normal editing keys.
+
+Focus a status and press either arrow to open the [select](CHOICES.md) at the current value. Move to another value and press Enter. Focus follows the same record and property when the table redraws, even if the sort order changes. Reload to check the saved value. Folio mounts each panel on demand. The trigger announces its popup type and expanded state between uses, and points to the panel with `aria-controls` while open.
+
+Try a second window on the same workspace. Changing a record there closes a stale Sort or Status popup in the first window. If you are typing in a cell form, Folio holds the table update until you finish. A concurrent change to that record causes a stale save to fail and leaves the text available to copy. Press Escape to see the latest record, then reopen it to edit. If a collaborator removes the entire linked database, its open panel closes with it.
 
 Press Command+K on macOS or Ctrl+K elsewhere. Up from the empty search field chooses the last page. Type `Harbour` and choose the second title before the full-text results arrive. Search keeps the same page highlighted if it is still present. **Page options → Move to** requires a valid page or the workspace root. An unmatched phrase cannot move the page.
 

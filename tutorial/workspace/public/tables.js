@@ -1,4 +1,4 @@
-import { $, el, svg, btn, action, item, menu, dialog, closeMenu, separator, section, field, kvSelect,
+import { $, el, svg, btn, action, item, menu, dialog, closeMenu, redrawAfterMenu, separator, section, field, kvSelect,
   pageLink, dateOnly, avatar, toast, guard, confirmChoice } from './ui.js'
 import { nameOf, cell, putCell, page, column, bytes, safeLink, clone, pageUrl } from './model.js'
 
@@ -67,7 +67,24 @@ export function rowsFor(app, id, state) {
   return rows
 }
 
-function sortMenu(app, anchor, id, state) {
+// Folio mounts the panel on demand. The button still needs to announce
+// its purpose and accept arrow keys before the controller exists.
+function popupButton(button, kind, open) {
+  button.setAttribute('aria-haspopup', kind)
+  button.setAttribute('aria-expanded', 'false')
+  const show = guard(event => open(button, event.key === 'ArrowUp' ? 'last' : 'first'))
+  button.addEventListener('click', show)
+  button.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return
+    event.preventDefault()
+    event.stopPropagation()
+    show(event)
+  })
+  return button
+}
+
+function sortMenu(app, anchor, id, state, strategy) {
   const settings = viewFor(app, id)
   const choices = [{ id: '', label: 'Name', type: 'text' }, ...state.fields]
   menu(anchor, [section('Sort by'), ...choices.map(c => {
@@ -76,7 +93,7 @@ function sortMenu(app, anchor, id, state) {
       changeView(app, id, { sort: active && settings.sort === 'asc' ? 'desc' : 'asc', by: c.id }),
     active && svg(settings.sort === 'desc' ? 'arrow-down' : 'arrow-up', 15))
   }), settings.sort && separator(), settings.sort && item('x', 'Clear sort', () => changeView(app, id, { sort: '' }))],
-  { align: 'right', commands: true, label: 'Sort by' })
+  { align: 'right', commands: true, portal: true, strategy, label: 'Sort by' })
 }
 
 function filterMenu(app, anchor, id, state) {
@@ -99,14 +116,14 @@ function filterMenu(app, anchor, id, state) {
   select.onchange = refresh
   refresh()
   const form = el('form', 'menu-form', field('Filter by', select), match,
-    el('div', 'buttons', action('Clear', () => { closeMenu(); changeView(app, id, { filter: '' }) }),
+    el('div', 'buttons', action('Clear', () => { closeMenu(true); changeView(app, id, { filter: '' }) }),
       el('button', { type: 'submit', class: 'btn primary' }, 'Apply')))
   form.onsubmit = event => {
     event.preventDefault()
-    closeMenu()
+    closeMenu(true)
     changeView(app, id, { filter: value.value.trim(), field: select.value, exact })
   }
-  menu(anchor, form, { label: 'Filter rows', align: 'right', focus: value })
+  menu(anchor, form, { label: 'Filter rows', align: 'right', focus: value, portal: true })
 }
 
 function propertyEditor(app, id, state, property) {
@@ -203,7 +220,7 @@ function cellEditor(app, anchor, row, state, property) {
   const form = el('form', 'menu-form', field(property.label, input),
     text && el('small', { id: 'cell-keys', class: 'muted' }, 'Enter to save. Shift+Enter for a new line.'),
     href && el('a', { href, target: '_blank', rel: 'noopener noreferrer', class: 'btn' }, svg('external-link', 15), 'Open link'),
-    el('div', 'buttons', action('Clear', () => { closeMenu(); return save('') }), submit))
+    el('div', 'buttons', action('Clear', () => { closeMenu(true); return save('') }), submit))
   form.onsubmit = guard(async event => {
     event.preventDefault()
     if (input.value === initial) { closeMenu(true); return }
@@ -211,7 +228,7 @@ function cellEditor(app, anchor, row, state, property) {
     submit.disabled = true
     try {
       await save(input.value)
-      if (form.isConnected) closeMenu()
+      if (form.isConnected) closeMenu(true)
     } finally { submit.disabled = false }
   })
   if (text) input.onkeydown = event => {
@@ -219,17 +236,20 @@ function cellEditor(app, anchor, row, state, property) {
     event.preventDefault()
     if (!submit.disabled) form.requestSubmit()
   }
-  menu(anchor, form, { label: 'Edit ' + property.label })
+  menu(anchor, form, { label: 'Edit ' + property.label, portal: true })
   if (text) input.select()
 }
 
 function valueButton(app, row, state, property, placeholder = '') {
   const value = cell(row, property.id)
   const node = el('button', { class: 'cell value-' + property.type, type: 'button',
+    'data-column': property.id,
     'aria-label': property.label + ' for ' + nameOf(row) + (value ? ', ' + value : ''),
     'aria-pressed': property.type === 'checkbox' ? String(value === 'true') : undefined,
-    onclick: guard(event => cellEditor(app, event.currentTarget, row, state, property)) },
-  display(property, value, placeholder))
+  }, display(property, value, placeholder))
+  const edit = () => cellEditor(app, node, row, state, property)
+  if (isChoice(property.type)) return popupButton(node, 'listbox', edit)
+  node.addEventListener('click', guard(edit))
   return node
 }
 
@@ -319,7 +339,8 @@ function board(app, id, state, rows, group) {
     for (const row of cards) {
       const card = el('article', { class: 'record', 'data-row': row.id, draggable: 'true' },
         pageLink(row, 'record-name'),
-        btn('move-right', 'Move ' + nameOf(row), event => cellEditor(app, event.currentTarget, row, state, group), 'move-record'))
+        popupButton(btn('move-right', 'Move ' + nameOf(row), null, 'move-record'), 'listbox',
+          anchor => cellEditor(app, anchor, row, state, group)))
       for (const field of state.fields) {
         if (field === group || !cell(row, field.id)) continue
         card.append(valueButton(app, row, state, field))
@@ -352,25 +373,28 @@ function controls(app, id, state, inline, settings, group) {
     tabs.append(tab)
   }
   const toolbar = el('div', 'table-tools', tabs)
+  const command = (icon, label, open, cls = '') =>
+    popupButton(btn(icon, label, null, 'table-tool' + cls), 'menu', open)
   if (current === 'board') {
-    toolbar.append(btn('group', 'Group by', event => {
-      menu(event.currentTarget, [section('Group by'),
+    toolbar.append(command('group', 'Group by', (anchor, strategy) => {
+      menu(anchor, [section('Group by'),
         ...state.fields.filter(c => isChoice(c.type)).map(c =>
           item(glyph[c.type], c.label, () => changeView(app, id, { group: c.id }), c === group && svg('check'))),
-        item('plus', 'Add property', () => propertyEditor(app, id, state))], { align: 'right', commands: true, label: 'Group by' })
-    }, 'table-tool'))
+        item('plus', 'Add property', () => propertyEditor(app, id, state))],
+      { align: 'right', commands: true, portal: true, strategy, label: 'Group by' })
+    }))
   }
   toolbar.append(btn('list-filter', 'Filter', event => filterMenu(app, event.currentTarget, id, state),
     'table-tool' + (filter ? ' active' : '')),
-  btn('arrow-up-down', 'Sort', event => sortMenu(app, event.currentTarget, id, state),
-    'table-tool' + (sort ? ' active' : '')),
-  btn('ellipsis', 'Database options', event => menu(event.currentTarget, [
+  command('arrow-up-down', 'Sort', (anchor, strategy) => sortMenu(app, anchor, id, state, strategy),
+    sort ? ' active' : ''),
+  command('ellipsis', 'Database options', (anchor, strategy) => menu(anchor, [
     inline && item('arrow-up-right', 'Open database', () => app.go(id)),
     item('plus', 'Add property', () => propertyEditor(app, id, state)),
     item('file-down', 'Export view as CSV', () => app.tools.exportCSV(app, id, state)),
     item('settings-2', 'Reset view', () => changeView(app, id,
       { filter: '', sort: '', mode: 'table', group: '' })),
-  ], { align: 'right', commands: true, label: 'Database options' })),
+  ], { align: 'right', commands: true, portal: true, strategy, label: 'Database options' })),
   btn('plus', 'New record', () => newRow(app, id, state), 'primary new-row', 'New'))
   return el('div', '', toolbar, (filter || sort) && el('div', 'active-rules',
     filter && btn('x', 'Remove filter', () => changeView(app, id, { filter: '' }), 'subtle',
@@ -379,16 +403,40 @@ function controls(app, id, state, inline, settings, group) {
       fieldName(by) + (sort === 'desc' ? ' ↓' : ' ↑'))))
 }
 
+// Capture focus at commit time. A user may have moved on while a save was
+// pending. Row and column IDs survive edited labels, values and sort order.
+function redraw(host, body) {
+  const ticket = pending.get(host)
+  redrawAfterMenu(host, () => {
+    if (!host.isConnected || pending.get(host) !== ticket) return
+    const current = document.activeElement
+    const owner = host.contains(current) && current.matches('a,button') ? current : null
+    const row = owner?.closest('[data-row]')?.dataset.row
+    const fieldId = owner?.dataset.column
+    const label = owner?.getAttribute('aria-label')
+    const previous = $('.table-scroll,.board', host)?.scrollLeft || 0
+    host.replaceChildren(body)
+    const scroll = $('.table-scroll,.board', host)
+    if (scroll && previous) scroll.scrollLeft = previous
+    if (!fieldId && !label) return
+    const scope = row ? $('[data-row="' + CSS.escape(row) + '"]', host) : host
+    const selector = fieldId ? '[data-column="' + CSS.escape(fieldId) + '"]' :
+      '[aria-label="' + CSS.escape(label) + '"]'
+    const target = scope?.querySelector(selector) || $('.view-tab[aria-pressed="true"]', host)
+    target?.focus()
+  })
+}
+
 export async function drawTable(app, host, id, inline = false) {
   const ticket = {}
   pending.set(host, ticket)
   const page = app.index.find(id)
-  if (!page || !app.index.visible(id)) { host.replaceChildren(el('div', 'missing', 'Database unavailable')); return }
+  if (!page || !app.index.visible(id)) { redraw(host, el('div', 'missing', 'Database unavailable')); return }
   let state
   try { state = await app.database(id) }
   catch (error) {
     if (pending.get(host) === ticket && host.isConnected)
-      host.replaceChildren(el('div', 'missing', error.message, action('Retry', () => drawTable(app, host, id, inline))))
+      redraw(host, el('div', 'missing', error.message, action('Retry', () => drawTable(app, host, id, inline))))
     return
   }
   if (!state || !host.isConnected || pending.get(host) !== ticket) return
@@ -403,19 +451,18 @@ export async function drawTable(app, host, id, inline = false) {
   body.append(controls(app, id, state, inline, settings, group),
     settings.mode === 'board' ? board(app, id, state, rows, group) : table(app, id, state, rows),
     btn('plus', 'New record below', () => newRow(app, id, state), 'add-record', 'New record'))
-  const previous = $('.table-scroll,.board', host)?.scrollLeft || 0
-  host.replaceChildren(body)
-  const scroll = $('.table-scroll,.board', host)
-  if (scroll && previous) scroll.scrollLeft = previous
+  redraw(host, body)
 }
 
 export async function drawProperties(app, host) {
+  const ticket = {}
+  pending.set(host, ticket)
   const parent = app.state.parent
-  if (app.index.find(parent)?.kind !== 'database') { host.replaceChildren(); return }
+  if (app.index.find(parent)?.kind !== 'database') { redraw(host, document.createDocumentFragment()); return }
   const state = await app.database(parent)
-  if (!host.isConnected || !state || parent !== app.state.parent) return
+  if (!host.isConnected || !state || parent !== app.state.parent || pending.get(host) !== ticket) return
   const row = { ...app.index.find(app.id), ...app.state, revision: app.revision }
-  host.replaceChildren(el('div', 'properties',
+  redraw(host, el('div', 'properties',
     state.fields.map(property => el('div', 'property-row',
       el('span', 'col-label', svg(glyph[property.type], 16), el('span', 'ellipsis', property.label)),
       valueButton(app, row, state, property, 'Empty'))),
