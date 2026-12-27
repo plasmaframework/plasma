@@ -9,7 +9,11 @@ const version = name => JSON.parse(readFileSync(new URL('./node_modules/'+name+'
 assert.equal(version('remix'),'3.5.0')
 assert.equal(version('@remix-run/file-storage-s3'),'1.1.3')
 const {PLASMA_TEST_S3:endpoint, PLASMA_TEST_ACCESS:accessKeyId, PLASMA_TEST_SECRET:secretAccessKey} = process.env
-assert.match(endpoint,/^http:\/\/127\.0\.0\.1:\d+$/)
+assert.match(endpoint,/^https?:\/\/127\.0\.0\.1:\d+$/)
+if (endpoint.startsWith('https:')) {
+  assert.ok(process.env.PLASMA_TEST_CA)
+  assert.equal(process.env.NODE_EXTRA_CA_CERTS,process.env.PLASMA_TEST_CA)
+}
 assert.ok(accessKeyId && secretAccessKey)
 const [mode,bucket] = process.argv.slice(2)
 assert.match(bucket,/^plasma-(oracle|native)$/)

@@ -141,7 +141,7 @@ With the CLI and Node dependencies ready, `python -B tests/uploads.py --http-onl
 
 ## Check S3
 
-Run `python -B tests/s3.py` with [a local MinIO executable](S3.md#reproduce-the-checks), the CLI from this source and the pinned development dependencies below. It creates two temporary buckets. It also runs the [read-only key example](examples/bucket/main.blood) in an app with HTTP, SQLite and S3 together.
+Run `python -B tests/s3.py` with [a local MinIO executable](S3.md#reproduce-the-checks), the CLI from this source and the pinned development dependencies below. It creates two temporary buckets. Add `--tls` with OpenSSL 3 or later to repeat the comparison over loopback HTTPS. It also runs the [read-only key example](examples/bucket/main.blood) in an app with HTTP, SQLite and S3 together.
 
 ## Check MySQL
 

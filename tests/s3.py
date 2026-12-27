@@ -1,4 +1,5 @@
 """Exercise the pinned file store and a copied Blood runtime against private MinIO."""
+import argparse
 from contextlib import closing, contextmanager
 from hashlib import sha256
 from http.client import HTTPConnection
@@ -9,13 +10,14 @@ from pathlib import Path
 import secrets
 import shutil
 import socket
+import ssl
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
 import time
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
-from urllib.request import build_opener, ProxyHandler
+from urllib.request import build_opener, HTTPSHandler, ProxyHandler
 
 from server import ROOT, serve
 
@@ -24,24 +26,50 @@ PARITY = ROOT / 'framework/parity'
 ORACLE = PARITY / 'blood-s3.mjs'
 
 
+def certificates(home):
+    """Keep the one-run authority outside the MinIO certificate directory."""
+    (home / 'server').mkdir(mode=0o700)
+
+    def openssl(*args):
+        subprocess.run(['openssl', *args], cwd=home, check=True, timeout=30, stdout=subprocess.DEVNULL)
+
+    key = ('req', '-new', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-noenc')
+    for name in ('ca', 'unrelated'):
+        openssl(*key, '-x509', '-days', '1', '-subj', f'/CN=Plasma temporary {name}',
+                '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign',
+                '-keyout', name + '.key', '-out', name + '.pem')
+    openssl(*key, '-subj', '/CN=127.0.0.1', '-addext', 'basicConstraints=critical,CA:FALSE',
+            '-addext', 'extendedKeyUsage=serverAuth', '-addext', 'subjectAltName=IP:127.0.0.1',
+            '-keyout', 'server/private.key', '-out', 'server.csr')
+    openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial',
+            '-days', '1', '-copy_extensions', 'copy', '-out', 'server/public.crt')
+    return home / 'ca.pem'
+
+
 @contextmanager
-def bucket_server(root):
+def bucket_server(root, *, tls=False):
     # This test never accepts a remote endpoint or customer credentials.
     binary = Path(os.environ.get('PLASMA_MINIO') or shutil.which('minio') or 'minio').resolve(strict=True)
     with socket.socket() as listener:
         listener.bind(('127.0.0.1', 0))
         host = '127.0.0.1:' + str(listener.getsockname()[1])
     credentials = dict(PLASMA_TEST_ACCESS=secrets.token_hex(12), PLASMA_TEST_SECRET=secrets.token_hex(24),
-                       PLASMA_TEST_S3='http://' + host)
+                       PLASMA_TEST_S3=('https://' if tls else 'http://') + host)
     home = root / 'private'
     home.mkdir()
     env = dict(PATH=os.environ['PATH'], HOME=str(home), MINIO_ROOT_USER=credentials['PLASMA_TEST_ACCESS'],
                MINIO_ROOT_PASSWORD=credentials['PLASMA_TEST_SECRET'], MINIO_BROWSER='off', MINIO_UPDATE='off')
     url = credentials['PLASMA_TEST_S3'] + '/minio/health/ready'
-    opener = build_opener(ProxyHandler({}))
+    command = [binary, 'server', '--quiet', '--address', host]
+    handlers = [ProxyHandler({})]
+    if tls:
+        ca = certificates(home)
+        credentials['PLASMA_TEST_CA'] = str(ca)
+        command.extend(['--certs-dir', home / 'server'])
+        handlers.append(HTTPSHandler(context=ssl.create_default_context(cafile=ca)))
+    opener = build_opener(*handlers)
     with (home / 'log').open('wb') as log:
-        service = subprocess.Popen([binary, 'server', '--quiet', '--address', host, home / 'data'],
-                                   cwd=home, env=env, stdout=log, stderr=log)
+        service = subprocess.Popen([*command, home / 'data'], cwd=home, env=env, stdout=log, stderr=log)
         try:
             deadline = time.monotonic() + 30
             while True:
@@ -67,10 +95,13 @@ def bucket_server(root):
 
 def reference(creds, mode):
     name = 'plasma-oracle' if mode == 'oracle' else 'plasma-native'
-    output = subprocess.check_output(['node', ORACLE, mode, name], cwd=PARITY, timeout=90,
-                                     env=dict(PATH=os.environ['PATH'], **creds))
+    env = dict(PATH=os.environ['PATH'], **creds)
+    if 'PLASMA_TEST_CA' in creds:
+        env['NODE_EXTRA_CA_CERTS'] = creds['PLASMA_TEST_CA']
+    output = subprocess.check_output(['node', ORACLE, mode, name], cwd=PARITY, timeout=90, env=env)
     if mode != 'init':
         return json.loads(output)
+
 
 def invoke(origin, action, status=200, *, data=None, filename='', content='text/plain', **args):
     url = '/' + action + '?' + urlencode(args)
@@ -146,10 +177,20 @@ def upload_set(origin, expected):
     assert invoke(origin, 'has', key='works/deleted') is False
 
 
-def run_real(app, example=None):
-    with TemporaryDirectory(prefix='plasma-minio-') as tmp, bucket_server(Path(tmp)) as creds:
+def run_real(app, example=None, *, tls=False):
+    with TemporaryDirectory(prefix='plasma-minio-') as tmp, bucket_server(Path(tmp), tls=tls) as creds:
         expected = reference(creds, 'oracle')
         reference(creds, 'init')
+        if tls:
+            for name in ('absent.pem', 'unrelated.pem'):
+                roots = Path(creds['PLASMA_TEST_CA']).with_name(name)
+                assert roots.exists() == (name == 'unrelated.pem')
+                bad = dict(creds, PLASMA_TEST_CA=str(roots))
+                with patch.dict(os.environ, bad), serve(app, app / 'bin/app', name='Bucket', check_exit=True) as origin:
+                    for action in ('get', 'read'):
+                        result = invoke(origin, action, 502, key=expected['files'][0]['key'], read_reference=1)
+                        assert 'Transport' in result, result
+            print('HTTPS buffered and streamed reads rejected missing and unrelated CA files')
         with patch.dict(os.environ, creds), serve(app, app / 'bin/app', name='Bucket', check_exit=True) as origin:
             paired(origin, expected, reference_bucket=True)
             print('Plasma read, hashed, streamed and paged the reference bucket')
@@ -336,7 +377,12 @@ def build(root):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Assertions are required')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--tls', action='store_true', help='Repeat the bucket checks over private HTTPS with OpenSSL')
+    args = parser.parse_args()
     with TemporaryDirectory(prefix='plasma-bucket-') as tmp:
         app, example = build(Path(tmp))
         run_real(app, example)
         check_failures(app)
+        if args.tls:
+            run_real(app, tls=True)

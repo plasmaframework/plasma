@@ -26,14 +26,15 @@ struct Config {
 fn storage(cfg: Config, req: plasma.Request) -> Result<plasma.s3.Store, plasma.s3.Error> {
     let test_fault = req.query("fault").is_some()
     let endpoint = if test_fault { cfg.fault.clone() } else { cfg.endpoint.clone() }
-    if !endpoint.starts_with("http://127.0.0.1:") { return .Err(.Configuration) }
+    let secure = endpoint.starts_with("https://127.0.0.1:")
+    if !secure && !endpoint.starts_with("http://127.0.0.1:") { return .Err(.Configuration) }
     let bucket = if req.query("read_reference").is_some() { "plasma-oracle" } else { "plasma-native" }
     let options = plasma.s3.Options {
         endpoint: move endpoint, bucket: bucket.clone(), region_name: "us-east-1",
         access_key_id: cfg.access.clone(),
         secret_access_key: cfg.secret.clone(),
         session_token: if test_fault { "test+session=" } else { "" },
-        allow_loopback_http: true, part_size: 5_242_880,
+        allow_loopback_http: !secure, allow_private_ips: secure, part_size: 5_242_880,
         max_get_bytes: if req.query("bounded").is_some() { 5 } else { 8_388_608 },
     }
     plasma.s3.Store.open(options)
@@ -93,6 +94,14 @@ fn serve(cfg: Config, req: plasma.Request, cancelled: || -> bool) -> Result<plas
     .Ok(plasma.json(store.has(key)?))
 }
 
+// Only this test app uses the private CA. Host trust stays untouched.
+layer FixtureRoots(move path: str): std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536)?
+        .Pem { bytes: move bytes }
+    }
+}
+
 layer Bucket(move cfg: Config): plasma.WorkerApp
     needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
             std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
@@ -124,7 +133,8 @@ pub fn main() -> u8 {
             access: std.sys.Env.var("PLASMA_TEST_ACCESS") ?? "",
             secret: std.sys.Env.var("PLASMA_TEST_SECRET") ?? "",
         }
-        provide { Bucket(move cfg) } {
+        let ca = std.sys.Env.var("PLASMA_TEST_CA") ?? ""
+        provide { FixtureRoots(move ca), Bucket(move cfg) } {
             match plasma.serve_uploads(router, "Bucket", "127.0.0.1", options.port, route) {
                 .Ok(_) => 0,
                 .Err(_) => 1,
