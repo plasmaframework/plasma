@@ -180,13 +180,16 @@ export function place(box, anchor, { align = 'left', offset = 6, above = false }
 let active
 export function closeMenu(focus = false) {
   if (!active) return
-  const { box, anchor, dismiss, handle, redraw, watcher } = active
+  const { box, anchor, dismiss, handle, redraw, watcher, form } = active
   active = undefined
   watcher?.disconnect()
   handle.dispose()
   box.remove()
   dismiss?.()
-  if (focus && anchor.isConnected) anchor.focus({ preventScroll: true })
+  if (focus && anchor.isConnected) {
+    anchor.focus({ preventScroll: true })
+    if (form) reveal(anchor)
+  }
   if (anchor.isConnected) redraw?.()
 }
 
@@ -194,7 +197,7 @@ export function closeMenu(focus = false) {
 // Keep an editor alive until dismissal, coalescing updates to the newest view.
 export function redrawAfterMenu(host, draw) {
   if (active?.anchor instanceof Element && host.contains(active.anchor)) {
-    if (active.box.querySelector('form')) {
+    if (active.form) {
       active.redraw = draw
       return
     }
@@ -213,10 +216,14 @@ export function menu(anchor, content, options = {}) {
   const portal = options.portal && anchor instanceof Element
   if (portal) anchor.after(box)
   else outlet.append(box)
+  // Keep an in-progress edit mounted. The popover follows its trigger as
+  // the table scrolls or the on-screen keyboard changes the visual viewport.
+  const form = !!(portal && box.querySelector('form'))
   const config = {
-    anchor, manual: true, position: false, lockScroll: false,
+    anchor, manual: true, position: form, lockScroll: false,
+    placement: options.align === 'right' ? 'bottom-end' : 'bottom-start', offset: 6,
     stopOutsideClickPropagation: false, closeOnFocusOut: true,
-    onClose() { if (active?.box === box) closeMenu() },
+    onClose(change) { if (active?.box === box) closeMenu(form && change?.reason === 'escape-key') },
   }
   if (portal) config.portal = outlet
   let handle
@@ -225,8 +232,9 @@ export function menu(anchor, content, options = {}) {
     else if (options.commands) handle = commandMenu(box, config)
     else handle = popover(box, { ...config, initialFocus: options.focus ||
       $('input,select,textarea,button:not(:disabled),a[href]', box) })
-    const panel = { box, anchor, dismiss: options.dismiss, handle, portal }
+    const panel = { box, anchor, dismiss: options.dismiss, handle, portal, form }
     active = panel
+    fitForm()
     // A collaborator can remove a linked database or its parent block
     // outright. The panel lives outside that subtree and needs releasing.
     if (anchor instanceof Element) {
@@ -237,7 +245,7 @@ export function menu(anchor, content, options = {}) {
     }
     if (options.commands) handle.open({ strategy: options.strategy })
     else handle.open()
-    panel.bounds = place(box, anchor, options)
+    if (!form) panel.bounds = place(box, anchor, options)
     return box
   } catch (error) {
     if (active?.box === box) closeMenu()
@@ -254,7 +262,23 @@ document.addEventListener('scroll', event => {
     if (top !== active.bounds.top || left !== active.bounds.left) closeMenu()
   }
 }, true)
-window.addEventListener('resize', () => closeMenu())
+function reveal(anchor) {
+  anchor.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+}
+
+function fitForm() {
+  const view = window.visualViewport
+  if (!active?.form || !view) return
+  // Keep the popover's 16px edge clearance even on a short visible viewport.
+  active.box.style.maxHeight = Math.max(0, view.height - 32) + 'px'
+  active.box.style.maxWidth = Math.max(0, view.width - 32) + 'px'
+}
+
+window.visualViewport?.addEventListener('resize', fitForm)
+window.addEventListener('resize', () => {
+  if (active?.form) reveal(active.anchor)
+  else if (active) closeMenu(active.box.contains(document.activeElement))
+})
 
 export function dialog(heading, { cls = '', label = heading, onClose } = {}) {
   closeMenu()

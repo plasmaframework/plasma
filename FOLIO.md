@@ -43,6 +43,8 @@ Open **Studio home** and focus **Sort**. Press ArrowDown to start at the first c
 
 Focus a status and press either arrow to open the [select](CHOICES.md) at the current value. Move to another value and press Enter. Focus follows the same record and property when the table redraws, even if the sort order changes. Reload to check the saved value. Folio mounts each panel on demand. The trigger announces its popup type and expanded state between uses, and points to the panel with `aria-controls` while open.
 
+Open a cell such as **Owner** and type a new value. Resize the window or scroll the table. The form keeps your text and selection. Press Escape to discard the edit and return to the cell, or Enter to save. Clicking outside the form also dismisses it without saving.
+
 Try a second window on the same workspace. Changing a record there closes a stale Sort or Status popup in the first window. If you are typing in a cell form, Folio holds the table update until you finish. A concurrent change to that record causes a stale save to fail and leaves the text available to copy. Press Escape to see the latest record, then reopen it to edit. If a collaborator removes the entire linked database, its open panel closes with it.
 
 Press Command+K on macOS or Ctrl+K elsewhere. Up from the empty search field chooses the last page. Type `Harbour` and choose the second title before the full-text results arrive. Search keeps the same page highlighted if it is still present. **Page options → Move to** requires a valid page or the workspace root. An unmatched phrase cannot move the page.

@@ -75,6 +75,46 @@ def commands(page):
     button(form, 'Apply').press('Tab')
     expect(trigger).to_be_focused()
     expect(form).to_have_count(0)
+    responsive_forms(page)
+
+
+def responsive_forms(page):
+    desktop = page.viewport_size
+    owner = button(table(page), f'Owner for {HARBOUR}, Maya Chen')
+    owner.press('Enter')
+    editor = page.get_by_label('Owner', exact=True)
+    draft = 'Draft Zoë'
+    editor.fill(draft)
+    editor.press('Shift+ArrowLeft')
+    page.set_viewport_size({'width': 320, 'height': 490})
+    expect(owner).to_be_in_viewport(ratio=.95)
+    expect(editor).to_be_in_viewport(ratio=.95)
+    # Scrolling a table off screen must not count as cancelling its form.
+    page.locator('#scroll').evaluate('node => node.scrollTop = 0')
+    expect(owner).not_to_be_in_viewport()
+    expect(editor).to_be_focused()
+    expect(editor).to_have_value(draft)
+    assert editor.evaluate('node => [node.selectionStart, node.selectionEnd]') == [len(draft) - 1, len(draft)]
+    editor.press('Escape')
+    expect(editor).to_have_count(0)
+    expect(owner).to_be_focused()
+    expect(owner).to_be_in_viewport(ratio=.95)
+    owner.press('Enter')
+    expect(editor).to_have_value('Maya Chen')
+    editor.press('Escape')
+    trigger = button(page, 'Filter')
+    trigger.press('Enter')
+    field = page.get_by_label('Filter value', exact=True)
+    field.fill('Cove')
+    page.set_viewport_size(desktop)
+    expect(field).to_be_focused()
+    expect(field).to_have_value('Cove')
+    button(page, 'Sort').click()
+    expect(field).to_have_count(0)
+    expect(page.get_by_role('menu', name='Sort by')).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(button(page, 'Sort')).to_be_focused()
+    expect(table(page).get_by_role('link')).to_have_count(4)
 
 
 def status_button(page, value):
