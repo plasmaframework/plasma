@@ -190,6 +190,10 @@ def wire(space):
         url = '/api/media/' + file['id']
         assert call(url, 200, viewer)[0] == image
         workspace = call('/api/pages', 200, editor)[0]['space']
+        for path in ['/api/pages', '/api/changes?after=expired']:
+            snapshot, fields = call(path, 200, editor, headers=[('Accept-Encoding', 'gzip')])
+            assert snapshot['space'] == workspace and int(fields['Content-Length']) >= 1024
+            assert 'Content-Encoding' not in fields and 'Accept-Encoding' not in fields.get('Vary', '')
         bound = [('X-Folio-Space', workspace), ('X-CSRF-Token', editor[1])]
         stale = [('X-Folio-Space', 'different')]
         for path in [base, url, '/api/changes?after=none', '/api/events']:

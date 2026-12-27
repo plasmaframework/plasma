@@ -79,7 +79,7 @@ priv fn positive_weight(value: str) -> bool {
     positive
 }
 
-priv fn file_gzip(req: Request) -> Option<bool> {
+priv fn select_gzip(req: Request) -> Option<bool> {
     let gzip: Option<bool> = .None
     let identity: Option<bool> = .None
     let any: Option<bool> = .None
@@ -107,6 +107,18 @@ priv fn file_gzip(req: Request) -> Option<bool> {
     }
     if gzip ?? (any ?? false) { return .Some(true) }
     if identity ?? (any ?? true) { .Some(false) } else { .None }
+}
+
+// Preserve existing fields, including repeated Vary lines. A wildcard
+// already covers Accept-Encoding.
+priv fn vary_encoding(mut res: Response) {
+    for line in res.headers("Vary") {
+        for field in line.split_views(",") {
+            let name = field.trim()
+            if name == "*" || name.eq_ignore_ascii_case("Accept-Encoding") { return }
+        }
+    }
+    let _ = res.append_header("Vary", "Accept-Encoding")
 }
 
 priv fn transformable(control: str) -> bool {

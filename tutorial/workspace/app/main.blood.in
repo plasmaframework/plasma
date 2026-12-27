@@ -199,6 +199,11 @@ layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Opt
             database_request(mut conn, req)
         }
         let .Ok(res) = output else { return plasma.error(503, "Could not reach the workspace. Try again.") }
+        // Encode the completed snapshot outside the database lock. The
+        // protected workspace never opts in, including on a cursor reset.
+        if access.is_none() && (req.route == "index" || req.route == "changes") {
+            return res.gzip_public_json(req)
+        }
         if res.status == 200 && req.method == "POST" && req.route != "mediaAdd" {
             let revision = std.num.parse_u64(res.header("X-Folio-Revision") ?? "") ?? 0
             let event = if req.route == "save" || req.route == "import" { "changed" } else { "discussion" }

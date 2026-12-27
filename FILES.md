@@ -42,6 +42,18 @@ Files must be regular files up to 16 MiB. The final path component cannot be a s
 
 Serve `req.frame_script()` and `req.actions_script()` on separate GET routes to use the same compression and validation rules for these public modules. Both send `Cache-Control: no-cache` outside development. Existing code can keep using `plasma.frame_script()` and `plasma.actions_script()` for plain source. A shared playback room or action snapshot still sends `no-store`.
 
+## Public JSON
+
+For a public GET route, return `plasma.json(items).gzip_public_json(req)` after reading the current data. Call this only on a response that everyone may read. Keep authenticated, personalised and secret-bearing responses out of this path, including routes that use custom credentials.
+
+The method negotiates gzip or identity for a buffered 200 response of at least 1,024 bytes with type `application/json`. Both representations use `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`. Plasma adds `Accept-Encoding` to `Vary` and keeps existing fields. A gzip response includes `Accept-Ranges: none`. HEAD reports the selected length without a body. Refusing both encodings returns a 406 JSON error.
+
+Smaller responses pass through unchanged. The method skips bound sessions, cookies, authorisation headers, ranges, streams, pre-encoded bodies, validators, digests and cache policies other than `no-store`. Each request uses its own bytes. In [Folio](FOLIO.md#4-work-in-two-windows), compression happens after the database lock is released.
+
+Run `python3 -B tests/public_json.py` after installing the locked development packages. It compares [Remix compression](framework/parity/blood-public-json.mjs) with a generated Folio app for 16 choices of method and accepted encodings. It also verifies that the decompressed index matches the identity response and that HEAD reports the same size as GET.
+
+After building the CLI, run `python3 -B tests/workspace_changes.py --engine chromium` for a 750-page workspace. The check compares the raw body lengths, verifies that gzip decodes to the same bytes and repeats the comparison after an edit and a cursor reset.
+
 ## Scope of the comparison
 
 `python3 tests/files.py` uses the pinned Remix 3.5.0 static and compression middleware configured for gzip, then checks the same requests in memory and on both Blood HTTP adapters. It repeats the 90 cases on both adapters with prepared assets and checks refresh on restart, worker saturation, connection reuse and access middleware. Build `bin/plasma` and install the development lockfile under `framework/parity` first.

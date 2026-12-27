@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 import argparse
+import gzip
 import json
 import os
 from pathlib import Path
@@ -156,6 +157,43 @@ def is_change(response):
     return urlsplit(response.url).path == '/api/changes'
 
 
+def representations(origin, path):
+    """Measure raw response bodies without Playwright's automatic decoding."""
+    with closing(HTTPConnection(HOST, urlsplit(origin).port, timeout=12)) as client:
+        def fetch(method, accepts, status=200):
+            client.request(method, path, headers={'Accept-Encoding': accepts})
+            with client.getresponse() as response:
+                raw = response.read()
+                assert response.status == status, (path, method, accepts, response.status)
+                assert response.getheader('Content-Type') == 'application/json'
+                assert response.getheader('Cache-Control') == 'no-store'
+                assert response.getheader('X-Content-Type-Options') == 'nosniff'
+                assert response.getheader('Vary') == 'Accept-Encoding'
+                assert response.getheader('ETag') is None
+                if method == 'HEAD':
+                    assert not raw
+                else:
+                    assert int(response.getheader('Content-Length')) == len(raw)
+                return raw, response.headers
+
+        plain, identity = fetch('GET', 'identity')
+        assert 'Content-Encoding' not in identity and 'Accept-Ranges' not in identity
+        assert fetch('GET', 'gzip;q=0, *;q=1')[0] == plain
+        coded, encoded = fetch('GET', 'br, gzip')
+        assert encoded['Content-Encoding'] == 'gzip' and encoded['Accept-Ranges'] == 'none'
+        assert encoded['X-Folio-Cursor'] == identity['X-Folio-Cursor'] and encoded['X-Folio-Cursor']
+        assert gzip.decompress(coded) == plain
+        assert len(coded) < len(plain)
+        for accepts, expected in [('identity', identity), ('gzip', encoded)]:
+            _, head = fetch('HEAD', accepts)
+            for name in ['Content-Encoding', 'Content-Length', 'X-Folio-Cursor', 'Accept-Ranges']:
+                assert head.get(name) == expected.get(name), (name, head, expected)
+        refused, fields = fetch('GET', 'identity;q=0, gzip;q=0', 406)
+        assert 'Content-Encoding' not in fields and set(json.loads(refused)) == {'error'}
+        print(path, f'{len(plain)} identity bytes, {len(coded)} gzip bytes.', flush=True)
+        return plain
+
+
 def transfer(browser, origin, count):
     for start in range(0, count, 180):
         submit(origin, batch(*(record(i) for i in range(start, min(start + 180, count)))))
@@ -172,6 +210,9 @@ def transfer(browser, origin, count):
         assert ready.value.json()['pages'] == []
         startup = [r for r in api if urlsplit(r.url).path == '/api/pages']
         assert len(startup) == 1 and len(startup[0].json()['pages']) == count
+        if len(startup[0].body()) >= 1024:
+            assert startup[0].headers.get('content-encoding') == 'gzip'
+            assert representations(origin, '/api/pages') == startup[0].body()
         prior = tab.locator('.nav-row[data-id="page0000"] a').element_handle()
         title.focus()
         title.evaluate('(input) => input.setSelectionRange(3, 10)')
@@ -195,6 +236,12 @@ def transfer(browser, origin, count):
         assert '/api/pages' not in paths and '/api/pages/page0000' not in paths, paths
         size, before, after = len(startup[0].body()), len(ready.value.body()), len(change.value.body())
         assert after < 1024 and before < 256
+        assert 'content-encoding' not in ready.value.headers and 'content-encoding' not in change.value.headers
+        if size >= 1024:
+            # An expired cursor returns the current complete index after the edit.
+            current, _ = index(origin)
+            assert next(p for p in current['pages'] if p['id'] == other['id'])['title'] == changed
+            assert json.loads(representations(origin, '/api/changes?after=expired')) == current
         assert prior.evaluate("node => node.isConnected")
         print(browser.browser_type.name, f'{count} pages, decoded index bytes {size} initial, {before} catch-up,',
               f'{after} remote rename.', flush=True)

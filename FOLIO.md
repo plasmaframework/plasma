@@ -63,6 +63,8 @@ In the Network panel, find `GET /api/pages`. The [index handler](tutorial/worksp
 
 The server keeps 64 events. An expired cursor or a restart returns the complete index. For new pages the response includes the page count in `total`. Otherwise `total` is zero. An import sends one event for a batch, so the browser fetches the full index if the count disagrees.
 
+In an open workspace, check the Network panel’s transfer size against the decoded size. Large index and change responses [negotiate gzip](FILES.md#public-json) when the browser supports it. Each response uses the current snapshot and carries `Cache-Control: no-store`. Small updates under 1,024 bytes and private workspace data stay uncompressed.
+
 After the first index, the editor sends its database ID in `X-Folio-Space` on API reads and writes. Restarting on the same database preserves the ID. A different workspace rejects a bound request with HTTP 412, even if the page ID and revision match. The editor stops and asks you to reload. Older clients can omit the header. Sending it twice returns HTTP 400. The event stream only signals changes and ordinary image URLs use a digest of the file contents, so neither needs a custom browser header.
 
 Try changing two different paragraphs before either copy saves. [The merge function](tutorial/workspace/public/merge.js) compares the common base, the local page and the server page. It can combine edits to distinct blocks or record properties. The result goes through the same conditional save. If both editors change one block, Folio lets you compare, use the server copy, keep your edits or save a separate page.

@@ -34,6 +34,7 @@ test "built-in scripts negotiate gzip without caching application state" {
 
 priv layer FileDemo: App {
     fn handle(req: Request) -> Response {
+        if req.route == "catalogue" { return json(std.text.repeat("a", 1022)).gzip_public_json(req) }
         if req.route == "delegate" {
             let file = EmbeddedFile { size: 4096, fingerprint: 1, source: unopened }
             return file.serve(Request.new("HEAD", "/"), "image/jpeg")
@@ -41,6 +42,85 @@ priv layer FileDemo: App {
         let out = text(req.route)
         if req.route == "private" { let _ = out.set_header("Cache-Control", "private, no-store") }
         out
+    }
+}
+
+test "fresh public JSON negotiates identity, gzip, HEAD and refusal at 1024 bytes" {
+    provide { std.sys.MemFs, FileDemo } {
+        let router = Router.new()
+        router.add("GET", "/catalogue", "catalogue")
+        let req = Request.new("GET", "/catalogue")
+        let plain = router.fetch(req)
+        assert plain.body.len() == 1024 && plain.header("Content-Encoding").is_none()
+        assert plain.header("Vary") == .Some("Accept-Encoding")
+        for value in ["identity", "br", "gzip;q=0, *;q=1", "gzip;q=1.01"] {
+            req.set_header("Accept-Encoding", value)
+            let identity = router.fetch(req)
+            assert identity.status == 200 && identity.body == plain.body
+            assert identity.header("Vary") == plain.header("Vary")
+        }
+        for value in ["gzip", "*", "br, GZIP; q=0.001"] {
+            req.set_header("Accept-Encoding", value)
+            let coded = router.fetch(req)
+            assert coded.status == 200 && coded.header("Content-Encoding") == .Some("gzip")
+            assert coded.header("Accept-Ranges") == .Some("none")
+            assert coded.header("Cache-Control") == .Some("no-store") && coded.header("ETag").is_none()
+            assert coded.header("X-Content-Type-Options") == .Some("nosniff")
+            assert std.compress.gzip.decompress(coded.body, 1024)? == plain.body
+            let head = Request.new("HEAD", "/catalogue")
+            head.set_header("Accept-Encoding", value)
+            let empty = router.fetch(head)
+            assert empty.body.is_empty() && empty.header("Content-Encoding") == .Some("gzip")
+            assert empty.header("Accept-Ranges") == .Some("none")
+            let raw = "HEAD /catalogue HTTP/1.1\r\nHost: local\r\nAccept-Encoding: $value\r\n\r\n"
+            let wire = wire_request(router, raw)
+            assert wire.contains("Content-Length: ${coded.body.len()}\r\n") && wire.ends_with("\r\n\r\n")
+        }
+        req.set_header("Accept-Encoding", "identity;q=0, gzip;q=0")
+        let denied = router.fetch(req)
+        assert denied.status == 406 && denied.header("Vary") == .Some("Accept-Encoding")
+        assert denied.header("Content-Encoding").is_none() && denied.header("Cache-Control") == .Some("no-store")
+    }
+}
+
+test "public JSON retains Vary tokens and skips credentials, validators and non-JSON replies" {
+    let req = Request.new("GET", "/")
+    req.set_header("Accept-Encoding", "gzip")
+    let value = std.text.repeat("data", 256)
+    for field in ["Origin", "Origin, accept-ENCODING", "*"] {
+        let fresh = json(value)
+        assert fresh.append_header("Vary", "Accept") && fresh.append_header("Vary", field)
+        let coded = fresh.gzip_public_json(req)
+        let names = coded.headers("Vary")
+        assert names[0] == "Accept" && names[1] == field
+        if field == "Origin" { assert names.len() == 3 && names[2] == "Accept-Encoding" }
+        else { assert names.len() == 2 }
+    }
+    let plain = json(value)
+    for (name, content) in [("Set-Cookie", "session=a"), ("Cache-Control", "private, no-store"),
+                            ("Cache-Control", "no-store, No-Transform"), ("ETag", "\"v1\""),
+                            ("Last-Modified", "Sat, 01 Jan 2000 00:00:00 GMT"), ("Content-Encoding", "br"),
+                            ("Content-Digest", "sha-256=:AA==:"), ("Content-Range", "bytes 0-1025/2048")] {
+        let res = json(value)
+        assert res.set_header(name, content)
+        let kept = res.gzip_public_json(req)
+        assert kept.body == plain.body && kept.header(name) == .Some(content.clone())
+        assert kept.header("Vary").is_none()
+    }
+    for name in ["Authorization", "Cookie", "Proxy-Authorization", "X-CSRF-Token", "Range", "Cache-Control"] {
+        let bound = req.clone()
+        bound.set_header(name, "no-transform")
+        assert json(value).gzip_public_json(bound).body == plain.body
+    }
+    let bound = req.clone()
+    bound.session_origin = "https://example.test"
+    assert json(value).gzip_public_json(bound).body == plain.body
+    let write = Request.new("POST", "/")
+    write.set_header("Accept-Encoding", "gzip")
+    assert json(value).gzip_public_json(write).body == plain.body
+    for res in [bytes([], "application/json"), json(std.text.repeat("a", 1021)), text(value), json(value, 409)] {
+        let kept = res.clone().gzip_public_json(req)
+        assert kept.status == res.status && kept.body == res.body && kept.header("Vary").is_none()
     }
 }
 

@@ -2,6 +2,8 @@
 namespace plasma
 
 const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024
+priv const GZIP_MIN_BYTES: u64 = 1024
+priv const GZIP_REFUSAL: str = "Only 'gzip', 'identity' encodings are supported"
 
 pub struct FileOptions {
     /// Unversioned files can opt into "no-cache" for revalidation.
@@ -33,7 +35,7 @@ priv enum FilePlan {
 
 priv fn file_error(status: u16, size: u64) -> Response {
     let message = match status {
-        406 => "Only 'gzip', 'identity' encodings are supported",
+        406 => GZIP_REFUSAL,
         412 => "Precondition Failed",
         416 => "Range Not Satisfiable",
         _ => "Bad Request",
@@ -46,7 +48,12 @@ priv fn file_error(status: u16, size: u64) -> Response {
 }
 
 priv fn negotiate_gzip(textual: bool, ranges: bool, options: FileOptions, size: u64) -> bool {
-    !ranges && textual && options.gzip && size >= 1024 && transformable(options.cache_control)
+    !ranges && textual && options.gzip && size >= GZIP_MIN_BYTES && transformable(options.cache_control)
+}
+
+priv fn gzip_headers(mut res: Response) {
+    let _ = res.set_header("Content-Encoding", "gzip")
+    let _ = res.set_header("Accept-Ranges", "none")
 }
 
 // Plan the representation before reading from disk or decoding the archive.
@@ -92,11 +99,10 @@ priv fn plan_file(req: Request, meta: FileMeta, media: str, options: FileOptions
     }
     let gzip = false
     if negotiate {
-        let .Some(selected) = file_gzip(req) else { return .Done(file_error(406, meta.size)) }
+        let .Some(selected) = select_gzip(req) else { return .Done(file_error(406, meta.size)) }
         if selected {
             gzip = true
-            let _ = reply.set_header("Content-Encoding", "gzip")
-            let _ = reply.set_header("Accept-Ranges", "none")
+            gzip_headers(mut reply)
         }
     }
     let inject = req.file_dev && media.starts_with("text/html")
@@ -105,6 +111,48 @@ priv fn plan_file(req: Request, meta: FileMeta, media: str, options: FileOptions
         return .Done(move reply)
     }
     .Read { reply: move reply, start, end, gzip }
+}
+
+/// Opt in only for fresh public JSON with no secrets or personalised data.
+/// Never call this on an authenticated route. The credential checks below
+/// cannot detect every application-specific authentication mechanism.
+pub fn Response.gzip_public_json(move res: Response, req: Request) -> Response {
+    if res.status != 200 || res.body.len() < GZIP_MIN_BYTES || res.is_streaming() ||
+        (req.method != "GET" && req.method != "HEAD") || req.original_method() != req.method ||
+        !req.session_origin.is_empty() || res.header("Content-Type") != .Some("application/json") {
+        return move res
+    }
+    for name in ["Cookie", "Authorization", "Proxy-Authorization", "X-CSRF-Token", "Range"] {
+        if req.fields.contains(name) { return move res }
+    }
+    for control in req.headers("Cache-Control") {
+        if !transformable(control) { return move res }
+    }
+    // Leave existing cache policies, validators, ranges and digests intact.
+    for control in res.headers("Cache-Control") {
+        if !control.trim().eq_ignore_ascii_case("no-store") { return move res }
+    }
+    for name in ["Set-Cookie", "Content-Encoding", "Content-Range", "Accept-Ranges", "ETag",
+                 "Last-Modified", "Content-MD5", "Digest", "Content-Digest", "Repr-Digest"] {
+        if res.header(name).is_some() { return move res }
+    }
+    let _ = res.set_header("Cache-Control", "no-store")
+    let _ = res.set_header("X-Content-Type-Options", "nosniff")
+    vary_encoding(mut res)
+    match select_gzip(req) {
+        .Some(true) => {
+            let encoded = std.compress.gzip.compress(res.body)
+            res.body = move encoded
+            gzip_headers(mut res)
+        },
+        .Some(false) => {},
+        .None => {
+            let denied = error(406, GZIP_REFUSAL)
+            res.status = 406
+            res.body = move denied.body
+        },
+    }
+    move res
 }
 
 // Only the built-in, request-independent JavaScript modules take this path.

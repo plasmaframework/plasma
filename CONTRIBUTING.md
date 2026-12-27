@@ -133,6 +133,7 @@ npm ci --prefix framework/parity --include=dev --ignore-scripts
 python -B tests/actions.py
 python -B tests/actions_live.py
 python -B tests/chains.py
+python -B tests/public_json.py
 python -B tests/files.py
 python -B tests/routing.py
 python -B tests/routing.py --alloc
@@ -143,6 +144,7 @@ python -B tests/hot.py
 python -B tests/sessions.py
 python -B tests/packages.py --remix
 python -B tests/migrations.py
+python -B tests/schema.py
 python -B tests/weather.py --remix
 blood build cirrus.main --release -o bin/weather
 python -B tests/history_windows.py
