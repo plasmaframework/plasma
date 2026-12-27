@@ -1,0 +1,23 @@
+namespace app
+
+// Keep the reader script-free. A view owns the markup and escapes each label.
+fn reader_columns(fields: [Column]) -> str {
+    let headers = web.View.new<web.NoMsg>()
+    headers.thead { head =>
+        head.attr("role", "rowgroup")
+        head.tr { row =>
+            row.attr("role", "row")
+            reader_heading(mut row, "Name")
+            for field in fields { reader_heading(mut row, field.label) }
+        }
+    }
+    plasma_web.fragment(headers)
+}
+
+priv fn reader_heading(mut row: web.View<web.NoMsg>, label: str) {
+    row.th { cell =>
+        cell.attr("role", "columnheader")
+        cell.attr("scope", "col")
+        cell.text(label)
+    }
+}

@@ -1,0 +1,8 @@
+Package {
+    name: "plasma_web"
+    src: "."
+    deps: [
+        Dep { name: "web", caps: [] }
+        Dep { name: "plasma", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

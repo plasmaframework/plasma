@@ -1,0 +1,112 @@
+.plasma-status {
+  --ps-text: #10294a;
+  --ps-muted: #435d79;
+  --ps-edge: #cedbe8;
+  --ps-tint: #e3eefc;
+  --ps-blue: #154f97;
+  --ps-focus: #ac4308;
+  min-width: 0;
+  color: var(--ps-text);
+  font: 14px/1.45 var(--sans, system-ui, sans-serif);
+  overflow-wrap: anywhere;
+}
+:root[data-theme=dark] .plasma-status {
+  --ps-text: #f2f6fc;
+  --ps-muted: #b9cbe0;
+  --ps-edge: #42556d;
+  --ps-tint: #223d64;
+  --ps-blue: #a7cdff;
+  --ps-focus: #ffac5c;
+}
+.plasma-status * {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ps-muted) transparent;
+}
+.plasma-status .plasma-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 12rem;
+  overflow: auto;
+  padding: 5px;
+  margin: -5px;
+}
+.plasma-status button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 6px 11px;
+  border: 1px solid var(--ps-edge);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ps-text);
+  font: inherit;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.plasma-status button:hover { background: var(--ps-tint); }
+.plasma-status button span {
+  color: var(--ps-muted);
+  font-variant-numeric: tabular-nums;
+  font-size: .9em;
+}
+.plasma-status button[aria-pressed=true] {
+  background: #10294a;
+  border-color: #386bb0;
+  color: white;
+}
+.plasma-status button[aria-pressed=true] span { color: #ffac5c; }
+.plasma-status .plasma-count {
+  margin: 14px 0 6px;
+  color: var(--ps-muted);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.plasma-status table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  text-align: left;
+  color: inherit;
+  font: inherit;
+}
+.plasma-status :is(th, td) {
+  padding: 10px 4px;
+  border-bottom: 1px solid var(--ps-edge);
+}
+.plasma-status th { color: var(--ps-muted); font-size: 13px; font-weight: 600; }
+.plasma-status th:last-child { width: 38%; }
+.plasma-status .plasma-badge {
+  display: inline-block;
+  max-width: 100%;
+  padding: 3px 8px;
+  border-radius: 5px;
+  background: var(--ps-tint);
+  color: var(--ps-blue);
+  font-size: 13px;
+  font-weight: 550;
+}
+.plasma-status a.row-link {
+  display: block;
+  color: var(--ps-blue);
+  padding: 8px 2px;
+  margin-block: -8px;
+  min-height: 36px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.plasma-status a.row-link:hover { color: var(--ps-focus); }
+.plasma-status :is(button, a):focus-visible {
+  outline: 2px solid var(--ps-focus);
+  outline-offset: 2px;
+}
+@media (pointer: coarse) {
+  .plasma-status :is(button, a.row-link) { min-height: 44px; }
+}
+@media (forced-colors: active) {
+  .plasma-status button[aria-pressed=true] { border: 3px double Highlight; }
+}

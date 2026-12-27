@@ -1,0 +1,46 @@
+namespace plasma_site
+
+test "a caller can add other pages and mount both examples under a subpath" {
+    provide { std.sys.MemFs } {
+        for dir in ["site", "target", "components", "js"] { std.sys.Fs.make_dir_all(dir)? }
+        for path in ["PLASMA-LICENSE", "LICENSE", "js/blood-dom.min.js", "components/status.css", "site/mark.svg"] {
+            std.sys.write_text(path, path)?
+        }
+        std.sys.write_text("site/styles.css", "a{background:url(./mark.svg)}")?
+        std.sys.Fs.write("target/components.wasm", [0, 'a', 's', 'm', 1, 0, 0, 0, 0, 1, 0])?
+
+        let site = web_build.Site.for_subpath("out/sample", "/sample")
+        site.origin = "https://studio.example"
+        add_pages(mut site)?
+        let v = web.View.new<web.NoMsg>()
+        v.p { v => v.text("A third page") }
+        site.add_page("/extra/", web.Document.from_view(web.Head.new("Extra"), v))
+        let report = site.build()?
+        assert report.warnings.is_empty() && report.pages.len() == 3
+        assert report.runtime_url.starts_with("/sample/assets/")
+        assert report.pages[2].js_bytes == 0
+        let home = std.sys.Fs.read_text("out/sample/index.html")?
+        let example = std.sys.Fs.read_text("out/sample/folio/index.html")?
+        assert home.contains("href=\"/sample/folio/\"")
+        assert example.contains("href=\"/sample/\"")
+        assert example.contains("data-bw-src=\"/sample/assets/")
+        assert example.contains("https://studio.example/sample/folio/")
+        assert !std.sys.Fs.exists("out/sample/robots.txt")?
+        assert !std.sys.Fs.exists("out/sample/_headers")?
+    }
+}
+
+test "the island escapes public fields in both the document and its encoded state" {
+    let v = web.View.new<web.NoMsg>()
+    status_table(mut v, "/components.wasm", plasma_components.Props {
+        label: "Work & plans",
+        rows: [
+            plasma_components.Row { id: "draft", title: "<script>alert(1)</script>", status: "Review \"one\"" },
+        ],
+    })
+    let markup = v.render_html(.Static)
+    assert markup.contains("&lt;script&gt;alert(1)&lt;/script&gt;")
+    assert markup.contains("aria-label=\"Work &amp; plans\"")
+    assert markup.contains("data-filter=\"Review &quot;one&quot;\"")
+    assert !markup.contains("<script>") && !markup.contains("href=")
+}

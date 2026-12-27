@@ -1,0 +1,170 @@
+diff --git baseline/app/assets.blood edited/app/assets.blood
+index e15609d..9d4dd98 100644
+--- baseline/app/assets.blood
++++ edited/app/assets.blood
+@@ -6,5 +6,6 @@ fn assets() -> Vec<str> {
+         "merge.js", "model.js", "dialogs.js", "style.css", "blocks.css", "reader.css", "editor-engine.js", "markdown-engine.js",
+         "engine.css", "inter.woff2", "symbols.svg", "folio.svg", "coast.svg", "dusk.svg", "ridge.svg", "grove.svg",
+         "third-party.txt", "tutorial.html",
++        "status.js", "status.css", "blood-dom.js", "components.wasm", "blood-web.txt",
+     ]
+ }
+diff --git baseline/app/main.blood edited/app/main.blood
+index c3ffac7..074bb7e 100644
+--- baseline/app/main.blood
++++ edited/app/main.blood
+@@ -43,6 +43,7 @@ fn router(protected: bool = false, files: PublicFiles = .Live) -> plasma.Router
+             continue
+         }
+         let mime = if name.ends_with(".js") { "text/javascript; charset=utf-8" }
++        else if name.ends_with(".wasm") { "application/wasm" }
+         else if name.ends_with(".css") { "text/css; charset=utf-8" }
+         else if name.ends_with(".svg") { "image/svg+xml" }
+         else if name.ends_with(".woff2") { "font/woff2" }
+@@ -84,7 +85,7 @@ priv fn policy(mut req: plasma.Request, mut res: plasma.Response) {
+     if res.header("Content-Security-Policy").is_some() { return }
+     if req.path == "/" || req.path.starts_with("/p/") {
+         let _ = res.set_header("Content-Security-Policy",
+-            "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
++            "default-src 'self'; img-src 'self' blob:; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
+     } else if req.path == "/tutorial" {
+         // The fixed offline book carries its own code, fonts and screenshots.
+         // It never incorporates page data or uploads from the workspace.
+diff --git baseline/app/package.blood edited/app/package.blood
+index 5392599..e966c2c 100644
+--- baseline/app/package.blood
++++ edited/app/package.blood
+@@ -2,6 +2,8 @@ Package {
+     name: "app"
+     entry: "app.main"
+     deps: [
++        Dep { name: "web", caps: [] }
++        Dep { name: "plasma_web", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+         Dep { name: "plasma", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+         Dep { name: "plasma.sqlite", caps: [.Clock, .Fs, .Stdio] }
+     ]
+diff --git baseline/app/viewer.blood edited/app/viewer.blood
+index 6105238..6feda2f 100644
+--- baseline/app/viewer.blood
++++ edited/app/viewer.blood
+@@ -159,9 +159,9 @@ priv fn reader_table(mut out: str, book: Reader, item: Overview, fields: [Column
+     out.push("<section class=\"collection\">")
+     if item.id != book.selected { out.push("<h2>$link</h2>") }
+     out.push("<div class=\"sheet\" role=\"region\" aria-label=\"$title\" tabindex=\"0\">")
+-    out.push("<table role=\"table\"><caption class=\"visually-hidden\">$title</caption><thead role=\"rowgroup\"><tr role=\"row\"><th role=\"columnheader\" scope=\"col\">Name</th>")
+-    for field in fields { out.push("<th role=\"columnheader\" scope=\"col\">${plasma.escape_html(field.label)}</th>") }
+-    out.push("</tr></thead><tbody role=\"rowgroup\">")
++    out.push("<table role=\"table\"><caption class=\"visually-hidden\">$title</caption>")
++    out.push(reader_columns(fields))
++    out.push("<tbody role=\"rowgroup\">")
+     if book.children.lookup(item.id) is .Some(rows) {
+         for i in rows {
+             let row = book.items[i]
+diff --git baseline/public/dialogs.js edited/public/dialogs.js
+index e0d99b6..ecb520a 100644
+--- baseline/public/dialogs.js
++++ edited/public/dialogs.js
+@@ -424,9 +424,12 @@ export async function exportPage(app) {
+   const { pageMarkdown } = await import('./transfers.js')
+   download(nameOf(app.state) + '.md', pageMarkdown(app.state, app.index.pages), 'text/markdown;charset=utf-8')
+ }
+-export async function exportCSV(app, id, state) {
++export async function exportCSV(app, id, state, collection) {
++  const host = (collection || document.getElementById('main-table'))?.querySelector('folio-status')
++  const rows = rowsFor(app, id, state)
++  const visible = host?.visibleRows ? host.visibleRows(rows) : rows
+   const { tableCSV } = await import('./transfers.js')
+-  download(nameOf(state) + '.csv', tableCSV(state, rowsFor(app, id, state)), 'text/csv;charset=utf-8')
++  download(nameOf(state) + '.csv', tableCSV(state, visible), 'text/csv;charset=utf-8')
+ }
+ export function importData(app) {
+   const { body, close } = dialog('Import', { cls: 'compact' })
+diff --git baseline/public/tables.js edited/public/tables.js
+index dc23f09..6cd33cf 100644
+--- baseline/public/tables.js
++++ edited/public/tables.js
+@@ -376,12 +376,14 @@ function board(app, id, state, rows, group) {
+   }
+   return lanes
+ }
+-function controls(app, id, state, inline, settings, group) {
++function controls(app, id, state, inline, settings, group, status) {
+   const { sort, by, filter, field } = settings
+   const fieldName = col => state.fields.find(c => c.id === col)?.label || 'Name'
+-  const current = settings.mode === 'board' ? 'board' : 'table'
++  const current = settings.mode === 'board' ? 'board' : status && settings.mode === 'status' ? 'status' : 'table'
+   const tabs = el('div', 'view-options')
+-  for (const [value, label, icon] of [['table', 'Table', 'table-2'], ['board', 'Board', 'columns-3']]) {
++  const modes = [['table', 'Table', 'table-2'], ['board', 'Board', 'columns-3']]
++  if (status) modes.push(['status', 'Status', 'circle-dashed'])
++  for (const [value, label, icon] of modes) {
+     const tab = btn(icon, label, () => changeView(app, id, { mode: value }),
+       'view-tab' + (current === value ? ' selected' : ''), label)
+     tab.setAttribute('aria-pressed', String(current === value))
+@@ -406,7 +408,7 @@ function controls(app, id, state, inline, settings, group) {
+   command('ellipsis', 'Database options', (anchor, strategy) => menu(anchor, [
+     inline && item('arrow-up-right', 'Open database', () => app.go(id)),
+     item('plus', 'Add property', () => propertyEditor(app, id, state)),
+-    item('file-down', 'Export view as CSV', () => app.tools.exportCSV(app, id, state)),
++    item('file-down', 'Export view as CSV', () => app.tools.exportCSV(app, id, state, toolbar.closest('.collection'))),
+     item('settings-2', 'Reset view', () => changeView(app, id,
+       { filter: '', sort: '', mode: 'table', group: '' })),
+   ], { align: 'right', commands: true, portal: true, strategy, label: 'Database options' })),
+@@ -430,7 +432,10 @@ function redraw(host, body) {
+     const fieldId = owner?.dataset.column
+     const label = owner?.getAttribute('aria-label')
+     const previous = $('.table-scroll,.board', host)?.scrollLeft || 0
++    const status = body.querySelector('folio-status')
++    if (status && owner?.closest('folio-status')) status.restore = { row, label }
+     host.replaceChildren(body)
++    if (status?.restore) return
+     const scroll = $('.table-scroll,.board', host)
+     if (scroll && previous) scroll.scrollLeft = previous
+     const link = row && owner.matches('a,[data-link-focus]')
+@@ -472,7 +477,7 @@ function linkedKeys(collection) {
+ }
+
+ const previews = new WeakMap()
+-const showNames = view => view.mode !== 'board' && !view.filter && !view.sort
++const showNames = view => view.mode !== 'board' && view.mode !== 'status' && !view.filter && !view.sort
+
+ // An unrelated edit can replace the whole workspace index. Only compare the
+ // visible names, icons and order that the user can already interact with.
+@@ -545,7 +550,8 @@ export async function drawTable(app, host, id, inline = false) {
+   const choices = state.fields.filter(c => isChoice(c.type))
+   const group = choices.find(c => c.id === settings.group) || choices[0]
+   const rows = rowsFor(app, id, state)
+-  const toolbar = controls(app, id, state, inline, settings, group)
++  const status = state.fields.find(c => c.type === 'status')
++  const toolbar = controls(app, id, state, inline, settings, group, status)
+   const add = btn('plus', 'New record below', () => newRow(app, id, state), 'add-record', 'New record')
+   // Keep each link in the document, even between pointerdown and click.
+   if (preview?.grid && showNames(settings) && preview.title === nameOf(state) && sameNames(preview.rows, rows)) {
+@@ -562,7 +568,15 @@ export async function drawTable(app, host, id, inline = false) {
+   }
+   const body = el('div', { class: 'collection', 'data-database': id })
+   if (inline) body.append(linkedTitle(id, state))
+-  body.append(toolbar, settings.mode === 'board' ? board(app, id, state, rows, group) : table(app, id, state, rows), add)
++  const regular = () => table(app, id, state, rows)
++  let view
++  if (settings.mode === 'status' && status) {
++    const extension = await import('./status.js').catch(() => null)
++    if (!current()) return
++    view = extension ? extension.statusView(id, state, rows, status, regular, inline ? linkedKeys : null)
++      : el('div', '', el('p', { role: 'status' }, 'Status unavailable. Showing the editable table.'), regular())
++  } else view = settings.mode === 'board' ? board(app, id, state, rows, group) : regular()
++  body.append(toolbar, view, add)
+   if (inline) linkedKeys(body)
+   redraw(host, body)
+ }
+diff --git baseline/workspace.blood edited/workspace.blood
+index 6f046db..9d7b751 100644
+--- baseline/workspace.blood
++++ edited/workspace.blood
+@@ -1,5 +1,5 @@
+ Workspace {
+-    members: ["runtime", "sqlite", "app"]
++    members: ["runtime", "sqlite", "web", "renderer", "app"]
+     grants: [
+         Grant { via: ["http", "schedule"], caps: [.Clock] }
+         Grant { via: ["http", "tls"], caps: [.Fs] }

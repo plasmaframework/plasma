@@ -8,6 +8,8 @@ A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](ht
 
 **Development checkout.** Use a CLI built from this checkout for the examples below. The published alpha.3 downloads predate the new APIs. See [the comparison with Remix](PARITY.md) for tested behaviour and remaining differences.
 
+The [optional Blood Web integration](integrations/blood-web/README.md) adds an interactive Status view to a new Folio app and exports a public sample for static hosting or Cloudflare Workers. The standard CLI and starters are unchanged.
+
 For a record editor, [register a collection or singleton](ROUTING.md#register-a-collection-or-a-singleton), [filter the rows](PREDICATES.md) and [confirm a change](DIALOGS.md). If many clients edit the same journal, see how [Cirrus shares a commit](REVISION-WORKER.md) while checking each version.
 
 ## Get started

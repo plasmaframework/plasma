@@ -1,0 +1,25 @@
+namespace plasma_web
+
+test "static views keep escaped user input, HTTP status and one Plasma flush" {
+    let v = web.View.new<web.NoMsg>()
+    v.p { v => v.text("<b>&</b>") }
+    let part = fragment(v)
+    assert part == "<p>&lt;b&gt;&amp;&lt;/b&gt;</p>"
+    let reply = html(web.Head { title: "Edit" }, v, 422)
+    assert reply.status == 422
+    assert reply.header("Content-Type") == .Some("text/html; charset=utf-8")
+    let result = reply.body_text()
+    assert result.contains(part)
+    assert !result.contains("<script")
+    assert result.ends_with("</html>\n<!-- rmx:flush document -->")
+}
+
+test "a WASM shell uses the application's own module and runtime paths" {
+    let page = web.Document.spa_shell(web.Head { title: "List", strict_csp: true }, "list", "/list.wasm", "{}")
+    page.runtime_src = "/assets/blood-dom.js"
+    let reply = document(page)
+    assert reply.status == 200
+    let result = reply.body_text()
+    assert result.contains("/list.wasm")
+    assert result.contains("/assets/blood-dom.js")
+}

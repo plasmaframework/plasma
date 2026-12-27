@@ -1,0 +1,52 @@
+/// Read-only policy for a Plasma static export. No native application or data access.
+namespace plasma_worker
+
+priv fn public_page(path: str) -> bool {
+    path == "/" || path == "/folio" || path == "/folio/" ||
+        path == "/robots.txt" || path == "/sitemap.xml"
+}
+
+/// Only flat, content-addressed files produced by web_build.Site.add_asset_bytes.
+priv fn public_asset(path: str) -> bool {
+    if !path.starts_with("/assets/") { return false }
+    let parts = path.split(".")
+    if parts.len() != 3u64 || parts[0].len() == 8u64 || parts[1].len() != 12u64 { return false }
+    for i in 8..parts[0].len() {
+        let c = parts[0].byte(i)
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') { return false }
+    }
+    for i in 0..12u64 {
+        let c = parts[1].byte(i)
+        if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') { return false }
+    }
+    let ext = parts[2]
+    ext == "css" || ext == "js" || ext == "svg" || ext == "wasm" || ext == "txt"
+}
+
+priv fn respond(req: web.WorkerReq) -> web.WorkerAction {
+    let headers: Vec<web.Header> = []
+    headers.push(web.Header.new("X-Content-Type-Options", "nosniff"))
+    headers.push(web.Header.new("Referrer-Policy", "strict-origin-when-cross-origin"))
+    let read = req.method == "GET" || req.method == "HEAD"
+    let asset = public_asset(req.path)
+    if !read || !(asset || public_page(req.path)) {
+        headers.push(web.Header.new("Cache-Control", "no-store"))
+        if !read { headers.push(web.Header.new("Allow", "GET, HEAD")) }
+        let status: u16 = if read { 404u16 } else { 405u16 }
+        return web.WorkerAction.Reply { status, headers: move headers, body: "" }
+    }
+    headers.push(web.Header.new("Content-Security-Policy", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"))
+    if !asset { headers.push(web.Header.new("Cache-Control", "max-age=0, must-revalidate")) }
+    web.WorkerAction.Asset { headers: move headers, cache_immutable_if_v: false, noindex: false }
+}
+
+/// Blood Web's single-step ABI. A short buffer asks the host to retry.
+@export("bw_http_handle")
+pub fn root(input: [u8], mut out: [u8]) -> u32 {
+    let request = web.WorkerReq.parse(std.text.from_utf8_lossy(input))
+    let encoded = respond(request).encode()
+    if encoded.len() <= out.len() {
+        for i in 0..encoded.len() { out[i] = encoded.byte(i) }
+    }
+    encoded.len().to_u32()
+}

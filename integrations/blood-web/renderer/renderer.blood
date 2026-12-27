@@ -1,0 +1,16 @@
+/// Optional bridge between Blood Web views and Plasma HTTP applications.
+namespace plasma_web
+
+/// Embed a view inside an existing template. The outer document owns scripts.
+pub fn fragment<Msg>(view_tree: web.View<Msg>) -> str {
+    view_tree.render_html(.Static)
+}
+
+/// Let Blood Web choose the script tier. Plasma owns the response and final flush.
+pub fn document(page: web.Document, status: u16 = 200) -> plasma.Response {
+    plasma.html(plasma.render_document(page.render()), status)
+}
+
+pub fn html<Msg>(move head: web.Head, view_tree: web.View<Msg>, status: u16 = 200) -> plasma.Response {
+    document(web.Document.from_view(move head, view_tree), status)
+}

@@ -1,0 +1,115 @@
+namespace plasma_components
+
+priv fn render_status(raw: str) -> str {
+    let v = web.View.new<Msg>()
+    draw(init(raw), mut v)
+    v.render_html(.Static)
+}
+
+test "escaped record names, status values and table label share the native and island view" {
+    let props = Props {
+        label: "Plans \"&\"",
+        links: true,
+        rows: [
+            Row { id: "A-1_", title: "<em>🦘</em>", status: "Review \"now\"" },
+            Row { id: "b", title: "   ", status: "" },
+        ],
+    }
+    let raw = std.json.encode(props)
+    let html = render_status(raw)
+    assert html.contains("aria-label=\"Plans &quot;&amp;&quot;\"")
+    assert html.contains("href=\"/p/A-1_\"")
+    assert html.contains("aria-label=\"Open &lt;em&gt;🦘&lt;/em&gt;\"")
+    assert html.contains("data-filter=\"Review &quot;now&quot;\"")
+    assert html.contains("aria-label=\"Open Untitled\"")
+    assert html.contains("No status")
+    assert !html.contains("<em>")
+    let island = web.View.new<web.NoMsg>()
+    island.island_of<web.NoMsg, State, Msg>(
+        web.IslandSpec { name: "status", src: "/components.wasm", state: raw },
+        init, draw,
+    )
+    let ssr = island.render_html(.Static)
+    assert ssr.contains("data-bw-state=") && ssr.contains("data-b=")
+    assert ssr.contains("<!--b:") && !ssr.contains("<em>")
+}
+
+test "initial filters distinguish empty values, missing values and literal labels" {
+    let raw = r#"{"label":"Tasks","rows":[{"id":"a","title":"One","status":""},{"id":"b","title":"Two","status":"All"}]"#
+    let all = render_status("$raw}")
+    assert all.contains("One") && all.contains("Two") && !all.contains("href=")
+    let missing = render_status("$raw,\"filter\":\"Gone\"}")
+    assert all == missing
+    let empty = render_status("$raw,\"filter\":\"\"}")
+    assert empty.contains("One") && !empty.contains("Two")
+    assert empty.contains("data-filter=\"\"") && empty.contains("1 of 2 records")
+    let literal = render_status("$raw,\"filter\":\"All\"}")
+    assert !literal.contains("One") && literal.contains("Two")
+    assert render_status(r#"{"label":"Tasks","rows":[]}"#).contains("No records")
+}
+
+test "malformed props, ambiguous keys and unsafe page paths render no actions" {
+    for raw in [
+        "{",
+        r#"{"label":"Tasks","rows":false}"#,
+        r#"{"label":" ","rows":[]}"#,
+        r#"{"label":"Tasks","rows":[],"custom":true}"#,
+        r#"{"label":"Tasks","rows":[{"id":"a","title":"One","status":"","href":"/p/b"}]}"#,
+        r#"{"label":"Tasks","rows":[{"id":"a","title":"One","status":""},{"id":"a","title":"Two","status":""}]}"#,
+        r#"{"label":"Tasks","links":true,"rows":[{"id":"../x","title":"One","status":"Ready"}]}"#,
+        r#"{"label":"Tasks","rows":[{"id":"","title":"One","status":""}]}"#,
+        r#"{"label":"Tasks","rows":[{"id":"r","title":"One","status":"bad\u0000"}]}"#,
+    ] {
+        let html = render_status(raw)
+        assert html.contains("role=\"alert\"")
+        assert !html.contains("href=") && !html.contains("<button")
+    }
+}
+
+test "Folio limits count UTF-8 bytes and reject excess records" {
+    let title = ""
+    for _ in 0..60 { title.push("🦘") }
+    let status = ""
+    for _ in 0..512 { status.push("s") }
+    let id = ""
+    for _ in 0..64 { id.push("a") }
+    let props = Props { label: "Tasks", rows: [Row { id, title, status }] }
+    assert render_status(std.json.encode(props)).contains("1 record")
+    props.rows[0].title.push("a")
+    assert render_status(std.json.encode(props)).contains("role=\"alert\"")
+    props.rows[0].title = "One"
+    props.rows[0].status.push("a")
+    assert render_status(std.json.encode(props)).contains("role=\"alert\"")
+    props.rows[0].status = "Done"
+    props.rows[0].id.push("a")
+    assert render_status(std.json.encode(props)).contains("role=\"alert\"")
+    props.rows.clear()
+    for i in 0..751u64 { props.rows.push(Row { id: "$i", title: "One", status: "Done" }) }
+    assert render_status(std.json.encode(props)).contains("role=\"alert\"")
+}
+
+test "adoption and filtering preserve matching keyed rows and ignore stale slots" {
+    let rows: Vec<Row> = []
+    for i in 0..20u64 {
+        rows.push(Row { id: "r-$i", title: "Record $i", status: if i % 2 == 0 { "Done" } else { "Draft" } })
+    }
+    let h = web.IslandHost.new<State, Msg>(init(std.json.encode(Props { label: "Tasks", rows })))
+    let v = web.View.new<Msg>()
+    draw(h.state, mut v)
+    let tiny: [u8; 1] = [0]
+    let needed = h.resume(move v, mut tiny)
+    assert h.ops.count_opcode(web.OP_ADOPT) > 20
+    assert h.ops.count_opcode(web.OP_CREATE_EL) == 0
+    let out: [u8; 4096] = [0; 4096]
+    assert h.flush(mut out) == needed && needed < 4096 && out[0] == 'B'
+    assert h.dispatch(999, "", on, draw, mut out) == 0
+    assert h.dispatch(2, "", on, draw, mut out) > 16
+    assert h.ops.count_opcode(web.OP_REMOVE) == 10
+    assert h.ops.count_opcode(web.OP_CREATE_EL) == 0
+    assert h.ops.count_opcode(web.OP_BIND_EVENT) == 0
+    let filtered = h.rec.current.render_html(.Static)
+    assert filtered.contains("10 of 20 records") && !filtered.contains("Record 0")
+    assert h.dispatch(2, "", on, draw, mut out) == 16
+    assert h.dispatch(0, "", on, draw, mut out) > 16
+    assert h.rec.current.render_html(.Static).contains("Record 0")
+}

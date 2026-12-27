@@ -1,0 +1,93 @@
+* {
+  box-sizing: border-box;
+  scrollbar-width: thin;
+  scrollbar-color: #8293ab transparent;
+}
+
+body {
+  margin: 0 auto;
+  max-width: 56rem;
+  padding: 0 clamp(1rem, 5vw, 3rem);
+  color: #10294a;
+  background: #f7fafc;
+  font: 1rem/1.55 system-ui, sans-serif;
+}
+
+a { color: #154f97; text-underline-offset: .22em; }
+a:hover { color: #842e00; }
+:focus-visible { outline: 3px solid #b44509; outline-offset: 4px; }
+
+header, nav, .studio, footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .7rem clamp(.9rem, 4vw, 2rem);
+  align-items: center;
+}
+
+header {
+  justify-content: space-between;
+  border-bottom: 1px solid #cedbe8;
+  padding: 1.25rem 0;
+}
+
+header a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: inherit;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.studio { gap: .55rem; font-size: 1.2rem; font-weight: 780; letter-spacing: -.04em; }
+.studio::before {
+  content: "";
+  width: 2rem;
+  height: 2rem;
+  background: url("./mark.svg") center / contain no-repeat;
+}
+nav a:is([aria-current], :hover) {
+  text-decoration: underline .18rem #ec6d21;
+  text-underline-offset: .45rem;
+}
+
+main { padding-block: clamp(2rem, 6vw, 4rem); }
+h1, h2 { margin: 0; line-height: 1.08; letter-spacing: -.04em; }
+h1 { font-size: clamp(2.4rem, 7.5vw, 4.25rem); }
+h2 { margin-block: 3rem 1rem; font-size: 1.5rem; }
+.intro {
+  font-size: clamp(1.1rem, 2.5vw, 1.28rem);
+  max-width: 52ch;
+  color: #375574;
+  margin: 1rem 0 1.7rem;
+}
+.open {
+  display: inline-block;
+  padding: .75rem 1.25rem;
+  border-radius: .5rem;
+  color: white;
+  background: #10294a;
+  font-weight: 650;
+  text-decoration: none;
+}
+.open span { margin-left: .4rem; color: #ff9852; }
+.open:hover { color: white; background: #154f97; }
+
+details { border-top: 1px solid #cedbe8; }
+summary { cursor: pointer; font-weight: 650; padding: 1rem 0; }
+summary::marker { color: #ad4308; }
+details p { margin: 0 0 1rem 1.25rem; max-width: 60ch; }
+footer {
+  border-top: 1px solid #cedbe8;
+  padding: 1.25rem 0;
+  color: #375574;
+  font-size: .875rem;
+}
+footer span { margin-right: auto; }
+
+@media (max-width: 28rem) {
+  footer span { width: 100%; }
+}
+@media (scripting: none), print {
+  [data-bw-island] .plasma-filters { display: none; }
+}

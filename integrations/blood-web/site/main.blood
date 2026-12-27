@@ -1,0 +1,49 @@
+/// A static Plasma export. Run from the prepared Blood Web workspace.
+namespace plasma_site
+
+priv fn valid_origin(value: str) -> bool {
+    let .Ok(url) = (try std.url.parse(value)) else { return false }
+    if url.host.is_empty() || (url.scheme != "http" && url.scheme != "https") { return false }
+    let origin = url.origin()
+    value == origin || value == "$origin/"
+}
+
+priv fn export_site() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let origin = if args.len() > 0 { args[0].clone() } else { "https://plasma.example" }
+    let output = if args.len() > 1 { args[1].clone() } else { "dist" }
+    if args.len() > 2 || !valid_origin(origin) {
+        fail std.sys.io(.Invalid, "usage: export-site [http(s)://host[:port] [empty-directory]]")
+    }
+
+    // Never mix another export or an existing public tree into the new build.
+    // An absent child followed by ".." can resolve to an existing directory
+    // after make_dir_all. Reject it before the emptiness check.
+    for part in output.replace("\\", "/").split("/") {
+        if part == ".." { fail std.sys.io(.Invalid, "output directory contains ..") }
+    }
+    let site = web_build.Site.new(output)
+    if std.sys.Fs.exists(site.out_dir)? && (!(std.sys.Fs.stat(site.out_dir)?.kind is .Dir)
+        || !std.sys.Fs.list(site.out_dir)?.is_empty()) {
+        fail std.sys.io(.Invalid, "choose a new or empty output directory")
+    }
+    site.origin = origin
+    add_pages(mut site)?
+    let report = site.build()?
+    if !report.runtime_emitted || report.runtime_bytes == 0 {
+        fail std.sys.io(.Invalid, site.runtime_file)
+    }
+    std.sys.Stdio.write_out(report.format_table())?
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        export_site() catch {
+            e => {
+                std.sys.Stdio.eprintln("Static export failed: $e")
+                return 1
+            }
+        }
+        0
+    }
+}

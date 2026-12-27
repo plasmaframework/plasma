@@ -1,0 +1,9 @@
+Package {
+    name: "plasma_worker"
+    src: "."
+    entry: "plasma_worker.root"
+    deps: [Dep { name: "web", caps: [] }]
+    caps: []
+    test_caps: []
+    ffi: Ffi { symbols: ["bw_http_handle"] }
+}

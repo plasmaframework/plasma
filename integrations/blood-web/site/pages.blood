@@ -1,0 +1,132 @@
+namespace plasma_site
+
+priv struct Assets {
+    mark: str
+    css: str
+    wasm: str
+    web_licence: str
+    plasma_licence: str
+}
+
+priv fn read_css(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    std.text.from_utf8(bytes) catch { _ => fail std.sys.io(.Invalid, path) }
+}
+
+/// Register the two example pages in an existing web_build.Site. All paths
+/// come from the caller's site, including links within a subpath export.
+pub fn add_pages(mut site: web_build.Site) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
+    // web_build treats a missing runtime as optional. This page needs it.
+    for path in [site.runtime_file.clone(), "LICENSE", "PLASMA-LICENSE", "site/styles.css", "site/mark.svg",
+        "components/status.css", "target/components.wasm"] {
+        let file = std.sys.Fs.stat(path)?
+        if !(file.kind is .File) || file.len == 0 { fail std.sys.io(.Invalid, path) }
+    }
+
+    let mark = site.add_asset("mark.svg", "site/mark.svg")?
+    let style = read_css("site/styles.css")?
+    let table = read_css("components/status.css")?
+    let combined = web_build.rewrite_css_urls(style, "./mark.svg", mark)
+    let css = site.add_asset_bytes("styles.css", std.bytes.of_str("$table\n$combined"))
+    let bytes = std.sys.Fs.read("target/components.wasm")?
+    let header: [u8; 8] = [0, 'a', 's', 'm', 1, 0, 0, 0]
+    if !std.bytes.starts_with(bytes, header) || bytes.len() == 8 {
+        fail std.sys.io(.Invalid, "target/components.wasm")
+    }
+    let wasm = site.add_asset_bytes("components.wasm", move bytes)
+    let plasma_licence = site.add_asset("plasma.txt", "PLASMA-LICENSE")?
+    let web_licence = site.add_asset("blood-web.txt", "LICENSE")?
+    let assets = Assets { mark, css, wasm, plasma_licence, web_licence }
+    site.add_page("/", page(site, assets, false))
+    site.add_page("/folio/", page(site, assets, true))
+}
+
+priv fn page(site: web_build.Site, assets: Assets, projects: bool) -> web.Document {
+    let heading = if projects { "Projects" } else { "This week at Tide" }
+    let description = if projects {
+        "A read-only Folio sample. Filtering by status needs JavaScript and WebAssembly."
+    } else {
+        "Cove’s packaging is ready for review. We’re now testing the Harbour identity on signs around the waterfront."
+    }
+    let head = web.Head.new("$heading · Tide Studio")
+    head.canonical = site.canonical(if projects { "/folio/" } else { "/" })
+    head.description = description.clone()
+    head.theme_color = "#10294a"
+    head.strict_csp = true
+    head.view_transitions = false
+    head.favicon_svg(assets.mark)
+    head.stylesheet(assets.css)
+
+    let v = web.View.new<web.NoMsg>()
+    v.header { v =>
+        v.a(site.url("/")) { v =>
+            v.class("studio")
+            v.text("Tide Studio")
+        }
+        v.nav { v =>
+            v.a(site.url("/")) { v =>
+                if !projects { v.aria("current", "page") }
+                v.text("Notes")
+            }
+            v.a(site.url("/folio/")) { v =>
+                if projects { v.aria("current", "page") }
+                v.text("Projects")
+            }
+        }
+    }
+    v.main_el { v =>
+        v.h1 { v => v.text(heading) }
+        v.p { v => v.class("intro"); v.text(description) }
+        if projects {
+            status_table(mut v, assets.wasm, example_projects())
+        } else {
+            v.a(site.url("/folio/")) { v =>
+                v.class("open")
+                v.text("View all projects")
+                v.span { v => v.aria_hidden(); v.text(" →") }
+            }
+            v.h2 { v => v.text("Studio notes") }
+            note(mut v, "Cove packaging", "Compare the two paper stocks in daylight before we approve the print run.")
+            note(mut v, "Harbour identity", "Check the lettering from the ferry stop. Bring the wider version for comparison.")
+            note(mut v, "Field guide", "The print edition has arrived. Pick up a copy from the studio library.")
+        }
+    }
+    v.footer { v =>
+        v.span { v => v.text("Folio sample") }
+        v.a(assets.plasma_licence) { v => v.text("Plasma licence") }
+        v.a(assets.web_licence) { v => v.text("Blood Web licence") }
+    }
+    let document = web.Document.from_view(move head, v)
+    document.lang = "en-AU"
+    document
+}
+
+priv fn note(mut v: web.View<web.NoMsg>, title: str, text: str) {
+    v.details { v =>
+        v.summary { v => v.text(title) }
+        v.p { v => v.text(text) }
+    }
+}
+
+/// Render the same typed state and view as the browser. All fields, including
+/// hidden rows, become public in data-bw-state.
+pub fn status_table(mut v: web.View<web.NoMsg>, wasm: str, props: plasma_components.Props) {
+    v.island_of<web.NoMsg, plasma_components.State, plasma_components.Msg>(
+        web.IslandSpec { name: "status", src: wasm.clone(), trigger: .Interact, state: std.json.encode(props) },
+        plasma_components.init,
+        plasma_components.draw,
+    )
+}
+
+// Deliberately independent of the editor, its environment and its database.
+priv fn example_projects() -> plasma_components.Props {
+    plasma_components.Props {
+        label: "Projects",
+        rows: [
+            plasma_components.Row { id: "harbour", title: "Harbour identity", status: "In progress" },
+            plasma_components.Row { id: "cove", title: "Cove packaging", status: "In review" },
+            plasma_components.Row { id: "drift", title: "Drift website", status: "Not started" },
+            plasma_components.Row { id: "field", title: "Field guide", status: "Done" },
+        ],
+    }
+}

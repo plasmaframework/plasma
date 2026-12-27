@@ -1,0 +1,64 @@
+/// Blood Web's freestanding island ABI. Each mounted table owns its host.
+namespace plasma_components
+
+@export("bw_open")
+pub fn bw_open(raw: [u8]) -> u64 {
+    std.hot.box_new(web.IslandHost.new<State, Msg>(decode(raw)))
+}
+
+@export("bw_close")
+pub fn bw_close(handle: u64) -> u32 {
+    if std.hot.try_box_drop<web.IslandHost<State, Msg>>(handle) { 1u32 } else { 0u32 }
+}
+
+priv fn attach(handle: u64, resume: bool, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0 }
+    let v = web.View.new<Msg>()
+    draw(h.state, mut v)
+    let n = if resume { h.resume(move v, mut out) } else { h.mount(move v, mut out) }
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_mount")
+pub fn bw_mount(handle: u64, mut out: [u8]) -> u32 {
+    attach(handle, false, mut out)
+}
+
+@export("bw_resume")
+pub fn bw_resume(handle: u64, mut out: [u8]) -> u32 {
+    attach(handle, true, mut out)
+}
+
+@export("bw_event")
+pub fn bw_event(handle: u64, slot: u32, _payload: [u8], mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0 }
+    // Only click handlers are bound. The selected value comes from the binding.
+    let n = h.dispatch(slot, "", on, draw, mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+@export("bw_flush")
+pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(h) = std.hot.try_box_take<web.IslandHost<State, Msg>>(handle) else { return 0 }
+    let n = h.flush(mut out)
+    let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
+    n
+}
+
+// Keep all ABI entry points reachable from the compiler's single build root.
+@export("bw_root")
+pub fn root(flag: u32) -> u32 {
+    if flag == 0x4257_4f50u32 {
+        let input: [u8; 2] = ['{', '}']
+        let out: [u8; 64] = [0; 64]
+        let h = bw_open(input)
+        let _ = bw_mount(h, mut out)
+        let _ = bw_resume(h, mut out)
+        let _ = bw_event(h, 0, input, mut out)
+        let _ = bw_flush(h, mut out)
+        let _ = bw_close(h)
+    }
+    0x4257_4f50u32
+}

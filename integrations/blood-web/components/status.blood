@@ -1,0 +1,176 @@
+/// A read-only status table shared by native pages and the browser island.
+namespace plasma_components
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Row {
+    pub id: str
+    pub title: str
+    pub status: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct Props {
+    pub label: str
+    pub rows: Vec<Row>
+    pub links: bool = false
+    pub filter: Option<str> = .None
+}
+
+priv struct Filter {
+    value: str
+    count: u64
+}
+
+pub struct State {
+    priv label: str = ""
+    priv links: bool = false
+    priv rows: Vec<Row> = []
+    priv filters: Vec<Filter> = []
+    priv active: u64 = 0
+}
+
+@derive(Copy)
+pub enum Msg {
+    Select(u64)
+}
+
+// Folio page keys are a single path segment. A record never supplies a URL.
+priv fn page_key(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for ch in id.chars() {
+        if (ch < 'a' || ch > 'z') && (ch < 'A' || ch > 'Z') && (ch < '0' || ch > '9') &&
+            ch != '-' && ch != '_' { return false }
+    }
+    true
+}
+
+priv fn decode(raw: [u8]) -> State {
+    // Allow a full Folio workspace, including JSON escape sequences.
+    if raw.len > 4 * 1024 * 1024 { return State {} }
+    let props = std.json.decode_bytes<Props>(raw) catch { std.json.Bad { .. } => return State {} }
+    if props.rows.len() > 750 || props.label.trim().is_empty() || props.label.contains("\0") {
+        return State {}
+    }
+    let keys: Set<str> = Set.new()
+    let index: Map<str, u64> = Map.new()
+    // The first button has no value. A real empty status gets its own button.
+    let filters: Vec<Filter> = [Filter { value: "", count: props.rows.len() }]
+    for row in props.rows {
+        if !page_key(row.id) || keys.contains(row.id) || row.title.len() > 240 ||
+            row.title.contains("\0") || row.status.len() > 512 || row.status.contains("\0") {
+            return State {}
+        }
+        keys.insert(row.id.clone())
+        let i = index.lookup(row.status) ?? filters.len()
+        if i == filters.len() {
+            index.insert(row.status.clone(), i)
+            filters.push(Filter { value: row.status.clone(), count: 0 })
+        }
+        filters[i].count += 1
+    }
+    let active = match props.filter {
+        .Some(value) => index.lookup(value) ?? 0u64,
+        .None => 0u64,
+    }
+    let Props { label, rows, links, .. } = move props
+    State { label, rows, links, filters, active }
+}
+
+pub fn init(raw: str) -> State {
+    decode(std.bytes.of_str(raw).view_of())
+}
+
+priv fn on(mut s: State, move msg: Msg, _event: web.Event, mut _cmds: web.Cmds<Msg>) -> bool {
+    let Msg.Select(i) = msg
+    if i >= s.filters.len() || i == s.active { return false }
+    s.active = i
+    true
+}
+
+priv fn filter_label(i: u64, value: str) -> str {
+    if i == 0 { return "All" }
+    if value.is_empty() { return "No status" }
+    if value == "All" || value == "No status" { return "Status “$value”" }
+    value.clone()
+}
+
+priv fn filters(s: State, mut v: web.View<Msg>) {
+    v.div { v =>
+        v.class("plasma-filters")
+        v.role("group")
+        v.aria_label("Filter by status")
+        for i in 0..s.filters.len() {
+            let item = s.filters[i]
+            let label = filter_label(i, item.value)
+            v.button { v =>
+                v.type_attr("button")
+                v.aria_label(label)
+                v.aria("pressed", if s.active == i { "true" } else { "false" })
+                if i != 0 { v.data("filter", item.value) }
+                v.on_click(.Select(i))
+                v.text(label)
+                v.span { v => v.text("${item.count}") }
+            }
+        }
+    }
+}
+
+priv fn record(row: Row, links: bool, mut v: web.View<Msg>) {
+    v.tr { v =>
+        v.key(row.id)
+        v.data("row", row.id)
+        v.td { v =>
+            let name = if row.title.trim().is_empty() { "Untitled" } else { row.title.trim() }
+            if links {
+                v.a("/p/${row.id}") { v =>
+                    v.class("page-link row-link")
+                    v.aria_label("Open $name")
+                    v.text(name)
+                }
+            } else { v.text(name) }
+        }
+        v.td { v =>
+            v.span { v =>
+                v.class("plasma-badge")
+                v.text(if row.status.is_empty() { "No status" } else { row.status.clone() })
+            }
+        }
+    }
+}
+
+pub fn draw(s: State, mut v: web.View<Msg>) {
+    if s.filters.is_empty() {
+        v.p { v => v.role("alert"); v.text("Unable to display these records.") }
+        return
+    }
+    v.div { v =>
+        v.class("plasma-status")
+        if !s.rows.is_empty() { filters(s, mut v) }
+        let selected = s.filters[s.active]
+        let total = s.rows.len()
+        v.p { v =>
+            v.class("plasma-count")
+            v.role("status")
+            if total == 0 { v.text("No records") }
+            else if total == 1 { v.text("1 record") }
+            else if s.active == 0 { v.text("$total records") }
+            else { v.text("${selected.count} of $total records") }
+        }
+        v.table { v =>
+            v.aria_label(s.label)
+            v.thead { v =>
+                v.tr { v =>
+                    v.th { v => v.attr("scope", "col"); v.text("Name") }
+                    v.th { v => v.attr("scope", "col"); v.text("Status") }
+                }
+            }
+            v.tbody { v =>
+                for row in s.rows {
+                    if s.active == 0 || row.status == selected.value { record(row, s.links, mut v) }
+                }
+            }
+        }
+    }
+}
