@@ -70,6 +70,8 @@ Cirrus loads its 7,305 historical observations once per open archive. Restart af
 
 Use one bounded queue per store and submit the same operation from every worker. The default limit is 32 outstanding commands, including uncollected replies. A full queue or a recursive submission returns an error. The selected callback runs once for the whole batch. Include every request-specific value in the command, recheck the caller’s rights and `stopped(ticket)` inside the transaction, and return one result per command in order. A stale revision can return its own conflict. A failed transaction returns an error to every member. The queue never retries a write. Close it after the workers finish.
 
+The [concurrent journal check](tests/journal.py) holds an external write lock until the workers fill, then disconnects clients and changes a revision through another connection. A second test checks the rows returned by a trigger, refused stale edits, failed readbacks and recovery. Both use temporary databases.
+
 `WorkerApp.respond_tracked` supplies a ticket and a check that works for other requests in the same server. Implement `respond` for local calls. Applications that only implement `respond` keep their usual cancellation callback. `Workers.available()` limits the pool to the available parallelism, Blood’s worker limit and the default admission bound.
 
 ### Reuse a statement

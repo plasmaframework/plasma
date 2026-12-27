@@ -6,6 +6,8 @@ A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](ht
 
 > **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md). Use disposable data and keep this out of production.
 
+**Development checkout.** Build the CLI here to try the session, migration, table and hot update APIs. The published alpha.3 downloads and tagged sources predate those changes. See the [comparison scope](PARITY.md) before moving an app.
+
 ## Get started
 
 [Folio](#run-folio) brings a page editor, linked databases and a project board to the CLI. It combines [typed JSON actions](JSON-ACTIONS.md), [document revisions](REVISIONS.md) and [autosave with local recovery](EDITING.md) so several people can edit the same workspace.
@@ -138,6 +140,8 @@ Choose the packages when you create an app. They work independently of the weath
 | `plasma new feed --client` | Buffered HTTPS requests, JSON decoding and a fake client |
 | `plasma new journal --sqlite` | Bound queries, transactions and savepoints |
 | `plasma new inventory --client --sqlite` | Both packages and their tests |
+
+The SQLite starter includes [migrations](MIGRATIONS.md) and [schema inspection](SCHEMA.md). Use the inspected table to [look up a primary key](LOOKUP.md) or [read an ordered page](FIND-MANY.md) with equality and null filters.
 
 For a protected application, see [signed sessions and CSRF](SESSIONS.md). The guide covers login, secret rotation, expiry and logout in a generated SQLite project.
 
