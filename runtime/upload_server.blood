@@ -275,12 +275,11 @@ priv fn finish_uploads(move jobs: std.sync.Channel<std.os.Fd>) needs { std.sys.N
     jobs.close_drain(|move fd: std.os.Fd| { std.sys.Net.close_quiet(move fd) })
 }
 
-priv fn accept_uploads(jobs: std.sync.Channel<std.os.Fd>, name: str, host: str, addr: u32, port: u16)
+priv fn accept_uploads(jobs: std.sync.Channel<std.os.Fd>, name: str, host: str, addr: u32, port: u16,
+                       signals: std.sys.SignalWatcher)
     needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
     let listener = http.listen_on(addr, port)?
     defer std.sys.Net.close_quiet(move listener)
-    let signals = std.sys.Signals.open([.Int, .Term])?
-    defer signals.close()?
     let poll = std.sys.Poll.open()?
     defer std.sys.Poll.close(mut poll)?
     let readable = std.sys.Interest.of(.Readable)
@@ -343,20 +342,24 @@ pub fn serve_uploads(router: Router, name: str, host: str, port: u16, route: Upl
     if ensure_private_dir(route.directory) is .Err(_) { return .Err("Cannot prepare upload directory") }
     let prepared = prepared_router(router)?
     let count = std.num.min<u64>(route.workers, http.WorkerPool.max_workers())
+    // Linux workers inherit the calling thread's signal mask when they start.
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => return .Err("Cannot watch signals ($e)") }
     let jobs = std.sync.Channel.new<std.os.Fd>(count)
     defer finish_uploads(move jobs)
-    scope {
+    let result: Result<(), str> = scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..count {
             let worker = fork { run_uploads(prepared, route, jobs) }
             tasks.push_linear(move worker)
         }
-        let result = try accept_uploads(jobs, name, host, addr, port)
+        let accepted = try accept_uploads(jobs, name, host, addr, port, signals)
         jobs.close()
         for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
-        match result {
+        match accepted {
             .Ok(_) => .Ok(()),
             .Err(err) => .Err("Could not serve $host:$port ($err)"),
         }
     }
+    signals.close() catch { e => return .Err("Cannot close signal watcher ($e)") }
+    result
 }

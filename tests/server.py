@@ -31,6 +31,7 @@ def serve(
     default_port=False,
     check_exit=False,
     port=0,
+    shutdown=signal.SIGTERM,
 ):
     """Launch a local build, CLI or reference server against a private test DB."""
     with TemporaryDirectory(prefix='plasma-cirrus-') as tmp:
@@ -90,7 +91,7 @@ def serve(
             finally:
                 if child.poll() is None:
                     try:
-                        os.killpg(child.pid, signal.SIGTERM)
+                        os.killpg(child.pid, shutdown)
                         child.wait(timeout=10)
                     except subprocess.TimeoutExpired:
                         os.killpg(child.pid, signal.SIGKILL)

@@ -96,6 +96,8 @@ while at < reader.size {
 .Ok(())
 ```
 
+Call `serve_uploads` on the main thread before starting other workers. It opens the interrupt and termination signal watcher before creating its worker threads so that they inherit the signal mask on Linux. On `SIGINT` or `SIGTERM` the listener stops accepting requests and asks active workers to cancel. Check `cancelled()` during long-running work.
+
 The request owns its staging paths through the handler and middleware unwind. Never retain or return `file.staged_path()`. Staging is cleaned up on normal completion, validation failures, detected disconnects and orderly shutdown. A process crash or filesystem error can leave private temporary files. Retire these only when their owning process has stopped.
 
 ## Work with the filesystem store
@@ -123,4 +125,4 @@ The opt-in listener uses one HTTP/1 request per connection and buffered response
 
 The [development comparison](framework/parity/blood-uploads-stream.mjs) uses the locked Remix form parser, its streaming entry point and the filesystem store. Plasma exposes a validated, request-scoped file instead of invoking an application stream callback while a part is incomplete. The disk format, digest ordering and cursor values are Plasma-specific.
 
-Run `blood run plasmac.main -- bundle`, then `python tests/upload_stream.py` and `python tests/uploads.py` in the documented test environment. The streaming suite compares 60 multipart cases in both ordinary and one-byte chunked requests. It checks metadata, cancellation, paging and deletion, then exercises a generated Parcel server with multi-MiB files, partial connections, a restart and script-free Chromium, Firefox and WebKit. The existing suite covers the buffered path independently.
+Run `blood run plasmac.main -- bundle`, then `python tests/upload_stream.py` and `python tests/uploads.py` in the documented test environment. The streaming suite compares 60 multipart cases in both ordinary and one-byte chunked requests. It checks metadata, cancellation, paging and deletion, then exercises a generated Parcel server with multi-MiB files, partial connections, a restart, interrupted replacements and script-free Chromium, Firefox and WebKit. The existing suite covers the buffered path independently.

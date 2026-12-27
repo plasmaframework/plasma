@@ -1,10 +1,12 @@
 """Replay locked parsers and a native filesystem consumer, then exercise Parcel."""
 import argparse
+from contextlib import ExitStack
 from hashlib import sha256
 from http.client import HTTPResponse
 import json
 from pathlib import Path
 import shutil
+import signal
 import socket
 import sys
 import subprocess
@@ -145,7 +147,11 @@ def parcels(app):
         assert b'Inspect files' in request(origin, '/')
         return body[cut:]
 
-    with serve(app, binary, clean_path=True, name='Parcel', check_exit=True) as origin:
+    # Keep the client connected until the server exits. Disconnect cleanup
+    # must not hide a failure to observe the signal while a worker is reading.
+    with ExitStack() as peers, serve(
+        app, binary, clean_path=True, name='Parcel', check_exit=True, shutdown=signal.SIGINT
+    ) as origin:
         assert b'No saved file' in request(origin, '/store')
         assert b'scrollbar-width: thin' in request(origin, '/parcel.css')
         assert not list(objects.iterdir())
@@ -197,7 +203,10 @@ def parcels(app):
         assert post(origin, '/store', 'text/plain', b'x' * (272 * 1024 + 1))['status'] == 413
         assert examine(changed) == updated
         print('3 MiB files through raw and chunked requests, on-disk growth before EOF, 303, limits and disconnect cleanup passed')
-    with serve(app, binary, clean_path=True, name='Parcel', check_exit=True) as origin:
+        pending = peers.enter_context(raw(origin, 'Transfer-Encoding: chunked', '/store'))
+        halfway(pending, data, True)
+    assert not list(stage.iterdir()) and examine(changed) == updated
+    with ExitStack() as peers, serve(app, binary, clean_path=True, name='Parcel', check_exit=True) as origin:
         assert b'../outside' in request(origin, '/store') and examine(changed) == updated
         with raw(origin, 'Sec-Fetch-Site: cross-site\r\nContent-Length: 0', '/store/clear') as peer:
             assert response(peer)[0] == 403 and examine(changed) == updated
@@ -215,11 +224,10 @@ def parcels(app):
             assert post(origin, '/store/clear', 'application/x-www-form-urlencoded', b'')['status'] == 500
             assert candidate.is_symlink() and canary.read_bytes() == b'unchanged'
             candidate.unlink()
-        pending = start(origin, b'', '/store', length=len(upload(data)))
+        pending = peers.enter_context(start(origin, b'', '/store', length=len(upload(data))))
         halfway(pending, data, False)
-    pending.close()
     assert not list(stage.iterdir()) and not list(objects.iterdir())
-    print('Restart, cross-site refusal, deletion and shutdown cleanup passed')
+    print('Restart, cross-site refusal, deletion, SIGINT replacement and SIGTERM upload cleanup passed')
 
 
 def browsers(app):
