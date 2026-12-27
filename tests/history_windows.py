@@ -5,6 +5,7 @@ import json
 import random
 import shutil
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import timedelta
 from pathlib import Path
@@ -23,6 +24,75 @@ def pair(binary, node, native_db, remix_db):
         serve(PARITY, node, name='Remix', args=['server.mjs'], database=remix_db) as remix,
     ):
         yield client(native), client(remix)
+
+
+def live_journal(native, remix, paths):
+    # Each server retains an open connection. Commit the same changes from
+    # independent clients, then verify a trigger-adjusted day and revision.
+    day = '2024-02-29'
+    url = f'/api/notes?day={day}'
+
+    def matched(*args):
+        actual, expected = [request(*args) for request in (native, remix)]
+        assert actual == expected, (args, actual, expected)
+        return actual
+
+    def outside(sql, params=()):
+        for path in paths:
+            with closing(sqlite3.connect(path)) as connection, connection:
+                connection.execute('PRAGMA foreign_keys=ON')
+                connection.execute(sql, params)
+
+    original = matched(url)
+    assert original['version'] == 0 and not original['body']
+    outside('INSERT INTO notes VALUES(?,?,?)', (day, "external ☂", 17))
+    assert matched(url) == dict(original, body='external ☂', version=17)
+    matched('/api/notes', 409, 'POST', dict(day=day, body='stale', version=0))
+    outside('UPDATE notes SET version=23,body=? WHERE day=?', ('external edit', day))
+    assert matched(url) == dict(original, body='external edit', version=23)
+    outside('UPDATE weather SET high=42,rain=10.25 WHERE day=?', (day,))
+    original.update(high=42, rain=10.25)
+    assert matched(url) == dict(original, body='external edit', version=23)
+    outside("""CREATE TRIGGER amend AFTER UPDATE ON notes WHEN NEW.body='input' BEGIN
+        UPDATE notes SET version=41,body='adjusted' WHERE day=NEW.day;
+        UPDATE weather SET high=43 WHERE day=NEW.day;
+    END""")
+    revised = matched('/api/notes', 200, 'POST', dict(day=day, body='input', version=23))
+    original.update(high=43)
+    assert revised == dict(original, body='adjusted', version=41) == matched(url)
+    assert matched('/api/notes', 200, 'DELETE', dict(day=day, version=41)) == original
+    assert matched(url) == original
+    restored = matched('/api/notes', 200, 'POST', dict(day=day, body='new', version=0))
+    assert restored == dict(original, body='new', version=42) == matched(url)
+    outside('DELETE FROM notes WHERE day=?', (day,))
+    assert matched(url) == original
+    # Rename all three files while both reader and writer handles are open.
+    # Requests must never adopt another archive with the previous name.
+    prior = paths[0].with_name('prior.sqlite')
+    other = paths[0].with_name('other.sqlite')
+    seed(other)
+    with closing(sqlite3.connect(other)) as db, db:
+        db.execute("INSERT INTO notes VALUES(?, 'wrong archive', 77)", (day,))
+    moved = []
+    try:
+        for suffix in ('', '-shm', '-wal'):
+            before = Path(str(paths[0]) + suffix)
+            after = Path(str(prior) + suffix)
+            if before.exists():
+                before.rename(after)
+                moved.append((before, after))
+        other.rename(paths[0])
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            records = list(pool.map(native, [url] * 48))
+        assert all(row == original for row in records)
+    finally:
+        if not other.exists():
+            paths[0].rename(other)
+        for before, after in reversed(moved):
+            after.rename(before)
+    assert matched(url) == original
+    outside('DELETE FROM weather WHERE day=?', (day,))
+    assert native(url, 500)['error'] == 'Cannot read the note'
 
 
 def compare(native, remix, params):
@@ -112,6 +182,8 @@ def check(binary):
                 '/api/notes', 200, 'DELETE', note
             )
             assert compare(native, remix, params)['record']['body'] == ''
+            live_journal(native, remix, paths)
+    print('Matched live journal edits, triggers and recreation. Kept the original archive across a path replacement.')
     print(f'Matched {2 * len(cases) + 4} JSON models and HTML main elements across two archive opens')
 
 
