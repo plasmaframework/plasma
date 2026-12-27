@@ -8,12 +8,22 @@ priv fn valid_origin(value: str) -> bool {
     value == origin || value == "$origin/"
 }
 
+priv fn valid_base(base: str) -> bool {
+    if !base.starts_with("/") || !web_build.is_safe_rel_path(base[1..]) { return false }
+    for i in 0..base.len() {
+        let b = base.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '/' && b != '-' && b != '_' { return false }
+    }
+    true
+}
+
 priv fn export_site() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fails { std.sys.IoError } {
     let args = std.os.args()
     let origin = if args.len() > 0 { args[0].clone() } else { "https://plasma.example" }
     let output = if args.len() > 1 { args[1].clone() } else { "dist" }
-    if args.len() > 2 || !valid_origin(origin) {
-        fail std.sys.io(.Invalid, "usage: export-site [http(s)://host[:port] [empty-directory]]")
+    let base = if args.len() > 2 { args[2].clone() } else { "" }
+    if args.len() > 3 || !valid_origin(origin) || (args.len() == 3 && !valid_base(base)) {
+        fail std.sys.io(.Invalid, "usage: export-site [http(s)://host[:port] [empty-directory [/base-path]]]")
     }
 
     // Never mix another export or an existing public tree into the new build.
@@ -22,7 +32,9 @@ priv fn export_site() -> () needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } fai
     for part in output.replace("\\", "/").split("/") {
         if part == ".." { fail std.sys.io(.Invalid, "output directory contains ..") }
     }
-    let site = web_build.Site.new(output)
+    let site = if base.is_empty() { web_build.Site.new(output) } else {
+        web_build.Site.for_subpath(output, base)
+    }
     if std.sys.Fs.exists(site.out_dir)? && (!(std.sys.Fs.stat(site.out_dir)?.kind is .Dir)
         || !std.sys.Fs.list(site.out_dir)?.is_empty()) {
         fail std.sys.io(.Invalid, "choose a new or empty output directory")

@@ -16,20 +16,21 @@ The bridge prepares a fresh `dist/` and refuses to replace an edited export. Ser
 | Page | Content | Browser resources |
 | --- | --- | --- |
 | `/` | Tide Studio’s weekly notes in native disclosure elements | HTML, CSS and the studio mark |
-| `/folio/` | Four public example projects rendered at build time | The same assets plus Blood Web’s DOM module. Pointer entry can prefetch the filter module. The first click or keyboard activation starts WebAssembly and applies the filter. |
+| `/folio/` | Four public example projects rendered at build time | The same assets plus the Blood Web DOM and filter modules. The browser requests WebAssembly on the first change of status. |
 
-Open **Projects**, choose **Done** to see Field guide, then choose **All** to restore the four rows. Filtering is local to that page. The example has no server-side writes, account, database or live connection. The exporter reads an explicit asset list and creates the rows in `example_projects`. It ignores Folio settings and never copies a workspace or public folder.
+Open **Projects**, choose **Done** to see Field guide, then choose **All** to restore the four rows. With a keyboard, Tab to the selected status and use the arrow keys to change it. Filtering is local to that page. The example has no server-side writes, account, database or live connection. The exporter reads an explicit asset list and creates the rows in `example_projects`. It ignores Folio settings and never copies a workspace or public folder.
 
-Blood Web’s `View.island_of` calls the component’s `init` and `draw` functions for HTML. The browser runs them again and adopts the existing nodes. With scripting disabled, the stylesheet hides the filters in browsers that support the `scripting` media query. If JavaScript is enabled but a module fails to load, the table remains readable and the visible filter buttons have no effect. Strict CSP mode omits the inline early-click queue, so clicks before the DOM module loads need repeating.
+The radio buttons work immediately. CSS uses `:has()` to show matching rows and their count in current browsers, even with JavaScript disabled. Blood Web’s `View.island_of` renders the table at build time. On the first change, [filters.js](filters.js) asks the Blood Web host to adopt the same nodes and applies the latest selection. The controls keep focus throughout. If either script is blocked or WebAssembly fails to load, the CSS filters keep working. The page uses external scripts and styles only. A strict content security policy needs to allow same-origin scripts, styles, images and fetches, with 'wasm-unsafe-eval' in `script-src` for WebAssembly.
 
 ## Reuse the build
 
-In the prepared workspace, [pages.blood](pages.blood) exposes two helpers.
+[pages.blood](pages.blood) registers the example. [filters.blood](filters.blood) creates the controls and the corresponding style rules.
 
-- `plasma_site.add_pages(mut site)` adds both pages and their named assets to a `web_build.Site`. You can register more documents and call `site.build()` once. Use `web_build.Site.for_subpath("out/sample", "/sample")` to put the pages under an existing host. It omits root-only files. See [the subpath test](pages_tests.blood).
-- `plasma_site.status_table(mut view, wasm_url, props)` embeds a single interactive table in a `web.View<web.NoMsg>`. Use a trusted module URL from `site.add_asset`, include the shared component stylesheet and pass `plasma_components.Props`. Every supplied row appears in the public page state even when a filter hides it. Only pass data approved for public access. Leave `links` false on a static host.
+- `plasma_site.add_pages(mut site)` adds both pages and their named assets to a `web_build.Site`. You can register more documents and call `site.build()` once. See [the subpath test](pages_tests.blood).
+- `plasma_site.status_css(props)` generates rules for a single table. Include these after the component and site styles. The selectors use numeric positions so changing the projects requires a rebuild.
+- `plasma_site.status_table(mut view, wasm_url, move props)` renders the same `plasma_components.Props` in a `web.View<web.NoMsg>`. Use the module URL from `site.add_asset` and add the filter module as shown in `page`. Every row is public in both the document and the page state, including rows hidden by a filter. Only pass data approved for public access. Leave `links` false on a static host.
 
-To rebuild directly from an edited, prepared workspace, use a fresh output directory. The native exporter accepts the origin and output directory as positional arguments. It never removes stale files or replaces an occupied directory. A write error can leave a partial directory, so use the bridge for staged replacements.
+To rebuild directly from an edited, prepared workspace, use a fresh output directory. The native exporter accepts the origin, output directory and optional base path as positional arguments. It never removes stale files or replaces an occupied directory. A write error can leave a partial directory, so use the bridge for staged replacements.
 
 ```sh
 cd /tmp/plasma-static
@@ -39,4 +40,16 @@ blood build plasma_site.main -o target/export-site
 ./target/export-site https://studio.example target/preview
 ```
 
-`web_build` fingerprints the studio mark, then `rewrite_css_urls` updates its reference before the combined stylesheet receives its own fingerprint. Keep both licence notices and the complete `assets/` directory with the pages. The build also writes `sitemap.xml`, `robots.txt`, `_headers` and `build-manifest.json`. The manifest maps logical names to URLs and gives uncompressed HTML and runtime JavaScript bytes per page. It excludes WebAssembly from the JavaScript count. Only the fingerprinted assets are suitable for immutable caching.
+`web_build` fingerprints the studio mark, then `rewrite_css_urls` updates its reference before the combined stylesheet receives its own fingerprint. Keep both licence notices and the complete `assets/` directory with the pages. The build also writes `sitemap.xml`, `robots.txt`, `_headers` and `build-manifest.json`. The manifest maps logical names to URLs and gives uncompressed HTML and runtime JavaScript bytes per page. The JavaScript count covers the DOM runtime alone. Measure the additional `filters.js` module and WebAssembly separately. Only the fingerprinted assets are suitable for immutable caching.
+
+## Mount the sample under an existing site
+
+From the prepared workspace, generate directly into the chosen subdirectory.
+
+```sh
+./target/export-site https://studio.example target/public/tide /tide
+```
+
+Serve `target/public` as the site root. The two pages live at `/tide/` and `/tide/folio/`. The third argument accepts slash-separated segments containing ASCII letters, digits, underscores or hyphens, with one leading slash and no trailing slash. `Site.for_subpath` prefixes navigation, assets, canonical links and the sitemap. It leaves the host’s `robots.txt`, `_headers` and build manifest alone.
+
+From Plasma’s `integrations/blood-web` directory, run `python3 tests/browser.py --dist /tmp/plasma-static/target/public --base-path /tide` to check the mounted copy in Chromium, Firefox and WebKit. The tests exercise mouse and keyboard input, delayed scripts, blocked assets and invalid WebAssembly.

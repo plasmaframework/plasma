@@ -4,11 +4,12 @@ priv struct Assets {
     mark: str
     css: str
     wasm: str
+    filters: str
     web_licence: str
     plasma_licence: str
 }
 
-priv fn read_css(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn read_text(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     let bytes = std.sys.Fs.read(path)?
     std.text.from_utf8(bytes) catch { _ => fail std.sys.io(.Invalid, path) }
 }
@@ -17,17 +18,25 @@ priv fn read_css(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError 
 /// come from the caller's site, including links within a subpath export.
 pub fn add_pages(mut site: web_build.Site) -> () needs { std.sys.Fs } fails { std.sys.IoError } {
     // web_build treats a missing runtime as optional. This page needs it.
-    for path in [site.runtime_file.clone(), "LICENSE", "PLASMA-LICENSE", "site/styles.css", "site/mark.svg",
+    for path in [site.runtime_file.clone(), "LICENSE", "PLASMA-LICENSE", "site/styles.css", "site/mark.svg", "site/filters.js",
         "components/status.css", "target/components.wasm"] {
         let file = std.sys.Fs.stat(path)?
         if !(file.kind is .File) || file.len == 0 { fail std.sys.io(.Invalid, path) }
     }
 
     let mark = site.add_asset("mark.svg", "site/mark.svg")?
-    let style = read_css("site/styles.css")?
-    let table = read_css("components/status.css")?
+    let style = read_text("site/styles.css")?
+    let table = read_text("components/status.css")?
     let combined = web_build.rewrite_css_urls(style, "./mark.svg", mark)
-    let css = site.add_asset_bytes("styles.css", std.bytes.of_str("$table\n$combined"))
+    let rules = status_css(example_projects())
+    let css = site.add_asset_bytes("styles.css", std.bytes.of_str("$table\n$combined\n$rules"))
+
+    // The runtime is registered automatically by web_build. Import that same
+    // content-addressed module from the neighbouring enhancement asset.
+    let runtime = std.sys.Fs.read(site.runtime_file)?
+    let dom = web_build.hashed_filename("blood-dom.js", web.content_hash(runtime))
+    let module = read_text("site/filters.js")?.replace("./blood-dom.js", "./$dom")
+    let filters = site.add_asset_bytes("filters.js", std.bytes.of_str(module))
     let bytes = std.sys.Fs.read("target/components.wasm")?
     let header: [u8; 8] = [0, 'a', 's', 'm', 1, 0, 0, 0]
     if !std.bytes.starts_with(bytes, header) || bytes.len() == 8 {
@@ -36,7 +45,7 @@ pub fn add_pages(mut site: web_build.Site) -> () needs { std.sys.Fs } fails { st
     let wasm = site.add_asset_bytes("components.wasm", move bytes)
     let plasma_licence = site.add_asset("plasma.txt", "PLASMA-LICENSE")?
     let web_licence = site.add_asset("blood-web.txt", "LICENSE")?
-    let assets = Assets { mark, css, wasm, plasma_licence, web_licence }
+    let assets = Assets { mark, css, wasm, filters, plasma_licence, web_licence }
     site.add_page("/", page(site, assets, false))
     site.add_page("/folio/", page(site, assets, true))
 }
@@ -44,7 +53,7 @@ pub fn add_pages(mut site: web_build.Site) -> () needs { std.sys.Fs } fails { st
 priv fn page(site: web_build.Site, assets: Assets, projects: bool) -> web.Document {
     let heading = if projects { "Projects" } else { "This week at Tide" }
     let description = if projects {
-        "A read-only Folio sample. Filtering by status needs JavaScript and WebAssembly."
+        "Choose a status to filter the projects in this read-only Folio sample."
     } else {
         "Cove’s packaging is ready for review. We’re now testing the Harbour identity on signs around the waterfront."
     }
@@ -56,6 +65,7 @@ priv fn page(site: web_build.Site, assets: Assets, projects: bool) -> web.Docume
     head.view_transitions = false
     head.favicon_svg(assets.mark)
     head.stylesheet(assets.css)
+    if projects { head.module_script(assets.filters) }
 
     let v = web.View.new<web.NoMsg>()
     v.header { v =>
@@ -106,16 +116,6 @@ priv fn note(mut v: web.View<web.NoMsg>, title: str, text: str) {
         v.summary { v => v.text(title) }
         v.p { v => v.text(text) }
     }
-}
-
-/// Render the same typed state and view as the browser. All fields, including
-/// hidden rows, become public in data-bw-state.
-pub fn status_table(mut v: web.View<web.NoMsg>, wasm: str, props: plasma_components.Props) {
-    v.island_of<web.NoMsg, plasma_components.State, plasma_components.Msg>(
-        web.IslandSpec { name: "status", src: wasm.clone(), trigger: .Interact, state: std.json.encode(props) },
-        plasma_components.init,
-        plasma_components.draw,
-    )
 }
 
 // Deliberately independent of the editor, its environment and its database.

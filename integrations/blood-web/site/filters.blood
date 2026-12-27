@@ -1,0 +1,103 @@
+/// Native controls stay usable before, during and after island adoption.
+namespace plasma_site
+
+priv struct Choice {
+    label: str
+    count: u64
+    positions: Vec<str> = []
+}
+
+// Match the component's order, including the separate "All" choice.
+// Only numeric positions ever appear in generated CSS.
+priv fn choices(props: plasma_components.Props) -> Vec<Choice> {
+    let items: Vec<Choice> = [Choice { label: "All", count: props.rows.len() }]
+    let index: Map<str, u64> = Map.new()
+    for i in 0..props.rows.len() {
+        let name = props.rows[i].status
+        let slot = index.lookup(name) ?? items.len()
+        if slot == items.len() {
+            let label = if name.is_empty() { "No status" } else if name == "All" || name == "No status" {
+                "Status “$name”"
+            } else { name.clone() }
+            index.insert(name.clone(), slot)
+            items.push(Choice { label, count: 0 })
+        }
+        items[slot].count += 1
+        items[slot].positions.push(":nth-child(${i + 1})")
+    }
+    items
+}
+
+/// Include these rules after styles.css for one public table on a page.
+pub fn status_css(props: plasma_components.Props) -> str {
+    let items = choices(props)
+    let css = ""
+    for i in 0..items.len() {
+        let selected = ".project-table:has(input[value=\"$i\"]:checked)"
+        css.push("$selected [data-total=\"$i\"] { display:inline }\n")
+        if i > 0 {
+            let positions = std.text.join(items[i].positions, ",")
+            css.push("$selected [data-bw-island]:not([data-bw-hydrated]) tbody tr:not($positions) { display:none }\n")
+        }
+    }
+    css
+}
+
+/// All fields are public, including rows hidden by the selected filter.
+pub fn status_table(mut v: web.View<web.NoMsg>, wasm: str, move props: plasma_components.Props) {
+    let items = choices(props)
+    let total = props.rows.len()
+    let selected = 0u64
+    if props.filter is .Some(wanted) {
+        let seen: Set<str> = Set.new()
+        for row in props.rows {
+            seen.insert(row.status.clone())
+            if row.status == wanted { selected = seen.len(); break }
+        }
+    }
+    // Every row must exist in the original HTML to support offline filtering.
+    props.filter = .None
+    let state = std.json.encode(props)
+    v.div { v =>
+        v.class("project-table plasma-status")
+        if total > 0 {
+            v.div { v =>
+                v.class("project-choices")
+                v.role("radiogroup")
+                v.aria_label("Filter by status")
+                for i in 0..items.len() {
+                    let item = items[i]
+                    v.label { v =>
+                        v.input { v =>
+                            v.type_attr("radio")
+                            v.attr("name", "status")
+                            v.attr("value", "$i")
+                            v.attr("autocomplete", "off")
+                            v.aria_label(item.label)
+                            if i == selected { v.attr("checked", "") }
+                        }
+                        v.text(item.label)
+                        v.span { v => v.text("${item.count}") }
+                    }
+                }
+            }
+            v.p { v =>
+                v.class("project-count plasma-count")
+                v.role("status")
+                for i in 0..items.len() {
+                    v.span { v =>
+                        v.data("total", "$i")
+                        if total == 1 { v.text("1 record") }
+                        else if i == 0 { v.text("$total records") }
+                        else { v.text("${items[i].count} of $total records") }
+                    }
+                }
+            }
+        }
+        v.island_of<web.NoMsg, plasma_components.State, plasma_components.Msg>(
+            web.IslandSpec { name: "status", src: wasm.clone(), trigger: .Manual, state: state.clone() },
+            plasma_components.init,
+            plasma_components.draw,
+        )
+    }
+}

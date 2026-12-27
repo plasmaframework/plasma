@@ -1,6 +1,6 @@
 # Optional Blood Web integration
 
-Plasma can use [Blood Web at 328759da](https://github.com/anomalyco/blood-web/tree/328759dad33720f41270fd8295c7d2e09df8872e) for native HTML, interactive islands and static sites. The normal Plasma workspace, package locks, CLI, starters and hosted Studio have no dependency on this add-on. Use a CLI built from this checkout for the enhanced Folio example.
+Plasma can use [Blood Web at 328759da](https://github.com/anomalyco/blood-web/tree/328759dad33720f41270fd8295c7d2e09df8872e) for native HTML, interactive islands and static sites. [Walk through the tutorial](https://plasmaweb.dev/blood-web/) or [filter the public sample](https://plasmaweb.dev/tide/folio/). The normal Plasma workspace, package locks, CLI, starters and hosted Studio have no dependency on this add-on. Use the Plasma v0.1.0-alpha.4 CLI with the matching source checkout for the enhanced Folio example.
 
 | Task | Implementation |
 | --- | --- |
@@ -66,7 +66,7 @@ Use `fragment(v)` for an existing template, `html(head, v, status)` for a whole 
 python3 bridge.py build "$work" --origin https://studio.example --worker
 ```
 
-Serve only `$work/dist/`. Omit `--worker` for a plain [static export](site/README.md). The bridge stages the export and checks the previous output against `target/dist.sha256` before replacing it. Move modified exports aside. The first page has no scripts. At `/folio/`, Blood Web renders all four rows at build time, prefetches WASM on pointer entry and hydrates on interaction. The first click applies the filter. The original records remain readable if a module fails. With scripting enabled and a failed download, filter buttons can remain visible and inactive.
+Serve only `$work/dist/`. Omit `--worker` for a plain [static export](site/README.md). The bridge stages the export and checks the previous output against `target/dist.sha256` before replacing it. Move modified exports aside. The first page has no scripts. At `/folio/`, Blood Web renders all four rows at build time. Native radio controls and CSS filter them immediately, even with scripting disabled. On the first selection the browser can load the WASM module and adopt the existing rows. If a module fails, the same controls still filter the records. Select **All** to restore the table.
 
 The [Worker adapter](worker/README.md) serves only the public routes and hashed assets. It returns 404 for private paths and 405 for writes. Building it never deploys it. Only the separate Cloudflare packaging check uses npm. Do not put a native workspace, private data or account configuration under the public directory.
 

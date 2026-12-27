@@ -3,7 +3,7 @@ namespace plasma_site
 test "a caller can add other pages and mount both examples under a subpath" {
     provide { std.sys.MemFs } {
         for dir in ["site", "target", "components", "js"] { std.sys.Fs.make_dir_all(dir)? }
-        for path in ["PLASMA-LICENSE", "LICENSE", "js/blood-dom.min.js", "components/status.css", "site/mark.svg"] {
+        for path in ["PLASMA-LICENSE", "LICENSE", "js/blood-dom.min.js", "site/filters.js", "components/status.css", "site/mark.svg"] {
             std.sys.write_text(path, path)?
         }
         std.sys.write_text("site/styles.css", "a{background:url(./mark.svg)}")?
@@ -43,4 +43,28 @@ test "the island escapes public fields in both the document and its encoded stat
     assert markup.contains("aria-label=\"Work &amp; plans\"")
     assert markup.contains("data-filter=\"Review &quot;one&quot;\"")
     assert !markup.contains("<script>") && !markup.contains("href=")
+}
+
+test "static choices group repeated statuses and keep arbitrary text out of CSS" {
+    let status = "Review </style>"
+    let props = plasma_components.Props {
+        label: "Work",
+        filter: .Some(status.clone()),
+        rows: [
+            plasma_components.Row { id: "a", title: "First", status: status.clone() },
+            plasma_components.Row { id: "b", title: "Second", status: "" },
+            plasma_components.Row { id: "c", title: "Third", status: status.clone() },
+            plasma_components.Row { id: "d", title: "Fourth", status: "All" },
+        ],
+    }
+    let css = status_css(props)
+    assert css.contains("tr:not(:nth-child(1),:nth-child(3))")
+    assert !css.contains("Review") && !css.contains("</style>")
+    let v = web.View.new<web.NoMsg>()
+    status_table(mut v, "/components.wasm", move props)
+    let markup = v.render_html(.Static)
+    assert markup.contains("aria-label=\"Review &lt;/style&gt;\" checked")
+    assert markup.contains("2 of 4 records")
+    assert markup.contains("No status") && markup.contains("Status “All”")
+    assert markup.contains("data-row=\"b\"") && markup.contains("data-row=\"d\"")
 }

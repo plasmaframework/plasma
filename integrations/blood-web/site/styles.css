@@ -88,6 +88,44 @@ footer span { margin-right: auto; }
 @media (max-width: 28rem) {
   footer span { width: 100%; }
 }
-@media (scripting: none), print {
-  [data-bw-island] .plasma-filters { display: none; }
+
+/* The same native controls drive both the static table and the island. */
+.project-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
+.project-choices label {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 6px 11px;
+  border: 1px solid var(--ps-edge);
+  border-radius: 8px;
+  font-weight: 600;
+}
+.project-choices input {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  cursor: pointer;
+}
+.project-choices label:hover { background: var(--ps-tint); }
+.project-choices label:has(:focus-visible) { outline: 2px solid var(--ps-focus); outline-offset: 2px; }
+.project-choices label:has(:checked) { background: #10294a; border-color: #386bb0; color: white; }
+.project-choices span { color: var(--ps-muted); font-size: .9em; font-variant-numeric: tabular-nums; }
+.project-choices label:has(:checked) span { color: #ffac5c; }
+@media (forced-colors: active) {
+  .project-choices label:has(:checked) { border: 3px double Highlight; }
+}
+
+.project-table [data-bw-island] .plasma-filters,
+.project-table:has(.project-choices) [data-bw-island]:not([data-bw-hydrated]) .plasma-count,
+.project-table:has([data-bw-hydrated]) .project-count,
+.project-count span { display: none; }

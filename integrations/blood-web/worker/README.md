@@ -31,7 +31,7 @@ npm --prefix "$work/worker" run build
 node tests/worker.mjs "$work" --preview
 ```
 
-The preview check starts a temporary loopback `workerd`, compares the ten
+The preview check starts a temporary loopback `workerd`, compares the eleven
 public files with the export, and checks cache validation, redirects,
 missing files and rejected requests. For the Playwright checks, run
 `npm --prefix "$work/worker" run preview` in one terminal and

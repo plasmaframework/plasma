@@ -17,7 +17,7 @@ ASSETS = {
     "plasma.txt": "PLASMA-LICENSE",
     "blood-web.txt": "LICENSE",
 }
-INPUTS = (*ASSETS.values(), "site/styles.css", "components/status.css")
+INPUTS = (*ASSETS.values(), "site/styles.css", "components/status.css", "site/filters.js")
 ORIGIN = "https://studio.example:8443"
 
 
@@ -30,7 +30,7 @@ def check_build(root, output, origin, report):
     files = snapshot(root / output)
     manifest = json.loads(files["build-manifest.json"])
     assets = manifest["assets"]
-    assert assets.keys() == {*ASSETS, "styles.css"}
+    assert assets.keys() == {*ASSETS, "styles.css", "filters.js"}
     assert manifest["base_path"] == "" and manifest["runtime"] == assets["blood-dom.js"]
     assert files.keys() == {
         "index.html", "folio/index.html", "build-manifest.json", "_headers",
@@ -47,6 +47,9 @@ def check_build(root, output, origin, report):
         assert re.fullmatch(rf"/assets/{stem}\.[0-9a-f]{{12}}\.{ext}", url), url
         if name in ASSETS:
             assert files[url[1:]] == (root / ASSETS[name]).read_bytes()
+    dom = Path(manifest["runtime"]).name
+    module = (root / "site/filters.js").read_text().replace("./blood-dom.js", "./" + dom)
+    assert module.encode() == files[assets["filters.js"][1:]]
     css = files[assets["styles.css"][1:]]
     assert assets["mark.svg"].encode() in css and b"./mark.svg" not in css
     assert (root / "components/status.css").read_bytes() in css
@@ -66,8 +69,10 @@ def check_build(root, output, origin, report):
     home = files["index.html"].decode()
     assert 'href="/folio/"' in home and "<script" not in home and ".wasm" not in home
     folio = files["folio/index.html"].decode()
-    assert folio.count("<script") == 1 and f'type="module" src="{manifest["runtime"]}"' in folio
-    assert 'data-bw-island="status"' in folio and 'data-bw-on="interact"' in folio
+    assert folio.count("<script") == 2 and f'type="module" src="{assets["filters.js"]}"' in folio
+    assert folio.count('type="radio"') == 5 and 'role="radiogroup"' in folio
+    assert f'type="module" src="{manifest["runtime"]}"' in folio
+    assert 'data-bw-island="status"' in folio and 'data-bw-on="manual"' in folio
     assert f'data-bw-src="{assets["components.wasm"]}"' in folio and 'href="/p/' not in folio
     props = json.loads(html.unescape(re.search(r'data-bw-state="([^"]+)"', folio)[1]))
     assert not props["links"] and props["label"] == "Projects" and len(props["rows"]) == 4
@@ -108,6 +113,24 @@ def exercise(workspace, root):
     export("https://plasma.example/", "repeat")
     assert snapshot(root / "repeat") == saved
 
+    export(ORIGIN, "out/tide", "/tide")
+    mounted = snapshot(root / "out/tide")
+    assert set(mounted) - {p for p in mounted if p.startswith("assets/")} == {
+        "index.html", "folio/index.html", "sitemap.xml",
+    }
+    for path in ("index.html", "folio/index.html"):
+        page = mounted[path].decode()
+        assert f'href="{ORIGIN}/tide/' in page
+        assert 'href="/tide/"' in page and 'href="/tide/folio/"' in page
+        for url in re.findall(r'(?:href|src)="(/[^"]*)"', page):
+            assert url.startswith("/tide/") and (root / "out" / url[1:]).exists()
+    sitemap = ET.fromstring(mounted["sitemap.xml"])
+    assert [item.text for item in sitemap.iterfind(".//{*}loc")] == [
+        ORIGIN + "/tide/", ORIGIN + "/tide/folio/",
+    ]
+    css = next(data for path, data in mounted.items() if path.endswith(".css"))
+    assert ("/tide" + assets["mark.svg"]).encode() in css
+
     # Rewrite and fingerprint in dependency order. Changing only the mark also
     # invalidates CSS which refers to it, leaving all other asset URLs stable.
     with (root / "site/mark.svg").open("ab") as mark:
@@ -118,6 +141,9 @@ def exercise(workspace, root):
     for value in ("", "/relative", "file:///tmp", "https://user@host", ORIGIN + "/path",
                   ORIGIN + "?draft", ORIGIN + "#notes", ORIGIN + "\nUser-agent: other"):
         export(value, "bad", ok=False)
+        assert not (root / "bad").exists()
+    for value in ("", "tide", "//host", "/tide/", "/tide//example", "/../test", "/tide?", "/a#b", "/a%2fb"):
+        export(ORIGIN, "bad", value, ok=False)
         assert not (root / "bad").exists()
     for path in INPUTS:
         target = root / path
