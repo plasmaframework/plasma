@@ -30,6 +30,8 @@ The [fixture import index](IMPORTS.md) links package paths to the development co
 | [Two levels of relations](NESTED.md) | [59 nested cases](tests/nested.py) across all nine pairs of direct link kinds. Includes nine refusals, four reads after reopening and eight separately recorded differences. | Up to 1,000 parents and 1,000 middle rows. Both levels share a budget of 10,000 returned rows and 16 MiB of fields. No inference, composite keys or through links. |
 | [Ordered lists](FIND-MANY.md) | [32 cases](tests/find_many.py) against Remix `db.findMany` with equality and null filters, mixed sort directions, limits and offsets. Includes five empty lists and six refusals. | Explicit ordering and a 1,000-row cap. Single table, exact names, no relations, column conversions or hooks. |
 | [Primary-key lookups](LOOKUP.md) | [33 cases](tests/lookup.py) against Remix `db.find` and table declarations. Includes named blob keys, nine misses and seven refusals. | Requires a declared SQLite primary key. Two scalar blob differences checked separately. No relations, column conversions, result hooks or general query builder. |
+| [Create one row](KEY-WRITES.md#create-a-row) | [34 cases](tests/key_writes.py) against Remix `db.create` with `returnRow: true`, including 15 refusals. Checks defaults, generated and composite keys, triggers, reference checks and persisted values. | Four differences cover omitted and null keys, an undeclared key and rollback of a trigger’s log. No bulk creation, automatic timestamps, hooks or related rows. |
+| [Primary-key writes](KEY-WRITES.md) | [41 cases](tests/key_writes.py) against Remix `db.update` and `db.delete`, including 15 refusals and two triggers. Each operation checks the stored rows against independent SQL. | A complete, non-null key. Seven separate differences cover extra fields, key edits, nulls and scalar blobs. No bulk changes, automatic timestamps or table hooks. |
 | [SQLite inspection](SCHEMA.md) | [128 calls](tests/schema.py) to `hasTable` and `hasColumn`, including 16 unknown-schema errors. | Main database only. Metadata snapshots are Plasma extensions checked against direct SQL. The native driver refuses the expression-index fixture. |
 | [SQLite migrations](MIGRATIONS.md) | [50 calls in UTC](tests/migrations.py), including 12 refusals. Both drivers reopen independent journal files and alternate on a shared third file. Checks cover planning, targets, drift, recovery, down scripts, timestamps and batch IDs. | Four separate status reads check how Remix interprets UTC text in Sydney. Explicit decimal IDs and transactional SQL. No directory discovery, migration registry, reset command or network dialect. |
 | [Packages](PACKAGES.md) | Selected Fetch and SQLite workflows and the seven-lesson Cirrus app, including invalid inputs, [date ranges across archive restarts](tests/history_windows.py) and journal writes. | The database layer exposes bound SQLite statements. A complete table API, schema generation and network database adapters remain separate work. |
@@ -72,6 +74,7 @@ python -B tests/sessions.py
 python -B tests/migrations.py
 python -B tests/schema.py
 python -B tests/lookup.py
+python -B tests/key_writes.py
 python -B tests/find_many.py
 python -B tests/counts.py
 python -B tests/predicates.py

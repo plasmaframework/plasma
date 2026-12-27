@@ -136,6 +136,14 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 [Read by primary key](LOOKUP.md) with `db.find(lookup, key)`. Prepare the lookup once with `table.lookup()` on an inspected table. Supply a scalar for one key column or named fields for a composite key. The lookup reuses the bound statement path and returns an optional row.
 
+### Create a row
+
+[Create a row](KEY-WRITES.md#create-a-row) with `db.create(table, values)`. Pass an empty list for SQLite defaults. The returned row contains the generated key and the statement’s values before any `AFTER` triggers. A missing or null key rolls back the operation.
+
+### Update or delete a row
+
+[Write by primary key](KEY-WRITES.md) with `db.update_by_key(table, key, changes)` or `db.delete_by_key(table, key)`. Supply the complete declared key and choose the fields the caller may change. An update returns the statement’s row or reports an error. Deleting a missing row returns false.
+
 ### List matching rows
 
 [Read a bounded page](FIND-MANY.md) with `db.find_many(table, page)`. Set an explicit order. Add equality filters, [predicates](PREDICATES.md), a limit and an offset as needed. End the order with a unique field to break ties.

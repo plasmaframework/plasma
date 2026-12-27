@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 37 fixtures import **44 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 38 fixtures import **44 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -25,6 +25,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-frames.mjs](framework/parity/blood-frames.mjs) | [frames.py](tests/frames.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
 | [blood-hot.mjs](framework/parity/blood-hot.mjs) | [hot.py](tests/hot.py) | `remix/assets` | 0 |
 | [blood-json-actions.mjs](framework/parity/blood-json-actions.mjs) | [json_actions.py](tests/json_actions.py) | `remix/middleware/form-data`, `remix/router` | 0 |
+| [blood-key-writes.mjs](framework/parity/blood-key-writes.mjs) | [key_writes.py](tests/key_writes.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-listbox.mjs](framework/parity/blood-listbox.mjs) | [listbox.py](tests/listbox.py) | `@remix-run/ui/listbox` | 0 |
 | [blood-lookup.mjs](framework/parity/blood-lookup.mjs) | [lookup.py](tests/lookup.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-migrations.mjs](framework/parity/blood-migrations.mjs) | [migrations.py](tests/migrations.py) | `remix/data-table/migrations`, `remix/data-table/sqlite` | 0 |

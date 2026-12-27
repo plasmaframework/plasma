@@ -1,0 +1,137 @@
+/// Create one row or use a complete primary key to update or delete one.
+namespace plasma.sqlite
+
+// Never take the shape of a write predicate on trust. TableInfo is a
+// public value and the table can also change between inspection and use.
+// Run this check inside the same write transaction as the statement.
+priv fn write_lookup(mut db: Database, table: TableInfo)
+    -> Result<Lookup, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(current) = db.inspect_table(table.name)? else { return .Err("Missing SQLite table") }
+    if current != table { return .Err("SQLite table metadata changed") }
+    let lookup = current.lookup()?
+    if lookup.columns.len() > 128 { return .Err("Expected 1 to 128 primary key columns") }
+    .Ok(move lookup)
+}
+
+// Named reads allow additional fields. Writes reject them so a caller
+// cannot mistake an ignored field for an ownership or version check.
+priv fn append_write_key(lookup: Lookup, key: Key, mut sql: str, mut params: Vec<Value>) -> Result<(), str> {
+    let width = lookup.columns.len()
+    match key {
+        .Scalar(value) => {
+            if width != 1 { return .Err("Composite primary keys require named values") }
+            if value is .Null { return .Err("Cannot write with a null key") }
+            params.push(value.clone())
+        }
+        .Named(fields) => {
+            if fields.len() > width { return .Err("Unexpected key fields") }
+            for column in lookup.columns {
+                let found = false
+                for pair in fields {
+                    if pair.0 != column { continue }
+                    if found { return .Err("Duplicate key field") }
+                    if pair.1 is .Null { return .Err("Cannot write with a null key") }
+                    params.push(pair.1.clone())
+                    found = true
+                }
+                if !found { return .Err("Missing key field $column") }
+            }
+        }
+    }
+    for i in 0..width {
+        sql.push(if i == 0 { " WHERE " } else { " AND " })
+        group_boundary(mut sql, width, i, "(")
+        let name = schema_identifier(lookup.columns[i])?
+        sql.push("${lookup.source}.$name = ?")
+        group_boundary(mut sql, width, i + 1, ")")
+    }
+    .Ok(())
+}
+
+priv fn write_column(table: TableInfo, field: str, mut seen: Map<str, bool>, creating: bool) -> Result<str, str> {
+    if seen.lookup(field).is_some() {
+        return .Err(if creating { "Duplicate insert column" } else { "Duplicate update column" })
+    }
+    for column in table.columns {
+        if column.name != field { continue }
+        if !creating && column.primary_key != 0 { return .Err("Cannot update a primary key column") }
+        let _ = seen.put(field.clone(), true)
+        return schema_identifier(column.name)
+    }
+    .Err(if creating { "Unknown insert column" } else { "Unknown update column" })
+}
+
+/// Insert one row. Omitted columns use SQLite defaults. Validate the
+/// returned key after defaults and INTEGER PRIMARY KEY generation, before
+/// committing. Like update_by_key, this returns the row before AFTER triggers.
+pub fn Database.create(mut db: Database, table: TableInfo, values: [(str, Value)])
+    -> Result<Row, str> needs { std.sys.Fs, std.sys.Clock } {
+    if values.len > 128 { return .Err("Insert exceeds 128 fields") }
+    db.transaction_immediate() { mut tx =>
+        let lookup = write_lookup(mut tx, table)?
+        let sql = "INSERT OR ABORT INTO main.${lookup.source}"
+        let params: Vec<Value> = []
+        if values.len == 0 {
+            sql.push(" DEFAULT VALUES")
+        } else {
+            let seen: Map<str, bool> = Map.new()
+            let slots = ""
+            sql.push(" (")
+            for pair in values {
+                let name = write_column(table, pair.0, mut seen, true)?
+                if !params.is_empty() { sql.push(", "); slots.push(", ") }
+                sql.push(name)
+                slots.push("?")
+                params.push(pair.1.clone())
+            }
+            sql.push(") VALUES ($slots)")
+        }
+        sql.push(" RETURNING *")
+        let .Some(row) = tx.one(sql, params)? else { return .Err("No row returned by insert") }
+        for name in lookup.columns {
+            let .Some(value) = row.get(name) else { return .Err("Missing inserted key column") }
+            if value is .Null { return .Err("Inserted key contains null") }
+        }
+        .Ok(move row)
+    }
+}
+
+/// Return the statement's row before AFTER triggers. A missing row, an
+/// ambiguous match or an unreadable result fails the entire operation.
+pub fn Database.update_by_key(mut db: Database, table: TableInfo, key: Key, changes: [(str, Value)])
+    -> Result<Row, str> needs { std.sys.Fs, std.sys.Clock } {
+    if changes.len == 0 { return .Err("Update requires at least one change") }
+    if changes.len > 128 { return .Err("Update exceeds 128 changes") }
+    db.transaction_immediate() { mut tx =>
+        let lookup = write_lookup(mut tx, table)?
+        // Do not replace a neighbouring row on a uniqueness conflict.
+        let sql = "UPDATE OR ABORT main.${lookup.source} SET "
+        let params: Vec<Value> = []
+        let seen: Map<str, bool> = Map.new()
+        for pair in changes {
+            let name = write_column(table, pair.0, mut seen, false)?
+            if !params.is_empty() { sql.push(", ") }
+            sql.push("$name = ?")
+            params.push(pair.1.clone())
+        }
+        append_write_key(lookup, key, mut sql, mut params)?
+        sql.push(" RETURNING *")
+        let .Some(row) = tx.one(sql, params)? else { return .Err("No row updated for primary key") }
+        .Ok(move row)
+    }
+}
+
+/// Return true for one directly deleted row and false for no match.
+/// Cascades and triggers are part of the same transaction.
+pub fn Database.delete_by_key(mut db: Database, table: TableInfo, key: Key)
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    db.transaction_immediate() { mut tx =>
+        let lookup = write_lookup(mut tx, table)?
+        let sql = "DELETE FROM main.${lookup.source}"
+        let params: Vec<Value> = []
+        append_write_key(lookup, key, mut sql, mut params)?
+        let count = tx.execute(sql, params)?
+        if count < 0 || count > 1 { return .Err("Expected at most one deleted row") }
+        .Ok(count == 1)
+    }
+}

@@ -1,0 +1,67 @@
+/// Run one operation in the generated SQLite app with an independent connection.
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, text: Option<str>, number: Option<i64>, real: Option<f64>, blob: Option<Vec<u8>> }
+
+@derive(std.Json)
+struct Probe { name: str, create: bool, named: bool, keys: Vec<Field>, remove: bool, changes: Vec<Field> }
+
+@derive(std.Json)
+struct Answer { row: Option<Vec<Field>> = .None, removed: Option<bool> = .None, error: Option<str> = .None }
+
+fn input(field: Field) -> plasma.sqlite.Value {
+    if field.text is .Some(text) { return .Text(text.clone()) }
+    if field.number is .Some(n) { return .Int(n) }
+    if field.real is .Some(real) { return .Real(real) }
+    if field.blob is .Some(bytes) { return .Blob(bytes.clone()) }
+    .Null
+}
+
+fn pairs(items: [Field]) -> Vec<(str, plasma.sqlite.Value)> {
+    let fields: Vec<(str, plasma.sqlite.Value)> = []
+    for field in items { fields.push((field.name.clone(), input(field))) }
+    move fields
+}
+
+fn exercise(mut db: plasma.sqlite.Database, probe: Probe) -> Result<Answer, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(info) = db.inspect_table(probe.name)? else { return .Err("Fixture missing") }
+    let row = if probe.create {
+        db.create(info, pairs(probe.changes))?
+    } else {
+        let key: plasma.sqlite.Key = if probe.named { .Named(pairs(probe.keys)) } else { .Scalar(input(probe.keys[0])) }
+        if probe.remove {
+            let deleted = db.delete_by_key(info, key)?
+            return .Ok(Answer { removed: .Some(deleted) })
+        }
+        db.update_by_key(info, key, pairs(probe.changes))?
+    }
+    let fields: Vec<Field> = []
+    for i in 0..row.columns.len() {
+        let value = row.values[i]
+        let blob: Option<Vec<u8>> = if value is .Blob(bytes) { .Some(bytes.clone()) } else { .None }
+        fields.push(Field { name: row.columns[i].clone(), text: value.as_str(),
+                            number: value.as_i64(), real: value.as_f64(), blob: move blob })
+    }
+    .Ok(Answer { row: .Some(move fields) })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".key-write-test") ?? false) ||
+            !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
+        let parsed: Option<Probe> = try std.json.decode<Probe>(args[0])
+        let .Some(probe) = move parsed else { return 3 }
+        let options = plasma.sqlite.Options { foreign_keys: true }
+        let .Ok(db) = plasma.sqlite.Database.open_with("fixture.sqlite", options) else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let answer = match exercise(mut db, probe) {
+            .Ok(value) => move value,
+            .Err(reason) => Answer { error: .Some(reason.clone()) },
+        }
+        if db.is_in_transaction() { return 5 }
+        if (try std.sys.Stdio.write_out(std.json.encode(answer))) is .Err(_) { return 6 }
+        0
+    }
+}
