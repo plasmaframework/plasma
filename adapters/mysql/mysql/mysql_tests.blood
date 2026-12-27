@@ -1,0 +1,55 @@
+namespace plasma.mysql
+
+test "Verified MySQL requires a CA and development connections require exact loopback" {
+    let config = Config { host: "db.invalid", user: "notes", password: "example", database: "notebook" }
+    assert config.tls == .Verify
+    assert validate(config, Options {}).is_err()
+    config.ca_file = "/example/trust.pem"
+    assert validate(config, Options {}).is_ok()
+    config.tls = .LocalLoopback
+    assert validate(config, Options {}).is_err()
+    config.host = "localhost"
+    assert validate(config, Options {}).is_err()
+    config.host = "127.0.0.1"
+    assert validate(config, Options {}).is_ok()
+    assert validate(config, Options { max_rows: 0 }).is_err()
+    assert validate(config, Options { max_result_bytes: 16_777_217 }).is_err()
+    assert validate(config, Options { max_result_bytes: 0 }).is_err()
+    assert validate(config, Options { lock_timeout_seconds: 0 }).is_err()
+    config.timeout_seconds = 121
+    assert validate(config, Options {}).is_err()
+    config.timeout_seconds = 10
+    config.tls = .Verify
+    assert validate(config, Options {}).is_err()
+}
+
+test "MySQL transaction control and implicit DDL commits stay outside callbacks" {
+    assert statement("-- note\r\n/* comment */ sEleCt 1", true).is_ok()
+    assert statement("WITH data AS (SELECT 1) SELECT * FROM data", true).is_ok()
+    for sql in ["", "/*", ";select 1", "BEGIN", "/* c */ COMMIT", "/*! COMMIT */ SELECT 1",
+                "-- c\nABORT", "END", "SAVEPOINT x", "RELEASE x", "ROLLBACK", "LOCK TABLES t WRITE",
+                "START TRANSACTION", "SET autocommit=0", "USE other", "CALL proc()", "SELECT \0"] {
+        assert statement(sql, false).is_err()
+    }
+    for sql in ["CREATE TABLE t(i int)", "DROP TABLE t", "ALTER TABLE t ADD j int", "TRUNCATE t"] {
+        assert statement(sql, false).is_ok()
+        assert statement(sql, true).is_err()
+    }
+}
+
+test "MySQL identifiers retain dots and backticks as data and reject truncated names" {
+    assert qualified("A.B", "In`box") == .Ok("`A.B`.`In``box`")
+    assert identifier("").is_err()
+    assert identifier("bad\nname").is_err()
+    assert identifier("name\0").is_err()
+    assert identifier("name ").is_err()
+    assert identifier(std.text.repeat("x", 64)).is_ok()
+    assert identifier(std.text.repeat("x", 65)).is_err()
+}
+
+test "MySQL errors distinguish arity and result shape without revealing the statement" {
+    assert check(0).is_ok()
+    assert check(1062) == .Err("MySQL 1062")
+    assert check(-4) == .Err("Incorrect MySQL parameter count")
+    assert check(-8) == .Err("Expected execute for writes or query for result sets")
+}

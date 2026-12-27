@@ -1,0 +1,122 @@
+/// MySQL values are owned by the caller after the query returns.
+namespace plasma.mysql
+
+pub enum Value { Null, Text(str), Int(i64), Bool(bool), Real(f64), Blob(Vec<u8>) }
+
+pub fn Value.as_str(value: Value) -> Option<str> {
+    match value { .Text(s) => .Some(s.clone()), _ => .None }
+}
+
+pub fn Value.as_i64(value: Value) -> Option<i64> {
+    match value { .Int(n) => .Some(n), _ => .None }
+}
+
+pub fn Value.as_bool(value: Value) -> Option<bool> {
+    match value { .Bool(flag) => .Some(flag), _ => .None }
+}
+
+pub fn Value.as_f64(value: Value) -> Option<f64> {
+    match value { .Real(n) => .Some(n), _ => .None }
+}
+
+/// Preserve result order and duplicate names. get returns the first match.
+pub struct Row {
+    pub columns: Vec<str>,
+    pub values: Vec<Value>,
+}
+
+pub fn Row.get(row: Row, name: str) -> Option<view Value> from { row } {
+    for i in 0..row.columns.len() {
+        if row.columns[i] == name { return row.values.get_view(i) }
+    }
+    .None
+}
+
+fn bindings(h: Handle, values: [Value]) -> Result<(), str> needs { Native } {
+    for value in values {
+        let code = match value {
+            .Null => Native.bind(h, 0, 0, 0.0, [])
+            .Text(text) => Native.bind(h, 1, 0, 0.0, text)
+            .Int(n) => Native.bind(h, 2, n, 0.0, [])
+            .Bool(flag) => Native.bind(h, 3, if flag { 1i64 } else { 0i64 }, 0.0, [])
+            .Real(n) => Native.bind(h, 4, 0, n, [])
+            .Blob(bytes) => Native.bind(h, 5, 0, 0.0, bytes)
+        }
+        check(code)?
+    }
+    .Ok(())
+}
+
+priv fn decode(kind: u32, move data: Vec<u8>) -> Result<Value, str> {
+    if kind == 5 { return .Ok(.Blob(move data)) }
+    // An untyped "SELECT ?" can retain textual metadata after a BLOB bind.
+    // Preserve unrepresentable wire bytes rather than losing the value.
+    let text = std.text.from_utf8(data) catch {
+        std.Malformed { .. } => {
+            if kind == 1 { return .Ok(.Blob(move data)) }
+            return .Err("Invalid MySQL numeric encoding")
+        }
+    }
+    if kind == 2 || kind == 3 {
+        let n = std.num.parse_i64(text) catch {
+            std.Overflow { .. } => return .Ok(.Text(move text))
+            _ => return .Err("Invalid MySQL integer")
+        }
+        if kind == 3 && (n == 0 || n == 1) { return .Ok(.Bool(n == 1)) }
+        return .Ok(.Int(n))
+    }
+    // Preserve DECIMAL precision. JSON and temporal types retain server text.
+    .Ok(.Text(move text))
+}
+
+priv fn read(h: Handle, column: u32, name: u32, size: i64, mut budget: u64)
+    -> Result<Vec<u8>, str> needs { Native } {
+    if size < 0 { return .Err("Malformed MySQL column length") }
+    let length = size.to_u64()
+    if length > budget { return .Err("MySQL result byte limit exceeded") }
+    budget -= length
+    let bytes = Vec.filled(length, 0u8)
+    check(Native.copy(h, column, name, mut bytes))?
+    .Ok(move bytes)
+}
+
+// No store_result. Bound the number of rows and check each field length
+// before requesting its bytes from Connector/C.
+fn collect(h: Handle, limits: Options) -> Result<Vec<Row>, str> needs { Native } {
+    let count = Native.fields(h)
+    let names: Vec<str> = []
+    let budget = limits.max_result_bytes
+    for i in 0u32..count {
+        let raw = read(h, i, 1, Native.size(h, i, 1), mut budget)?
+        let name = std.text.from_utf8(raw) catch { _ => return .Err("Invalid MySQL column name") }
+        names.push(move name)
+    }
+    let width = limits.max_result_bytes - budget
+    let rows: Vec<Row> = []
+    loop {
+        let code = Native.fetch(h)
+        if code == 0 { break }
+        if code != 1 { check(code)? }
+        if rows.len() >= limits.max_rows { return .Err("MySQL row limit exceeded") }
+        if rows.len() != 0 {
+            if width > budget { return .Err("MySQL result byte limit exceeded") }
+            budget -= width
+        }
+        let values: Vec<Value> = Vec.with_capacity(names.len())
+        for i in 0u32..count {
+            let size = Native.size(h, i, 0)
+            if size == -1 {
+                values.push(.Null)
+            } else if Native.kind(h, i) == 4 {
+                if budget < 8 { return .Err("MySQL result byte limit exceeded") }
+                budget -= 8
+                values.push(.Real(Native.real(h, i)))
+            } else {
+                let bytes = read(h, i, 0, size, mut budget)?
+                values.push(decode(Native.kind(h, i), move bytes)?)
+            }
+        }
+        rows.push(Row { columns: names.clone(), values: move values })
+    }
+    .Ok(move rows)
+}

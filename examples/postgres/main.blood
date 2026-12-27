@@ -1,0 +1,90 @@
+/// Local example for POSTGRES.md. The test creates a disposable public.notes
+/// table with an integer identity key and unique, non-null text titles.
+namespace app
+
+@derive(std.Json)
+struct Notes {
+    title: str,
+    also: Option<str> = .None,
+}
+
+fn save(mut db: plasma.postgres.Database, notes: Notes, cancelled: || -> bool)
+    -> Result<(), str> needs { std.sys.Net, std.sys.Poll } {
+    db.transaction() { mut tx =>
+        let insert = r#"INSERT INTO public.notes (title) VALUES ($1)"#
+        let _ = tx.execute(insert, [.Text(notes.title.clone())])?
+        if notes.also is .Some(next) { let _ = tx.execute(insert, [.Text(next.clone())])? }
+        if cancelled() { return .Err("Cancelled") }
+        .Ok(())
+    }
+}
+
+fn titles(mut db: plasma.postgres.Database) -> Result<Vec<str>, str> needs { std.sys.Net, std.sys.Poll } {
+    let result: Vec<str> = []
+    for row in db.all("SELECT title FROM public.notes ORDER BY id LIMIT 100", [])? {
+        let .Some(.Text(title)) = row.get("title") else { return .Err("Expected a title") }
+        result.push(title.clone())
+    }
+    .Ok(move result)
+}
+
+fn valid(title: str) -> bool { !title.trim().is_empty() && title.len() <= 120 && !title.contains("\0") }
+
+fn close(move shared: std.sync.Mutex<plasma.postgres.Database>) needs { std.sys.Net, std.sys.Poll } {
+    plasma.postgres.Database.close(std.sync.Mutex.into_inner<plasma.postgres.Database>(move shared))
+}
+
+// One connection shared across requests. Hold the lock for a whole transaction.
+layer Notebook(move shared: std.sync.Mutex<plasma.postgres.Database>): plasma.WorkerApp needs { std.sys.Net, std.sys.Poll } {
+    defer close(move shared)
+
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "list" {
+            let result = std.sync.Mutex.with<plasma.postgres.Database, Result<Vec<str>, str>>(shared) { mut db =>
+                titles(mut db)
+            }
+            let .Ok(rows) = result else { return plasma.text("Cannot read notes", 503) }
+            return plasma.json(rows)
+        }
+        if req.cross_site() { return plasma.text("Forbidden", 403) }
+        let notes = match req.read_json<Notes>() {
+            .Ok(value) => move value,
+            .Err(response) => return move response,
+        }
+        if !valid(notes.title) || (notes.also is .Some(other) && !valid(other)) {
+            return plasma.text("Invalid title", 422)
+        }
+        let result = std.sync.Mutex.with<plasma.postgres.Database, Result<(), str>>(shared) { mut db =>
+            if cancelled() { return .Err("Cancelled") }
+            save(mut db, notes, cancelled)
+        }
+        match result {
+            .Ok(_) => plasma.text("Saved", 201),
+            .Err(reason) if reason == "SQLSTATE 23505" => plasma.text("Title already exists", 409),
+            .Err(_) => plasma.text("Cannot save notes", 503),
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Ok(options) = plasma.ServerOptions.from_env() else { return 1 }
+        let .Some(url) = std.sys.Env.var("PLASMA_POSTGRES_URL") else {
+            std.sys.Stdio.eprintln("Set PLASMA_POSTGRES_URL")
+            return 1
+        }
+        let .Ok(db) = plasma.postgres.Database.open(url) else {
+            std.sys.Stdio.eprintln("Cannot open PostgreSQL")
+            return 1
+        }
+        provide { Notebook(std.sync.Mutex.new<plasma.postgres.Database>(move db)) } {
+            let router = plasma.Router.new()
+            router.add("GET", "/notes", "list")
+            router.add("POST", "/notes", "save")
+            match plasma.serve_concurrent(router, "Notebook", "127.0.0.1", options.port) {
+                .Ok(_) => 0,
+                .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+            }
+        }
+    }
+}

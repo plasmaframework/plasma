@@ -1,0 +1,184 @@
+/// Parameterised identity and complete-primary-key operations.
+namespace plasma.mysql
+
+pub enum Key { Scalar(Value), Named(Vec<(str, Value)>) }
+
+// Re-read the metadata after the table has a transaction-scoped metadata lock.
+// Never use a caller-supplied column list as the authority for a write predicate.
+priv fn checked(mut db: Database, info: TableInfo) -> Result<str, str> needs { Native } {
+    let source = qualified(info.schema, info.name)?
+    let _ = db.query("SELECT 1 FROM $source LIMIT 0", [])?
+    let .Some(current) = db.inspect_table(info.name, info.schema)? else { return .Err("Missing MySQL table") }
+    if current != info { return .Err("MySQL table metadata changed") }
+    if info.engine != "InnoDB" { return .Err("Primary key helpers require InnoDB") }
+    if info.primary_key.is_empty() { return .Err("Expected a MySQL primary key") }
+    .Ok(move source)
+}
+
+priv fn column_name(info: TableInfo, field: str, mut seen: Map<str, bool>) -> Result<str, str> {
+    if seen.lookup(field).is_some() { return .Err("Duplicate write column") }
+    seen.insert(field.clone(), true)
+    for column in info.columns {
+        if column.name != field { continue }
+        if column.identity || column.generated { return .Err("Cannot write a generated column") }
+        return identifier(field)
+    }
+    .Err("Unknown write column")
+}
+
+priv fn bind(mut sql: str, mut params: Vec<Value>, value: Value) {
+    params.push(value.clone())
+    sql.push("?")
+}
+
+priv fn predicate(info: TableInfo, key: Key, mut sql: str, mut params: Vec<Value>) -> Result<(), str> {
+    let names = info.primary_key
+    if names.is_empty() || names.len() > 128 { return .Err("Invalid primary key width") }
+    sql.push(" WHERE ")
+    match key {
+        .Scalar(value) => {
+            if names.len() != 1 { return .Err("Expected named composite key") }
+            key_type(info, names[0], value)?
+            sql.push(identifier(names[0])?)
+            sql.push(" = ")
+            bind(mut sql, mut params, value)
+        }
+        .Named(fields) => {
+            if fields.len() != names.len() { return .Err("Expected exactly the primary key fields") }
+            for i in 0..names.len() {
+                if i > 0 { sql.push(" AND ") }
+                sql.push(identifier(names[i])?)
+                sql.push(" = ")
+                let found = false
+                for field in fields {
+                    if field.0 != names[i] { continue }
+                    if found { return .Err("Duplicate key field") }
+                    key_type(info, names[i], field.1)?
+                    bind(mut sql, mut params, field.1)
+                    found = true
+                }
+                if !found { return .Err("Missing key field") }
+            }
+        }
+    }
+    .Ok(())
+}
+
+// Avoid numeric coercion of text keys in MySQL comparisons.
+priv fn key_type(info: TableInfo, field: str, value: Value) -> Result<(), str> {
+    if value is .Null { return .Err("Null key") }
+    for column in info.columns {
+        if column.name != field { continue }
+        let kind = column.declared_type
+        if value is .Int(_) && (kind.starts_with("int") || kind.starts_with("bigint") ||
+            kind.starts_with("mediumint") || kind.starts_with("smallint") || kind.starts_with("tinyint")) {
+            return .Ok(())
+        }
+        if value is .Text(_) && (kind.starts_with("varchar(") || kind.starts_with("char(")) {
+            return .Ok(())
+        }
+        if value is .Blob(_) && (kind.starts_with("binary(") || kind.starts_with("varbinary(")) {
+            return .Ok(())
+        }
+    }
+    .Err("Unsupported or mismatched MySQL key type")
+}
+
+priv fn readback(mut db: Database, info: TableInfo, source: str, key: Key)
+    -> Result<Option<Row>, str> needs { Native } {
+    let sql = "SELECT * FROM $source"
+    let params: Vec<Value> = []
+    predicate(info, key, mut sql, mut params)?
+    db.one(sql, params)
+}
+
+priv fn inserted_key(info: TableInfo, values: [(str, Value)], id: u64) -> Result<Key, str> {
+    let keys: Vec<(str, Value)> = []
+    for column in info.columns {
+        if column.primary_key == 0 { continue }
+        if column.identity {
+            if id == 0 || id > 9_223_372_036_854_775_807 { return .Err("MySQL insert ID out of range") }
+            keys.push((column.name.clone(), .Int(id.to_i64())))
+            continue
+        }
+        for pair in values {
+            if column.name == pair.0 { keys.push(pair.clone()) }
+        }
+    }
+    if keys.len() != info.primary_key.len() { return .Err("Missing insert primary key") }
+    .Ok(.Named(move keys))
+}
+
+/// Use the insert ID from this statement and the supplied primary key fields.
+pub fn Database.create(mut db: Database, info: TableInfo, values: [(str, Value)])
+    -> Result<Row, str> needs { Native } {
+    if values.len > 128 { return .Err("Insert exceeds 128 columns") }
+    db.transaction() { mut tx =>
+        let source = checked(mut tx, info)?
+        let sql = "INSERT INTO $source"
+        let params: Vec<Value> = []
+        if values.len == 0 {
+            sql.push(" () VALUES ()")
+        } else {
+            let seen: Map<str, bool> = Map.new()
+            let slots = ""
+            sql.push(" (")
+            for pair in values {
+                if !params.is_empty() { sql.push(", "); slots.push(", ") }
+                sql.push(column_name(info, pair.0, mut seen)?)
+                bind(mut slots, mut params, pair.1)
+            }
+            sql.push(") VALUES ($slots)")
+        }
+        let write = tx.execute_with_id(sql, params)?
+        if write.affected != 1 { return .Err("Expected one insert row") }
+        let key = inserted_key(info, values, write.insert_id)?
+        let .Some(row) = readback(mut tx, info, source, key)? else { return .Err("Missing insert row") }
+        .Ok(move row)
+    }
+}
+
+pub fn Database.find(mut db: Database, info: TableInfo, key: Key)
+    -> Result<Option<Row>, str> needs { Native } {
+    db.transaction() { mut tx =>
+        let source = checked(mut tx, info)?
+        readback(mut tx, info, source, key)
+    }
+}
+
+pub fn Database.update_by_key(mut db: Database, info: TableInfo, key: Key, changes: [(str, Value)])
+    -> Result<Row, str> needs { Native } {
+    if changes.len == 0 || changes.len > 128 { return .Err("Expected 1 to 128 update columns") }
+    db.transaction() { mut tx =>
+        let source = checked(mut tx, info)?
+        let sql = "UPDATE $source SET "
+        let params: Vec<Value> = []
+        let seen: Map<str, bool> = Map.new()
+        for pair in changes {
+            for name in info.primary_key {
+                if pair.0 == name { return .Err("Cannot update a primary key") }
+            }
+            if !params.is_empty() { sql.push(", ") }
+            sql.push(column_name(info, pair.0, mut seen)?)
+            sql.push(" = ")
+            bind(mut sql, mut params, pair.1)
+        }
+        predicate(info, key, mut sql, mut params)?
+        if tx.execute(sql, params)? != 1 { return .Err("Missing update row") }
+        let .Some(row) = readback(mut tx, info, source, key)? else { return .Err("Missing update row") }
+        .Ok(move row)
+    }
+}
+
+pub fn Database.delete_by_key(mut db: Database, info: TableInfo, key: Key)
+    -> Result<bool, str> needs { Native } {
+    db.transaction() { mut tx =>
+        let source = checked(mut tx, info)?
+        let sql = "DELETE FROM $source"
+        let params: Vec<Value> = []
+        predicate(info, key, mut sql, mut params)?
+        let count = tx.execute(sql, params)?
+        if count > 1 { return .Err("Delete exceeded a single row") }
+        .Ok(count == 1)
+    }
+}

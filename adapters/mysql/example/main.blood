@@ -1,0 +1,50 @@
+/// Smoke-test a connection without changing persistent tables.
+namespace notebook
+
+fn notebook(mut db: plasma.mysql.Database) -> Result<plasma.mysql.Row, str>
+    needs { plasma.mysql.Native } {
+    let ddl = "CREATE TEMPORARY TABLE pages(id int AUTO_INCREMENT PRIMARY KEY, title varchar(120)) ENGINE=InnoDB"
+    let _ = db.execute(ddl, [])?
+    db.transaction() { mut tx =>
+        let result = tx.execute_with_id("INSERT INTO pages(title) VALUES (?)", [.Text("Field notes")])?
+        let sql = "SELECT id, title FROM pages WHERE id = ?"
+        let .Some(row) = tx.one(sql, [.Int(result.insert_id.to_i64())])? else { return .Err("Expected a page") }
+        .Ok(move row)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, plasma.mysql.Native } {
+        let password = std.sys.Env.var("PLASMA_MYSQL_PASSWORD") ?? {
+            std.sys.Stdio.eprintln("Set PLASMA_MYSQL_PASSWORD, PLASMA_MYSQL_USER and PLASMA_MYSQL_DATABASE")
+            return 2
+        }
+        let port = std.num.parse_u32(std.sys.Env.var("PLASMA_MYSQL_PORT") ?? "3306") catch {
+            _ => { std.sys.Stdio.eprintln("Invalid PLASMA_MYSQL_PORT"); return 2 }
+        }
+        let config = plasma.mysql.Config {
+            user: std.sys.Env.var("PLASMA_MYSQL_USER") ?? "",
+            database: std.sys.Env.var("PLASMA_MYSQL_DATABASE") ?? "",
+            host: std.sys.Env.var("PLASMA_MYSQL_HOST") ?? "127.0.0.1",
+            tls: if (std.sys.Env.var("PLASMA_MYSQL_LOCAL") ?? "") == "1" { .LocalLoopback } else { .Verify },
+            ca_file: std.sys.Env.var("PLASMA_MYSQL_CA") ?? "",
+            port, password: move password,
+        }
+        let db = match plasma.mysql.Database.open(config) {
+            .Ok(connection) => move connection
+            .Err(e) => { std.sys.Stdio.eprintln(e); return 1 }
+        }
+        let result = notebook(mut db)
+        plasma.mysql.Database.close(move db)
+        let row = match result {
+            .Ok(page) => move page
+            .Err(e) => { std.sys.Stdio.eprintln(e); return 1 }
+        }
+        let .Some(id) = row.get("id") else { return 1 }
+        let .Some(title) = row.get("title") else { return 1 }
+        let .Int(number) = id else { return 1 }
+        let .Text(text) = title else { return 1 }
+        std.sys.Stdio.write_out("$number. $text\n") catch { _ => { std.sys.Stdio.eprintln("Cannot write the result"); return 1 } }
+        0
+    }
+}

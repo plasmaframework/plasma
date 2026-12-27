@@ -134,9 +134,13 @@ Each silent MP4 spans one UTC day in 1,800 frames at 30 fps. The landscape cut i
 
 Run `python -B tests/s3.py` with [a local MinIO executable](S3.md#reproduce-the-checks), the CLI from this source and the pinned development dependencies below. It creates two temporary buckets. It also runs the [read-only key example](examples/bucket/main.blood) in an app with HTTP, SQLite and S3 together.
 
+## Check MySQL
+
+Follow the [MySQL guide](MYSQL.md) for MariaDB Connector/C 3.4.3 or later. Install the development dependencies below and cache the [pinned MySQL 8.4 image](tests/mysql.py) in local Docker. Run `python -B tests/mysql.py` to compare the adapter with Remix and `python -B tests/mysql_app.py` to test the [notes API](examples/mysql/main.blood) with the current CLI. Both use disposable databases on loopback.
+
 ## Check PostgreSQL
 
-Follow [the optional notebook guide](POSTGRES.md) to fetch the adapter's lockfile. Install the development dependencies below and have `postgres:18.7-alpine` available in local Docker. Run `python -B tests/postgres.py`. The fixture runs its own server on loopback with two independent databases, checks the stored results with `psql` and removes the container. The Node-only comparison uses `pg@8.23.1`.
+Follow [the optional notebook guide](POSTGRES.md) to fetch the adapter's lockfile. Install the development dependencies below and have `postgres:18.7-alpine` available in local Docker. Run `python -B tests/postgres.py`. The fixture runs its own server on loopback with two independent databases, checks the stored results with `psql` and removes the container. The Node-only comparison uses `pg@8.23.1`. With the CLI built, run `python -B tests/postgres_app.py` to check [an HTTP starter](POSTGRES.md#run-a-generated-plasma-app) against a fresh database.
 
 ## Compare with Remix
 

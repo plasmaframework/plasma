@@ -1,0 +1,108 @@
+/// Schema and table names are always separate.
+namespace plasma.mysql
+
+@derive(Eq)
+pub struct ColumnInfo {
+    pub name: str,
+    pub declared_type: str,
+    pub not_null: bool,
+    pub identity: bool,
+    pub generated: bool,
+    pub primary_key: i64,
+}
+
+@derive(Eq)
+pub struct TableInfo {
+    pub schema: str,
+    pub name: str,
+    pub engine: str,
+    pub columns: Vec<ColumnInfo>,
+    pub primary_key: Vec<str>,
+}
+
+fn identifier(name: str) -> Result<str, str> {
+    if name.is_empty() || name.len() > 64 || name.ends_with(" ") {
+        return .Err("Expected a MySQL identifier of 1 to 64 bytes")
+    }
+    let bytes: [u8] = name
+    for b in bytes {
+        if b < 32 || b == 127 { return .Err("Invalid MySQL identifier") }
+    }
+    let escaped = name.replace("`", "``")
+    .Ok("`$escaped`")
+}
+
+fn qualified(schema: str, name: str) -> Result<str, str> {
+    let owner = identifier(schema)?
+    let table = identifier(name)?
+    .Ok("$owner.$table")
+}
+
+fn owner(db: Database, schema: str) -> str {
+    if schema.is_empty() { db.schema.clone() } else { schema.clone() }
+}
+
+pub fn Database.has_table(mut db: Database, table: str, schema: str = "")
+    -> Result<bool, str> needs { Native } {
+    let target = owner(db, schema)
+    let _ = qualified(target, table)?
+    let sql = "SELECT 1 FROM information_schema.tables WHERE table_schema = ? AND table_name = ? LIMIT 1"
+    let row = db.one(sql, [.Text(move target), .Text(table.clone())])?
+    .Ok(row.is_some())
+}
+
+pub fn Database.has_column(mut db: Database, table: str, column: str, schema: str = "")
+    -> Result<bool, str> needs { Native } {
+    let target = owner(db, schema)
+    let _ = qualified(target, table)?
+    let _ = identifier(column)?
+    let sql = "SELECT 1 FROM information_schema.columns WHERE table_schema = ? AND table_name = ? AND column_name = ? LIMIT 1"
+    let row = db.one(sql, [.Text(move target), .Text(table.clone()), .Text(column.clone())])?
+    .Ok(row.is_some())
+}
+
+/// Base-table metadata with declaration and primary key order kept separately.
+pub fn Database.inspect_table(mut db: Database, table: str, schema: str = "")
+    -> Result<Option<TableInfo>, str> needs { Native } {
+    let target = owner(db, schema)
+    let _ = qualified(target, table)?
+    let sql = r#"SELECT t.engine, c.column_name, c.column_type, c.is_nullable,
+               c.extra, CAST(COALESCE(k.ordinal_position, 0) AS SIGNED)
+        FROM information_schema.tables t
+        JOIN information_schema.columns c
+          ON c.table_schema = t.table_schema AND c.table_name = t.table_name
+        LEFT JOIN information_schema.key_column_usage k
+          ON k.table_schema = t.table_schema AND k.table_name = t.table_name
+         AND k.column_name = c.column_name AND k.constraint_name = 'PRIMARY'
+        WHERE t.table_schema = ? AND t.table_name = ? AND t.table_type = 'BASE TABLE'
+        ORDER BY c.ordinal_position LIMIT 129"#
+    let rows = db.query(sql, [.Text(target.clone()), .Text(table.clone())])?
+    if rows.is_empty() { return .Ok(.None) }
+    if rows.len() > 128 { return .Err("Table exceeds 128 columns") }
+    let .Text(raw_engine) = rows[0].values[0] else { return .Err("Missing MySQL table engine") }
+    let engine = raw_engine.clone()
+    let columns: Vec<ColumnInfo> = []
+    for row in rows {
+        let .Text(name) = row.values[1] else { return .Err("Missing column name") }
+        let .Text(kind) = row.values[2] else { return .Err("Missing column type") }
+        let .Text(nullable) = row.values[3] else { return .Err("Missing nullable flag") }
+        let .Text(extra) = row.values[4] else { return .Err("Missing column attributes") }
+        let .Int(position) = row.values[5] else { return .Err("Missing primary key position") }
+        columns.push(ColumnInfo {
+            name: name.clone(), declared_type: kind.clone(), not_null: nullable == "NO",
+            identity: extra.contains("auto_increment"),
+            generated: extra.contains("STORED GENERATED") || extra.contains("VIRTUAL GENERATED"),
+            primary_key: position,
+        })
+    }
+    let keys: Vec<str> = []
+    for pos in 0..columns.len() {
+        for column in columns {
+            if column.primary_key == pos.to_i64() + 1 { keys.push(column.name.clone()) }
+        }
+    }
+    .Ok(.Some(TableInfo {
+        schema: move target, name: table.clone(), engine: move engine,
+        columns: move columns, primary_key: move keys,
+    }))
+}

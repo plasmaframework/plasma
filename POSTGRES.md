@@ -1,6 +1,6 @@
 # PostgreSQL in Blood
 
-[The optional PostgreSQL workspace](adapters/postgres/workspace.blood) uses Blood 0.0.24 and its `pg` package. The [separate lockfile](adapters/postgres/package.lock) pins `pg`, `tls` and `tls.io`. The default Plasma workspace, SQLite applications and generated starter do not load these packages.
+[The optional PostgreSQL workspace](adapters/postgres/workspace.blood) uses Blood 0.0.24 and its `pg` package. The [separate lockfile](adapters/postgres/package.lock) pins `pg`, `tls` and `tls.io`. The adapter adds `pg` only to workspaces that use it. A normal Plasma starter already uses the two TLS packages through HTTP.
 
 **Use a disposable development database.** Plasma is a developer alpha. Blood's cryptography and TLS, including the cryptography used by SCRAM, are pre-alpha and unaudited. Do not use this adapter in production.
 
@@ -18,7 +18,49 @@ blood run notebook.main
 
 The [example](adapters/postgres/example/main.blood) opens one connection, starts a transaction and creates a temporary table with a generated integer identity. It inserts a bound title, commits and closes the connection before reading the owned row. The expected output is `1. Field notes`. The table disappears on commit.
 
-To use this package in a Blood application, copy [the postgres member](adapters/postgres/postgres/) into your workspace, add it to `members` and merge the two `pg` grants from the [workspace](adapters/postgres/workspace.blood). Add `Dep { name: "plasma.postgres", caps: [.Clock, .Fs, .Net, .Random] }` to the entry package. Keep the capabilities your entry point uses, such as `.Env` and `.Stdio` in [the example package](adapters/postgres/example/package.blood). Run `blood pkg lock`, inspect the changes to your lockfile and run `blood pkg fetch`. Supply `std.sys.Host` at the application boundary.
+To use this package in a Blood application, copy [the postgres member](adapters/postgres/postgres/) into your workspace and add it to `members`. Blood identifies each grant by the package at the end of its path. A Plasma starter already grants access to `tls` and `tls.io` through `http`. Keep those two grants once. In a workspace without them, use the corresponding `pg` grants from the [adapter workspace](adapters/postgres/workspace.blood). Add `Dep { name: "plasma.postgres", caps: [.Clock, .Fs, .Net, .Random] }` to the entry package. Keep the capabilities your entry point uses, such as `.Env` and `.Stdio` in [the example package](adapters/postgres/example/package.blood). Run `blood pkg lock`, inspect the changes to your lockfile and run `blood pkg fetch`. Supply `std.sys.Host` at the application boundary.
+
+## Run a generated Plasma app
+
+The [notes API](examples/postgres/main.blood) shares one connection across HTTP workers. Each transaction holds the lock for both inserts. This example listens on loopback and has no sign-in. Create the following table in a new disposable database and set `PLASMA_POSTGRES_URL` as above.
+
+```sql
+CREATE TABLE public.notes (
+    id integer GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    title text NOT NULL UNIQUE
+);
+```
+
+Build the CLI and start in the checkout root.
+
+```sh
+export PATH="$PWD/bin:$PATH"
+demo=$(mktemp -d) &&
+(cd "$demo" && plasma new notebook) &&
+cp -R adapters/postgres/postgres "$demo/notebook/" &&
+cp examples/postgres/main.blood "$demo/notebook/app/" &&
+cd "$demo/notebook"
+```
+
+Set `members: ["runtime", "postgres", "app"]` in `workspace.blood`. Keep the HTTP grants. Add the `plasma.postgres` dependency shown above to `deps` in `app/package.blood` alongside `plasma`.
+
+```sh
+blood pkg lock
+blood pkg fetch
+blood check --frozen
+plasma build
+./bin/app
+```
+
+In another terminal, send a title and then try a pair with a duplicate second title.
+
+```sh
+curl -i http://127.0.0.1:8055/notes -H 'Content-Type: application/json' -d '{"title":"Tide charts"}'
+curl -i http://127.0.0.1:8055/notes -H 'Content-Type: application/json' -d '{"title":"Early draft","also":"Tide charts"}'
+curl -i http://127.0.0.1:8055/notes
+```
+
+On an empty table the first request returns 201 and the second returns 409. The database rolls back both writes in the second request. `GET /notes` returns `["Tide charts"]`. Run `python3 tests/postgres_app.py` from the checkout root to repeat the [generated app check](tests/postgres_app.py) against PostgreSQL 18.7. It checks the committed rows with `psql`, confirms recovery on the same connection and checks that shutdown releases it.
 
 ## One connection, owned rows
 

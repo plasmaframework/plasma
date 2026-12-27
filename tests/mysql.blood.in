@@ -1,0 +1,317 @@
+/// Compiled only by tests/mysql.py inside a disposable workspace.
+namespace notebook
+
+@derive(std.Json)
+struct Field {
+    name: str,
+    text: Option<str>,
+    number: Option<i64>,
+    real: Option<f64>,
+    flag: Option<bool>,
+    blob: Option<Vec<u8>>,
+}
+
+@derive(std.Json)
+struct Probe { kind: str, sql: str, values: Vec<Field>, keys: Vec<Field>, schema: str, name: str }
+
+@derive(std.Json)
+struct Answer {
+    rows: Vec<Vec<Field>> = [],
+    count: Option<i64> = .None,
+    flag: Option<bool> = .None,
+    error: Option<str> = .None,
+    migration: Option<str> = .None,
+}
+
+fn input(field: Field) -> plasma.mysql.Value {
+    if field.text is .Some(text) { return .Text(text.clone()) }
+    if field.number is .Some(n) { return .Int(n) }
+    if field.real is .Some(x) { return .Real(x) }
+    if field.flag is .Some(flag) { return .Bool(flag) }
+    if field.blob is .Some(bytes) { return .Blob(bytes.clone()) }
+    .Null
+}
+
+fn pairs(items: [Field]) -> Vec<(str, plasma.mysql.Value)> {
+    let fields: Vec<(str, plasma.mysql.Value)> = []
+    for field in items { fields.push((field.name.clone(), input(field))) }
+    move fields
+}
+
+fn output(row: plasma.mysql.Row) -> Vec<Field> {
+    let fields: Vec<Field> = []
+    for i in 0..row.columns.len() {
+        let value = row.values[i]
+        let blob: Option<Vec<u8>> = if value is .Blob(bytes) { .Some(bytes.clone()) } else { .None }
+        fields.push(Field {
+            name: row.columns[i].clone(), text: value.as_str(), number: value.as_i64(),
+            real: value.as_f64(), flag: value.as_bool(), blob: move blob,
+        })
+    }
+    move fields
+}
+
+fn transactions(mut db: plasma.mysql.Database, kind: str) -> Result<Vec<plasma.mysql.Row>, str>
+    needs { plasma.mysql.Native } {
+    let insert = "INSERT INTO events(label) VALUES (?)"
+    let options = plasma.mysql.Transaction { isolation: .Serializable, read_only: kind == "readonly" }
+    db.transaction_with(options) { mut tx =>
+        if kind == "foreign" {
+            let _ = tx.execute("INSERT INTO refs(label) VALUES ('missing')", [])?
+        } else if kind == "nested" {
+            let _ = tx.execute(insert, [.Text("outer")])?
+            let inner: Result<(), str> = tx.transaction() { mut child =>
+                let _ = child.execute(insert, [.Text("lost")])?
+                let _ = child.execute(insert, [.Text("outer")])?
+                .Ok(())
+            }
+            if inner != .Err("MySQL 1062") { return .Err("Expected nested constraint error") }
+            let _ = tx.transaction() { mut child => child.execute(insert, [.Text("inner")]) }?
+            let _ = tx.execute(insert, [.Text("tail")])?
+        } else {
+            let _ = tx.execute(insert, [.Text(kind.clone())])?
+            if kind == "rollback" { return .Err("Requested rollback") }
+        }
+        .Ok([])
+    }
+}
+
+@derive(std.Json)
+struct Spec { id: str, name: str, up: str, down: Option<str> }
+
+@derive(std.Json)
+struct Input {
+    action: str,
+    entries: Vec<Spec>,
+    journal: str,
+    dry: bool,
+    step: Option<u64>,
+    to: Option<str>,
+}
+
+@derive(std.Json)
+struct Row {
+    id: str, name: str, status: str,
+    checksum: Option<str>, batch: Option<i64>, appliedAt: Option<str>,
+}
+
+@derive(std.Json)
+struct Run { applied: Vec<Row>, reverted: Vec<Row>, sql: Vec<str> }
+
+fn report(entries: [plasma.mysql.MigrationStatus]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for item in entries {
+        let status = match item.state {
+            .Pending => "pending", .Applied => "applied",
+            .Missing => "missing", .Drifted => "drifted",
+        }
+        rows.push(Row {
+            id: item.id.clone(), name: item.name.clone(), status,
+            checksum: item.checksum.clone(), batch: item.batch, appliedAt: item.applied_at.clone(),
+        })
+    }
+    move rows
+}
+
+fn run(mut db: plasma.mysql.Database, input: Input) -> Result<str, str> needs { plasma.mysql.Native } {
+    let entries: Vec<plasma.mysql.Migration> = []
+    for spec in input.entries {
+        entries.push(plasma.mysql.Migration {
+            id: spec.id.clone(), name: spec.name.clone(), up: spec.up.clone(), down: spec.down.clone(),
+        })
+    }
+    if input.action == "status" {
+        return .Ok(std.json.encode(report(db.migration_status(entries, input.journal)?)))
+    }
+    let options = plasma.mysql.MigrationOptions {
+        direction: if input.action == "up" { .Up } else { .Down },
+        step: input.step, to: input.to.clone(), dry_run: input.dry, journal_table: input.journal.clone(),
+    }
+    let result = db.migrate(entries, options)?
+    .Ok(std.json.encode(Run {
+        applied: report(result.applied), reverted: report(result.reverted), sql: move result.sql,
+    }))
+}
+
+fn exercise(mut db: plasma.mysql.Database, item: Probe)
+    -> Result<Answer, str> needs { plasma.mysql.Native } {
+    let out = Answer {}
+    match item.kind {
+        "migration" => {
+            let spec = std.json.decode<Input>(item.sql) catch { _ => return .Err("Invalid test migration") }
+            out.migration = .Some(run(mut db, spec)?)
+        }
+        "exec" | "raw" | "one" => {
+            let values: Vec<plasma.mysql.Value> = []
+            for field in item.values { values.push(input(field)) }
+            if item.kind == "exec" {
+                out.count = .Some(db.execute(item.sql, values)?)
+            } else if item.kind == "one" {
+                if db.one(item.sql, values)? is .Some(row) { out.rows.push(output(row)) }
+            } else {
+                for row in db.all(item.sql, values)? { out.rows.push(output(row)) }
+            }
+        }
+        "exists" => out.flag = .Some(db.has_table(item.name, item.schema)?)
+        "column" => out.flag = .Some(db.has_column(item.name, item.sql, item.schema)?)
+        "create" | "find" | "update" | "delete" => {
+            let .Some(info) = db.inspect_table(item.name, item.schema)? else { return .Err("Missing fixture") }
+            let key: plasma.mysql.Key = if item.keys.len() == 1 {
+                .Scalar(input(item.keys[0]))
+            } else { .Named(pairs(item.keys)) }
+            if item.kind == "create" {
+                out.rows.push(output(db.create(info, pairs(item.values))?))
+            } else if item.kind == "update" {
+                out.rows.push(output(db.update_by_key(info, key, pairs(item.values))?))
+            } else if item.kind == "find" {
+                if db.find(info, key)? is .Some(row) { out.rows.push(output(row)) }
+            } else {
+                out.flag = .Some(db.delete_by_key(info, key)?)
+            }
+        }
+        "commit" | "nested" | "rollback" | "readonly" | "foreign" => {
+            for row in transactions(mut db, item.kind)? { out.rows.push(output(row)) }
+        }
+        _ => return .Err("Unknown probe")
+    }
+    .Ok(move out)
+}
+
+fn guards(config: plasma.mysql.Config) -> Result<(), str> needs { plasma.mysql.Native } {
+    let limits = plasma.mysql.Options { max_rows: 2, max_result_bytes: 128, lock_timeout_seconds: 1 }
+    let small = plasma.mysql.Database.open_with(config, limits)?
+    defer plasma.mysql.Database.close(move small)
+    if small.one("SELECT 1 UNION ALL SELECT 2", []).is_ok() ||
+        small.all("SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3", []).is_ok() ||
+        small.query("SELECT repeat('a', 129)", []).is_ok() ||
+        small.execute("BEGIN", []).is_ok() ||
+        small.execute("/* comment */ COMMIT", []).is_ok() ||
+        small.execute("INSERT INTO events VALUES ('extra'); INSERT INTO events VALUES ('extra2')", []).is_ok() ||
+        small.query("INSERT INTO events VALUES ('extra')", []).is_ok() ||
+        small.execute("SELECT ?", [.Int(1)]).is_ok() ||
+        small.query("SELECT ?", []).is_ok() ||
+        small.query("SELECT 1", [.Text("extra")]).is_ok() {
+        return .Err("Expected parameter, statement and result guards")
+    }
+    let .Some(pair) = small.one("SELECT 1 AS value, 2 AS value", [])? else { return .Err("Expected duplicate names") }
+    let .Some(first) = pair.get("value") else { return .Err("Missing field") }
+    if first.as_i64() != .Some(1) || pair.values[1].as_i64() != .Some(2) { return .Err("Column order") }
+    let .Some(bytes) = small.one("SELECT ? AS text_value, CAST(18446744073709551615 AS UNSIGNED) AS n",
+        [.Text("ok\0input")])? else { return .Err("Missing wire checks") }
+    if bytes.values[0].as_str() != .Some("ok\0input") || bytes.values[1].as_str() != .Some("18446744073709551615") {
+        return .Err("Expected NUL and exact unsigned results")
+    }
+    let db = plasma.mysql.Database.open(config)?
+    defer plasma.mysql.Database.close(move db)
+    let _ = db.one("SELECT GET_LOCK(SHA2(CONCAT(DATABASE(), ':busy'),256),1)", [])?
+    let blocked: Result<i64, str> = small.with_migration_lock("busy") { mut owner => .Ok(0) }
+    let _ = db.one("SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), ':busy'),256))", [])?
+    if blocked != .Err("MySQL migration lock unavailable") { return .Err("Expected migration lock contention") }
+    let acquired: i64 = small.with_migration_lock("busy") { mut owner =>
+        let nested: Result<i64, str> = owner.with_migration_lock("second") { mut child => .Ok(0) }
+        if nested.is_ok() { return .Err("Expected refusal of nested migration locks") }
+        .Ok(1i64)
+    }?
+    if acquired != 1 { return .Err("Migration lock recovery") }
+    let unlocked = small.with_migration_lock("release_guard") { mut owner =>
+        owner.one("SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), ':release_guard'),256))", [])
+    }
+    if unlocked.is_ok() || !small.is_closed() { return .Err("Unlock failure must prevent reuse") }
+    for script in ["COMMIT", "-- data-table/transaction: required\nCREATE TABLE unwanted(id int)",
+                   "CREATE TABLE unwanted(id int); CREATE TABLE second_statement(id int)"] {
+        let entry = plasma.mysql.Migration { id: "001", name: "bad", up: script.clone() }
+        let options = plasma.mysql.MigrationOptions { journal_table: "guard_history" }
+        if db.migrate([entry], options).is_ok() || db.has_table("unwanted")? {
+            return .Err("Invalid migration escaped transaction ownership")
+        }
+    }
+    if !db.migration_status([], "guard_history")?.is_empty() { return .Err("Unexpected guard journal record") }
+    let .Some(info) = db.inspect_table("Labels", "plasma_candidate")? else { return .Err("Missing labels") }
+    if info.primary_key != ["part no", "room"] { return .Err("Composite key order") }
+    let key = plasma.mysql.Key.Named([("room", .Text("blue")), ("part no", .Int(4))])
+    if db.delete_by_key(info, .Scalar(.Int(4))).is_ok() ||
+        db.delete_by_key(info, .Named([("room", .Text("blue")), ("room", .Text("blue"))])).is_ok() ||
+        db.delete_by_key(info, .Named([("room", .Text("blue")), ("part no", .Null)])).is_ok() ||
+        db.delete_by_key(info, .Named([("room", .Int(0)), ("part no", .Int(4))])).is_ok() ||
+        db.update_by_key(info, key, [("room", .Text("x"))]).is_ok() ||
+        db.update_by_key(info, key, [("unknown", .Text("x"))]).is_ok() ||
+        db.create(info, [("label", .Text("a")), ("label", .Text("b"))]).is_ok() {
+        return .Err("Expected strict key and field validation")
+    }
+    let _ = db.execute("ALTER TABLE Labels ADD COLUMN changed TEXT", [])?
+    if db.delete_by_key(info, key) != .Err("MySQL table metadata changed") {
+        return .Err("Expected a stale table rejection")
+    }
+    let _ = db.execute("ALTER TABLE Labels DROP COLUMN changed", [])?
+    let ddl: Result<(), str> = db.transaction() { mut tx =>
+        let _ = tx.execute("INSERT INTO events VALUES ('discarded')", [])?
+        let _ = tx.execute("CREATE TABLE unwanted(id int)", [])?
+        .Ok(())
+    }
+    if ddl != .Err("MySQL DDL requires a separate transaction boundary") || db.has_table("unwanted")? {
+        return .Err("Expected DDL transaction guard")
+    }
+    let _ = db.execute("CREATE TABLE computed (`a.b` int PRIMARY KEY, title varchar(20), width int GENERATED ALWAYS AS (length(title)) STORED) ENGINE=InnoDB", [])?
+    let .Some(table) = db.inspect_table("computed")? else { return .Err("Missing computed table") }
+    if table.primary_key != ["a.b"] { return .Err("Unexpected primary key") }
+    let row = db.create(table, [("a.b", .Int(7)), ("title", .Text("one"))])?
+    if row.values[2].as_i64() != .Some(3) { return .Err("Generated readback") }
+    if db.update_by_key(table, .Scalar(.Int(7)), [("width", .Int(9))]).is_ok() {
+        return .Err("Generated write")
+    }
+    let _ = db.execute("DROP TABLE computed", [])?
+    .Ok(())
+}
+
+// Python terminates only this connection in its own disposable container.
+fn lose_connection(mut db: plasma.mysql.Database) -> Result<(), str> needs { plasma.mysql.Native, std.sys.Stdio } {
+    let lost: Result<(), str> = db.transaction() { mut tx =>
+        let _ = tx.execute("INSERT INTO events VALUES ('lost-connection')", [])?
+        let .Some(row) = tx.one("SELECT CONNECTION_ID() AS client", [])? else { return .Err("Missing connection ID") }
+        let id = row.values[0].as_i64() ?? 0
+        std.sys.Stdio.write_out("$id\n") catch { _ => return .Err("Cannot report connection ID") }
+        let _ = std.sys.Stdio.read_all_bytes(4) catch { _ => return .Err("Missing acknowledgement") }
+        .Err("Callback error")
+    }
+    if !(lost.error() ?? "").starts_with("Callback error. Rollback failed.") ||
+        !db.is_closed() || db.one("SELECT 1", []).is_ok() {
+        return .Err("Rollback failure did not retire the connection")
+    }
+    .Ok(())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, plasma.mysql.Native } {
+        if !(std.sys.Fs.exists(".plasma-mysql-test") ?? false) { return 2 }
+        let password = std.sys.Env.var("PLASMA_MYSQL_PASSWORD") ?? { return 2 }
+        let port = std.num.parse_u32(std.sys.Env.var("PLASMA_MYSQL_PORT") ?? "") catch { _ => return 2 }
+        if port < 1024 || port > 65535 || password.len() != 48 { return 2 }
+        let config = plasma.mysql.Config {
+            host: "127.0.0.1", port, user: "plasma_fixture", password: move password,
+            database: "plasma_candidate", tls: .LocalLoopback,
+        }
+        let suite = std.sys.Env.var("PLASMA_MYSQL_CASES") ?? { return 2 }
+        let .Ok(db) = plasma.mysql.Database.open(config) else { return 4 }
+        defer plasma.mysql.Database.close(move db)
+        if suite == "rollback-loss" {
+            if lose_connection(mut db) is .Err(reason) { std.sys.Stdio.eprintln(reason); return 9 }
+            return 0
+        }
+        if suite == "guards" {
+            if guards(config) is .Err(reason) { std.sys.Stdio.eprintln(reason); return 8 }
+            return 0
+        }
+        let tests = std.json.decode<Vec<Probe>>(suite) catch { _ => return 3 }
+        let results: Vec<Answer> = []
+        for item in tests {
+            let result = match exercise(mut db, item) {
+                .Ok(value) => move value
+                .Err(reason) => Answer { error: .Some(reason.clone()) }
+            }
+            if db.is_in_transaction() || db.is_closed() { return 5 }
+            results.push(move result)
+        }
+        std.sys.Stdio.write_out(std.json.encode(results)) catch { _ => return 7 }
+        0
+    }
+}

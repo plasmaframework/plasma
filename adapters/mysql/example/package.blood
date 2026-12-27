@@ -1,0 +1,8 @@
+Package {
+    name: "notebook"
+    entry: "notebook.main"
+    caps: [.Env, .Fs, .Stdio]
+    deps: [
+        Dep { name: "plasma.mysql", allow_ffi: true }
+    ]
+}

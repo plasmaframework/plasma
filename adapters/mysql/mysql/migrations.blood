@@ -1,0 +1,293 @@
+/// Shares the SQLite migration descriptors and planning rules, with a
+/// MySQL journal protected by a session-scoped named lock.
+namespace plasma.mysql
+
+pub struct Migration {
+    pub id: str,
+    pub name: str,
+    pub up: str,
+    pub down: Option<str> = .None,
+}
+
+@derive(Copy, Eq)
+pub enum MigrationDirection { Up, Down }
+
+pub struct MigrationOptions {
+    pub direction: MigrationDirection = .Up,
+    pub step: Option<u64> = .None,
+    pub to: Option<str> = .None,
+    pub dry_run: bool = false,
+    pub journal_table: str = "data_table_migrations",
+}
+
+@derive(Copy, Eq)
+pub enum MigrationState { Pending, Applied, Drifted, Missing }
+
+pub struct MigrationStatus {
+    pub id: str,
+    pub name: str,
+    pub state: MigrationState,
+    pub checksum: Option<str> = .None,
+    pub batch: Option<i64> = .None,
+    pub applied_at: Option<str> = .None,
+}
+
+pub struct MigrationResult {
+    pub applied: Vec<MigrationStatus> = [],
+    pub reverted: Vec<MigrationStatus> = [],
+    pub sql: Vec<str> = [],
+}
+
+priv struct Plan {
+    table: str,
+    positions: Map<str, u64> = Map.new(),
+    items: Vec<MigrationStatus> = [],
+    target: Option<str> = .None,
+    highest: i64 = 0,
+    count: i64 = 0,
+}
+
+priv fn valid_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    let bytes: [u8] = id
+    for b in bytes { if !std.text.is_ascii_digit(b) { return false } }
+    true
+}
+
+// A lower-case journal table also has the same unquoted name in Remix.
+priv fn journal_name(name: str) -> Result<str, str> {
+    if name.is_empty() || name.len() > 64 { return .Err("Invalid migration journal name") }
+    let bytes: [u8] = name
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c != '_' && !(c >= 'a' && c <= 'z') && !(i > 0 && std.text.is_ascii_digit(c)) {
+            return .Err("Invalid migration journal name")
+        }
+    }
+    .Ok(name.clone())
+}
+
+priv fn checksum(migration: Migration) -> str {
+    std.enc.hex_32(std.crypto.sha256(migration.up))
+}
+
+priv fn register(entries: [Migration], opts: MigrationOptions) -> Result<Plan, str> {
+    if entries.len > 256 { return .Err("More than 256 MySQL migrations") }
+    if opts.step.is_some() && opts.to.is_some() { return .Err("Choose a migration target or a step count") }
+    if opts.step == .Some(0) { return .Err("Expected a positive migration step count") }
+    let plan = Plan { table: journal_name(opts.journal_table)? }
+    for i in 0..entries.len {
+        let item = entries[i]
+        if item.up.len() > 65_536 || item.up.contains("\0") { return .Err("Invalid up migration") }
+        if item.down is .Some(down) && (down.len() > 65_536 || down.contains("\0")) {
+            return .Err("Invalid down migration")
+        }
+        if !valid_id(item.id) || item.name.is_empty() || item.name.len() > 255 || item.name.contains("\0") ||
+            item.name.contains("\r") || item.name.contains("\n") {
+            return .Err("Expected 1 to 64 digits and a migration name")
+        }
+        if plan.positions.lookup(item.id).is_some() { return .Err("Duplicate migration ${item.id}") }
+        let _ = plan.positions.put(item.id.clone(), i)
+        plan.items.push(MigrationStatus { id: item.id.clone(), name: item.name.clone(), state: .Pending })
+        if opts.to is .Some(to) {
+            if to == item.id || to == "${item.id}_${item.name}" { plan.target = .Some(item.id.clone()) }
+        }
+    }
+    if opts.to.is_some() && plan.target.is_none() { return .Err("Unknown migration target") }
+    .Ok(move plan)
+}
+
+priv fn load_journal(mut db: Database, entries: [Migration], opts: MigrationOptions)
+    -> Result<Plan, str> needs { Native } {
+    if db.is_in_transaction() { return .Err("Run migrations outside a transaction") }
+    let plan = register(entries, opts)?
+    let table = qualified(db.schema, plan.table)?
+    let exists = db.has_table(plan.table)?
+    if !exists && !opts.dry_run {
+        let _ = db.execute("CREATE TABLE IF NOT EXISTS $table (id varchar(64) NOT NULL PRIMARY KEY, name varchar(255) NOT NULL, checksum varchar(128) NOT NULL, batch integer NOT NULL, applied_at timestamp NOT NULL DEFAULT current_timestamp) ENGINE=InnoDB", [])?
+    }
+    if exists || !opts.dry_run {
+        let rows = db.query("SELECT id,name,checksum,batch,applied_at FROM $table ORDER BY id LIMIT 257", [])?
+        if rows.len() > 256 { return .Err("MySQL journal exceeds 256 entries") }
+        let prior = ""
+        for row in rows {
+            let id = row.values[0].as_str() ?? ""
+            let name = row.values[1].as_str() ?? ""
+            let digest = row.values[2].as_str() ?? ""
+            let batch = row.values[3].as_i64() ?? 0
+            let stamp = row.values[4].as_str() ?? ""
+            if !valid_id(id) || id == prior || name.is_empty() || batch < 1 || stamp.is_empty() {
+                return .Err("Invalid migration journal row")
+            }
+            let entry = MigrationStatus {
+                id: id.clone(), name, state: .Missing, checksum: .Some(digest.clone()),
+                batch: .Some(batch), applied_at: .Some(stamp),
+            }
+            if plan.positions.lookup(id) is .Some(i) {
+                entry.state = if digest == checksum(entries[i]) { .Applied } else { .Drifted }
+                entry.name = entries[i].name.clone()
+                plan.items[i] = move entry
+            } else { plan.items.push(move entry) }
+            if batch > plan.highest { plan.highest = batch }
+            plan.count += 1
+            prior = move id
+        }
+    }
+    plan.items.sort_by(|a: MigrationStatus, b: MigrationStatus| -> std.Ordering { a.id.cmp(b.id) })
+    .Ok(move plan)
+}
+
+/// Read-only. Missing and changed scripts are reported alongside known ones.
+pub fn Database.migration_status(mut db: Database, entries: [Migration], journal_table: str = "data_table_migrations")
+    -> Result<Vec<MigrationStatus>, str> needs { Native } {
+    let plan = load_journal(mut db, entries, MigrationOptions { journal_table: journal_table.clone(), dry_run: true })?
+    .Ok(move plan.items)
+}
+
+priv fn selected(plan: Plan, entries: [Migration], opts: MigrationOptions) -> Result<Vec<u64>, str> {
+    let up = opts.direction == .Up
+    for item in plan.items {
+        if item.state == .Drifted { return .Err("Migration ${item.id} has changed") }
+        if up && item.state == .Missing { return .Err("Missing applied migration ${item.id}") }
+    }
+    let chosen: Vec<u64> = []
+    for offset in 0..plan.items.len() {
+        if opts.step == .Some(chosen.len()) { break }
+        let item = plan.items[if up { offset } else { plan.items.len() - offset - 1 }]
+        if (up && item.state != .Pending) || (!up && item.state != .Applied) { continue }
+        if plan.target is .Some(to) {
+            if (up && item.id > to) || (!up && item.id < to) { continue }
+        }
+        let i = plan.positions.lookup(item.id) ?? { return .Err("Unknown migration") }
+        if !up && entries[i].down.is_none() { return .Err("Migration ${item.id} has no down script") }
+        chosen.push(i)
+    }
+    .Ok(move chosen)
+}
+
+// The pinned runner also takes its transaction directive from the up
+// script on rollback. MySQL DDL can commit implicitly.
+priv fn transaction_policy(script: str) -> Result<(), str> {
+    let seen = false
+    for line in script.split("\n") {
+        let text = line.trim()
+        if !text.starts_with("--") { continue }
+        let parts = text.split(":")
+        if parts.len() != 2 || parts[0][2..].trim().ascii_lower_str() != "data-table/transaction" { continue }
+        match parts[1].trim().ascii_lower_str() {
+            "auto" | "none" => {
+                if seen { return .Err("Repeated migration transaction directive") }
+                seen = true
+            }
+            "required" => return .Err("MySQL lacks transactional DDL")
+            // Descriptive comments and other spellings have no effect.
+            _ => {}
+        }
+    }
+    .Ok(())
+}
+
+priv fn journal_size(mut db: Database, table: str) -> Result<i64, str> needs { Native } {
+    let .Some(row) = db.one("SELECT count(*) FROM $table", [])? else { return .Err("Missing journal") }
+    .Ok(row.values[0].as_i64() ?? -1)
+}
+
+priv fn apply_step(mut db: Database, plan: Plan, item: Migration, script: str, up: bool)
+    -> Result<(), str> needs { Native } {
+    let table = qualified(db.schema, plan.table)?
+    if journal_size(mut db, table)? != plan.count { return .Err("Migration history changed, recheck status") }
+    if up && (plan.highest >= 2_147_483_647 || plan.count >= 256) {
+        return .Err("Migration journal limit reached")
+    }
+    // This statement can commit independently of the journal write.
+    if !script.trim().is_empty() { let _ = db.execute(script, [])? }
+    let digest = checksum(item)
+    let written = if up {
+        let values = r#"(id, name, checksum, batch) VALUES (?, ?, ?, ?)"#
+        db.execute("INSERT INTO $table $values",
+            [.Text(item.id.clone()), .Text(item.name.clone()), .Text(digest.clone()), .Int(plan.highest + 1)])?
+    } else {
+        let filter = r#"WHERE id = ? AND checksum = ?"#
+        db.execute("DELETE FROM $table $filter", [.Text(item.id.clone()), .Text(digest.clone())])?
+    }
+    let expected = if up { plan.count + 1 } else { plan.count - 1 }
+    if written != 1 || journal_size(mut db, table)? != expected { return .Err("Migration journal write failed") }
+    let filter = r#"WHERE id = ?"#
+    let row = db.one("SELECT name,checksum,batch,applied_at FROM $table $filter", [.Text(item.id.clone())])?
+    match row {
+        .None if !up => .Ok(()),
+        .Some(saved) if up && saved.values[0].as_str() == .Some(item.name.clone()) &&
+            saved.values[1].as_str() == .Some(digest.clone()) && saved.values[2].as_i64() == .Some(plan.highest + 1) &&
+            !(saved.values[3].as_str() ?? "").is_empty() => .Ok(()),
+        _ => .Err("Migration journal readback failed"),
+    }
+}
+
+/// Run in ID order, or reverse ID order on rollback. An error may leave
+/// committed DDL behind. Check the schema and journal before retrying.
+priv fn run_migrations(mut db: Database, entries: [Migration], options: MigrationOptions)
+    -> Result<MigrationResult, str> needs { Native } {
+    let plan = load_journal(mut db, entries, options)?
+    let indices = selected(plan, entries, options)?
+    let up = options.direction == .Up
+    let result = MigrationResult {}
+    for i in indices {
+        let item = entries[i]
+        let script = if up { item.up.clone() } else { item.down.clone() ?? { return .Err("Missing down script") } }
+        transaction_policy(item.up)?
+        if !script.trim().is_empty() { let _ = statement(script, false)? }
+        if !options.dry_run {
+            let committed = apply_step(mut db, plan, item, script, up)
+            if committed is .Err(reason) { return .Err("Migration ${item.id} failed. $reason") }
+            if up { plan.count += 1 } else { plan.count -= 1 }
+        }
+        let change = MigrationStatus {
+            id: item.id.clone(), name: item.name.clone(), state: if up { .Applied } else { .Pending },
+        }
+        if up { result.applied.push(move change) } else { result.reverted.push(move change) }
+        result.sql.push(move script)
+    }
+    .Ok(move result)
+}
+
+priv fn unlock(mut db: Database, name: str) -> Result<(), str> needs { Native } {
+    let sql = "SELECT RELEASE_LOCK(SHA2(CONCAT(DATABASE(), ':', ?), 256)) AS released"
+    if db.one(sql, [.Text(name.clone())])? is .Some(row) && row.values[0].as_i64() == .Some(1) {
+        return .Ok(())
+    }
+    .Err("MySQL migration lock was not held")
+}
+
+/// One dedicated connection owns both the lock and the journal writes.
+/// The configured MySQL lock timeout also bounds acquisition here.
+pub fn Database.with_migration_lock<T>(
+    mut db: Database, name: str, work: |mut Database| -> Result<T, str>,
+) -> Result<T, str> needs { Native } {
+    ready(db)?
+    if db.migration_lock || db.depth != 0 { return .Err("Cannot nest a MySQL migration lock") }
+    let _ = journal_name(name)?
+    let sql = "SELECT GET_LOCK(SHA2(CONCAT(DATABASE(), ':', ?), 256), ?) AS acquired"
+    let timeout = db.limits.lock_timeout_seconds.to_i64()
+    match db.one(sql, [.Text(name.clone()), .Int(timeout)]) {
+        .Ok(.Some(row)) if row.values[0].as_i64() == .Some(1) => {}
+        .Ok(_) => return .Err("MySQL migration lock unavailable")
+        .Err(reason) => { db.failed = true; return .Err(reason.clone()) }
+    }
+    db.migration_lock = true
+    let result = work(mut db)
+    db.migration_lock = false
+    if unlock(mut db, name) is .Err(reason) {
+        db.failed = true
+        let cause = result.error() ?? "Migration work finished"
+        return .Err("$cause. Unlock failed. $reason")
+    }
+    result
+}
+
+pub fn Database.migrate(mut db: Database, entries: [Migration], options: MigrationOptions = MigrationOptions {})
+    -> Result<MigrationResult, str> needs { Native } {
+    if options.dry_run { return run_migrations(mut db, entries, options) }
+    db.with_migration_lock(options.journal_table) { mut owner =>
+        run_migrations(mut owner, entries, options)
+    }
+}

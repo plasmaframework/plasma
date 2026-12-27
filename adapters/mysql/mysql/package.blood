@@ -1,0 +1,15 @@
+Package {
+    name: "plasma.mysql"
+    caps: []
+    deps: []
+    ffi: Ffi {
+        symbols: ["plasma_mysql_*"]
+        common: Link {
+            c_sources: ["connector.c"]
+            c_flags: ["-std=c11", "-Wall", "-Wextra"]
+            include_dirs: [".connector/include"]
+            lib_dirs: [".connector/lib"]
+            libs: ["mariadb"]
+        }
+    }
+}

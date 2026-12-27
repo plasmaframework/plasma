@@ -1,0 +1,4 @@
+Workspace {
+    members: ["mysql", "example"]
+    toolchain: "0.0.24"
+}

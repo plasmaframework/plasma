@@ -1,0 +1,107 @@
+/// A local JSON API. One connection owns the transactions for this example.
+namespace app
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+struct Note { title: str, also: Option<str> = .None }
+
+fn valid_title(title: str) -> bool {
+    !title.trim().is_empty() && title.len() <= 120
+}
+
+fn notes(mut db: plasma.mysql.Database, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { plasma.mysql.Native } {
+    let titles: Vec<str> = []
+    if req.route == "list" {
+        for row in db.all("SELECT title FROM notes ORDER BY id LIMIT 100", [])? {
+            let .Text(title) = row.values[0] else { return .Err("Missing title") }
+            titles.push(title.clone())
+        }
+        return .Ok(plasma.json(titles))
+    }
+    if req.cross_site() { return .Ok(plasma.error(403, "Expected a same-origin request")) }
+    let note = match req.read_json<Note>(2048) {
+        .Ok(value) => move value
+        .Err(response) => return .Ok(move response)
+    }
+    titles.push(note.title.clone())
+    if note.also is .Some(extra) { titles.push(extra.clone()) }
+    for title in titles {
+        if !valid_title(title) { return .Ok(plasma.error(422, "Use a title of 1 to 120 bytes")) }
+    }
+    db.transaction() { mut tx =>
+        for title in titles {
+            let count = tx.execute("INSERT INTO notes(title) VALUES (?)", [.Text(title.clone())])?
+            if count != 1 { return .Err("Expected one note") }
+        }
+        .Ok(())
+    }?
+    .Ok(plasma.json(titles, 201))
+}
+
+fn close(move store: std.sync.Mutex<plasma.mysql.Database>) needs { plasma.mysql.Native } {
+    plasma.mysql.Database.close(std.sync.Mutex.into_inner<plasma.mysql.Database>(move store))
+}
+
+layer Notebook(move store: std.sync.Mutex<plasma.mysql.Database>): plasma.App needs { plasma.mysql.Native } {
+    defer close(move store)
+
+    fn handle(req: plasma.Request) -> plasma.Response {
+        let result = std.sync.Mutex.with<plasma.mysql.Database, Result<plasma.Response, str>>(store) {
+            mut db => notes(mut db, req)
+        }
+        let reply = match result {
+            .Ok(response) => move response
+            .Err(reason) => {
+                if reason == "MySQL 1062" { plasma.error(409, "Title already exists") }
+                else { plasma.error(503, "Notes unavailable") }
+            }
+        }
+        let _ = reply.set_header("Cache-Control", "no-store")
+        reply
+    }
+}
+
+fn config() -> Result<plasma.mysql.Config, str> needs { std.sys.Env } {
+    let port = std.num.parse_u32(std.sys.Env.var("PLASMA_MYSQL_PORT") ?? "3306") catch {
+        _ => return .Err("Invalid MySQL port")
+    }
+    .Ok(plasma.mysql.Config {
+        host: std.sys.Env.var("PLASMA_MYSQL_HOST") ?? "127.0.0.1",
+        user: std.sys.Env.var("PLASMA_MYSQL_USER") ?? "",
+        password: std.sys.Env.var("PLASMA_MYSQL_PASSWORD") ?? { return .Err("Missing MySQL password") },
+        database: std.sys.Env.var("PLASMA_MYSQL_DATABASE") ?? "",
+        tls: if (std.sys.Env.var("PLASMA_MYSQL_LOCAL") ?? "") == "1" { .LocalLoopback } else { .Verify },
+        ca_file: std.sys.Env.var("PLASMA_MYSQL_CA") ?? "",
+        port,
+    })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, plasma.mysql.Native } {
+        let .Ok(options) = plasma.ServerOptions.from_env() else {
+            std.sys.Stdio.eprintln("Check HOST and PORT")
+            return 1
+        }
+        let .Ok(settings) = config() else { std.sys.Stdio.eprintln("Check the MySQL settings"); return 1 }
+        let db = match plasma.mysql.Database.open(settings) {
+            .Ok(connection) => move connection
+            .Err(message) => { std.sys.Stdio.eprintln(message); return 1 }
+        }
+        let router = plasma.Router.new()
+        router.add("GET", "/notes", "list")
+        router.add("POST", "/notes", "create")
+        provide { Notebook(std.sync.Mutex.new<plasma.mysql.Database>(move db)) } {
+            match plasma.serve(router, "MySQL notes", options.host, options.port) {
+                .Ok(_) => 0
+                .Err(message) => { std.sys.Stdio.eprintln(message); 1 }
+            }
+        }
+    }
+}
+
+test "titles must contain a non-blank value and fit the storage budget" {
+    assert valid_title("Brisbane’s tide")
+    assert !valid_title("   ")
+    assert !valid_title(std.text.repeat("x", 121))
+}

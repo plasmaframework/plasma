@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 50 fixtures import **58 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 51 fixtures import **59 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -35,6 +35,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-lookup.mjs](framework/parity/blood-lookup.mjs) | [lookup.py](tests/lookup.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-menus.mjs](framework/parity/blood-menus.mjs) | [menus.py](tests/menus.py) | `@remix-run/ui/menu`, `@remix-run/ui/popover` | 0 |
 | [blood-migrations.mjs](framework/parity/blood-migrations.mjs) | [migrations.py](tests/migrations.py) | `remix/data-table/migrations`, `remix/data-table/sqlite` | 0 |
+| [blood-mysql.mjs](framework/parity/blood-mysql.mjs) | [mysql.py](tests/mysql.py) | `remix/data-table`, `remix/data-table/migrations`, `remix/data-table/mysql` | 0 |
 | [blood-notices.mjs](framework/parity/blood-notices.mjs) | [notices.py](tests/notices.py) | `@remix-run/ui/toast`, `@remix-run/ui/tooltip` | 0 |
 | [blood-outbound.mjs](framework/parity/blood-outbound.mjs) | [outbound.py](tests/outbound.py) | `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
 | [blood-pattern-join.mjs](framework/parity/blood-pattern-join.mjs) | [pattern_join.py](tests/pattern_join.py) | `remix/route-pattern`, `remix/route-pattern/href`, `remix/route-pattern/join`, `remix/route-pattern/match`, `remix/route-pattern/specificity`, `remix/router` | 0 |
@@ -61,7 +62,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [packages.mjs](framework/parity/packages.mjs) | [packages.py](tests/packages.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [server.mjs](framework/parity/server.mjs) | [history_windows.py](tests/history_windows.py), [weather.py](tests/weather.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/middleware/render`, `remix/middleware/static`, `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
 
-## Paths without a direct import (73)
+## Paths without a direct import (72)
 
 - `@remix-run/ui/anchor`
 - `@remix-run/ui/animation`
@@ -90,7 +91,6 @@ Each row links a fixture named by a Python test to its static imports and litera
 - `remix/data-schema/lazy`
 - `remix/data-table/cli`
 - `remix/data-table/migrations/node`
-- `remix/data-table/mysql`
 - `remix/data-table/sql-helpers`
 - `remix/fetch-proxy`
 - `remix/file-storage`

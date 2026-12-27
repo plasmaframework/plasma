@@ -1,0 +1,199 @@
+/// One caller-owned connection to a MySQL database.
+namespace plasma.mysql
+
+@derive(Copy, Eq)
+pub enum Tls { Verify, LocalLoopback }
+
+pub struct Config {
+    pub host: str,
+    pub port: u32 = 3306,
+    pub user: str,
+    pub password: str,
+    pub database: str,
+    pub tls: Tls = .Verify,
+    pub ca_file: str = "",
+    pub timeout_seconds: u32 = 15,
+}
+
+@derive(Copy)
+pub struct Options {
+    pub max_rows: u64 = 1_024,
+    pub max_result_bytes: u64 = 8_388_608,
+    pub lock_timeout_seconds: u32 = 5,
+}
+
+pub linear struct Database {
+    priv raw: Handle,
+    priv schema: str,
+    priv limits: Options,
+    priv depth: u32 = 0,
+    priv failed: bool = false,
+    priv migration_lock: bool = false,
+}
+
+@derive(Copy)
+pub struct Write {
+    pub affected: i64,
+    pub insert_id: u64,
+}
+
+fn validate(config: Config, options: Options) -> Result<(), str> {
+    if config.tls == .LocalLoopback && config.host != "127.0.0.1" {
+        return .Err("Local MySQL requires 127.0.0.1")
+    }
+    if config.tls == .Verify {
+        // Connector/C exempts local connections from host name checks.
+        let host = std.text.ascii_lower_str(config.host)
+        if host == "localhost" || host == "localhost." || host.starts_with("127.") || host == "::1" {
+            return .Err("Use explicit local mode for loopback MySQL")
+        }
+        if config.ca_file.is_empty() { return .Err("Verified MySQL requires a trusted CA file") }
+    }
+    if config.host.is_empty() || config.host.len() > 255 || config.port == 0 || config.port > 65535 ||
+        config.user.is_empty() || config.user.len() > 128 || config.password.len() > 4096 ||
+        config.database.is_empty() || config.database.len() > 256 || config.ca_file.len() > 4096 ||
+        config.timeout_seconds == 0 || config.timeout_seconds > 120 {
+        return .Err("Invalid MySQL configuration")
+    }
+    if options.max_rows == 0 || options.max_rows > 10_000 ||
+        options.max_result_bytes < 128 || options.max_result_bytes > 16_777_216 ||
+        options.lock_timeout_seconds == 0 || options.lock_timeout_seconds > 60 {
+        return .Err("Invalid MySQL limits")
+    }
+    .Ok(())
+}
+
+pub fn Database.open(config: Config) -> Result<Database, str> needs { Native } {
+    Database.open_with(config, Options {})
+}
+
+pub fn Database.open_with(config: Config, options: Options) -> Result<Database, str> needs { Native } {
+    validate(config, options)?
+    let .Some(raw) = Native.create() else { return .Err("MySQL allocation failed") }
+    let code = connect(raw, config) catch {
+        std.Malformed { .. } => {
+            Native.close(raw)
+            return .Err("NUL in MySQL configuration")
+        }
+    }
+    if check(code) is .Err(message) {
+        Native.close(raw)
+        return .Err(message.clone())
+    }
+    .Ok(Database { raw, schema: config.database.clone(), limits: options })
+}
+
+pub fn Database.close(move db: Database) needs { Native } {
+    let Database { raw, .. } = move db
+    Native.close(raw)
+}
+
+pub fn Database.is_in_transaction(db: Database) -> bool { db.depth != 0 }
+
+pub fn Database.is_closed(db: Database) -> bool needs { Native } {
+    db.failed || Native.status(db.raw) < 0
+}
+
+fn ready(db: Database) -> Result<(), str> needs { Native } {
+    if db.is_closed() { return .Err("Close and reopen this MySQL connection") }
+    if (db.depth > 0) != (Native.status(db.raw) == 1) { return .Err("Unexpected MySQL transaction state") }
+    .Ok(())
+}
+
+// SQL text belongs to the application. Restrict transaction control to the
+// callback API. The server also checks for a single statement at prepare time.
+fn statement(sql: str, in_transaction: bool) -> Result<(), str> {
+    if sql.is_empty() || sql.len() > 65_536 || sql.contains("\0") ||
+        sql.contains("/*!") || sql.contains("/*M!") {
+        return .Err("Expected one MySQL statement up to 64 KiB")
+    }
+    let bytes: [u8] = sql
+    let i = 0u64
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { i += 1; continue }
+        if b == '#' || (i + 2 < bytes.len() && b == '-' && bytes[i + 1] == '-' && bytes[i + 2] <= ' ') {
+            while i < bytes.len() && bytes[i] != '\n' && bytes[i] != '\r' { i += 1 }
+            continue
+        }
+        if i + 1 < bytes.len() && b == '/' && bytes[i + 1] == '*' {
+            i += 2
+            while i + 1 < bytes.len() && !(bytes[i] == '*' && bytes[i + 1] == '/') { i += 1 }
+            if i + 1 >= bytes.len() { return .Err("Unterminated MySQL comment") }
+            i += 2
+            continue
+        }
+        break
+    }
+    let start = i
+    while i < bytes.len() && ((bytes[i] >= 'A' && bytes[i] <= 'Z') || (bytes[i] >= 'a' && bytes[i] <= 'z')) {
+        i += 1
+    }
+    let word = std.text.ascii_lower_str(sql[start..i].clone())
+    match word {
+        "select" | "values" | "table" | "show" | "with" | "explain" |
+        "insert" | "update" | "delete" | "replace" => .Ok(())
+        "truncate" | "create" | "alter" | "rename" | "drop" | "analyze" => {
+            if in_transaction { return .Err("MySQL DDL requires a separate transaction boundary") }
+            .Ok(())
+        }
+        _ => .Err("Unsupported MySQL statement. Use transaction callbacks for transaction control")
+    }
+}
+
+priv struct Reply { rows: Vec<Row>, write: Write }
+
+priv fn run(db: Database, sql: str, params: [Value], rows: bool) -> Result<Reply, str> needs { Native } {
+    let h = db.raw
+    check(Native.prepare(h, sql, params.len.to_u32(), if rows { 1u32 } else { 0u32 }))?
+    bindings(h, params)?
+    check(Native.run(h))?
+    if rows {
+        return .Ok(Reply { rows: collect(h, db.limits)?, write: Write { affected: 0, insert_id: 0 } })
+    }
+    let affected = Native.affected(h)
+    if affected > 9_223_372_036_854_775_807 { return .Err("MySQL count out of range") }
+    .Ok(Reply { rows: [], write: Write { affected: affected.to_i64(), insert_id: Native.insert_id(h) } })
+}
+
+priv fn perform(mut db: Database, sql: str, params: [Value], rows: bool)
+    -> Result<Reply, str> needs { Native } {
+    ready(db)?
+    statement(sql, db.is_in_transaction())?
+    if params.len > 1024 { return .Err("Too many MySQL parameters") }
+    let result = run(db, sql, params, rows)
+    let finish = Native.finish(db.raw)
+    if result.is_err() { return result }
+    check(finish)?
+    ready(db)?
+    result
+}
+
+/// Counts matched rows on UPDATE, including unchanged rows.
+pub fn Database.execute_with_id(mut db: Database, sql: str, params: [Value]) -> Result<Write, str>
+    needs { Native } {
+    let reply = perform(mut db, sql, params, false)?
+    .Ok(reply.write)
+}
+
+pub fn Database.execute(mut db: Database, sql: str, params: [Value]) -> Result<i64, str>
+    needs { Native } {
+    let write = db.execute_with_id(sql, params)?
+    .Ok(write.affected)
+}
+
+pub fn Database.query(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str>
+    needs { Native } {
+    let Reply { rows, .. } = perform(mut db, sql, params, true)?
+    .Ok(move rows)
+}
+
+pub fn Database.all(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str> needs { Native } {
+    db.query(sql, params)
+}
+
+pub fn Database.one(mut db: Database, sql: str, params: [Value]) -> Result<Option<Row>, str> needs { Native } {
+    let rows = db.query(sql, params)?
+    if rows.len() > 1 { return .Err("Expected at most one MySQL row") }
+    .Ok((try rows.pop()).ok())
+}

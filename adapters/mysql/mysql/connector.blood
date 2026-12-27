@@ -1,0 +1,56 @@
+/// Private operations keep native handles inside the linear Database.
+namespace plasma.mysql
+
+@repr(transparent) @derive(Copy)
+struct Handle { priv raw: u64 }
+
+pub extern service Native {
+    priv fn version() -> u32 = "plasma_mysql_version";
+    priv fn create() -> Option<Handle> = "plasma_mysql_create";
+    priv fn connect(h: Handle, host: std.ffi.CStr, port: u32, user: std.ffi.CStr,
+        password: std.ffi.CStr, database: std.ffi.CStr, timeout: u32,
+        local: u32, ca: std.ffi.CStr) -> i32 = "plasma_mysql_connect";
+    priv fn close(h: Handle) = "plasma_mysql_close";
+    priv fn status(h: Handle) -> i32 = "plasma_mysql_status";
+    priv fn control(h: Handle, sql: [u8]) -> i32 = "plasma_mysql_control";
+    priv fn prepare(h: Handle, sql: [u8], count: u32, rows: u32) -> i32 = "plasma_mysql_prepare";
+    priv fn bind(h: Handle, kind: u32, n: i64, real: f64, data: [u8]) -> i32 = "plasma_mysql_bind";
+    priv fn run(h: Handle) -> i32 = "plasma_mysql_run";
+    priv fn affected(h: Handle) -> u64 = "plasma_mysql_affected";
+    priv fn insert_id(h: Handle) -> u64 = "plasma_mysql_insert_id";
+    priv fn fields(h: Handle) -> u32 = "plasma_mysql_fields";
+    priv fn kind(h: Handle, column: u32) -> u32 = "plasma_mysql_kind";
+    priv fn fetch(h: Handle) -> i32 = "plasma_mysql_fetch";
+    priv fn real(h: Handle, column: u32) -> f64 = "plasma_mysql_real";
+    priv fn size(h: Handle, column: u32, name: u32) -> i64 = "plasma_mysql_size";
+    priv fn copy(h: Handle, column: u32, name: u32, mut bytes: [u8]) -> i32 = "plasma_mysql_copy";
+    priv fn finish(h: Handle) -> i32 = "plasma_mysql_finish";
+}
+
+pub fn connector_version() -> u32 needs { Native } { Native.version() }
+
+// Redact driver detail, which can include bound values and credentials.
+fn check(code: i32) -> Result<(), str> {
+    if code == 0 { return .Ok(()) }
+    .Err(match code {
+        -1 => "Invalid MySQL input or driver option"
+        -2 => "MySQL allocation failed"
+        -3 => "MySQL TLS required"
+        -4 => "Incorrect MySQL parameter count"
+        -5 => "More than 256 result columns"
+        -6 => "Malformed MySQL result"
+        -7 => "MySQL connection closed"
+        -8 => "Expected execute for writes or query for result sets"
+        _ => "MySQL $code"
+    })
+}
+
+fn connect(h: Handle, config: Config) -> i32 needs { Native } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Native.connect(h, std.ffi.CStr.from_str(config.host)?, config.port,
+            std.ffi.CStr.from_str(config.user)?, std.ffi.CStr.from_str(config.password)?,
+            std.ffi.CStr.from_str(config.database)?, config.timeout_seconds,
+            if config.tls == .LocalLoopback { 1u32 } else { 0u32 },
+            std.ffi.CStr.from_str(config.ca_file)?)
+    }
+}

@@ -1,0 +1,74 @@
+namespace plasma.mysql
+
+@derive(Copy, Eq)
+pub enum Isolation { ReadCommitted, RepeatableRead, Serializable }
+
+@derive(Copy)
+pub struct Transaction {
+    pub isolation: Isolation = .RepeatableRead,
+    pub read_only: bool = false,
+}
+
+priv fn control(db: Database, sql: str, status: i32) -> Result<(), str> needs { Native } {
+    check(Native.control(db.raw, sql))?
+    if Native.status(db.raw) != status { return .Err("Unexpected MySQL transaction response") }
+    .Ok(())
+}
+
+priv fn undo(db: Database, nested: bool, name: str) -> Result<(), str> needs { Native } {
+    if Native.status(db.raw) < 0 { return .Err("MySQL connection closed") }
+    if nested {
+        control(db, "ROLLBACK TO SAVEPOINT $name", 1)?
+        return control(db, "RELEASE SAVEPOINT $name", 1)
+    }
+    // InnoDB may already have rolled back the transaction after a deadlock.
+    if Native.status(db.raw) == 0 { return .Ok(()) }
+    control(db, "ROLLBACK", 0)
+}
+
+/// Commit only a successful callback. Nested scopes use savepoints.
+pub fn Database.transaction<T>(mut db: Database, work: |mut Database| -> Result<T, str>)
+    -> Result<T, str> needs { Native } {
+    db.transaction_with(Transaction {}, work)
+}
+
+/// Isolation and read_only apply at the outer transaction boundary.
+pub fn Database.transaction_with<T>(
+    mut db: Database, options: Transaction, work: |mut Database| -> Result<T, str>,
+) -> Result<T, str> needs { Native } {
+    ready(db)?
+    if db.depth >= 32 { return .Err("MySQL transaction nesting exceeds 32") }
+    let nested = db.depth > 0
+    let name = "plasma_${db.depth}"
+    if nested {
+        control(db, "SAVEPOINT $name", 1)?
+    } else {
+        let isolation = match options.isolation {
+            .ReadCommitted => "READ COMMITTED"
+            .RepeatableRead => "REPEATABLE READ"
+            .Serializable => "SERIALIZABLE"
+        }
+        control(db, "SET TRANSACTION ISOLATION LEVEL $isolation", 0)?
+        let begin = if options.read_only { "START TRANSACTION READ ONLY" } else { "START TRANSACTION" }
+        control(db, begin, 1)?
+    }
+    db.depth += 1
+    let result = work(mut db)
+    let state = ready(db)
+    db.depth -= 1
+    if result.is_ok() {
+        let finish = if state.is_err() { move state }
+            else if nested { control(db, "RELEASE SAVEPOINT $name", 1) }
+            else { control(db, "COMMIT", 0) }
+        match finish {
+            .Ok(_) => return result
+            .Err(message) => result = .Err(message.clone())
+        }
+    }
+    if undo(db, nested, name) is .Err(reason) {
+        db.failed = true
+        let cause = result.error() ?? "Transaction failed"
+        return .Err("$cause. Rollback failed. $reason")
+    }
+    result
+}
