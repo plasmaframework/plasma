@@ -9,6 +9,7 @@ priv struct CommitState<T, U> {
     owner: Option<u64> = .None,
     ids: Vec<u64> = [],
     waiting: Vec<T> = [],
+    successor: Option<std.sync.Shared<std.sync.Latch>> = .None,
     signals: Vec<std.sync.Shared<std.sync.Latch>> = Vec.new_linear<std.sync.Shared<std.sync.Latch>>(),
     replies: Map<u64, Result<U, str>>,
 }
@@ -24,8 +25,13 @@ pub fn CommitQueue.new<T: std.Portable, U: std.Portable>(limit: u64 = 32) -> Com
 
 pub fn CommitQueue.close<T: std.Portable, U: std.Portable>(move queue: CommitQueue<T, U>) {
     let CommitQueue { state, .. } = move queue
-    let CommitState { signals, .. } = std.sync.Mutex.into_inner<CommitState<T, U>>(move state)
+    let CommitState { successor, signals, .. } = std.sync.Mutex.into_inner<CommitState<T, U>>(move state)
+    release_successor(move successor)
     for signal in move signals { signal.release() }
+}
+
+priv fn release_successor(move next: Option<std.sync.Shared<std.sync.Latch>>) {
+    match move next { .Some(signal) => signal.release(), .None => () }
 }
 
 priv fn notify_writer(move signal: std.sync.Shared<std.sync.Latch>) {
@@ -49,6 +55,16 @@ priv fn enqueue<T: std.Clone, U>(mut state: CommitState<T, U>, limit: u64, id: u
         state.writing = true
         return .Ok(.None)
     }
+    // While an owner is running, the first arrival may have to lead
+    // the next batch. A separate signal wakes that one caller alone.
+    // Once a leader has been selected all other arrivals only need to
+    // wake together, after all their replies have been published.
+    if state.owner.is_some() && state.successor.is_none() {
+        let signal = std.sync.Shared.new<std.sync.Latch>(std.sync.Latch.new(1))
+        release_successor(std.mem.replace(mut state.successor, .Some(signal.share())))
+        return .Ok(.Some(move signal))
+    }
+    if !state.signals.is_empty() { return .Ok(.Some(state.signals[0].share())) }
     let signal = std.sync.Shared.new<std.sync.Latch>(std.sync.Latch.new(1))
     state.signals.push_linear(signal.share())
     .Ok(.Some(move signal))
@@ -89,9 +105,12 @@ priv fn take_pending<T: std.Portable + std.Storable, U: std.Portable + std.Stora
         if state.waiting.is_empty() || state.owner != .Some(std.tasks.job_id()) { return [] }
         ids.append_copy(state.ids)
         state.ids.clear()
-        let pending = std.mem.replace(mut state.signals, Vec.new_linear<std.sync.Shared<std.sync.Latch>>())
-        signals.reserve(pending.len())
-        for signal in move pending { signals.push_linear(move signal) }
+        // The owner adopted this group. Its reserved successor now
+        // waits only for a reply, as do the other members of this batch.
+        let next = std.mem.replace(mut state.successor, .None)
+        match move next { .Some(signal) => signals.push_linear(move signal), .None => () }
+        let pending = (try state.signals.pop_linear()).ok()
+        match move pending { .Some(signal) => signals.push_linear(move signal), .None => () }
         std.mem.replace(mut state.waiting, [])
     }
 }
@@ -153,7 +172,7 @@ pub fn CommitQueue.submit_with_pending<T: std.Portable + std.Clone + std.Storabl
                 state.outstanding -= 1
                 state.owner = .None
                 state.writing = !state.waiting.is_empty()
-                (move own, (try state.signals.pop_linear()).ok())
+                (move own, std.mem.replace(mut state.successor, .None))
             }
             match move next {
                 .None => (),

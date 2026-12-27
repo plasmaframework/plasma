@@ -162,3 +162,78 @@ test "commit queue pending arrivals keep their slots, order, signal and rollback
         assert next == .Ok("recovered")
     }
 }
+
+priv fn shared_writer(queue: CommitQueue<u64, str>, n: u64, mode: str, started: std.sync.Latch, release: std.sync.Latch)
+    -> Result<str, str> {
+    queue.submit_with_pending(n) { jobs, pending =>
+        if n == 0 {
+            assert jobs.len == 1 && jobs[0] == 0
+            started.count_down()
+            if !release.wait_timeout(std.time.seconds(10)) { return .Err("writer timeout") }
+            if mode == "handoff" { return .Ok(["first"]) }
+            let rest = receive_pending(pending)
+            assert rest.len() == 4
+            if mode == "rollback" { return .Err("not committed") }
+            if mode == "short" { return .Ok(["only one"]) }
+            let rows: Vec<str> = ["first"]
+            for id in rest { rows.push("saved $id") }
+            .Ok(move rows)
+        } else {
+            if mode != "handoff" || jobs.len != 4 || jobs[0] != n { return .Err("unexpected successor") }
+            let rows: Vec<str> = []
+            for i in 0..jobs.len { rows.push("saved ${jobs[i]}") }
+            .Ok(move rows)
+        }
+    }
+}
+
+test "commit queue shares a completion signal and wakes only one successor" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        if std.tasks.Tasks.carrier_limit() < 6 { return }
+        let queue = CommitQueue.new<u64, str>(5)
+        defer queue.close()
+        for mode in ["handoff", "pending", "rollback", "short"] {
+            let started = std.sync.Latch.new(1)
+            let release = std.sync.Latch.new(1)
+            scope {
+                let writer = fork { shared_writer(queue, 0, mode, started, release) }
+                assert started.wait_timeout(std.time.seconds(5))
+                let workers = Vec.new_linear<std.tasks.Task<Result<str, str>, std.tasks.NoError>>()
+                for id in 1u64..5 {
+                    let task = fork { shared_writer(queue, id, mode, started, release) }
+                    workers.push_linear(move task)
+                }
+                let deadline = std.sys.Clock.now() + 5_000_000_000
+                let ready = false
+                let shared = false
+                while !ready && std.sys.Clock.now() < deadline {
+                    let status = std.sync.Mutex.with<CommitState<u64, str>, (bool, bool)>(queue.state) { mut state =>
+                        // The successor has a separate one-shot signal. Three other
+                        // submitters and the queue each own one completion handle.
+                        (state.waiting.len() == 4, state.signals.len() == 1 && state.signals[0].strong_count() == 4)
+                    }
+                    ready = status.0
+                    shared = status.1
+                    if !ready { std.tasks.fiber_yield() }
+                }
+                let refused = if ready { queue.submit(5) { _jobs => .Ok(["unexpected"]) } } else { Result<str, str>.Err("timeout") }
+                release.count_down()
+                let first = std.tasks.Task.join_ok<Result<str, str>>(move writer)
+                let answers: Vec<Result<str, str>> = []
+                for task in move workers {
+                    answers.push(std.tasks.Task.join_ok<Result<str, str>>(move task))
+                }
+                assert ready && shared && refused == .Err("Commit queue full")
+                if mode == "rollback" || mode == "short" {
+                    let message = if mode == "rollback" { "not committed" } else { "Wrong number of commit results" }
+                    assert first == .Err(message.clone())
+                    for answer in answers { assert answer == first }
+                } else {
+                    assert first == .Ok("first")
+                    for i in 0..answers.len() { assert answers[i] == .Ok("saved ${i + 1}") }
+                }
+            }
+        }
+        assert queue.submit(7, |_jobs: [u64]| -> Result<Vec<str>, str> { .Ok(["ready"]) }) == .Ok("ready")
+    }
+}

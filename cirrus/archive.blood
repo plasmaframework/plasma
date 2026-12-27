@@ -149,17 +149,24 @@ priv fn one(
     params: [plasma.sqlite.Value],
 ) -> Result<std.json.Value, str> needs { std.sys.Fs, std.sys.Clock } {
     let .Some(row) = db.one(sql, params)? else { return .Err("Missing weather history") }
-    let obj = std.json.object()
-    for i in 0..row.columns.len() {
-        let val: std.json.Value = match row.values[i] {
+    // RECORD selects unique aliases. Transfer their names and text values
+    // to the response while preserving the statement's column order.
+    let plasma.sqlite.Row { columns, values } = move row
+    let names: buf<str> = std.buf.new()
+    let fields: buf<std.json.Value> = std.buf.new()
+    names.reserve(columns.len())
+    fields.reserve(values.len())
+    for name in move columns { names.push(move name) }
+    for item in move values {
+        let field: std.json.Value = match move item {
             .Int(n) => std.json.Value.from_i64(n)
             .Real(n) => std.json.Value.from_f64(n)
-            .Text(text) => .Str(text.clone())
+            .Text(text) => .Str(move text)
             .Null | .Blob(_) => return .Err("Invalid weather data")
         }
-        obj.push(row.columns[i], val)
+        fields.push(move field)
     }
-    .Ok(std.json.ObjectBuilder.finish(move obj))
+    .Ok(.Object { keys: move names, values: move fields })
 }
 
 // Preserve the native SQLite aggregate's compensated addition order and
