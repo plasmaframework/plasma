@@ -1,0 +1,115 @@
+/// Only the optional checks on public, middleware-free GETs may answer
+/// before worker dispatch. The complete handler retains the same validation.
+namespace plasma
+
+priv struct CheckedPath {
+    route: str,
+    head: bool,
+}
+
+// Pre-resolve only plain fixed routes. Search constraints, explicit
+// HEAD handlers and mixed routing stay on the regular worker path.
+priv fn checked_path(router: Router, path: str) -> Option<CheckedPath> needs { WorkerApp } {
+    if !safe_route_path(path) || path.len() > 2048 || normal_route_path(path)? != path { return .None }
+    let id = router.index.fixed.lookup(path)?
+    while id != 0 {
+        let route = router.routes[id - 1]
+        if !route.program.search.is_empty() { return .None }
+        id = route.previous
+    }
+    let get = Selection {}
+    if !scan_routes(router, "GET", path, "", mut get) || get.winner == 0 { return .None }
+    let name = router.routes[get.winner - 1].name
+    if router.routes[get.winner - 1].method != "GET" || WorkerApp.read_check(name).is_none() { return .None }
+    let head = Selection {}
+    if !scan_routes(router, "HEAD", path, "", mut head) { return .None }
+    .Some(CheckedPath { route: name.clone(), head: head.fallback && head.winner == get.winner })
+}
+
+priv fn checked_paths(router: Router, direct: bool) -> Map<str, CheckedPath> needs { WorkerApp } {
+    let targets: Map<str, CheckedPath> = Map.new()
+    if direct && router.dev.is_empty() && router.index.other == 0 &&
+        router.index.first.is_empty() && router.index.second.is_empty() {
+        for path in router.index.fixed.keys_view() {
+            if checked_path(router, path) is .Some(info) {
+                let _ = targets.put(path.clone(), move info)
+            }
+        }
+    }
+    targets
+}
+
+priv fn eligible_read(targets: Map<str, CheckedPath>, raw: http.Request) -> Option<view CheckedPath> from { targets } {
+    if !(raw.head.method is .Get || raw.head.method is .Head) ||
+        raw.body_span.len != 0 || raw.head.target.len > 2048 || raw.head.headers.len > 4096 { return .None }
+    let .Ok(path) = (try std.text.from_utf8_slice(raw.path())) else { return .None }
+    let .Some(target) = targets.get_view_str(path) else { return .None }
+    if raw.head.method is .Head && !target.head { return .None }
+    .Some(target)
+}
+
+priv fn early_rejection(target: CheckedPath, raw: http.Request) -> Option<http.Outcome> needs { WorkerApp } {
+    let req = from_wire(raw.wire(), raw.rx.view_of())
+    if req.invalid { return .None }
+    req.route = target.route.clone()
+    let reject = WorkerApp.read_check(req.route)?
+    let message = reject(req)?
+    if message.is_empty() || message.len() > 256 { return .None }
+    let res = error(400, message)
+    let _ = res.set_header("Cache-Control", "no-store")
+    .Some(.Reply(reply(move res)))
+}
+
+priv fn release_read_queue(move queue: http.OffloadQueue<http.Outcome>) {
+    queue.release()
+}
+
+// Both supported Blood pollers drain worker completions on every turn,
+// immediately after ingress. Only the owning reactor adds these replies.
+// It shares admission with the real pool and needs no additional wake.
+priv layer CheckedLane(pool: http.WorkerPool, targets: Map<str, CheckedPath>, options: http.OffloadOptions,
+                       move owner: std.sync.Atomic<u64>, move queue: http.OffloadQueue<http.Outcome>)
+    : http.WorkerLane needs { http.SseHub, Pending, WorkerApp } {
+    defer release_read_queue(move queue)
+    fn is_active() -> bool { true }
+    fn is_closed() -> bool {
+        provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.is_closed() }
+    }
+    fn max_response_bytes() -> u64 {
+        provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.max_response_bytes() }
+    }
+    fn claim_reactor(id: u64, move wake: http.OffloadWake) -> bool {
+        let claimed = provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.claim_reactor(id, move wake) }
+        if claimed { owner.store(id, .Release) }
+        claimed
+    }
+    fn release_reactor(id: u64) {
+        if owner.load(.Acquire) == id { owner.store(0, .Release); queue.close() }
+        provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.release_reactor(id) }
+    }
+    fn try_submit(id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody)
+        -> Result<(), (http.Overloaded, http.Request)> {
+        let candidate = eligible_read(targets, req)
+        let ready = queue.in_flight()
+        if ready != 0 || candidate.is_some() {
+            let active = ready + pool.in_flight()
+            if active >= options.max_in_flight {
+                let full = http.Overloaded { in_flight: active, max_in_flight: options.max_in_flight,
+                                             retry_after_secs: options.retry_after_secs }
+                return .Err((full, move req))
+            }
+        }
+        if candidate is .Some(target) && !Pending.cancelled(meta) && owner.load(.Acquire) == id &&
+            early_rejection(target, req) is .Some(outcome) {
+            let job = queue.try_submit(conn) catch { e => return .Err((e, move req)) }
+            if job.complete(move outcome).is_ok() { return .Ok(()) }
+        }
+        provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.try_submit(id, conn, meta, move req, move body) }
+    }
+    fn drain_into(id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
+        let own = if owner.load(.Acquire) == id { queue.drain_into(mut out) } else { 0u64 }
+        let rest = provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.drain_into(id, mut out) }
+        own + rest
+    }
+    fn in_flight() -> u64 { queue.in_flight() + pool.in_flight() }
+}

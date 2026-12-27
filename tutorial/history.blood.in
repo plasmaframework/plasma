@@ -1,5 +1,7 @@
 namespace cirrus
 
+fn read_check(_route: str) -> Option<fn(plasma.Request) -> Option<str>> { .None }
+
 fn routes() -> plasma.Router { page_routes() }
 
 fn action(state: Weather, req: plasma.Request, ticket: plasma.Ticket, stopped: |plasma.Ticket| -> bool)

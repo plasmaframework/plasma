@@ -19,6 +19,8 @@ fn close(move state: Weather) {
     Forecasts.close(move forecasts)
 }
 
+fn read_check(_route: str) -> Option<fn(plasma.Request) -> Option<str>> { .None }
+
 fn routes() -> plasma.Router { page_routes() }
 
 fn action(state: Weather, req: plasma.Request, _ticket: plasma.Ticket, _stopped: |plasma.Ticket| -> bool) -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {

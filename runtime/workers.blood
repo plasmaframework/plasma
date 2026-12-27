@@ -19,6 +19,9 @@ priv fn ticket_of(meta: http.RequestMeta) -> Ticket {
 /// Concurrent handlers run on a bounded pool. Check cancelled() before
 /// expensive work or a write, especially after waiting for another resource.
 pub shareable service WorkerApp {
+    /// Opt in for a tiny public read. Both the factory and the check must
+    /// be deterministic and non-blocking. No storage access or mutations.
+    fn read_check(_route: str) -> Option<fn(Request) -> Option<str>> { .None }
     fn respond(req: Request, cancelled: || -> bool) -> Response
     /// Optional for servers sharing a writer. Supply each command with its
     /// ticket, then check stopped for each waiting caller before mutation.
@@ -225,6 +228,7 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
         std.num.min<u64>(4, std.num.min<u64>(limit - workers.producers, workers.max_in_flight))
     } else { workers.count }
     let prepared = prepared_router(router)?
+    let targets = checked_paths(prepared, direct)
     let config = http.ServerConfig {
         tick_ms: if events.subscribers > 0 { .Some(events.heartbeat_ms) } else { .None },
         addr: bind_address(host)?, port, max_conns: CONNECTIONS, drain_ms: 1500,
@@ -266,14 +270,15 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
                 let producer = fork { Streams.run() }
                 producers.push_linear(move producer)
             }
-            let result: Result<(), str> = provide { Accept(prepared, direct), http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
-                try {
-                    server.run_on_signals(signals)?
-                    .Ok(())
-                } catch {
-                    std.sys.IoError { .. } => .Err("HTTP server error"),
-                    http.RouteConflict.DuplicateRouteId { .. } => .Err("Duplicate worker route"),
-                    _ => .Err("Cannot configure worker routes"),
+            let result: Result<(), str> = provide { Accept(prepared, direct), http.Ticker.None, http.PipeLane.None } {
+                if !targets.is_empty() {
+                    let ready = http.OffloadQueue.new<http.Outcome>(settings.offload)
+                    let owner = std.sync.Atomic.new<u64>(0)
+                    provide { CheckedLane(pool, targets, settings.offload, move owner, move ready) } {
+                        listen_workers(move server, signals)
+                    }
+                } else {
+                    provide { http.WorkerLane.FromPool(pool) } { listen_workers(move server, signals) }
                 }
             }
             Pending.stop()
@@ -283,5 +288,17 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
             for producer in move producers { std.tasks.Task.join_ok<()>(move producer) }
             result
         }
+    }
+}
+
+priv fn listen_workers(move server: http.BoundServer, signals: std.sys.SignalWatcher) -> Result<(), str>
+    needs { http.Exchange, http.Ticker, http.WorkerLane, http.PipeLane, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } {
+    try {
+        server.run_on_signals(signals)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { .. } => .Err("HTTP server error"),
+        http.RouteConflict.DuplicateRouteId { .. } => .Err("Duplicate worker route"),
+        _ => .Err("Cannot configure worker routes"),
     }
 }

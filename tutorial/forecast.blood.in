@@ -12,6 +12,8 @@ fn close(move state: Weather) {
     Forecasts.close(move forecasts)
 }
 
+fn read_check(_route: str) -> Option<fn(plasma.Request) -> Option<str>> { .None }
+
 fn routes() -> plasma.Router {
     let router = plasma.Router.new()
     router.add("GET", "/", "page")

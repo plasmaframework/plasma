@@ -58,6 +58,14 @@ The compiler allows 65,536 UTF-8 bytes per declaration and 16 MiB across a route
 
 The concurrent Blood worker validates path segments before dispatch. Malformed percent escapes and segments ending in a dot or space can return 400 even where an in-memory lookup misses. Encoded slashes need an explicit variable segment. Blood rejects empty or dot-terminated subsegments and encoded slashes in wildcard tails. The worker registers up to 256 branch choices per declaration for encoded slashes, with up to 16 capture slots including a trailing wildcard. Other paths still use the regular worker. The path matcher itself does not expand optional groups when registering routes.
 
+## Reject invalid public reads early
+
+For an inexpensive check on a public endpoint, implement `WorkerApp.read_check(route)`. Return `.None` for each action that uses ordinary dispatch. For an eligible action, return a pure function taking a `plasma.Request`. It can return `.Some(message)` to send a non-cacheable JSON error with status 400, or `.None` to continue on a worker. Keep both functions deterministic and free of I/O, locks, authorisation checks and side effects. Keep the same validation inside the normal handler. [Cirrus](cirrus/notes.blood) shares the date check between both paths.
+
+`serve_concurrent` resolves eligible actions when it starts. Checks apply to literal GET routes and their implicit HEAD fallbacks. Requests need an empty body, a target of at most 2,048 bytes and a header block of at most 4,096 bytes. Empty messages and messages longer than 256 bytes fall through. The worker pool’s admission limit still applies. Explicit HEAD, search-constrained paths, mixed dynamic routers, development servers and middleware use regular dispatch.
+
+[The generated project test](tests/read_check.py) covers two endpoints while the worker is busy, including a 503 when its queue fills. It also checks cancellation, connection reuse, method precedence and middleware refusal.
+
 ## Verify the behaviour
 
 Use the pinned development dependencies in `framework/parity` and the [local build steps](CONTRIBUTING.md#local-checks). Rebuild the CLI whenever the runtime changes.
@@ -67,6 +75,7 @@ blood test -k route -k HEAD -k groups -k redirects
 blood run plasmac.main -- bundle
 python -B tests/routing.py
 python -B tests/routing.py --alloc
+python -B tests/read_check.py
 ```
 
 The first Python command generates an app, compares links and in-memory responses with the locked Remix 3.5.0 implementation, then replays requests against a concurrent loopback server. It checks Blood's stricter HTTP path rules separately. The allocation check uses the release profiler on 1, 32, 256 and 1,024 routes. Each table receives 40 successful requests alternating between the first and last routes, 40 misses and 40 method mismatches.

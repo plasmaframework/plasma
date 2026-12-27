@@ -1,0 +1,69 @@
+namespace app
+
+fn reject(req: plasma.Request) -> Option<str> {
+    if req.route == "read" && req.query("q") != .Some("ok") { return .Some("Invalid query") }
+    if req.route == "filter" && req.header("X-Test") != .Some("yes") { return .Some("Invalid filter") }
+    .None
+}
+
+fn deny(mut _req: plasma.Request) -> Option<plasma.Response> {
+    .Some(plasma.text("Denied", 403))
+}
+
+layer Policy: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.Before(deny), "read")
+        chain
+    }
+}
+
+layer Example: plasma.WorkerApp needs { std.sys.Fs } {
+    fn read_check(route: str) -> Option<fn(plasma.Request) -> Option<str>> {
+        if route == "read" || route == "filter" { return .Some(reject) }
+        .None
+    }
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "hold" {
+            std.sys.write_text("started", "") catch { _ => return plasma.text("Marker error", 500) }
+            let wait = std.sync.WaitFlag.new()
+            defer wait.close()
+            for _ in 0..2000 {
+                if cancelled() {
+                    std.sys.write_text("cancelled", "") catch { _ => return plasma.text("Marker error", 500) }
+                    return plasma.text("Cancelled", 503)
+                }
+                let _ = wait.wait_timeout(5_000_000)
+            }
+            return plasma.text("Timed out", 504)
+        }
+        if reject(req) is .Some(reason) { return plasma.error(400, reason) }
+        plasma.text(req.route)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Example, Policy } {
+        let router = plasma.Router.new()
+        router.add("GET", "/hold", "hold")
+        router.add("GET", "/read", "read")
+        router.add("POST", "/read", "submit")
+        router.add("GET", "/filter", "filter")
+        router.add("HEAD", "/filter", "metadata")
+        router.add("GET", "/duplicate", "first")
+        router.add("GET", "/duplicate", "read")
+        router.add("GET", "/choose", "read")
+        router.add("GET", "/choose?view=full", "full")
+        if std.sys.Fs.exists("mixed") ?? false { router.add("GET", "/:name", "dynamic") }
+        let workers = plasma.Workers { count: 1, max_in_flight: 2 }
+        let result = if std.sys.Fs.exists("protected") ?? false {
+            plasma.serve_pipeline(router, "Checked", "127.0.0.1", 0, workers)
+        } else {
+            plasma.serve_concurrent(router, "Checked", "127.0.0.1", 0, workers)
+        }
+        match result {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

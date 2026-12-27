@@ -31,12 +31,22 @@ fn parse_edit(data: std.json.Value, deleting: bool) -> Option<Edit> {
     .Some(Edit { day, version, body: .Some(text) })
 }
 
+priv const BAD_DAY: str = "Invalid date"
+
+priv fn note_day(req: plasma.Request) -> Option<str> {
+    let day = req.query("day")?
+    if valid_day(day) { .Some(move day) } else { .None }
+}
+
+fn note_error(req: plasma.Request) -> Option<str> {
+    if note_day(req).is_some() { .None } else { .Some(BAD_DAY) }
+}
+
 fn notes(state: Weather, req: plasma.Request, ticket: plasma.Ticket, stopped: |plasma.Ticket| -> bool)
     -> plasma.Response needs { std.sys.Fs, std.sys.Clock } {
     if stopped(ticket) { return plasma.text("Cancelled", 503) }
     if req.method == "GET" || req.method == "HEAD" {
-        let day = req.query("day") ?? ""
-        if !valid_day(day) { return plasma.error(400, "Invalid date") }
+        let day = note_day(req) ?? { return plasma.error(400, BAD_DAY) }
         return std.sync.Mutex.with<Archive, plasma.Response>(state.archive) { mut archive =>
             if stopped(ticket) { return plasma.text("Cancelled", 503) }
             match archive.read(day) {

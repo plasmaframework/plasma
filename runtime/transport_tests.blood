@@ -154,3 +154,49 @@ test "a POST with a HEAD override cannot send the GET representation on the wire
         assert out.contains("Content-Length: 0\r\n")
     }
 }
+
+priv fn reject_query(req: Request) -> Option<str> {
+    if req.query("q") == .Some("ok") { return .None }
+    .Some("Invalid query")
+}
+
+priv layer CheckProbe: WorkerApp {
+    fn respond(req: Request, _cancelled: || -> bool) -> Response { text(req.route) }
+    fn read_check(route: str) -> Option<fn(Request) -> Option<str>> {
+        if route == "query" || route == "search" { return .Some(reject_query) }
+        .None
+    }
+}
+
+test "read checks take only unique winning GETs and their own HEAD fallbacks" {
+    provide { CheckProbe } {
+        let r = Router.new()
+        r.add("GET", "/checked", "query")
+        r.add("GET", "/checked", "other")
+        r.add("POST", "/checked", "post")
+        r.add("GET", "/custom", "search")
+        r.add("HEAD", "/custom", "metadata")
+        r.add("GET", "/other", "other")
+        r.add("GET", "/other", "query")
+        r.add("ANY", "/all", "search")
+        r.add("POST", "/only-post", "query")
+        r.add("GET", "/conditional", "query")
+        r.add("GET", "/conditional?format=list", "list")
+        assert r.validate().is_ok()
+        let paths = checked_paths(r, true)
+        assert paths.len() == 2
+        let a = paths.lookup("/checked").get()?
+        let b = paths.lookup("/custom").get()?
+        assert a.head && a.route == "query"
+        assert !b.head && b.route == "search"
+        assert checked_paths(r, false).is_empty()
+        let dev = r.clone()
+        dev.dev = "0123456789abcdef"
+        assert checked_paths(dev, true).is_empty()
+        for path in ["/:id", "/q/:id", "/:name/view/:day"] {
+            let mixed = r.clone()
+            mixed.add("GET", path, "dynamic")
+            assert checked_paths(mixed, true).is_empty()
+        }
+    }
+}

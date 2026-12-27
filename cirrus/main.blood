@@ -5,6 +5,8 @@ namespace cirrus
 layer Application(move state: Weather): plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
     defer close(move state)
 
+    fn read_check(route: str) -> Option<fn(plasma.Request) -> Option<str>> { cirrus.read_check(route) }
+
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
         action(state, req, plasma.Ticket.local(), |_job: plasma.Ticket| -> bool { cancelled() })
     }
