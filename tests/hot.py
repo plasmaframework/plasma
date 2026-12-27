@@ -24,8 +24,9 @@ def prepare(project):
     board = (public / 'board.js').read_text()
     board = ("import { prefix } from './parts/label.js?lang=en#heading'\n"
              "import './stable.js'\n" + board.replace("'Trip note for '", 'prefix'))
-    board = board.replace('{ root, signal }', '{ root, signal, state }')
-    board = board.replace('  function measure() {', '''  window.mounts = (window.mounts ?? 0) + 1
+    board = board.replace('{ root, signal }', '{ root, signal, state, frame }')
+    board = board.replace('  function measure() {', '''  window.noteOwner = frame
+  window.mounts = (window.mounts ?? 0) + 1
   root.dataset.generation = state.generation = (state.generation ?? 0) + 1
   signal.addEventListener('abort', () => window.disposals++)
   function measure() {
@@ -61,7 +62,11 @@ export function Peer({ root, signal }) {
     assert text.count(marker) == 1
     text = text.replace(marker, '''        page.trusted(plasma.component("Peer", "extra", trip.to, "<output></output>"))
         page.trusted("<script type=module src='/plain.js?screen=main#portal'></script>")
-''' + marker)
+        page.trusted("<div data-plasma-frame='passage' data-plasma-src='/'>")
+        page.named("note", "/?from=$origin", plasma.component("TripNote"''')
+    end = '            """))'
+    assert text.count(end) == 1
+    text = text.replace(end, end + '\n        page.trusted("</div>")')
     main.write_text(text.replace(r'data-plasma-module=\"/board.js\"',
                                  r'data-plasma-module=\"/board.js /peer.js\"'))
     return files
@@ -295,6 +300,165 @@ document.body.dataset.caption = caption.trim()
     page.close()
 
 
+def pending_navigation(origin, public, files, browser, reference):
+    """Delay real responses in either order. The nested frame is a Plasma fixture."""
+    for name, source in files.items():
+        (public / name).write_text(source)
+    page = browser.new_page()
+    page.set_default_timeout(12000)
+    errors, documents, imports, held = [], [], [], {}
+    page.on('pageerror', lambda err: errors.append(str(err)))
+
+    def track(req):
+        url = urlsplit(req.url)
+        if req.resource_type == 'document':
+            documents.append(req.url)
+        if url.path == reference['leaf'] and 'plasma=' in url.query:
+            imports.append(req.url)
+
+    page.on('request', track)
+    page.goto(origin)
+    label = page.locator('label[for=draft]')
+    field = page.locator('#draft')
+    expect(label).to_have_text('first Manly')
+    expect(page.locator('[data-plasma-component=Peer] output')).to_have_text('local')
+    page.evaluate("""() => {
+      const child = plasmaFrames.get('note')
+      window.race = {
+        child, parent:plasmaFrames.get('passage'), field:document.querySelector('#draft'),
+        starts:[], finished:[], complete:0, faults:[],
+      }
+      window.disposals = window.peerDisposals = 0
+      addEventListener('plasma:error', event => race.faults.push(String(event.detail)))
+      child.addEventListener('reloadStart', event => {
+        race.starts.push(event.method)
+        event.finished.then(signal => {
+          race.finished.push(signal.aborted)
+          document.body.dataset.finished = race.finished.length
+        }, err => race.faults.push(String(err)))
+      })
+      child.addEventListener('reloadComplete', () => race.complete++)
+    }""")
+
+    # Keep interception active while both responses are held. Removing the
+    # last one-shot route can let the browser resume its other requests.
+    def receive(route):
+        req, url = route.request, urlsplit(route.request.url)
+        if req.headers.get('x-plasma-target') == 'note':
+            assert req.headers['x-plasma-frame'] == 'true'
+            key = 'frame'
+        elif url.path == reference['leaf'] and 'plasma=' in url.query:
+            key = 'module'
+        else:
+            return route.continue_()
+        assert key not in held, (key, url)
+        reply = route.fetch()
+        assert reply.status == 200, (reply.url, reply.status)
+        held[key] = route, reply
+        page.evaluate("key => { document.body.dataset[key] = 'held' }", key)
+
+    page.route('**/*', receive)
+
+    def ready(key):
+        expect(page.locator('body')).to_have_attribute('data-' + key, 'held', timeout=12000)
+
+    def resume(key):
+        page.evaluate('key => { delete document.body.dataset[key] }', key)
+        route, response = held.pop(key)
+        route.fulfill(response=response)
+
+    def submit(origin_name):
+        page.evaluate("""from => {
+          const form = document.querySelector('header form[data-plasma-nav]')
+          form.dataset.plasmaTarget = 'note'
+          form.elements.from.value = from
+          form.requestSubmit(form.querySelector('button'))
+        }""", origin_name)
+        ready('frame')
+        assert page.url == origin + '/?from=' + origin_name
+
+    def edit(prefix):
+        save(public / 'leaf.js', "export const prefix = '" + prefix + " '\n", replace=True)
+
+    def type_note(value):
+        field.fill(value)
+        field.evaluate("el => el.setSelectionRange(1, 5, 'backward')")
+
+    def check(title, value, mounts, starts, complete):
+        expect(label).to_have_text(title)
+        state = field.evaluate("""el => {
+          const before = measurements
+          el.dispatchEvent(new Event('input', { bubbles:true }))
+          return [race.child === plasmaFrames.get('note'), race.parent === plasmaFrames.get('passage'),
+                  race.child === window.noteOwner, el === race.field, el === document.activeElement,
+                  el.selectionStart, el.selectionEnd, el.selectionDirection, el.value,
+                  Number(el.closest('[data-plasma-component]').dataset.generation),
+                  window.mounts, disposals, peers, peerDisposals, measurements - before,
+                  race.starts, race.finished, race.complete, race.faults]
+        }""")
+        assert state == [True, True, True, True, True, 1, 5, 'backward', value,
+                         mounts, mounts, mounts - 1, 1, 0, 1, ['get'] * starts,
+                         [False] * complete, complete, []], (title, state)
+        assert len(documents) == 1 and not errors, (documents, errors)
+
+    # Resolve the helper import first. The new listener must then receive
+    # props from the same keyed note in the server-rendered response.
+    type_note('keep my draft')
+    submit('manly')
+    edit('next')
+    ready('module')
+    resume('module')
+    check('next Manly', 'keep my draft', 2, 1, 0)
+    resume('frame')
+    expect(page.locator('body')).to_have_attribute('data-finished', '1')
+    check('next Circular Quay', 'keep my draft', 2, 1, 1)
+
+    # Now let navigation finish before the replacement module arrives.
+    # Type after the save to check which props and selection it captured.
+    submit('quay')
+    edit('fresh')
+    ready('module')
+    resume('frame')
+    expect(page.locator('body')).to_have_attribute('data-finished', '2')
+    check('next Manly', 'keep my draft', 2, 2, 2)
+    type_note('typed during import')
+    resume('module')
+    check('fresh Manly', 'typed during import', 3, 2, 2)
+
+    # Removing a parent aborts the child visit. Neither late response can
+    # recreate its input. A fresh visit must use the latest helper.
+    submit('manly')
+    edit('latest')
+    ready('module')
+    page.evaluate("""() => race.parent.replace('<p>Closed</p>')""")
+    expect(page.locator('body')).to_have_attribute('data-finished', '3')
+    resume('frame')
+    expect(field).to_have_count(0)
+    with page.expect_request(origin + '/__plasma/state'):
+        resume('module')
+    expect(page.locator('[data-plasma-frame=passage]')).to_have_text('Closed')
+    assert page.evaluate("""async () => {
+      const before = measurements
+      race.field.dispatchEvent(new Event('input'))
+      return [race.field.isConnected, measurements - before, mounts, disposals,
+              !plasmaFrames.get('note'), (await race.child.reload()).aborted, race.finished, race.complete]
+    }""") == [False, 0, 3, 3, True, True, [False, False, True], 2]
+    page.evaluate("""() => race.parent.reload({ src:'/?from=manly' }).then(() => null)""")
+    expect(label).to_have_text('latest Circular Quay')
+    expect(field).to_have_value('')
+    live = field.evaluate("""el => {
+      const before = measurements
+      el.dispatchEvent(new Event('input'))
+      return [el !== race.field, noteOwner !== race.child, noteOwner === plasmaFrames.get('note'),
+              measurements - before, mounts, disposals, peers, peerDisposals, race.faults]
+    }""")
+    assert live == [True, True, True, 1, 4, 3, 1, 0, []], live
+    assert len(imports) == len(set(imports)) == 3 and not held, (imports, held)
+    assert len(documents) == 1 and not errors, (documents, errors)
+    print('Nested navigation and import in both orders, draft, cancellation, disposal and fresh mount passed')
+    page.close()
+
+
 def main():
     cli = ROOT / 'bin/plasma'
     reference = json.loads(subprocess.check_output(
@@ -313,6 +477,7 @@ def main():
                 with engine.launch() as browser:
                     print(engine.name, browser.version, flush=True)
                     browser_check(origin, public, files, browser, reference)
+                    pending_navigation(origin, public, files, browser, reference)
 
 
 if __name__ == '__main__':
