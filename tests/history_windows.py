@@ -105,6 +105,38 @@ def compare(native, remix, params):
     return actual
 
 
+def concurrent_windows(native, remix):
+    """Each worker owns one day and compares the complete page after each change."""
+    def lane(index):
+        day = str(END if index == 0 else START + timedelta(days=365 + index * 37))
+        key = f'/api/notes?day={day}'
+        base = native(key)
+        assert base == remix(key) and not base['body'] and base['version'] == 0
+        record = base
+        for turn, span in enumerate((1, 31, DAYS, 3653)):
+            last = str(START + timedelta(days=span - 1))
+            params = f'from={START}&to={last}&day={day}&places=melbourne,perth'
+            method = 'DELETE' if turn == 3 else 'POST'
+            data = dict(day=day, version=record['version'])
+            if method == 'POST':
+                data['body'] = f'Observation {index} · {turn} <cloud> & 雨'
+            expected = dict(base, body=data['body'], version=turn + 1) if method == 'POST' else base
+            write = ('/api/notes', 200, method, data)
+            assert native(*write) == remix(*write) == expected
+            stale = ('/api/notes', 409, 'POST', dict(data, body='stale', version=1 if turn == 3 else turn))
+            assert native(*stale) == remix(*stale)
+            assert native(key) == remix(key) == expected
+            page = compare(native, remix, params)
+            assert page['record'] == expected and page['history']['count'] == span
+            if not index and turn == 2:
+                # An invalid query also restores the full range and the latest day.
+                assert compare(native, remix, 'day=2023-02-29')['record'] == expected
+            record = expected
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(lane, range(8)))
+
+
 def windows():
     # A selection is independent of the day opened in the editor.
     for start, end, day in (
@@ -182,6 +214,8 @@ def check(binary):
                 '/api/notes', 200, 'DELETE', note
             )
             assert compare(native, remix, params)['record']['body'] == ''
+            concurrent_windows(native, remix)
+            print('Matched 32 concurrent windows and an invalid query with saves, stale edits, deletions and live readbacks.')
             live_journal(native, remix, paths)
     print('Matched live journal edits, triggers and recreation. Kept the original archive across a path replacement.')
     print(f'Matched {2 * len(cases) + 4} JSON models and HTML main elements across two archive opens')

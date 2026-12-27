@@ -17,6 +17,8 @@ struct Weather {
     forecasts: Forecasts,
     templates: cirrus.cards.Templates,
     dev: bool,
+    full_history: std.json.Value,
+    observations: std.sync.Shared<Observations>,
     archive: std.sync.Mutex<Archive>,
     journal: plasma.CommitQueue<Waiting, Saved>,
 }
@@ -35,15 +37,28 @@ fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.s
             return .Err(e.clone())
         },
     }
+    // Prepare the default range just once. Keep only its summary. Every
+    // request, including the default page, must still read the selected note.
+    let full_history = match archive.history(FIRST, LAST, LAST) {
+        .Ok((summary, _)) => summary,
+        .Err(message) => {
+            Archive.close(move archive)
+            Forecasts.close(move forecasts)
+            return .Err(message.clone())
+        },
+    }
     .Ok(Weather {
         forecasts: move forecasts, templates, dev,
+        full_history,
+        observations: archive.observations.share(),
         archive: std.sync.Mutex.new<Archive>(move archive),
         journal: plasma.CommitQueue.new<Waiting, Saved>(),
     })
 }
 
 fn close(move state: Weather) needs { std.sys.Fs } {
-    let Weather { forecasts, archive, journal, .. } = move state
+    let Weather { forecasts, observations, archive, journal, .. } = move state
+    observations.release()
     journal.close()
     Forecasts.close(move forecasts)
     Archive.close(std.sync.Mutex.into_inner<Archive>(move archive))

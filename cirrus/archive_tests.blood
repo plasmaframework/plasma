@@ -72,6 +72,31 @@ test "a failed import rolls back both tables before a corrected retry" {
     }
 }
 
+test "a shared observation range stays readable after its owner closes and the database changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let original = expect_archive(open_archive("/daily", "/history.gz"))?
+        let saved = original.observations.share()
+        defer saved.release()
+        let before = original.history(FIRST, "2006-01-02", FIRST)
+        Archive.close(move original)
+        let (initial, _) = expect_archive(move before)?
+
+        let _ = {
+            let db = expect_archive(plasma.sqlite.Database.open("/daily"))?
+            defer plasma.sqlite.Database.close(move db)
+            assert expect_archive(db.execute("UPDATE weather SET rain=5 WHERE day=?", [.Text(FIRST)]))? == 1
+        }
+        let later = expect_archive(open_archive("/daily", "/history.gz"))?
+        defer Archive.close(move later)
+        let (changed, _) = expect_archive(later.history(FIRST, "2006-01-02", FIRST))?
+        assert changed.get("rain")?.as_f64() == .Some(5.7)
+        assert expect_archive(summarise(saved, FIRST, "2006-01-02"))? == initial
+        assert summarise(saved, LAST, FIRST).is_err()
+        assert summarise(saved, "2023-02-29", LAST).is_err()
+    }
+}
+
 test "a partial archive is rejected without altering existing records" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let _ = {

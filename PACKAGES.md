@@ -62,7 +62,7 @@ Open a file or `:memory:` with `plasma.sqlite.Database.open`. The connection has
 
 Use `open_with` to pass `plasma.sqlite.Options`. The defaults are a 5,000 ms busy timeout, foreign keys off and full synchronisation. Enable foreign keys on every connection that needs them. `enable_wal()` explicitly changes a file’s journal mode. Cirrus [checks the schema first](cirrus/archive.blood).
 
-Cirrus loads its 7,305 historical observations once per open archive. Restart after correcting that dataset. Journal reads and writes still use SQLite on every request. In production, the application also prepares the saved forecast cards and their JSON once per catalogue. Live forecasts follow the provider cache, and development reloads the templates.
+Cirrus loads its 7,305 historical observations once per open archive. It prepares the default summary once and lets workers scan other date ranges without holding the journal lock. Restart after correcting that dataset. Journal reads and writes still use SQLite on every request. In production, the application also prepares the saved forecast cards and their JSON once per catalogue. Live forecasts follow the provider cache, and development reloads the templates.
 
 ### Share a commit across waiting writers
 
@@ -73,6 +73,8 @@ Use one bounded queue per store and submit the same operation from every worker.
 With `queue.submit(command)` the worker receives one fixed batch. For a store that can extend a transaction, use `queue.submit_with_pending(command)`. The second argument to the callback is a function of type `() -> Vec<T>`. Pass it to a named helper as [Cirrus does in `save_group`](cirrus/notes.blood). Inside the transaction, apply the first batch and call the function to take already waiting commands. An empty result means there is nothing to take now. Never wait for more work. The original admission limit still covers every command until its reply is collected.
 
 The [concurrent journal check](tests/journal.py) holds an external write lock until the workers fill, then disconnects clients and changes a revision through another connection. A second test checks the rows returned by a trigger, refused stale edits, failed readbacks and recovery. Both use temporary databases.
+
+The [reader check](tests/journal_reads.py) confirms that a blocked writer and 31 readers share the admission limit. It verifies replacements, disconnects, failed reads, shutdown and ten rounds of external edits. The [weather comparison](tests/history_windows.py) compares both visible content and JSON with Remix during concurrent edits, date changes and stale submissions.
 
 `WorkerApp.respond_tracked` supplies a ticket and a check that works for other requests in the same server. Implement `respond` for local calls. Applications that only implement `respond` keep their usual cancellation callback. `Workers.available()` limits the pool to the available parallelism, Blood’s worker limit and the default admission bound.
 

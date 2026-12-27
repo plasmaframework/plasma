@@ -16,11 +16,17 @@ fn page(state: Weather, req: plasma.Request, editor: bool, cancelled: || -> bool
         day = LAST
         model.push("error", .Str("Invalid place or date range. Showing Sydney and the full archive."))
     }
-    let result = std.sync.Mutex.with<Archive, Result<(std.json.Value, std.json.Value), str>>(state.archive) { mut archive =>
-        if cancelled() { .Err("Cancelled") } else { archive.history(from, to, day) }
+    if cancelled() { return plasma.text("Cancelled", 503) }
+    let window: Result<std.json.Value, str> = if from == FIRST && to == LAST { .Ok(state.full_history.clone()) }
+        else { summarise(state.observations, from, to) }
+    let .Ok(summary) = window else {
+        return plasma.error(500, "Cannot read weather history")
+    }
+    let result = std.sync.Mutex.with<Archive, Result<std.json.Value, str>>(state.archive) { mut archive =>
+        if cancelled() { .Err("Cancelled") } else { archive.read(day) }
     }
     if cancelled() { return plasma.text("Cancelled", 503) }
-    let .Ok(pair) = result else {
+    let .Ok(row) = result else {
         return plasma.error(500, "Cannot read weather history")
     }
     model.push("cities", state.forecasts.cities)
@@ -29,12 +35,12 @@ fn page(state: Weather, req: plasma.Request, editor: bool, cancelled: || -> bool
     model.push("from", .Str(from))
     model.push("to", .Str(to))
     model.push("day", .Str(day))
-    model.push("history", pair.0)
+    model.push("history", summary)
     if editor {
-        model.push("record", pair.1)
+        model.push("record", row)
     } else {
         let record = std.json.object()
-        for key in ["day", "low", "high", "rain"] { record.push(key, pair.1.get(key) ?? .Null) }
+        for key in ["day", "low", "high", "rain"] { record.push(key, row.get(key) ?? .Null) }
         model.push("record", std.json.ObjectBuilder.finish(move record))
     }
     show_page(req, std.json.ObjectBuilder.finish(move model), state.templates, state.dev)

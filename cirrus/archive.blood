@@ -44,12 +44,13 @@ priv const DELETE_NOTE: str = "UPDATE notes SET body='' WHERE day=? AND version=
 // per archive and refresh it on reopen. Journal entries always come from SQLite.
 @derive(Copy)
 priv struct Observation { low: f64, high: f64, rain: f64 }
-priv struct Observations { first: i64, days: Vec<Observation> }
+struct Observations { priv first: i64, priv days: Vec<Observation> }
 
-pub linear struct Archive { db: plasma.sqlite.Database, observations: Observations }
+pub linear struct Archive { db: plasma.sqlite.Database, observations: std.sync.Shared<Observations> }
 
 pub fn Archive.close(move archive: Archive) needs { std.sys.Fs } {
-    let Archive { db, .. } = move archive
+    let Archive { db, observations } = move archive
+    observations.release()
     plasma.sqlite.Database.close(move db)
 }
 
@@ -132,7 +133,9 @@ pub fn open_archive(path: str, data_path: str) -> Result<Archive, str> needs { s
     }
     let db = plasma.sqlite.Database.open_with(path, plasma.sqlite.Options { foreign_keys: true })?
     match configure_archive(mut db, data_path) {
-        .Ok(observations) => .Ok(Archive { db: move db, observations })
+        .Ok(observations) => .Ok(Archive {
+            db: move db, observations: std.sync.Shared.new<Observations>(move observations),
+        })
         .Err(message) => {
             plasma.sqlite.Database.close(move db)
             .Err(message)
@@ -215,13 +218,19 @@ priv fn Observations.summary(data: Observations, from: str, to: str) -> Result<s
     .Ok(std.json.ObjectBuilder.finish(move out))
 }
 
+// Only immutable observations are shared across workers. A range scan never
+// needs the journal connection or retains a SQLite read transaction.
+fn summarise(days: std.sync.Shared<Observations>, from: str, to: str) -> Result<std.json.Value, str> {
+    std.sync.Shared.with<Observations, Result<std.json.Value, str>>(days) { data => data.summary(from, to) }
+}
+
 pub fn Archive.history(
     mut archive: Archive,
     from: str,
     to: str,
     day: str,
 ) -> Result<(std.json.Value, std.json.Value), str> needs { std.sys.Fs, std.sys.Clock } {
-    let summary = archive.observations.summary(from, to)?
+    let summary = summarise(archive.observations, from, to)?
     let record = archive.read(day)?
     .Ok((summary, record))
 }
