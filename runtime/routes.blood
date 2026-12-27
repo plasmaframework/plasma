@@ -14,6 +14,7 @@ priv struct Asset {
     file: str,
     media: str,
     options: FileOptions,
+    preload: bool = false,
 }
 
 pub struct Router {
@@ -23,6 +24,7 @@ pub struct Router {
     priv routes: Vec<Route> = [],
     priv index: RouteIndex = RouteIndex {},
     priv assets: Vec<Asset> = [],
+    priv prepared: Map<str, PreparedFile> = Map.new(),
     priv templates: Vec<str> = [],
     priv dev: str = "",
     priv problem: str = "",
@@ -279,6 +281,9 @@ priv fn resolve(router: Router, mut req: Request, mut strip: bool) -> Option<Res
         if req.path == asset.path {
             strip = req.method == "HEAD"
             if req.file_dev { return .Some(development_asset(router, asset, req)) }
+            if router.prepared.get_view_str(asset.path) is .Some(file) {
+                return .Some(snapshot_response(asset, file, req))
+            }
             return .Some(static_response(asset, req))
         }
     }

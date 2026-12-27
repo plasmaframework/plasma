@@ -14,7 +14,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from server import ROOT, serve
+from server import ROOT, serve, wait_for
 
 CLI = ROOT / 'bin/plasma'
 ORACLE = ROOT / 'framework/parity/blood-files.mjs'
@@ -118,7 +118,8 @@ def compare(request, cases):
         assert missing['status'] == 404 and not missing['etag'] and missing['cache'] == 'no-store'
     assert request('GET', '/', {})['cache'] == 'private, no-store'
     assert request('GET', '/api', {'If-None-Match': '*'})['cache'] == 'no-store'
-    assert request('POST', '/photo.jpg', {})['status'] == 405
+    refused = request('POST', '/photo.jpg', {})
+    assert refused['status'] == 405, refused
     archived = request('GET', '/archive', {'Accept-Encoding': 'gzip'})
     assert archived['status'] == 200 and archived['cache'] == 'no-cache' and not archived['encoding']
     assert archived['body'] == request('GET', '/data.gz', {})['body']
@@ -140,10 +141,60 @@ def fixtures(app):
     return root
 
 
+def prepared(app, binary, cases):
+    source = app / 'media/photo.jpg'
+    original = source.read_bytes()
+    for mode in ['prepared-serial', 'prepared']:
+        with serve(app, binary, name='Files', clean_path=True, check_exit=True, args=[mode]) as origin:
+            compare(wire(origin), cases)
+            _, fields, _ = exchange(origin, 'GET', '/photo.jpg')
+            source.write_bytes(original[::-1])
+            os.utime(source, (1735689602, 1735689602))
+            tag = fields['etag']
+            assert exchange(origin, 'GET', '/photo.jpg')[2] == original
+            assert exchange(origin, 'GET', '/photo.jpg', [('If-None-Match', tag)])[0] == 304
+            for path in ('/photo.jpg/', '/%70hoto.jpg', '/photo.jpg/more'):
+                received = exchange(origin, 'GET', path)[0]
+                assert received == 404, (mode, path, received)
+            if mode == 'prepared':
+                port = urlsplit(origin).port
+                with closing(HTTPConnection('127.0.0.1', port, timeout=5)) as blocked, \
+                     closing(HTTPConnection('127.0.0.1', port, timeout=5)) as conn:
+                    blocked.request('GET', '/hold')
+                    wait_for(app / 'active')
+                    try:
+                        assert exchange(origin, 'GET', '/api')[0] == 503
+                        conn.connect()
+                        sock = conn.sock
+                        for method, extra, status, body in [
+                            ('HEAD', {}, 200, b''), ('GET', {}, 200, original),
+                            ('GET', {'If-None-Match': tag}, 304, b''),
+                            ('GET', {'Range': 'bytes=2-4'}, 206, original[2:5]),
+                        ]:
+                            conn.request(method, '/photo.jpg?v=1', headers=extra)
+                            with conn.getresponse() as res:
+                                assert res.status == status and res.read() == body
+                                assert conn.sock is sock
+                    finally:
+                        (app / 'finish').touch()
+                    assert blocked.getresponse().read() == b'dynamic'
+        with serve(app, binary, name='Files', clean_path=True, check_exit=True, args=[mode]) as origin:
+            status, fields, body = exchange(origin, 'GET', '/photo.jpg', [('If-None-Match', tag)])
+            assert status == 200 and body == original[::-1] and fields['etag'] != tag
+        source.write_bytes(original)
+        os.utime(source, (1735689600, 1735689600))
+    with serve(app, binary, name='Files', clean_path=True, check_exit=True, args=['restricted']) as origin:
+        for method in ('GET', 'HEAD'):
+            assert exchange(origin, method, '/photo.jpg')[0] == 403
+        assert exchange(origin, 'GET', '/large.css')[0] == 200
+    print(f'{len(cases)} cases on both prepared adapters, reload, overload, reuse and middleware passed')
+
+
 def verify(app, binary):
     cases = json.loads(subprocess.check_output(['node', ORACLE, app / 'media'], timeout=30))
     assert len(cases) == 90
     compare(memory(app, binary), cases)
+    prepared(app, binary, cases)
     for args in [('serial',), ()]:
         with serve(app, binary, name='Files', clean_path=True, check_exit=True, args=args) as origin:
             compare(wire(origin), cases)

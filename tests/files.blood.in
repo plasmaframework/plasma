@@ -1,18 +1,28 @@
 namespace app
 
-fn routes() -> plasma.Router {
+fn routes(snapshot: bool = false) -> plasma.Router {
     let router = plasma.Router.new()
-    let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
-    router.asset("/photo.jpg", "media/photo.jpg", "image/jpeg", policy)
-    router.asset("/large.css", "media/large.css", "text/css; charset=utf-8", policy)
+    if snapshot {
+        let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
+        router.preload("/photo.jpg", "media/photo.jpg", "image/jpeg", policy)
+        router.preload("/large.css", "media/large.css", "text/css; charset=utf-8", policy)
+    } else {
+        let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
+        router.asset("/photo.jpg", "media/photo.jpg", "image/jpeg", policy)
+        router.asset("/large.css", "media/large.css", "text/css; charset=utf-8", policy)
+    }
     for (path, mime) in [
         ("empty.png", "image/png"), ("small.css", "text/css; charset=utf-8"),
         ("data.gz", "application/gzip"), ("link", "text/plain"), ("huge", "image/jpeg"),
     ] {
-        router.asset("/$path", "media/$path", mime, policy)
+        let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
+        if snapshot && path != "link" && path != "huge" {
+            router.preload("/$path", "media/$path", mime, policy)
+        } else { router.asset("/$path", "media/$path", mime, policy) }
     }
     router.add("GET", "/", "home")
     router.add("GET", "/api", "api")
+    router.add("GET", "/hold", "hold")
     router.add("GET", "/archive", "archive")
     router
 }
@@ -23,11 +33,33 @@ fn archive(req: plasma.Request) -> plasma.Response needs { std.sys.Fs } {
 }
 
 layer Files: plasma.WorkerApp needs { std.sys.Fs } {
-    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "hold" {
+            let _ = try std.sys.write_text("active", "")
+            let wait = std.sync.WaitFlag.new()
+            defer wait.close()
+            for _ in 0..2000 {
+                if cancelled() || (std.sys.Fs.exists("finish") ?? false) { break }
+                let _ = wait.wait_timeout(5_000_000)
+            }
+        }
         if req.route == "archive" { return archive(req) }
         let response = plasma.text("dynamic")
         if req.route == "home" { let _ = response.set_header("Cache-Control", "private, no-store") }
         response
+    }
+}
+
+fn restricted(mut req: plasma.Request) -> Option<plasma.Response> {
+    if req.path == "/photo.jpg" { return .Some(plasma.text("Restricted", 403)) }
+    .None
+}
+
+layer Policy: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.Before(restricted))
+        chain
     }
 }
 
@@ -59,8 +91,14 @@ pub fn main() -> u8 {
             std.sys.Stdio.write_out(std.json.encode(observed)) catch { _ => return 1 }
             return 0
         }
-        let result = if args.len() == 1 {
-            plasma.serve(routes(), "Files", "127.0.0.1", 0)
+        let mode = if args.is_empty() { "" } else { args[0].clone() }
+        let result = if mode == "restricted" {
+            provide { Policy } { plasma.serve_pipeline(routes(true), "Files", "127.0.0.1", 0) }
+        } else if mode == "prepared" {
+            let workers = plasma.Workers { count: 1, max_in_flight: 1 }
+            plasma.serve_concurrent(routes(true), "Files", "127.0.0.1", 0, workers)
+        } else if args.len() == 1 {
+            plasma.serve(routes(mode == "prepared-serial"), "Files", "127.0.0.1", 0)
         } else {
             plasma.serve_concurrent(routes(), "Files", "127.0.0.1", 0)
         }

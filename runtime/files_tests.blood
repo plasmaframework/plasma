@@ -167,3 +167,106 @@ test "embedded ranges trim base64 groups exactly at every offset" {
         }
     }
 }
+
+test "preloaded files share range, negotiated encoding, validator and HEAD behaviour" {
+    provide { std.sys.MemFs, FileDemo } {
+        let disk = Router.new()
+        let files = Router.new()
+        let policy = FileOptions { cache_control: "no-cache" }
+        std.sys.write_text("/css", std.text.repeat("body { color: blue }\n", 70))?
+        std.sys.write_text("/image", "abcdefgh")?
+        for path in ["/css", "/image"] {
+            let media = if path == "/css" { "text/css" } else { "image/webp" }
+            disk.asset(path, path, media, policy)
+            files.preload(path, path, media, policy)
+        }
+        assert files.prepare_assets().is_ok()
+        for path in ["/css", "/image"] {
+            assert inline_asset(files, path)
+            let tag = disk.fetch(Request.new("GET", path)).header("ETag").get()?
+            for method in ["GET", "HEAD", "POST", "OPTIONS"] {
+                for (key, value) in [("Accept-Encoding", "gzip"), ("Accept-Encoding", "identity;q=0"),
+                    ("Range", "bytes=1-3"), ("Range", "bytes=6000-"), ("If-None-Match", tag.clone()),
+                    ("If-Match", "\"absent\""), ("Accept", "*/*")] {
+                    let req = Request.new(method, path)
+                    req.set_header(key, value)
+                    let a = disk.fetch(req)
+                    let b = files.fetch(req)
+                    assert a.status == b.status && a.body == b.body
+                    for name in ["Content-Type", "Cache-Control", "Content-Encoding", "Last-Modified", "ETag",
+                                 "Content-Range", "Accept-Ranges", "Vary", "Allow", "X-Content-Type-Options"] {
+                        assert a.header(name) == b.header(name)
+                    }
+                    if method == "HEAD" {
+                        let raw = "HEAD $path HTTP/1.1\r\nHost: local\r\n$key: $value\r\n\r\n"
+                        assert wire_request(disk, raw) == wire_request(files, raw)
+                    }
+                }
+            }
+        }
+        let chain = Chain.new()
+        chain.add(.After(file_leave))
+        let head = files.fetch(Request.new("HEAD", "/image"), chain)
+        assert head.body.is_empty() && head.header("X-Body") == .Some("abcdefgh")
+        files.add("GET", "/image", "private")
+        assert !inline_asset(files, "/image")
+        assert files.fetch(Request.new("GET", "/image")).body_text() == "private"
+        files.add("GET", "/:id", "dynamic")
+        assert !inline_asset(files, "/css")
+        assert files.fetch(Request.new("GET", "/css")).body_text() == "dynamic"
+    }
+}
+
+test "preloaded files refresh atomically and development keeps reading from disk" {
+    provide { std.sys.MemFs, FileDemo } {
+        let files = Router.new()
+        std.sys.write_text("/one", "old")?
+        std.sys.write_text("/two", "first")?
+        files.preload("/one", "/one", "text/css")
+        files.preload("/two", "/two", "image/jpeg", FileOptions { max_bytes: 5 })
+        assert files.prepare_assets().is_ok()
+        std.sys.write_text("/one", "new")?
+        std.sys.write_text("/two", "second")?
+        assert files.prepare_assets().is_err()
+        assert files.fetch(Request.new("GET", "/one")).body_text() == "old"
+        assert files.fetch(Request.new("GET", "/two")).body_text() == "first"
+        std.sys.write_text("/two", "last")?
+        assert files.prepare_assets().is_ok()
+        assert files.fetch(Request.new("GET", "/one")).body_text() == "new"
+        assert files.fetch(Request.new("GET", "/two")).body_text() == "last"
+        files.dev = "0123456789abcdef"
+        assert files.prepare_assets().is_ok()
+        assert files.prepared.is_empty()
+        std.sys.write_text("/one", "another")?
+        let live = files.fetch(Request.new("GET", "/one"))
+        assert live.body_text() == "another" && live.header("ETag").is_none()
+        let first = Router.new()
+        first.asset("/x", "/one", "text/css")
+        first.preload("/x", "/absent", "text/css")
+        assert first.prepare_assets().is_ok()
+        assert first.prepared.is_empty()
+    }
+}
+
+test "preloaded files reject non-files, excessive budgets and missing inputs at preparation" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/data", std.text.repeat("x", SNAPSHOT_FILE_LIMIT + 1))?
+        std.sys.Fs.make_dir_all("/folder")?
+        std.sys.write_text("/small", "yes")?
+        std.sys.Fs.symlink("/small", "/link")?
+        for path in ["/data", "/folder", "/absent", "/link"] {
+            let files = Router.new()
+            files.preload("/x", path, "application/octet-stream")
+            assert files.prepare_assets().is_err()
+        }
+        std.sys.write_text("/data", std.text.repeat("x", SNAPSHOT_FILE_LIMIT))?
+        let files = Router.new()
+        for i in 0..SNAPSHOT_BUDGET / SNAPSHOT_FILE_LIMIT {
+            files.preload("/$i", "/data", "application/octet-stream")
+        }
+        assert files.prepare_assets().is_ok()
+        assert !inline_asset(files, "/0")
+        files.preload("/one-too-many", "/small", "text/plain")
+        assert files.prepare_assets().is_err()
+    }
+}

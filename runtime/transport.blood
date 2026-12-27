@@ -114,7 +114,8 @@ pub fn serve(router: Router, name: str, host: str, port: u16, chain: Chain = Cha
     needs { App, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals } {
     router.validate()?
     let addr = bind_address(host)?
-    provide { Transport(server_router(router), chain) } {
+    let prepared = prepared_router(router)?
+    provide { Transport(prepared, chain) } {
         match (try listen(router, name, host, addr, port)) {
             .Ok(_) => .Ok(()),
             .Err(e) => .Err("Could not serve $host:$port ($e)"),

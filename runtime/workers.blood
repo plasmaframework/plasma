@@ -115,12 +115,27 @@ priv layer Work(router: Router, streaming: bool, events: bool): http.WorkerHandl
     }
 }
 
-priv layer Accept(router: Router): http.Exchange needs { Pending, Streams } {
+priv layer Accept(router: Router, direct: bool): http.Exchange needs { Pending, Streams, std.sys.Fs } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         // Blood chooses the worker lane. Plasma still resolves every route,
         // including HEAD fallback, method precedence and registered assets.
         let methods: Vec<http.Method> = [.Get, .Head, .Post, .Put, .Delete, .Patch, .Options, .Trace, .Query]
         let patterns = router.worker_patterns()
+        if direct && !router.prepared.is_empty() {
+            let seen: Set<str> = Set.new()
+            for asset in router.assets {
+                if seen.contains(asset.path) || !inline_asset(router, asset.path) { continue }
+                seen.insert(asset.path.clone())
+                // Blood selects the literal before resolving its method.
+                // Retain worker dispatch for every other method so Plasma
+                // still builds the ordinary 405 and Allow header.
+                for method in methods {
+                    let id = b.len().to_u32()
+                    let plan: http.BodyPlan = if method is .Get || method is .Head { .Buffer {} } else { .Worker {} }
+                    b.add_with_plan(method, asset.path, id, plan)?
+                }
+            }
+        }
         let policy = http.RoutePolicy { encoding: .Encoded, body_plan: .Worker {} }
         for method in methods {
             let id = b.len().to_u32()
@@ -136,7 +151,16 @@ priv layer Accept(router: Router): http.Exchange needs { Pending, Streams } {
         Pending.start(meta)
         .Proceed
     }
-    fn handle(_meta: http.RequestMeta, mut _req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+    fn handle(_meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
+        if direct && (req.head.method is .Get || req.head.method is .Head) {
+            let input = from_wire(req.wire(), req.rx.view_of())
+            if inline_asset(router, input.path) {
+                let res = dispatch_with(router, Chain {}, move input, true, || -> bool { false }) { _request, _cancelled =>
+                    error(400, "Invalid request target")
+                }
+                return .Reply(reply(move res))
+            }
+        }
         .Reply(reply(error(400, "Invalid request target")))
     }
     fn pull(meta: http.RequestMeta, _flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
@@ -166,7 +190,7 @@ pub fn Workers.available() -> Workers needs { std.tasks.Tasks } {
 /// worker count. The limit covers queued, running and uncollected requests.
 pub fn serve_concurrent(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
     -> Result<(), str> needs { WorkerApp, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
-    provide { Pipeline.Empty } { serve_pipeline(router, name, host, port, workers) }
+    provide { Pipeline.Empty, Events.None } { run_workers(router, name, host, port, workers, Events.options(), true) }
 }
 
 /// Use the same worker pool with a request-local middleware chain.
@@ -189,7 +213,7 @@ pub fn serve_live_pipeline(router: Router, name: str, host: str, port: u16, work
     run_workers(router, name, host, port, workers, events)
 }
 
-priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Workers, events: EventOptions)
+priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Workers, events: EventOptions, direct: bool = false)
     -> Result<(), str> needs { Pipeline, WorkerApp, Events, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
     router.validate()?
     workers.validate()?
@@ -200,6 +224,7 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
     let count = if workers.count == 0 && workers.producers > 0 {
         std.num.min<u64>(4, std.num.min<u64>(limit - workers.producers, workers.max_in_flight))
     } else { workers.count }
+    let prepared = prepared_router(router)?
     let config = http.ServerConfig {
         tick_ms: if events.subscribers > 0 { .Some(events.heartbeat_ms) } else { .None },
         addr: bind_address(host)?, port, max_conns: CONNECTIONS, drain_ms: 1500,
@@ -232,7 +257,7 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
     let jobs = std.sync.Channel.new<StreamJob>(std.num.max<u64>(1, streams * MAX_FRAMES))
     provide {
         InFlight(Vec.zeroed_atomic_u64(CONNECTIONS)), http.SseHub.None,
-        StreamQueue(streams, events, move table, move jobs, handle.share()), Work(server_router(router), streams > 0, events.subscribers > 0),
+        StreamQueue(streams, events, move table, move jobs, handle.share()), Work(prepared, streams > 0, events.subscribers > 0),
     } {
         scope {
             let task = fork { pool.run() }
@@ -241,7 +266,7 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
                 let producer = fork { Streams.run() }
                 producers.push_linear(move producer)
             }
-            let result: Result<(), str> = provide { Accept(router), http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
+            let result: Result<(), str> = provide { Accept(prepared, direct), http.Ticker.None, http.PipeLane.None, http.WorkerLane.FromPool(pool) } {
                 try {
                     server.run_on_signals(signals)?
                     .Ok(())

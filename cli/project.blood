@@ -75,7 +75,7 @@ fn inputs() -> Vec<str> {
         "licenses/blood/LICENSE", "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
         "runtime/package.blood", "runtime/exchange.blood", "runtime/exchange_tests.blood",
         "runtime/session.blood", "runtime/session_tests.blood",
-        "runtime/files.blood", "runtime/file_conditions.blood", "runtime/files_tests.blood",
+        "runtime/files.blood", "runtime/preload.blood", "runtime/file_conditions.blood", "runtime/files_tests.blood",
         "runtime/forms.blood", "runtime/forms_tests.blood", "runtime/middleware.blood",
         "runtime/html.blood", "runtime/html_tests.blood", "runtime/routes.blood", "runtime/routes_tests.blood",
         "runtime/route_pattern.blood", "runtime/route_match.blood", "runtime/route_pattern_tests.blood",

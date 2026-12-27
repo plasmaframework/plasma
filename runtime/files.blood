@@ -45,6 +45,10 @@ priv fn file_error(status: u16, size: u64) -> Response {
     reply
 }
 
+priv fn negotiate_gzip(textual: bool, ranges: bool, options: FileOptions, size: u64) -> bool {
+    !ranges && textual && options.gzip && size >= 1024 && transformable(options.cache_control)
+}
+
 // Plan the representation before reading from disk or decoding the archive.
 // A HEAD only needs its size unless an exit hook can inspect the body,
 // a dev script needs injecting or the gzip size is unknown.
@@ -52,7 +56,7 @@ priv fn plan_file(req: Request, meta: FileMeta, media: str, options: FileOptions
     let textual = compressible(media)
     let ranges = options.ranges ?? !textual
     let policy = if req.file_dev { "no-store" } else { options.cache_control.clone() }
-    let negotiate = !req.file_dev && !ranges && textual && options.gzip && meta.size >= 1024 && transformable(policy)
+    let negotiate = !req.file_dev && negotiate_gzip(textual, ranges, options, meta.size)
     let condition = if req.file_dev { http.Precondition.Proceed } else {
         file_condition(req, meta.modified, meta.tag)
     }

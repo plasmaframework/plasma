@@ -10,6 +10,14 @@ router.asset("/large.css", "media/large.css", "text/css; charset=utf-8", policy)
 
 Omit the fourth argument for `no-store`. Use `no-cache` when a browser can store a copy and must check for changes before reuse. Only choose a lifetime when a stale copy is acceptable for that long. Development forces `no-store` and bypasses file validators and compression so edited pages can receive live updates. Dynamic handlers default to `no-store` and retain explicit policies outside development.
 
+## Prepare a small public asset at startup
+
+Use `router.preload("/site.css", "public/site.css", "text/css", policy)` in place of `router.asset` when an asset stays fixed for the life of the process. The server reads the file before binding and prepares gzip once if the policy allows it. Restart the server to pick up edits. Keep using `asset` for files that can change while serving. Development reads from disk in both cases.
+
+A prepared file must fit the smaller of 256 KiB and `max_bytes`. The combined plain and compressed payloads may occupy up to 8 MiB per prepared router. Missing files, symlinks, directories, size violations and changes detected during a read fail startup. For `Router.fetch` call `router.prepare_assets()` after registration and check its result. A failed refresh leaves the last successful set intact. Without preparation, in-memory requests read from disk.
+
+`serve_concurrent` can deliver prepared GET and HEAD responses without waiting for a worker. This requires a literal router, a simple path without a competing action or default handler, and both a file and a request body limit of at most 64 KiB. Other deliveries use ordinary dispatch. Middleware, conditional headers, ranges, gzip and HEAD observers still follow the normal response rules.
+
 ## From a named handler
 
 Give the handler access to `std.sys.Fs` and pass the request through so Plasma can evaluate conditions and select the right bytes.
@@ -36,7 +44,7 @@ Serve `req.frame_script()` and `req.actions_script()` on separate GET routes to 
 
 ## Scope of the comparison
 
-`python3 tests/files.py` uses the pinned Remix 3.5.0 static and compression middleware configured for gzip, then checks the same requests in memory and on both Blood HTTP adapters. Build `bin/plasma` and install the development lockfile under `framework/parity` first.
+`python3 tests/files.py` uses the pinned Remix 3.5.0 static and compression middleware configured for gzip, then checks the same requests in memory and on both Blood HTTP adapters. It repeats the 90 cases on both adapters with prepared assets and checks refresh on restart, worker saturation, connection reuse and access middleware. Build `bin/plasma` and install the development lockfile under `framework/parity` first.
 
 The comparison treats ETags as opaque and compares decompressed payloads. Remix accepts an equal If-Range timestamp. Plasma follows Blood’s stricter requirement for a strong validator. Plasma keeps cache policy and representation variation on 304, sets `nosniff` on file responses and uses `no-store` for errors. Buffered short errors omit unnecessary compression negotiation. The type list is explicit and defaults unknown binary formats to ranges. Multipart ranges, Brotli, streaming compression, directory discovery and automatic caching of dynamic pages are outside this API.
 
