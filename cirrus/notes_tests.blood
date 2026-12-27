@@ -137,3 +137,76 @@ END;
         assert expect_archive(archive.change(FIRST, .Some("retry"), 0))?.get("version")?.as_i64() == .Some(1)
     }
 }
+
+test "a rejected edit rolls back its trigger writes without losing neighbouring saves" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let _ = expect_archive(archive.db.execute("CREATE TABLE events(body TEXT)", []))?
+        let _ = expect_archive(archive.db.execute("""
+CREATE TRIGGER announce BEFORE INSERT ON notes BEGIN
+    INSERT INTO events VALUES (NEW.body);
+END;
+""", []))?
+        let _ = expect_archive(archive.db.execute("""
+CREATE TRIGGER skip BEFORE UPDATE ON notes WHEN NEW.body='skip' BEGIN
+    INSERT INTO events VALUES (NEW.body);
+    SELECT RAISE(IGNORE);
+END;
+""", []))?
+        let batch = [
+            queued(FIRST, 0, .Some("first")),
+            queued(FIRST, 0, .Some("stale")),
+            queued(FIRST, 1, .Some("skip")),
+            queued(LAST, 0, .Some("last")),
+        ]
+        let saved = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false }, { => [] }))?
+        assert saved.len() == 4 && saved[0] is .Changed && saved[3] is .Changed
+        assert saved[1] is .Conflict && saved[2] is .Conflict
+        assert !archive.db.is_in_transaction()
+        let events = expect_archive(archive.db.query("SELECT body FROM events ORDER BY rowid", []))?
+        assert events.len() == 2
+        assert events[0].values[0].as_str() == .Some("first")
+        assert events[1].values[0].as_str() == .Some("last")
+        assert expect_archive(archive.read(FIRST))?.get("version")?.as_i64() == .Some(1)
+        assert expect_archive(archive.read(LAST))?.get("body")?.as_str() == .Some("last")
+    }
+}
+
+test "a stopped group never takes new work or waits for a competing writer" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let batch = [queued(FIRST, 0, .Some("first")), queued(LAST, 0, .Some("last"))]
+        let calls = std.sync.Atomic.new<u64>(0)
+        let _ = expect_archive(archive.db.query("PRAGMA busy_timeout=0", []))?
+        let writer = expect_archive(plasma.sqlite.Database.open("/test.sqlite"))?
+        defer plasma.sqlite.Database.close(move writer)
+        let checked: Result<(), str> = writer.transaction_immediate() { mut _tx =>
+            let cancelled = serve_group(mut archive, batch, |_ticket: plasma.Ticket| -> bool { true }) {
+                let _ = calls.fetch_add(1, .Relaxed)
+                []
+            }?
+            if cancelled.len() != 2 || !(cancelled[0] is .Cancelled && cancelled[1] is .Cancelled) {
+                return .Err("Expected two cancelled replies")
+            }
+            let live = serve_group(mut archive, batch, |_ticket: plasma.Ticket| -> bool { false }, { => [] })
+            if live.is_ok() { return .Err("Expected a competing writer") }
+            .Ok(())
+        }
+        expect_archive(checked)?
+        assert calls.load(.Relaxed) == 0
+        // The first check admits the group. One caller disconnects before
+        // the writer is acquired, the other must still get its result.
+        let saved = expect_archive(serve_group(mut archive, batch, |_ticket: plasma.Ticket| -> bool {
+            calls.fetch_add(1, .Relaxed) == 1
+        }, { => [] }))?
+        assert saved.len() == 2 && saved[0] is .Cancelled && saved[1] is .Changed
+        assert calls.load(.Relaxed) == 3
+        assert expect_archive(archive.read(FIRST))?.get("version")?.as_i64() == .Some(0)
+        assert expect_archive(archive.read(LAST))?.get("body")?.as_str() == .Some("last")
+        assert !archive.db.is_in_transaction()
+    }
+}

@@ -254,8 +254,8 @@ pub fn Archive.change(
     }
 }
 
-// A stale version is an ordinary no-op. A database fault aborts the
-// surrounding transaction before any provisional row can leave it.
+// The caller must roll back a missing result. A trigger can modify
+// another table before SQLite detects the conflict.
 fn apply_note(
     mut db: plasma.sqlite.Database,
     day: str,

@@ -88,6 +88,40 @@ def blocked_writes(binary):
         print('32 waiting requests, one refusal, four disconnects, external edit, conflicts and committed readbacks passed.')
 
 
+def cancelled_group(binary):
+    with TemporaryDirectory(prefix='cirrus-stopped-edits-') as tmp:
+        path = Path(tmp) / 'blocked.sqlite'
+        seed(path)
+        with closing(sqlite3.connect(path)) as writer, ExitStack() as pending:
+            # Keep a competing writer and the queued clients open until after
+            # the server has joined its workers. No client can complete early.
+            with serve(ROOT, binary, database=path, check_exit=True) as origin:
+                port = urlsplit(origin).port
+                writer.execute('BEGIN IMMEDIATE')
+                waiting = {}
+                for index in range(33):
+                    conn = pending.enter_context(closing(HTTPConnection(HOST, port, timeout=12)))
+                    day = str(START + timedelta(days=index))
+                    data = json.dumps(dict(day=day, body='waiting', version=0))
+                    conn.request('POST', '/api/notes', data, {'Content-Type': 'application/json'})
+                    waiting[conn.sock] = conn
+                ready, _, _ = select(list(waiting), [], [], 3)
+                assert len(ready) == 1, len(ready)
+                with waiting.pop(ready[0]).getresponse() as refusal:
+                    assert refusal.status == 503 and refusal.getheader('Retry-After') == '1'
+                    refusal.read()
+                assert len(waiting) == 32
+                assert client(origin)('/weather.css', raw=True) == (ROOT / 'public/weather.css').read_bytes()
+            assert writer.execute('SELECT count(*) FROM notes').fetchone() == (0,)
+            writer.rollback()
+        with closing(sqlite3.connect(path)) as db:
+            db.execute('BEGIN IMMEDIATE')
+            assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+            assert db.execute('SELECT count(*) FROM notes').fetchone() == (0,)
+            db.commit()
+        print('SIGTERM joined all 32 blocked writers and left the journal unchanged and writable.')
+
+
 def concurrent_writes(binary):
     with TemporaryDirectory(prefix='cirrus-parallel-edits-') as tmp:
         db = Path(tmp) / 'fresh.sqlite'
@@ -143,3 +177,4 @@ if __name__ == '__main__':
     target = parser.parse_args().binary.resolve(strict=True)
     blocked_writes(target)
     concurrent_writes(target)
+    cancelled_group(target)

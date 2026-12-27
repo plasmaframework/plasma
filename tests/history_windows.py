@@ -43,11 +43,30 @@ def live_journal(native, remix, paths):
                 connection.execute('PRAGMA foreign_keys=ON')
                 connection.execute(sql, params)
 
+    def committed_events(*bodies):
+        # A 409 must also undo any writes made by BEFORE triggers.
+        for path in paths:
+            with closing(sqlite3.connect(path)) as connection:
+                rows = connection.execute('SELECT body FROM events ORDER BY rowid').fetchall()
+                assert rows == [(body,) for body in bodies], (path.name, rows)
+
     original = matched(url)
     assert original['version'] == 0 and not original['body']
     outside('INSERT INTO notes VALUES(?,?,?)', (day, "external ☂", 17))
     assert matched(url) == dict(original, body='external ☂', version=17)
+    outside('CREATE TABLE events(body TEXT)')
+    outside("""CREATE TRIGGER announce BEFORE INSERT ON notes BEGIN
+        INSERT INTO events VALUES (NEW.body);
+    END""")
+    outside("""CREATE TRIGGER skip BEFORE UPDATE ON notes WHEN NEW.body='skip' BEGIN
+        INSERT INTO events VALUES (NEW.body);
+        SELECT RAISE(IGNORE);
+    END""")
     matched('/api/notes', 409, 'POST', dict(day=day, body='stale', version=0))
+    committed_events()
+    matched('/api/notes', 409, 'POST', dict(day=day, body='skip', version=17))
+    committed_events()
+    assert matched(url) == dict(original, body='external ☂', version=17)
     outside('UPDATE notes SET version=23,body=? WHERE day=?', ('external edit', day))
     assert matched(url) == dict(original, body='external edit', version=23)
     outside('UPDATE weather SET high=42,rain=10.25 WHERE day=?', (day,))
@@ -64,6 +83,7 @@ def live_journal(native, remix, paths):
     assert matched(url) == original
     restored = matched('/api/notes', 200, 'POST', dict(day=day, body='new', version=0))
     assert restored == dict(original, body='new', version=42) == matched(url)
+    committed_events('new')
     outside('DELETE FROM notes WHERE day=?', (day,))
     assert matched(url) == original
     # Rename all three files while both reader and writer handles are open.
@@ -217,7 +237,7 @@ def check(binary):
             concurrent_windows(native, remix)
             print('Matched 32 concurrent windows and an invalid query with saves, stale edits, deletions and live readbacks.')
             live_journal(native, remix, paths)
-    print('Matched live journal edits, triggers and recreation. Kept the original archive across a path replacement.')
+    print('Matched live edits, trigger rollback on stale and ignored writes, and recreation. Kept the original archive across a path replacement.')
     print(f'Matched {2 * len(cases) + 4} JSON models and HTML main elements across two archive opens')
 
 

@@ -72,7 +72,9 @@ Use one bounded queue per store and submit the same operation from every worker.
 
 With `queue.submit(command)` the worker receives one fixed batch. For a store that can extend a transaction, use `queue.submit_with_pending(command)`. The second argument to the callback is a function of type `() -> Vec<T>`. Pass it to a named helper as [Cirrus does in `save_group`](cirrus/notes.blood). Inside the transaction, apply the first batch and call the function to take already waiting commands. An empty result means there is nothing to take now. Never wait for more work. The original admission limit still covers every command until its reply is collected.
 
-The [concurrent journal check](tests/journal.py) holds an external write lock until the workers fill, then disconnects clients and changes a revision through another connection. A second test checks the rows returned by a trigger, refused stale edits, failed readbacks and recovery. Both use temporary databases.
+SQLite can run a `BEFORE INSERT` trigger before discovering an upsert conflict. A trigger can also ignore an update after changing another table. Inside a group, each edit has its own savepoint. A 409 undoes that edit’s trigger writes and preserves its neighbours. When every caller in a waiting group has disconnected, the server skips the writer lock.
+
+The [concurrent journal check](tests/journal.py) holds an external write lock until the workers fill, then disconnects clients and changes a revision through another connection. A second test checks the rows returned by a trigger, refused stale edits, failed readbacks and recovery. The shutdown test keeps another writer open while the server joins 32 blocked requests. All three use temporary databases.
 
 The [reader check](tests/journal_reads.py) confirms that a blocked writer and 31 readers share the admission limit. It verifies replacements, disconnects, failed reads, shutdown and ten rounds of external edits. The [weather comparison](tests/history_windows.py) compares both visible content and JSON with Remix during concurrent edits, date changes and stale submissions.
 

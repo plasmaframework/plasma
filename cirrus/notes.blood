@@ -97,10 +97,24 @@ priv fn submit(state: Weather, move edit: Edit, ticket: plasma.Ticket, stopped: 
     let command = Waiting { ticket, edit: move edit }
     let result = state.journal.submit_with_pending(command) { batch, pending =>
         std.sync.Mutex.with<Archive, Result<Vec<Saved>, str>>(state.archive) { mut archive =>
-            save_group(mut archive, batch, stopped, pending)
+            serve_group(mut archive, batch, stopped, pending)
         }
     }
     match move result { .Ok(value) => move value, .Err(_) => .Failed }
+}
+
+// Callers can disconnect or the pool can close while a previous writer
+// waits for another process. Never start a second busy wait for that group.
+// A live caller still needs its individual check after BEGIN IMMEDIATE.
+priv fn serve_group(mut archive: Archive, batch: [Waiting], stopped: |plasma.Ticket| -> bool,
+                    pending: () -> Vec<Waiting>)
+    -> Result<Vec<Saved>, str> needs { std.sys.Fs, std.sys.Clock } {
+    for i in 0..batch.len {
+        if !stopped(batch[i].ticket) { return save_group(mut archive, batch, stopped, pending) }
+    }
+    let rows: Vec<Saved> = Vec.with_capacity(batch.len)
+    for _ in 0..batch.len { rows.push(.Cancelled) }
+    .Ok(move rows)
 }
 
 fn save_group(mut archive: Archive, batch: [Waiting], stopped: |plasma.Ticket| -> bool,
@@ -129,11 +143,23 @@ priv fn save_edits(mut db: plasma.sqlite.Database, batch: [Waiting], stopped: |p
             continue
         }
         let edit = batch[i].edit
-        let selected = apply_note(mut db, edit.day, edit.body, edit.version)?
-        match move selected {
-            .Some(row) => rows.push(.Changed(move row)),
-            .None => rows.push(.Conflict),
+        // A BEFORE trigger may have written even when an upsert is stale
+        // or a trigger ignores the row. Undo those writes before accepting
+        // a conflict. Any other error still rolls back the entire group.
+        let result = db.transaction() { mut tx =>
+            let .Some(row) = apply_note(mut tx, edit.day, edit.body, edit.version)? else {
+                return .Err(NOTE_CONFLICT)
+            }
+            .Ok(move row)
         }
+        let saved = match move result {
+            .Ok(row) => Saved.Changed(move row),
+            .Err(message) => {
+                if message != NOTE_CONFLICT { return .Err(message.clone()) }
+                Saved.Conflict
+            }
+        }
+        rows.push(move saved)
     }
     .Ok(())
 }
