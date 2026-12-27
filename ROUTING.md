@@ -2,6 +2,8 @@
 
 One declaration chooses an action, binds the path parameters and generates links. The same matcher handles `Router.fetch`, `serve` and `serve_concurrent`. Route names are application strings. The runtime has no JavaScript dependencies.
 
+With `serve_concurrent`, check `cancelled()` before expensive work and again after waiting for a lock. Each connection has its own atomic request ID. A delayed close from an earlier request cannot cancel its successor, even over keep-alive. Cancellation is cooperative. If a write has already committed, a disconnect does not undo it.
+
 ## A flight page with optional dates and formats
 
 Register a route when building the application's router. A variable ends at a raw slash, a raw dot or the end of the path. Put the separator inside parentheses if it belongs to the optional part.

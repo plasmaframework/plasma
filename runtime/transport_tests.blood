@@ -61,7 +61,7 @@ test "worker limits bound both the running and queued requests" {
 }
 
 test "a late close cannot cancel a new job in the same connection slot" {
-    provide { InFlight(std.sync.Mutex.new<Map<u32, u64>>(Map.new())) } {
+    provide { InFlight(Vec.zeroed_atomic_u64(CONNECTIONS)) } {
         let old = http.RequestMeta { request_id: 7, conn_id: http.ConnId { slot: 2, gen: 1 } }
         let next = http.RequestMeta { request_id: 8, conn_id: http.ConnId { slot: 2, gen: 2 } }
         let other = http.RequestMeta { request_id: 9, conn_id: http.ConnId { slot: 3, gen: 1 } }
@@ -76,6 +76,28 @@ test "a late close cannot cancel a new job in the same connection slot" {
         assert Pending.cancelled(next) && !Pending.cancelled(other)
         Pending.stop()
         assert Pending.cancelled(other)
+    }
+}
+
+test "worker cancellation includes the last live slot, reused connections and invalid IDs" {
+    provide { InFlight(Vec.zeroed_atomic_u64(CONNECTIONS)) } {
+        let id = http.ConnId { slot: (CONNECTIONS - 1).to_u32(), gen: 1 }
+        let old = http.RequestMeta { request_id: std.u64.MAX, conn_id: id }
+        let next = http.RequestMeta { request_id: 1, conn_id: id }
+        let missing = http.RequestMeta { request_id: 2 }
+        assert Pending.cancelled(next)
+        assert Pending.cancelled(http.RequestMeta { conn_id: id })
+        Pending.start(old)
+        assert !Pending.cancelled(old)
+        Pending.start(next)
+        Pending.finish(old)
+        assert Pending.cancelled(old) && !Pending.cancelled(next)
+        assert Pending.cancelled(http.RequestMeta { request_id: 1, conn_id: id, cancelled: true })
+        Pending.start(missing)
+        Pending.finish(missing)
+        assert Pending.cancelled(missing)
+        Pending.stop()
+        assert Pending.cancelled(next)
     }
 }
 

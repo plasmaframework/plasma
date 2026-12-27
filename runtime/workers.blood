@@ -33,33 +33,29 @@ priv shareable service Pending {
     fn stop()
 }
 
-priv fn release_slots(move slots: std.sync.Mutex<Map<u32, u64>>) {
-    let _ = std.sync.Mutex.into_inner<Map<u32, u64>>(move slots)
-}
+// Blood numbers active requests from one and skips zero when wrapping.
+// A slot stays valid until the pool is joined. Completions compare the ID
+// before clearing it so a late close cannot cancel a replacement request.
+priv const CONNECTIONS: u64 = 512
 
-priv layer InFlight(move slots: std.sync.Mutex<Map<u32, u64>>): Pending {
-    defer release_slots(move slots)
-
+priv layer InFlight(move slots: Vec<std.sync.Atomic<u64>>): Pending {
     fn start(meta: http.RequestMeta) {
-        std.sync.Mutex.with<Map<u32, u64>, ()>(slots) { mut ids =>
-            let _ = ids.put(meta.conn_id.slot, meta.request_id)
-        }
+        let slot = meta.conn_id.slot.to_u64()
+        if slot < slots.len() { slots[slot].store(meta.request_id, .Release) }
     }
     fn finish(meta: http.RequestMeta) {
-        std.sync.Mutex.with<Map<u32, u64>, ()>(slots) { mut ids =>
-            if ids.lookup(meta.conn_id.slot) == .Some(meta.request_id) {
-                let _ = ids.remove(meta.conn_id.slot)
-            }
+        let slot = meta.conn_id.slot.to_u64()
+        if slot < slots.len() {
+            let _ = slots[slot].compare_exchange(meta.request_id, 0, .AcqRel, .Acquire)
         }
     }
     fn cancelled(meta: http.RequestMeta) -> bool {
-        meta.cancelled || std.tasks.scope_cancelled() ||
-            std.sync.Mutex.with<Map<u32, u64>, bool>(slots) { mut ids =>
-                ids.lookup(meta.conn_id.slot) != .Some(meta.request_id)
-            }
+        let slot = meta.conn_id.slot.to_u64()
+        meta.cancelled || std.tasks.scope_cancelled() || meta.request_id == 0 ||
+            slot >= slots.len() || slots[slot].load(.Acquire) != meta.request_id
     }
     fn stop() {
-        std.sync.Mutex.with<Map<u32, u64>, ()>(slots) { mut ids => ids.clear() }
+        for i in 0..slots.len() { slots[i].store(0, .Release) }
     }
 }
 
@@ -175,7 +171,7 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
     } else { workers.count }
     let config = http.ServerConfig {
         tick_ms: if events.subscribers > 0 { .Some(events.heartbeat_ms) } else { .None },
-        addr: bind_address(host)?, port, max_conns: 512, drain_ms: 1500,
+        addr: bind_address(host)?, port, max_conns: CONNECTIONS, drain_ms: 1500,
         config: http.Config { max_body: router.max_body, read_progress_ms: 10000 },
     }
     let settings = http.WorkerConfig {
@@ -204,7 +200,7 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
     let table = std.sync.Mutex.new<StreamTable>(StreamTable {})
     let jobs = std.sync.Channel.new<StreamJob>(std.num.max<u64>(1, streams * MAX_FRAMES))
     provide {
-        InFlight(std.sync.Mutex.new<Map<u32, u64>>(Map.new())), http.SseHub.None,
+        InFlight(Vec.zeroed_atomic_u64(CONNECTIONS)), http.SseHub.None,
         StreamQueue(streams, events, move table, move jobs, handle.share()), Work(server_router(router), streams > 0, events.subscribers > 0),
     } {
         scope {
