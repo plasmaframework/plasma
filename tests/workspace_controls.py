@@ -453,7 +453,7 @@ def search(page):
     expect(page.locator('.bar-hint:visible')).to_have_count(0)
 
 
-def touch(page, origin, before, after):
+def touch(page, origin, before, after, *, outside=None):
     page.goto(origin + '/p/home')
     title(page, 'Studio home')
     field = status_button(page, before)
@@ -478,8 +478,14 @@ def touch(page, origin, before, after):
     expect(actions).to_be_visible()
     rect = actions.bounding_box()
     assert rect['x'] >= 0 and rect['x'] + rect['width'] <= page.viewport_size['width'] + 1, rect
-    page.touchscreen.tap(5, 5)
+    current = page.url
+    if outside is None:
+        page.touchscreen.tap(5, 5)
+    else:
+        outside.tap()
     expect(actions).to_have_count(0)
+    expect(page).to_have_url(current)
+    title(page, 'Team handbook')
     expect(page.locator('.bar-hint:visible')).to_have_count(0)
     assert page.evaluate('document.body.scrollWidth <= innerWidth')
 

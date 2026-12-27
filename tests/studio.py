@@ -151,7 +151,10 @@ def trial(browser, origin, shots):
             phone.locator('header #open').tap()
             title(phone, 'Studio home')
             phone.set_viewport_size({'width': 320, 'height': 750})
-            controls.touch(phone, origin + '/studio/#', 'In progress', 'In review')
+            # Chromium can retarget a corner tap to the nearby Plasma home link.
+            # Dismiss the menu on the non-interactive text in the demo bar.
+            controls.touch(phone, origin + '/studio/#', 'In progress', 'In review',
+                           outside=phone.locator('.demo-label'))
         # A disconnected tab can save locally. The native app has its own transport.
         context.set_offline(True)
         page.locator('.page-title').fill('Saved in this browser')
