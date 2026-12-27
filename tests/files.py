@@ -9,8 +9,10 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from server import ROOT, serve, wait_for
@@ -340,9 +342,61 @@ def airspace(app):
         catalogue(origin, app, False)
 
 
+def site_refresh(root):
+    # Mutate only an isolated copy. Check the same native executable with
+    # and without preloading, then restart on the edited build.
+    options = dict(name='Plasma', args=['serve'], clean_path=True)
+    for preload in (True, False):
+        with TemporaryDirectory(prefix='snapshot-site-') as tmp, patch.dict(os.environ):
+            if preload:
+                os.environ['PLASMA_SITE_PRELOAD'] = '1'
+            else:
+                os.environ.pop('PLASMA_SITE_PRELOAD', None)
+            base = Path(tmp)
+            clone = base / 'site/out'
+            shutil.copytree(root, clone)
+            targets = {
+                'index.html': (('/', '/index.html'), True),
+                'folio/index.html': (('/folio', '/folio/'), True),
+                'assets/effect.wasm': (('/assets/effect.wasm',), True),
+                'globe/data/tracks-0.gz': (('/globe/data/tracks-0.gz',), False),
+            }
+            if (clone / 'tutorial.html').exists():
+                targets['tutorial.html'] = (('/tutorial', '/tutorial.html'), False)
+            if (clone / 'docs/index.html').exists():
+                targets['docs/index.html'] = (('/docs', '/docs/', '/docs.html'), True)
+            after = {}
+            with serve(base, ROOT / 'bin/showcase', **options) as origin:
+                for file, (paths, pinned) in targets.items():
+                    before = (clone / file).read_bytes()
+                    tags = set()
+                    for path in paths:
+                        code, fields, body = exchange(origin, 'GET', path)
+                        assert code == 200 and body == before, path
+                        tags.add(fields['etag'])
+                    assert len(tags) == 1
+                    tag, = tags
+                    new = before + b' changed'
+                    (clone / file).write_bytes(new)
+                    for path in paths:
+                        code, fields, body = exchange(origin, 'GET', path, [('If-None-Match', tag)])
+                        if preload and pinned:
+                            assert code == 304 and fields['etag'] == tag, (path, code)
+                            assert exchange(origin, 'GET', path)[2] == before
+                        else:
+                            assert code == 200 and fields['etag'] != tag and body == new, (path, code)
+                        after[path] = new
+            with serve(base, ROOT / 'bin/showcase', **options) as origin:
+                for path, expected in after.items():
+                    code, fields, body = exchange(origin, 'GET', path)
+                    assert code == 200 and body == expected, path
+    print(f'{len(after)} site paths checked after edits and restarts, live and preloaded')
+
+
 def site():
     """Exercise the actual build directory, including a conditional repeat visit."""
     root = ROOT / 'site/out'
+    site_refresh(root)
     pages = [('/', 'index.html'), ('/airspace/', 'airspace/index.html'), ('/globe/', 'globe/index.html')]
     assets = [p.relative_to(root).as_posix() for p in (root / 'globe').rglob('*')
               if p.is_file() and p.name != 'index.html']

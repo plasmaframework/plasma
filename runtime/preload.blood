@@ -12,6 +12,14 @@ priv struct PreparedFile {
     gzip: Vec<u8>,
 }
 
+// Share only an identical file name and delivery policy. No canonicalisation
+// or symlink resolution. Each URL still counts towards the router budget.
+priv fn same_delivery(left: Asset, right: Asset) -> bool {
+    left.media == right.media && left.options.cache_control == right.options.cache_control &&
+        left.options.ranges == right.options.ranges && left.options.gzip == right.options.gzip &&
+        left.options.max_bytes == right.options.max_bytes
+}
+
 /// Register a small immutable asset to read once when serving. A missing
 /// or oversize input prevents startup. Development always reads from disk.
 pub fn Router.preload(mut router: Router, path: str, file: str, media: str, options: FileOptions = FileOptions {}) {
@@ -45,21 +53,33 @@ priv fn read_asset(asset: Asset) -> Option<PreparedFile> needs { std.sys.Fs } {
 /// Failure keeps the previous set intact.
 pub fn Router.prepare_assets(mut router: Router) -> Result<(), str> needs { std.sys.Fs } {
     router.validate()?
-    let files: Map<str, PreparedFile> = Map.new()
+    let files: Map<str, u64> = Map.new()
+    let data: Vec<PreparedFile> = []
+    let sources: Map<str, (u64, u64)> = Map.new()
     if router.dev.is_empty() {
         let bytes = 0u64
         let seen: Set<str> = Set.new()
-        for asset in router.assets {
+        for i in 0..router.assets.len() {
+            let asset = router.assets[i]
             if seen.contains(asset.path) { continue }
             seen.insert(asset.path.clone())
             if !asset.preload { continue }
-            let .Some(file) = read_asset(asset) else { return .Err("Cannot preload ${asset.path}") }
-            bytes += file.plain.len() + file.gzip.len()
+            let slot = data.len()
+            if sources.lookup(asset.file) is .Some((index, shared)) {
+                if same_delivery(asset, router.assets[index]) { slot = shared }
+            }
+            if slot == data.len() {
+                let .Some(file) = read_asset(asset) else { return .Err("Cannot preload ${asset.path}") }
+                data.push(move file)
+                let _ = sources.put(asset.file.clone(), (i, slot))
+            }
+            bytes += data[slot].plain.len() + data[slot].gzip.len()
             if bytes > SNAPSHOT_BUDGET { return .Err("Preloaded assets exceed 8 MiB") }
-            let _ = files.put(asset.path.clone(), move file)
+            let _ = files.put(asset.path.clone(), slot)
         }
     }
     router.prepared = move files
+    router.snapshots = move data
     .Ok(())
 }
 
@@ -88,8 +108,8 @@ priv fn inline_asset(router: Router, path: str) -> bool {
     if router.max_body > INLINE_FILE_LIMIT || !router.dev.is_empty() || !router.default_handler.is_empty() ||
         router.index.other != 0 || !router.index.first.is_empty() || !router.index.second.is_empty() ||
         router.index.fixed.lookup(path).is_some() { return false }
-    let .Some(file) = router.prepared.get_view_str(path) else { return false }
-    if file.meta.size > INLINE_FILE_LIMIT || !safe_route_path(path) { return false }
+    let .Some(slot) = router.prepared.lookup(path) else { return false }
+    if router.snapshots[slot].meta.size > INLINE_FILE_LIMIT || !safe_route_path(path) { return false }
     let bytes: [u8] = path
     for c in bytes {
         if !(c >= 'a' && c <= 'z') && !(c >= 'A' && c <= 'Z') && !(c >= '0' && c <= '9') &&

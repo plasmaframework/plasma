@@ -150,3 +150,35 @@ test "only the site's named screenshots replace inline images in the hosted page
     assert phone.contains("loading=\"lazy\"") && phone.contains("width=\"390\" height=\"844\"")
     assert phone.contains("width:100%")
 }
+
+test "a prepared site pins authored code while media and a normal server stay live" {
+    provide { std.sys.MemFs, Site } {
+        let frozen = router(true)
+        let live = router()
+        assert frozen.prepare_assets().is_err()
+        for (file, _, _) in inventory() {
+            let parent = std.path.parent(file) ?? "."
+            std.sys.Fs.make_dir_all("$ROOT/$parent")?
+            std.sys.write_text("$ROOT/$file", "original $file")?
+        }
+        assert frozen.prepare_assets().is_ok()
+        assert live.prepare_assets().is_ok()
+        std.sys.write_text("$ROOT/index.html", "new")?
+        for path in ["/", "/index.html"] {
+            assert frozen.fetch(plasma.Request.new("GET", path)).body_text() == "original index.html"
+            assert live.fetch(plasma.Request.new("GET", path)).body_text() == "new"
+        }
+        std.sys.write_text("$ROOT/assets/effect.wasm", "new wasm")?
+        let code = plasma.Request.new("GET", "/assets/effect.wasm")
+        assert frozen.fetch(code).body_text() == "original assets/effect.wasm"
+        assert live.fetch(code).body_text() == "new wasm"
+        for (file, _, media) in inventory() {
+            if media == "image/jpeg" || media == "audio/mpeg" || file.ends_with(".gz") {
+                std.sys.write_text("$ROOT/$file", "media")?
+                assert frozen.fetch(plasma.Request.new("GET", "/$file")).body_text() == "media"
+            }
+        }
+        assert frozen.prepare_assets().is_ok()
+        assert frozen.fetch(code).body_text() == "new wasm"
+    }
+}

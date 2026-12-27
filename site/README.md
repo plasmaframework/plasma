@@ -36,6 +36,12 @@ Open `/globe/#tour` to watch a UTC day in one minute. Reduced motion starts the 
 
 The static globe loads only local files. It has no live upstream, persistent recordings or shared controls. For the full app, use [the eight lessons](../tutorial/airspace.md). Keep the [data notes and ODbL](../tutorial/airspace/data/README.md) and imagery credits in the deployment.
 
+## Serve a fixed build
+
+After building the site, run `PLASMA_SITE_PRELOAD=1 blood run showcase.main -- serve` to prepare the HTML, scripts, style sheets, SVG and WebAssembly before listening. This trades some startup time and memory for faster repeated transfers. Two URLs for the same file can share one compressed copy. Restart the server after rebuilding. Large media and downloads still come from disk.
+
+The [file limits](../FILES.md) apply to every prepared URL. If a file exceeds a limit or cannot be read, startup fails. Leave the variable unset for live files. This is the default.
+
 ## Run beside Cirrus
 
 Start [Cirrus](../README.md#get-started) on its default port. In a second terminal at the checkout root, run
@@ -102,6 +108,7 @@ With the [browser test dependencies](../CONTRIBUTING.md#integration-tests) insta
 ```sh
 blood run showcase.main -- build
 blood build showcase.main -o bin/showcase
+python3 -B tests/files.py --site
 python3 -B tests/docs.py
 python3 -B tests/landing.py
 python3 -B tests/landing.py --static

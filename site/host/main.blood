@@ -55,21 +55,33 @@ fn inventory() -> Vec<(str, str, str)> {
     files
 }
 
-fn router() -> plasma.Router {
+// Snapshot authored documents and code only when the operator will
+// restart on rebuild. Media, recordings and large downloads stay on disk.
+priv fn register_file(mut routes: plasma.Router, prepared: bool, path: str, target: str, media: str) {
+    let policy = plasma.FileOptions { cache_control: "no-cache" }
+    let small = target.ends_with(".html") || target.ends_with(".js") || target.ends_with(".css") ||
+        target.ends_with(".wasm") || target.ends_with(".svg")
+    if prepared && small {
+        routes.preload(path, target, media, policy)
+    } else {
+        routes.asset(path, target, media, policy)
+    }
+}
+
+fn router(prepared: bool = false) -> plasma.Router {
     let routes = plasma.Router.new()
-    let revalidate = plasma.FileOptions { cache_control: "no-cache" }
     routes.default_handler = "missing"
     for (file, _, media) in inventory() {
         let target = "$ROOT/$file"
-        routes.asset("/$file", target, media, revalidate)
+        register_file(mut routes, prepared, "/$file", target, media)
         if file.ends_with("index.html") {
             let path = page_path(file)
-            routes.asset(path, target, media, revalidate)
-            if path != "/" { routes.asset(path[0..path.len() - 1].clone(), target, media, revalidate) }
+            register_file(mut routes, prepared, path, target, media)
+            if path != "/" { register_file(mut routes, prepared, path[0..path.len() - 1].clone(), target, media) }
         }
     }
     for (book, _) in books() {
-        routes.asset("/$book.html", "$ROOT/$book/index.html", HTML, revalidate)
+        register_file(mut routes, prepared, "/$book.html", "$ROOT/$book/index.html", HTML)
     }
     routes
 }
@@ -162,7 +174,8 @@ fn run(args: Vec<str>) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.s
             return .Err("Missing $file. Run blood run showcase.main -- build first.")
         }
     }
-    provide { Site } { plasma.serve(router(), "Plasma", options.host, options.port) }
+    let prepared = std.sys.Env.var("PLASMA_SITE_PRELOAD") == .Some("1")
+    provide { Site } { plasma.serve(router(prepared), "Plasma", options.host, options.port) }
 }
 
 pub fn main() -> u8 {

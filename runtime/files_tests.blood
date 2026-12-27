@@ -415,3 +415,30 @@ test "preloaded files reject non-files, excessive budgets and missing inputs at 
         assert files.prepare_assets().is_err()
     }
 }
+
+test "preload aliases charge each URL and share only identical delivery policies" {
+    provide { std.sys.MemFs, FileDemo } {
+        let r = Router.new()
+        std.sys.write_text("/one", std.text.repeat("data", 1024))?
+        std.sys.write_text("/two", "other")?
+        r.preload("/doc", "/one", "text/html")
+        r.preload("/doc/", "/one", "text/html")
+        r.preload("/doc", "/absent", "text/html")
+        r.preload("/uncoded", "/one", "text/html", FileOptions { gzip: false })
+        r.preload("/txt", "/one", "text/plain")
+        r.preload("/other", "/two", "text/plain")
+        assert r.prepare_assets().is_ok()
+        assert r.prepared.len() == 5 && r.snapshots.len() == 4
+        assert r.prepared.lookup("/doc") == r.prepared.lookup("/doc/")
+        assert r.prepared.lookup("/doc") != r.prepared.lookup("/uncoded")
+        let request = Request.new("GET", "/uncoded")
+        request.set_header("Accept-Encoding", "gzip")
+        assert r.fetch(request).header("Content-Encoding").is_none()
+        assert r.fetch(Request.new("GET", "/doc/")).body.len() == 4096
+        assert r.fetch(Request.new("GET", "/other")).body_text() == "other"
+        r.preload("/too-big", "/one", "text/plain", FileOptions { max_bytes: 2 })
+        assert r.prepare_assets().is_err()
+        assert r.snapshots.len() == 4
+        assert r.fetch(Request.new("GET", "/doc")).body.len() == 4096
+    }
+}
