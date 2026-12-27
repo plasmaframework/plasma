@@ -1,6 +1,6 @@
 # Comparing Plasma with Remix 3.5
 
-This development checkout after 0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.24. The development fixtures run `remix@3.5.0`. The frame comparison uses `@remix-run/component`. The control comparisons cover button, toggle, tabs, accordion, dialog, listbox, popover, menu, select, combobox, autocomplete, tooltip and toast behaviour from `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
+Plasma 0.1.0-alpha.4 implements a subset of the Remix workflow in Blood 0.0.24. The development fixtures run `remix@3.5.0`. The frame comparison uses `@remix-run/component`. The control comparisons cover button, toggle, tabs, accordion, dialog, listbox, popover, menu, select, combobox, autocomplete, tooltip and toast behaviour from `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
 
 The [fixture import index](IMPORTS.md) links package paths to the development comparisons that reference them.
 

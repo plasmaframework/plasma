@@ -128,6 +128,11 @@ fn write(args: Vec<str>) -> Result<(), str> needs { std.sys.Fs } {
         let hosted = studio.replace("@@link@@", "/studio/").replace("@@action@@", "Open Folio ↗")
             .replace("href=\"https://plasmaweb.dev/", "href=\"/")
         std.sys.Fs.write_atomic("../bin/folio-lessons.html", hosted) catch { e => return .Err("$e") }
+        // The optional integration is taught on the site, outside the three app bundles.
+        let addon = std.sys.Fs.read_text("blood-web.md") catch { _ => return .Err("Cannot read blood-web.md") }
+        let lessons = web.replace("@@menu@@", "Lessons").replace("@@section@@", "Blood Web tutorial")
+            .replace("@@link@@", "/tide/folio/").replace("@@action@@", "Try Status →")
+        std.sys.Fs.write_atomic("../bin/blood-web-lessons.html", document(lessons, addon, [], 5)?) catch { e => return .Err("$e") }
         let docs = std.sys.Fs.read_text("../site/docs.md") catch { _ => return .Err("Cannot read site/docs.md") }
         let manual = web.replace("@@menu@@", "Contents").replace("@@section@@", "Framework docs")
             .replace("@@link@@", "https://github.com/plasmaframework/plasma").replace("@@action@@", "GitHub ↗")

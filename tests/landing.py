@@ -28,7 +28,7 @@ REPO = 'https://github.com/plasmaframework/plasma'
 VERSIONS = dict(re.findall(r'^const (\w+)_VERSION: str = "([^"]+)"',
                            (BLOOD / 'cli/compiler.blood').read_text(), re.M))
 TAG = 'v' + VERSIONS['PLASMA']
-PUBLIC_TAG = 'v0.1.0-alpha.3'
+PUBLIC_TAG = 'v0.1.0-alpha.4'
 PUBLIC_BLOOD = '0.0.24'
 RELEASE = f'{REPO}/releases/tag/{PUBLIC_TAG}'
 SKY_PROJECT = f'{REPO}/releases/download/{PUBLIC_TAG}/airspace-project.zip'
@@ -77,6 +77,13 @@ FOLIO = (
     'track-a-launch',
     'build-and-verify',
 )
+BLOOD_WEB = (
+    'prepare-the-workspace',
+    'add-status-to-folio',
+    'render-a-heading',
+    'export-the-projects',
+    'change-a-project',
+)
 PAGES = (
     '',
     'start/',
@@ -88,12 +95,14 @@ PAGES = (
     'tutorial/',
     'airspace/',
     'folio/',
+    'blood-web/',
     'globe/',
     'studio/',
     *(f'docs/{slug}/' for slug in DOCS),
     *(f'tutorial/{slug}/' for slug in LESSONS),
     *(f'airspace/{slug}/' for slug in AIRSPACE),
     *(f'folio/{slug}/' for slug in FOLIO),
+    *(f'blood-web/{slug}/' for slug in BLOOD_WEB),
 )
 
 
@@ -127,7 +136,7 @@ def previews():
         assert preview.canonical == [origin + path], path
         assert meta['og:url'] == origin + path
         assert meta['og:site_name'] == 'Plasma' and meta['og:locale'] == 'en_AU'
-        reader = path.startswith(('docs/', 'tutorial/', 'airspace/', 'folio/'))
+        reader = path.startswith(('docs/', 'tutorial/', 'airspace/', 'folio/', 'blood-web/'))
         assert meta['og:type'] == ('article' if reader else 'website'), path
         assert meta['twitter:card'] == 'summary_large_image'
         for field in ('title', 'description', 'image', 'image:alt'):
@@ -266,12 +275,13 @@ def assets():
         assert VERSIONS['PLASMA'] in page and 'Blood ' + PUBLIC_BLOOD in page, name
     for path in [OUT / page / 'index.html' for page in PAGES] + [OUT / 'llms.txt']:
         page = path.read_text()
-        for stale in ('v0.1.0-alpha.1', 'v0.1.0-alpha.2', 'Blood 0.0.22', 'Blood 0.0.23', 'alpha.3+workspace', 'unpublished', 'local alpha.2 preview'):
+        for stale in ('v0.1.0-alpha.1', 'v0.1.0-alpha.2', '0.1.0-alpha.3', 'Blood 0.0.22', 'Blood 0.0.23', 'alpha.3+workspace', 'unpublished', 'local alpha.2 preview'):
             assert stale not in page, (path, stale)
     assert PUBLIC_TAG == TAG and PUBLIC_BLOOD == VERSIONS['BLOOD']
     for name in ('index.html', 'start/index.html', 'docs/index.html',
                  'docs/create-a-project/index.html', 'airspace/index.html',
-                 'airspace/serve-a-globe/index.html'):
+                 'airspace/serve-a-globe/index.html', 'blood-web/index.html',
+                 'blood-web/prepare-the-workspace/index.html'):
         page = (OUT / name).read_text()
         assert RELEASE in page and f'git clone --branch {TAG} {REPO}.git' in page, name
     for name in ('index.html', 'examples/index.html', 'docs/index.html',
@@ -280,8 +290,18 @@ def assets():
     for name in ('index.html', 'examples/index.html', 'docs/examples/index.html', 'llms.txt'):
         page = (OUT / name).read_text()
         assert '/airspace/' in page and '/folio/' in page and FOLIO_PROJECT in page, name
+        assert '/blood-web/' in page and '/tide/folio/' in page, name
         for starter in ('harbour --stream', 'parcel --uploads', 'library --albums', 'sky --airspace', 'folio --workspace'):
             assert f'plasma new {starter}' in page, (name, starter)
+    addon = (OUT / 'blood-web/index.html').read_text()
+    assert 'href="/tide/"' in addon and 'href="/tide/folio/"' in addon
+    assert 'href="https://plasmaweb.dev/tide/' not in addon
+    assert '../tutorial/blood-web.md' not in (OUT / 'docs/index.html').read_text()
+    sources = re.findall(r'href="([^"]+/integrations/blood-web/[^"]+)"', addon)
+    assert sources
+    for url in sources:
+        assert url.startswith(f'{REPO}/blob/{TAG}/integrations/blood-web/'), url
+        assert (BLOOD / url.split(f'/blob/{TAG}/')[1]).is_file(), url
     notices = (OUT / 'notices.txt').read_bytes()
     for original in (
         BLOOD / 'LICENSE',
@@ -646,16 +666,20 @@ def permalinks(browser, base):
             framework = frame()
         if path in ('tutorial/', 'airspace/', 'folio/'):
             compare_readers(browser, offline, path[:-1])
-        if path.startswith(('docs/', 'tutorial/', 'airspace/', 'folio/')):
+        if path.startswith(('docs/', 'tutorial/', 'airspace/', 'folio/', 'blood-web/')):
             assert frame() == framework, path
             current = '/docs/' if path.startswith('docs/') else '/examples/'
             expect(offline.locator('header nav a[aria-current]')).to_have_attribute('href', current)
             expect(offline.locator('header .brand')).to_have_attribute('href', '/')
             expect(offline.locator('article h1')).to_be_in_viewport()
             assert 'Do not use in production' in offline.locator('main').inner_text()
-        if path.startswith(('airspace/', 'folio/')):
+        if path.startswith(('airspace/', 'folio/', 'blood-web/')):
             book = path.split('/')[0]
-            topics, action = (AIRSPACE, '/globe/') if book == 'airspace' else (FOLIO, '/studio/')
+            topics, action = {
+                'airspace': (AIRSPACE, '/globe/'),
+                'folio': (FOLIO, '/studio/'),
+                'blood-web': (BLOOD_WEB, '/tide/folio/'),
+            }[book]
             expect(offline.locator('[data-cirrus], meta[name=cirrus-port]')).to_have_count(0)
             expect(offline.locator('#open')).to_have_attribute('href', action)
             if path != f'{book}/':
@@ -679,8 +703,8 @@ def permalinks(browser, base):
     offline.goto('/404.html')
     expect(offline.locator('main h1')).to_have_text('Page not found.')
     expect(offline.get_by_role('link', name='Read the docs')).to_have_attribute('href', '/docs/')
-    for path in ('/docs/does-not-exist/', '/tutorial/does-not-exist/', '/airspace/does-not-exist/', '/folio/does-not-exist/'):
-        assert offline.goto(path).status == 404
+    for book in ('docs', 'tutorial', 'airspace', 'folio', 'blood-web'):
+        assert offline.goto(f'/{book}/does-not-exist/').status == 404
     offline.close()
 
     page = browser.new_page(
@@ -785,6 +809,20 @@ def permalinks(browser, base):
     page.goto('/guide/')
     page.locator('#guide a[href="/airspace/"]').click()
     expect(page.locator('article h1')).to_have_text('Build Airspace in Blood')
+    page.goto('/guide/')
+    page.locator('#guide a[href="/blood-web/"]').click()
+    expect(page.locator('article h1')).to_have_text('Add a Status view to Folio')
+    assert page.locator('article h2').evaluate_all('els=>els.map(el=>el.id)') == list(BLOOD_WEB)
+    expect(page.locator('header #open')).to_have_attribute('href', '/tide/folio/')
+    page.locator('summary').click()
+    page.locator('details a[href="/blood-web/render-a-heading/"]').click()
+    expect(page.locator('article h1')).to_have_text('Render a heading')
+    expect(page.locator('article code.language-blood')).to_contain_text('Project & brief')
+    page.locator('article .next a').click()
+    expect(page.locator('article h1')).to_have_text('Export the projects')
+    expect(page.locator('article a[href="/tide/"]')).to_be_visible()
+    page.locator('a.eyebrow').click()
+    page.wait_for_url('**/blood-web/')
     # The app return link is suppressed when the same file opens from disk.
     local = browser.new_page(offline=True, viewport={'width': 320, 'height': 640})
     local.on('pageerror', lambda error: errors.append(str(error)))
@@ -960,6 +998,7 @@ def journey(browser, base, reference=None):
             '#motion',
             '#explore',
             '.folio-link[href="/studio/"]',
+            '.web-tutorial[href="/blood-web/"]',
             '.airspace-tour[href="/globe/#tour"]',
         ):
             expect(page.locator(control)).to_be_in_viewport(ratio=1)
@@ -998,6 +1037,8 @@ def journey(browser, base, reference=None):
     expect(page.locator(f'#examples a[href="{SKY_PROJECT}"]')).to_be_visible()
     expect(page.locator('#examples .folio-image img')).to_be_visible()
     expect(page.locator('#examples a[href="/folio/"]')).to_be_visible()
+    expect(page.locator('#examples a[href="/blood-web/"]')).to_be_visible()
+    expect(page.locator('#examples a[href="/tide/folio/"]')).to_be_visible()
     expect(page.locator(f'#examples a[href="{FOLIO_PROJECT}"]')).to_be_visible()
     expect(
         page.locator('#examples a[href="https://github.com/plasmaframework/cirrus"]')

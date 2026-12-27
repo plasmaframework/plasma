@@ -10,7 +10,7 @@ Check for `plasma.json` first. In an existing app, read its `entry`, `binary` an
 
 ## Obtain the CLI
 
-Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.24. A first build needs Git, a C toolchain and access to pinned packages. Check that `plasma --version` prints `0.1.0-alpha.3`. To build the CLI, start from the Plasma source root.
+Use `blood --version` and `plasma --help`. This edition targets Blood 0.0.24. A first build needs Git, a C toolchain and access to pinned packages. Check that `plasma --version` prints `0.1.0-alpha.4`. To build the CLI, start from the Plasma source root.
 
 ```sh
 blood pkg fetch

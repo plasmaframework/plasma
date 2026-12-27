@@ -1,6 +1,6 @@
 namespace plasmac
 
-const PLASMA_VERSION: str = "0.1.0-alpha.3"
+const PLASMA_VERSION: str = "0.1.0-alpha.4"
 const BLOOD_VERSION: str = "0.0.24"
 
 /// A Blood launcher that switched toolchains sets a recursion guard. A new

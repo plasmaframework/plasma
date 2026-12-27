@@ -30,6 +30,7 @@
 }
 .featured-apps svg { width: 1.1em; height: 1.1em }
 .folio-link { color: var(--cyan) }
+.web-tutorial { color: #ffadd4 }
 .airspace-tour { color: #ffaf80 }
 .airspace-tour svg { transform: rotate(38deg) }
 .featured-apps a:is(:hover, :focus-visible) {
@@ -37,8 +38,11 @@
   text-decoration: underline;
   text-underline-offset: 0.25em;
 }
-@media (max-width: 540px) {
+@media (max-width: 680px) {
   .featured-apps .long-label { display: none }
+}
+@media (max-width: 430px) {
+  .featured-apps svg { display: none }
 }
 @media (max-height: 520px) and (orientation: landscape) {
   #home .deck {
@@ -221,7 +225,7 @@ section#examples {
   gap: 2rem;
   margin-top: 2rem;
 }
-:is(.airspace-demo, .folio-demo) {
+:is(.airspace-demo, .folio-demo, .status-demo) {
   display: grid;
   grid-column: 1 / -1;
   grid-template-columns: minmax(15rem, 53%) 1fr;
@@ -249,7 +253,7 @@ section#examples {
 :is(.airspace-image, .folio-image):hover img { border-color: var(--cyan) }
 .examples .watch { color: #ffa16d }
 @media (max-width: 760px) {
-  :is(.airspace-demo, .folio-demo) { grid-template-columns: 1fr }
+  :is(.airspace-demo, .folio-demo, .status-demo) { grid-template-columns: 1fr }
 }
 .examples h3 {
   font-size: 1.65rem;

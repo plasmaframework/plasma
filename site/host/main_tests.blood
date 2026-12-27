@@ -60,6 +60,7 @@ test "the film only serves named presentation assets" {
         assert r.fetch(plasma.Request.new("GET", "/tutorial")).body_text() == "bin/lessons.html"
         assert r.fetch(plasma.Request.new("GET", "/airspace")).body_text() == "bin/airspace-lessons.html"
         assert r.fetch(plasma.Request.new("GET", "/folio")).body_text() == "bin/folio-lessons.html"
+        assert r.fetch(plasma.Request.new("GET", "/blood-web")).body_text() == "bin/blood-web-lessons.html"
         assert r.fetch(plasma.Request.new("GET", "/studio/")).body_text() == "tutorial/workspace/public/index.html"
         assert r.fetch(plasma.Request.new("POST", "/studio/")).status == 405
         assert r.fetch(plasma.Request.new("GET", "/studio/api/pages")).status == 404
@@ -117,6 +118,8 @@ test "clean paths load real pages without a fallback to the home page" {
         assert r.fetch(plasma.Request.new("GET", "/airspace/wrong/")).status == 404
         assert r.fetch(plasma.Request.new("GET", "/folio.html")).body_text() == "folio/index.html"
         assert r.fetch(plasma.Request.new("GET", "/folio/wrong/")).status == 404
+        assert r.fetch(plasma.Request.new("GET", "/blood-web.html")).body_text() == "blood-web/index.html"
+        assert r.fetch(plasma.Request.new("GET", "/blood-web/wrong/")).status == 404
     }
 }
 

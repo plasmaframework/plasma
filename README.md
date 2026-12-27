@@ -6,9 +6,9 @@ A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](ht
 
 > **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md). Use disposable data and keep this out of production.
 
-**Development checkout.** Use a CLI built from this checkout for the examples below. The published alpha.3 downloads predate the new APIs. See [the comparison with Remix](PARITY.md) for tested behaviour and remaining differences.
+**Plasma v0.1.0-alpha.4** adds [seven UI controls](FOLIO.md#shared-controls), [typed views](VIEWS.md), [streaming uploads](UPLOADS.md), [authentication](AUTH.md) and optional [PostgreSQL](POSTGRES.md), [MySQL](MYSQL.md) and [S3](S3.md) support. See [the comparison with Remix](PARITY.md) for tested behaviour and remaining differences.
 
-The [optional Blood Web integration](integrations/blood-web/README.md) adds an interactive Status view to a new Folio app and exports a public sample for static hosting or Cloudflare Workers. The standard CLI and starters are unchanged.
+The [optional Blood Web integration](integrations/blood-web/README.md) adds an interactive Status view to a new Folio app and exports a public sample for static hosting or Cloudflare Workers. [Try the filters](https://plasmaweb.dev/tide/folio/) or [follow the tutorial](https://plasmaweb.dev/blood-web/). The standard CLI and starters work without Blood Web.
 
 For a record editor, [register a collection or singleton](ROUTING.md#register-a-collection-or-a-singleton), [filter the rows](PREDICATES.md) and [confirm a change](DIALOGS.md). If many clients edit the same journal, see how [Cirrus shares a commit](REVISION-WORKER.md) while checking each version.
 
@@ -16,13 +16,13 @@ For a record editor, [register a collection or singleton](ROUTING.md#register-a-
 
 [Folio](#run-folio) brings a page editor, linked databases and a project board to the CLI. It combines [typed JSON actions](JSON-ACTIONS.md), [document revisions](REVISIONS.md) and [autosave with local recovery](EDITING.md) so several people can edit the same workspace.
 
-Plasma **v0.1.0-alpha.3** adds [route patterns and reverse links](ROUTING.md), [conditional file responses](FILES.md) and [named frames](FRAMES.md). Watch [Airspace](#fly-around-earth-in-a-minute) start the tour from its first two hours of observations while the rest of the day downloads.
+Explore [route patterns and reverse links](ROUTING.md), [conditional file responses](FILES.md) and [named frames](FRAMES.md). Watch [Airspace](#fly-around-earth-in-a-minute) start the tour from its first two hours of observations while the rest of the day downloads.
 
 Try `plasma new harbour --stream` to change a fare without losing a trip note. The [comparison with Remix 3.5](PARITY.md) records which requests and browser interactions we checked, including the differences.
 
 To develop apps, install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
 
-For Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.3](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.3) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.3`, then [start a small app](#start-a-small-app).
+For Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.4](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.4) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.4`, then [start a small app](#start-a-small-app).
 
 ### Build from source
 
@@ -30,7 +30,7 @@ To build the CLI yourself, start in a new directory.
 
 ```sh
 blood --version
-git clone --branch v0.1.0-alpha.3 https://github.com/plasmaframework/plasma.git
+git clone --branch v0.1.0-alpha.4 https://github.com/plasmaframework/plasma.git
 cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
@@ -39,7 +39,7 @@ export PATH="$PWD/bin:$PATH"
 plasma --version
 ```
 
-Expect `0.1.0-alpha.3`. This builds a native CLI and three illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
+Expect `0.1.0-alpha.4`. This builds a native CLI and three illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
 
 ### Start a small app
 
@@ -64,7 +64,7 @@ The [framework guide](site/docs.md) includes runnable examples for routes, forms
 
 [![Folio with the Tide Studio projects grouped by status](tutorial/folio/screens/studio.jpg)](https://plasmaweb.dev/studio/)
 
-[Build a launch checklist and progress report](https://plasmaweb.dev/folio/) in eight lessons. Start from the CLI below or [download the Folio project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.3/folio-project.zip) and extract it with `unzip folio-project.zip -d folio` in place of `plasma new`.
+[Build a launch checklist and progress report](https://plasmaweb.dev/folio/) in eight lessons. Start from the CLI below or [download the Folio project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.4/folio-project.zip) and extract it with `unzip folio-project.zip -d folio` in place of `plasma new`.
 
 ```sh
 cd "$(mktemp -d)"
@@ -88,7 +88,7 @@ The [track files](tutorial/airspace/data/README.md) now total 7.31 MB, down from
 
 [![Airspace tracking a flight across North America on a globe of daily air traffic](tutorial/airspace/screens/world.jpg)](https://plasmaweb.dev/globe/)
 
-For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.3/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
+For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.4/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
 
 ```sh
 cd "$(mktemp -d)"

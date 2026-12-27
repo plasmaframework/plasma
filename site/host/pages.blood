@@ -10,10 +10,17 @@ fn books() -> Vec<(str, str)> {
     [
         ("docs", "bin/docs.html"), ("tutorial", "bin/lessons.html"),
         ("airspace", "bin/airspace-lessons.html"), ("folio", "bin/folio-lessons.html"),
+        ("blood-web", "bin/blood-web-lessons.html"),
     ]
 }
 
 fn topics(book: str) -> Vec<str> {
+    if book == "blood-web" {
+        return [
+            "prepare-the-workspace", "add-status-to-folio", "render-a-heading",
+            "export-the-projects", "change-a-project",
+        ]
+    }
     if book == "folio" {
         return [
             "start-the-studio", "design-a-template", "count-the-tasks", "serve-a-progress-report",
@@ -109,6 +116,8 @@ fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
     let page = source.replace("href=\"../tutorial/weather.md\"", "href=\"/tutorial/\"")
         .replace("href=\"../tutorial/airspace.md\"", "href=\"/airspace/\"")
         .replace("href=\"../tutorial/folio.md\"", "href=\"/folio/\"")
+        .replace("href=\"../tutorial/blood-web.md\"", "href=\"/blood-web/\"")
+        .replace("href=\"https://plasmaweb.dev/tide/", "href=\"/tide/")
         .replace("href=\"https://plasmaweb.dev/studio/\"", "href=\"/studio/\"")
         .replace("href=\"../NOTICES.md\"", "href=\"/notices.txt\"")
         .replace("href=\"../.agents/skills/", "href=\"/skills/")
@@ -131,6 +140,7 @@ fn chapter(book: str, file: str, source: str) -> Result<(str, str), str> {
         "tutorial" => ("Weather tutorial", "Build Cirrus in Blood"),
         "airspace" => ("Airspace tutorial", "Build Airspace in Blood"),
         "folio" => ("Folio tutorial", "Build Folio in Blood"),
+        "blood-web" => ("Blood Web tutorial", "Add a Status view to Folio"),
         _ => return .Err("Unknown book $book"),
     }
     if file == "$book/index.html" { return .Ok((title, page)) }
@@ -202,7 +212,7 @@ fn render_page(file: str, source: str, port: str) -> Result<str, str> needs { st
         let active = if book == "docs" { "docs" } else { "examples" }
         // The full books already carry the alpha notice in their introduction.
         let page = frame(file, fragment("section")?, active, file != "$book/index.html", title, move body)?
-        if book == "airspace" || book == "folio" { return .Ok(page) }
+        if book == "airspace" || book == "folio" || book == "blood-web" { return .Ok(page) }
         return linked_html(page, port)
     }
     linked_html(marketing(file, source)?, port)

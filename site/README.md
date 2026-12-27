@@ -4,7 +4,7 @@ The site introduces the Plasma web framework. The 30-second **Plasma — In Bloo
 
 ## Play the intro
 
-For Plasma v0.1.0-alpha.3, use [Blood 0.0.24](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
+For Plasma v0.1.0-alpha.4, use [Blood 0.0.24](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
 
 ```sh
 blood pkg fetch
@@ -29,6 +29,12 @@ Open `/studio/` to use the [Folio editor](../tutorial/workspace/public/) with th
 The [static build](host/studio.blood) packages the same editor and sample data as `plasma new folio --workspace`. It substitutes a [browser adapter](web/studio.js) for the native HTTP client. Pages, previous versions and attachments use IndexedDB. Tabs exchange change notifications using BroadcastChannel. Preferences and pending drafts use local storage. Use sample data only. Browser storage can be cleared or unavailable. The demo limits attachments to 100 files totalling 16 MiB. A link such as `/studio/#/p/drift` identifies a page in the recipient’s own browser.
 
 Use [the eight lessons](../tutorial/folio.md) at `/folio/` to add a checklist and progress report to the native app. The CLI and the Folio project ZIP include the same starter. Run that app on a trusted network to try SQLite, server events and collaboration between devices. Anyone with access can edit the shared workspace.
+
+## Follow the Blood Web tutorial
+
+Open `/blood-web/` for [five lessons](../tutorial/blood-web.md). The reader builds from Markdown with the rest of the site. The CLI continues to embed the three app guides. It needs no Blood Web source, WASM linker or Python bridge.
+
+The live site links to a [separately built static example](../integrations/blood-web/site/README.md) under `/tide/`. The local showcase host serves the tutorial only. For the combined deployment, build the sample with a `/tide` base path and stage the generated pages and their hashed assets under `tide/` in a clean copy of the site. Keep both licences. Verify that `/tide/folio/` shows all four fictional records, that **Done** selects **Field guide** with scripting disabled and that **Notes** points to `/tide/`. Keep the native database and the add-on workspace outside the upload.
 
 ## Play the global replay
 
@@ -57,7 +63,7 @@ For a phone review on a trusted network, start both servers with `HOST=0.0.0.0` 
 
 ## Sharing links
 
-Every page has its own address. Paste `/start/`, `/framework/`, `/examples/`, `/docs/forms-and-actions/`, `/folio/serve-a-progress-report/`, `/airspace/load-the-world-in-parallel/` or `/tutorial/fetch-forecasts/` after the hostname. The full guides at `/docs/`, `/folio/`, `/airspace/` and `/tutorial/` also support links to headings. Each reading page works without JavaScript.
+Every page has its own address. Paste `/start/`, `/framework/`, `/examples/`, `/docs/forms-and-actions/`, `/folio/serve-a-progress-report/`, `/blood-web/render-a-heading/`, `/airspace/load-the-world-in-parallel/` or `/tutorial/fetch-forecasts/` after the hostname. The full guides at `/docs/`, `/folio/`, `/blood-web/`, `/airspace/` and `/tutorial/` also support links to headings. Each reading page works without JavaScript.
 
 Shared links include [Open Graph](https://ogp.me/) metadata and an X large image card. The [site builder](host/preview.blood) renders each page’s title, description and canonical URL into the HTML. The [1200 × 630 preview](web/assets/og-image.png) uses the homepage artwork. Add a description when you add a public page. The offline tutorials and 404 page have no social card.
 
@@ -73,7 +79,7 @@ The [site host](host/main.blood) builds the [reader](../tutorial/reader/main.blo
 
 Keep the eight Folio lesson headings in [folio.md](../tutorial/folio.md) in order. Its five screenshots live in `tutorial/folio/screens/`. Keep the eight Airspace lesson headings in [airspace.md](../tutorial/airspace.md) in order. To include a screenshot, add a Markdown image on its own line with a blank line on either side, such as `![Flights crossing the Atlantic](airspace/screens/atlantic.jpg)`. Place the JPEG under `tutorial/airspace/screens/`. File names can contain lower-case letters, digits and hyphens. Add its name to the [site inventory](host/main.blood) and the image checks in [the browser test](../tests/landing.py). The [page builder](host/pages.blood) reserves 1,440 × 900 for desktop shots and 390 × 844 for the phone. Check the dimensions when replacing images. The downloaded books embed every screenshot. On the website, each chapter and the full guide share the same JPEG under `/assets/`. Short image URLs keep page measurements small and allow browsers to reuse the pictures. The build rejects a screenshot missing from the inventory. The hosted Airspace pages link to `/globe/`. Flight links in the native guide open at the application root. The static book adds the `/globe/` prefix.
 
-Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. For each release, update the quick start, framework guide, Folio and Airspace guides, `llms.txt` and the public version constants in `tests/landing.py` together. The landing test checks the source tag, archive links and Blood version against the CLI.
+Rebuild the site and CLI after changing the guide or its assets. When adding a chapter, update the slug list in `host/pages.blood`, the heading count in `tutorial/reader/main.blood` and the route checks in `tests/landing.py`. For each release, update the quick start, framework guide, Folio, Blood Web and Airspace guides, `llms.txt` and the public version constants in `tests/landing.py` together. The landing test checks the source tag, archive links and Blood version against the CLI.
 
 The [worker](web/engine.js) combines the background with [the foreground animation](web/intro.js). The [player](web/page.js), typography, artwork and score are all local. See the [licences and credits](../NOTICES.md).
 
@@ -81,7 +87,7 @@ At startup the worker times a small sample of the background. If it consistently
 
 ## Static hosting
 
-For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide, the browser studio and all three tutorials. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. Serve `globe/data/tracks-*.gz` as `application/gzip` without setting `Content-Encoding`. The browser checks the compressed length and inflates the bytes itself. No application server or database is needed. The local companion links stay hidden.
+For a standalone site, build with `CIRRUS_PORT` unset. Serve the contents of `site/out/` at the site root. The directory contains the player, its assets, the compiled renderer, the framework guide, the browser studio and all four tutorials. Stage the [Tide sample](#follow-the-blood-web-tutorial) separately for the live site. Serve each directory’s `index.html` at its own path. Leave missing routes as HTTP 404. Keep `notices.txt` and the bundled font licences in the upload. Use `application/wasm` for `.wasm` files. Serve `globe/data/tracks-*.gz` as `application/gzip` without setting `Content-Encoding`. The browser checks the compressed length and inflates the bytes itself. No application server or database is needed. The local companion links stay hidden.
 
 Use a clean directory for deployments. The local Blood host serves only registered paths. A general static host may serve everything it finds in the upload.
 
@@ -94,12 +100,17 @@ cd site
 stage=$(mktemp -d)
 cp -R out/. "$stage/"
 cp _headers "$stage/"
+sample=$(mktemp -d)
+python3 ../integrations/blood-web/bridge.py init "$sample/web" --download
+python3 ../integrations/blood-web/bridge.py build "$sample/web" --origin https://plasmaweb.dev
+(cd "$sample/web" && ./target/export-site https://plasmaweb.dev "$stage/tide" /tide)
+python3 ../integrations/blood-web/tests/browser.py --dist "$stage" --base-path /tide
 cf deploy "$stage" --dry-run
 ```
 
 The dry run writes the static package to `site/.cloudflare/output/`. It leaves live traffic untouched. Use the same staged directory for the live deployment. Cloudflare reads [`_headers`](_headers) as configuration. Its `no-transform` directive keeps Cloudflare Web Analytics from injecting a third-party script into `/studio/`. The editor’s content security policy allows scripts from its own origin only.
 
-After deployment, check for `no-transform` on `/studio/` and a 404 response on `/_headers`. Run `python3 -B tests/studio.py --url https://plasmaweb.dev/` from the checkout root to check the hosted editor in all three browser engines. Check a direct visit to `/docs/working-with-agents/` and confirm that a missing chapter returns the error page. Keep the example databases and local binaries out of the upload.
+After deployment, check for `no-transform` on `/studio/`, `/tide/` and `/tide/folio/` and a 404 response on `/_headers`. Run `python3 -B tests/studio.py --url https://plasmaweb.dev/` from the checkout root to check the hosted editor in all three browser engines. Check a direct visit to `/docs/working-with-agents/` and confirm that a missing chapter returns the error page. Keep the example databases and local binaries out of the upload.
 
 ## Check the site
 
