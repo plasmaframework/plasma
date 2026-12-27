@@ -35,10 +35,27 @@ Return `req.views_script()` for the module and `req.frame_script()` for the [fra
 
 In the browser, export `entry(setup)` under the same name as the Blood entry. The setup function runs once per mount and returns a synchronous render function. `element(tag, props, ...children)` accepts nested arrays, text and elements. Booleans, undefined and null children produce no text. Pass handlers as `on: { click: handler }`. Use `defaultValue` or `defaultChecked` for drafts. Set `value` or `checked` when the render owns the value, and reflect edits in application state before requesting an update. A textarea takes its value through a property.
 
+If someone edits an input or textarea before attachment, its handlers receive a bubbling `input` once the whole view is connected. A field that has lost focus also gets `change`. Checkboxes, the newly checked radio button, range, colour and file inputs get both events even while focused. Read the live field in the handler and request an update when you accept a controlled edit.
+
+```js
+import {element, entry} from '/views.js'
+
+export const Title = entry(handle => {
+  let title = handle.props.title
+  function input(event) {
+    title = event.currentTarget.value
+    handle.update()
+  }
+  return () => element('input', {name: 'title', value: title, on: {input}})
+})
+```
+
+A select follows a different rule. Render the initial `selected` attributes on the server. A select with `defaultValue` keeps a browser choice made before attachment. A select with `value` takes the rendered choice when it attaches. Neither replays early events. A change to a text field's `defaultValue` updates its reset value and preserves a live draft. Moving a row with the same key keeps the field, focus and selection. Changing the key creates new fields from the current render and discards local drafts.
+
 The handle supplies `root`, `props`, `state`, `signal`, `frame` and `frames`, alongside a stable mount ID, `update()` and `queueTask(callback)`. The props object keeps its identity across compatible frame visits. Removed properties disappear. Multiple updates in the same turn share a promise. The resolved signal aborts on the next render or unmount. A queued task sees the committed DOM and receives that same short-lived signal. Use the longer setup signal for subscriptions that should survive a render. Calling `update()` during rendering throws. Validation happens before rewriting the live tree.
 
 A structured view owns its ordinary descendants. Put independent frames and interactive component roots alongside it. For an existing section with nested frame or component owners, use [the imperative setup path](FRAMES.md) and `plasma.component`. It accepts trusted markup and updates only the parts you choose. The structured API does not implement arbitrary JSX, component mixins, portals, SVG or a client-side application router.
 
 ## Verification
 
-Run `python3 -B tests/views.py` with a fresh CLI, the locked comparison packages and the three Playwright browsers. The [driver](tests/views.py) checks a generated app against the [Remix 3.5.0 fixture](framework/parity/blood-views.mjs) with `@remix-run/component@1.5.0`. It compares documents in both sort orders, edits while the module is held, disabled buttons, submitted fields, item identity, focus, selections and two order changes. It also compares setup, batching, queued tasks, re-entrant update refusal and cancelled signals. No-script form submission, malformed view rejection, controlled inputs, error recovery and listener removal are checked separately in Plasma.
+Run `python3 -B tests/views.py` with a fresh CLI, the locked comparison packages and the three Playwright browsers. The [driver](tests/views.py) checks a generated app against the [Remix 3.5.0 fixture](framework/parity/blood-views.mjs) with `@remix-run/component@1.5.0`. It compares documents in both sort orders, edits while the module is held, disabled buttons, submitted fields, item identity, focus, selections and two order changes. A second form compares early and later edits, event order, radio and select choices, changed defaults, reset, moves and replacement with focus starting on either text control. The driver also compares setup, batching, queued tasks, re-entrant update refusal and cancelled signals. No-script form submission, malformed view rejection, controlled inputs, error recovery and listener removal are checked separately in Plasma.

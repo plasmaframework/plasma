@@ -89,8 +89,10 @@ def drive(browser, reference, origin, order):
         expect(check).not_to_be_checked()
         capture()
         life = page.evaluate('local => probe.lifecycle(local)', origin != ORACLE)
+        focus = 'note' if order == 'first' else 'title'
+        fields = page.evaluate('args => probe.fields(...args)', [origin != ORACLE, focus])
         assert not errors, errors
-        return rows, life
+        return rows, life, fields
 
 
 def reference_docs():
@@ -100,8 +102,8 @@ def reference_docs():
 def compare(engine, docs, origin):
     with engine.launch() as browser:
         for order in ('first', 'last'):
-            expected, lifecycle = drive(browser, docs, ORACLE, order)
-            active, local = drive(browser, docs, origin, order)
+            expected, lifecycle, reference_forms = drive(browser, docs, ORACLE, order)
+            active, local, forms = drive(browser, docs, origin, order)
             assert len(active) == len(expected) == 8
             for step, (a, b) in enumerate(zip(expected, active)):
                 assert a == b, (order, step, {k: (v, b[k]) for k, v in a.items() if v != b[k]})
@@ -112,6 +114,19 @@ def compare(engine, docs, origin):
             assert local == lifecycle, (local, lifecycle)
             assert local['renders'] == 3 and local['cancelled'] == 1 and local['same']
             assert local['aborts'] == [True, False, False, True, False, True, True, True]
+            assert len(reference_forms) == len(forms) == 6
+            for step, (a, b) in enumerate(zip(reference_forms, forms)):
+                assert a == b, (order, step, {k: (v, b[k]) for k, v in a.items() if v != b[k]})
+            early, moved, returned, restored, reset, fresh = forms
+            focus = 'note' if order == 'first' else 'title'
+            assert early['active'] == [focus, 2, 7, 'backward']
+            assert len(early['events']) == early['beforeTask'] == 11
+            assert [event[0] for event in early['events'] if event[1] == focus] == ['input']
+            assert moved['active'] == ['title', 1, 5, 'backward']
+            assert returned['same'] and returned['active'] == ['note', 0, 4, 'forward']
+            assert dict(restored['form'])['fixed'] == 'Initial'
+            assert dict(reset['form'])['note'] == 'Reset'
+            assert not fresh['same'] and not fresh['events'] and dict(fresh['form'])['fallback'] == 'b'
         with browser.new_context(java_script_enabled=False) as no_script:
             page = no_script.new_page()
             page.goto(origin + '/')
@@ -128,7 +143,7 @@ def compare(engine, docs, origin):
             page.goto(origin + '/')
             expect(page.locator('article')).to_have_attribute('data-ready', 'yes')
             assert page.evaluate("async () => (await import('/probe.mjs')).boundaries()") == 14
-        print(engine.name, browser.version, '16 paired states, component lifecycle, native form and failure recovery')
+        print(engine.name, browser.version, '16 paired Shelf states, 12 field states, lifecycle, native form and failure recovery')
 
 
 def check(app):

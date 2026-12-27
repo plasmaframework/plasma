@@ -214,6 +214,8 @@ export function element(tag, props, ...content) {
       else fields[name] = text(value)
     } else if (tag === 'input' && (name === 'checked' || name === 'defaultChecked')) {
       fields[name] = Boolean(value)
+    } else if (tag === 'option' && name === 'selected') {
+      fields.selected = value === '' || Boolean(value)
     } else if (flags.has(name)) {
       if (value) attrs[name] = ''
     } else attrs[name] = attribute(name,text(value))
@@ -233,58 +235,99 @@ export function element(tag, props, ...content) {
   return item
 }
 
-function selected(node,value,initial) {
+// A browser can change a field before its event handlers are installed.
+// Compare normalised values (for example, an empty range defaults to 50).
+function earlyEdit(node) {
+  if (node.type === 'checkbox' || node.type === 'radio')
+    return node.checked !== node.defaultChecked ? 'checked' : null
+  if (node.value === node.defaultValue) return null
+  if (node.type === 'file') return node.value ? 'value' : null
+  const pristine = node.cloneNode()
+  pristine.value = node.defaultValue
+  return node.value === pristine.value ? null : 'value'
+}
+
+function replayEdit(node) {
+  if (!node.isConnected || (node.type === 'radio' && !node.checked)) return
+  const doc = node.ownerDocument
+  const emit = name => node.dispatchEvent(new doc.defaultView.Event(name,{bubbles:true}))
+  emit('input')
+  if (doc.activeElement !== node || /^(checkbox|radio|range|color|file)$/.test(node.type))
+    emit('change')
+}
+
+function selected(node,value,initial,scalar=!node.multiple) {
+  if (!initial && (!node.multiple || !Array.isArray(value))) {
+    node.value = String(value)
+    return
+  }
   const wanted = new Set(Array.isArray(value) ? value : [value])
-  let found = false
+  let found = false, first
   for (const option of node.options) {
-    const match = (!found || node.multiple) && wanted.has(option.value)
+    if (!first && !option.disabled) first = option
+    const match = (!found || !scalar) && wanted.has(option.value)
     if (match) found = true
     if (initial) option.defaultSelected = match
     if (option.selected !== match) option.selected = match
   }
-  if (!node.multiple && !found) node.selectedIndex = -1
+  if (!node.multiple && !found && first) first.selected = true
 }
 
-function configure(node,item,fresh,signal) {
+// Keep the last declarative values separate from the live browser state.
+// An unrelated render with unchanged props should leave a draft alone.
+const previousFields = new WeakMap()
+function configure(node,item,fresh,signal,replay) {
   const {tag,attrs,events,fields} = item
-  const input = tag === 'input'
-  const controlled = 'value' in fields || 'checked' in fields
+  const input = tag === 'input', select = tag === 'select'
+  const multiple = select && node.multiple
+  const edited = replay && !fresh && (input || tag === 'textarea') && earlyEdit(node)
+  if (edited) replay.push(node)
   for (const {name} of Array.from(node.attributes)) {
     if (input && (name === 'value' || name === 'checked')) continue
+    if (tag === 'option' && name === 'selected') continue
     if (!(name in attrs)) node.removeAttribute(name)
   }
   for (const name in attrs) {
     if (node.getAttribute(name) !== attrs[name]) node.setAttribute(name,attrs[name])
   }
   for (const name in events) node.addEventListener(name,events[name],{signal})
-  if (tag !== 'textarea' && !empty.has(tag)) patch(node,item.children,signal)
-  if (tag !== 'select' && tag !== 'textarea' && !input) return
-  // On first attachment, the browser may already own a live draft. Setting
-  // a default must not reset it. Controlled fields use the current render.
-  const apply = () => {
+  if (tag !== 'textarea' && !empty.has(tag)) patch(node,item.children,signal,replay)
+  if (!select && !input && tag !== 'textarea' && tag !== 'option') return
+  const last = replay ? undefined : previousFields.get(node)
+  previousFields.set(node,fields)
+  if (tag === 'option') {
+    if (fresh) node.defaultSelected = !!fields.selected
+    if ((fresh || !replay) && last?.selected !== fields.selected) node.selected = !!fields.selected
+    return
+  }
+  if (select) {
+    const initial = fields.value ?? fields.defaultValue
+    if (fresh && initial !== undefined)
+      selected(node,initial,true,!node.multiple || (fields.value !== undefined && !Array.isArray(initial)))
+    else if (!fresh && multiple !== node.multiple && fields.value === undefined)
+      selected(node,fields.defaultValue,true)
+  } else {
+    if (last?.defaultChecked !== fields.defaultChecked) node.defaultChecked = !!fields.defaultChecked
+    if (last?.defaultValue !== fields.defaultValue) node.defaultValue = fields.defaultValue ?? ''
+  }
+  if (fields.value === undefined && fields.checked === undefined) return
+  const apply = (render=false) => {
     if (signal.aborted) return
-    if (fields.checked !== undefined && node.checked !== fields.checked) node.checked = fields.checked
+    if (fields.checked !== undefined && (!render || (edited !== 'checked' && last?.checked !== fields.checked)) &&
+        node.checked !== fields.checked) node.checked = fields.checked
     if (fields.value === undefined) return
-    if (tag === 'select') selected(node,fields.value,false)
-    else if (node.value !== fields.value) node.value = fields.value
+    if (select) selected(node,fields.value,false)
+    else if ((!render || (edited !== 'value' && last?.value !== fields.value)) &&
+        node.value !== fields.value) node.value = fields.value
   }
-  if (fresh) {
-    if (fields.defaultChecked !== undefined) node.defaultChecked = fields.defaultChecked
-    if (fields.defaultValue !== undefined) {
-      if (tag === 'select') selected(node,fields.defaultValue,true)
-      else node.defaultValue = fields.defaultValue
-    }
-  }
-  if (controlled) {
-    apply()
-    const restore = () => queueMicrotask(apply)
-    // The checkbox and select value must reach change handlers before restoration.
-    if (tag !== 'select' && fields.checked === undefined) node.addEventListener('input',restore,{signal})
-    node.addEventListener('change',restore,{signal})
-  }
+  apply(true)
+  const restore = () => queueMicrotask(apply)
+  // The checkbox and select value must reach change handlers before restoration.
+  if (!select && fields.checked === undefined) node.addEventListener('input',restore,{signal})
+  node.addEventListener('change',restore,{signal})
 }
 
-function patch(parent,items,signal) {
+function patch(parent,items,signal,replay) {
   const doc = parent.ownerDocument
   const keyed = new Map(), plain = [], old = Array.from(parent.childNodes)
   for (const node of old) {
@@ -302,7 +345,7 @@ function patch(parent,items,signal) {
     keep.add(node)
     if (isText) {
       if (node.data !== item) node.data = item
-    } else configure(node,item,fresh,signal)
+    } else configure(node,item,fresh,signal,replay)
     if (node !== at) {
       if (!fresh && parent.moveBefore) parent.moveBefore(node,at)
       else parent.insertBefore(node,at)
@@ -312,7 +355,7 @@ function patch(parent,items,signal) {
   for (const node of old) if (!keep.has(node)) node.remove()
 }
 
-function commit(root,children,signal) {
+function commit(root,children,signal,replay) {
   if (root.querySelector('[data-plasma-component],[data-plasma-frame]'))
     throw new TypeError('Use a separate view root for each component or frame')
   const focused = root.ownerDocument.activeElement
@@ -320,7 +363,7 @@ function commit(root,children,signal) {
   const start = focus && focused.selectionStart
   const end = focus && focused.selectionEnd
   const direction = focus && focused.selectionDirection
-  patch(root,children,signal)
+  patch(root,children,signal,replay)
   if (focus && focused.isConnected && focused !== root.ownerDocument.activeElement) {
     focused.focus({preventScroll:true})
     if (start != null) focused.setSelectionRange(start,end,direction)
@@ -353,6 +396,7 @@ export function entry(setup) {
       if (signal.aborted) return
       if (phase !== 'idle') throw Error('A component cannot render itself recursively')
       const job = pending
+      const replay = current ? null : []
       pending = null
       phase = 'render'
       try {
@@ -362,13 +406,18 @@ export function entry(setup) {
         current?.abort()
         if (signal.aborted) return job?.resolve(signal)
         current = new AbortController()
-        commit(root,children,current.signal)
+        commit(root,children,current.signal,replay)
       } catch (error) {
         tasks.length = 0
         job?.reject(error)
         throw error
       } finally { phase = 'idle' }
       const done = current.signal
+      // All handlers are now bound. A replay handler may request an update.
+      if (replay) for (const node of replay) {
+        if (done.aborted) break
+        replayEdit(node)
+      }
       job?.resolve(done)
       for (const task of tasks.splice(0)) {
         if (signal.aborted) break

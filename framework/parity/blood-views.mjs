@@ -206,6 +206,8 @@ export async function boundaries() {
   })
   const draw = setup({root:node,props:{label:'a',first:true},signal:controller.signal})
   draw({label:'a',first:true})
+  expect(sent === 1,'early input did not reach the listener exactly once')
+  sent = 0
   const button = node.querySelector('button')
   const controlled = node.querySelectorAll('input')[1]
   const choice = node.querySelector('select')
@@ -240,4 +242,138 @@ export async function boundaries() {
   expect((await pending).aborted && disposed && (await live.update()).aborted,'late update')
   node.remove()
   return rejected
+}
+
+// Exercise identical browser-owned drafts against each public renderer.
+export async function fields(local, focus='note') {
+  const {entry,element,createRoot,jsx,on} = local ? await import('/views.js') :
+    {...await import('/reference/index.js'), ...await import('/reference/jsx-runtime.js')}
+  const h = (tag,{on:events,key,...props},...children) => {
+    if (local) return element(tag,{...props,key,on:events},...children)
+    if (events) props.mix = Object.entries(events).map(([type,handler])=>on(type,handler))
+    if (children.length) props.children = children
+    return jsx(tag,props,key)
+  }
+  const root = document.body.appendChild(document.createElement('div'))
+  const options = '<option value="a">A</option><option value="b" selected>B</option><option value="c">C</option>'
+  root.innerHTML = '<form><p data-view-key="info">Details</p><fieldset data-view-key="card">' +
+    '<input name="title" value="Start"><textarea name="note">Note</textarea>' +
+    '<textarea name="story">Story</textarea><select name="choice">'+options+'</select>' +
+    '<select name="book">'+options+'</select><select name="same">'+options+'</select>' +
+    '<input type="checkbox" name="read"><input type="range" name="normalised">' +
+    '<input name="fixed" value="Initial">' +
+    '<input name="radio" type="radio" value="one" checked><input name="radio" type="radio" value="two">' +
+    '<select multiple name="pick">'+options+'</select>' +
+    '<select name="manual">'+options+'</select></fieldset></form>'
+  const form = root.firstElementChild
+  const field = name => form.elements.namedItem(name)
+  const original = field('note')
+  field('title').value='Typed early'
+  field('story').value='Before\nload'
+  field('choice').value='c'
+  field('book').value='a'
+  field('radio')[1].checked=true
+  field('pick').options[0].selected=true
+  field('read').checked=true
+  field('fixed').value='Transient'
+  original.value='An early draft'
+  field(focus).focus()
+  field(focus).setSelectionRange(2,7,'backward')
+  let api, dispose, moved=false, key='card', note='Note'
+  const state = {title:'Start',story:'Story',choice:'b',read:false}
+  const steps = [], events = []
+  let beforeTask
+  function Form(handle) {
+    api = handle
+    handle.queueTask(() => { beforeTask=events.length })
+    function edit({type,currentTarget:node}) {
+      const {name} = node
+      const value = name==='read' ? node.checked : node.value
+      events.push([type,name,value])
+      if (Object.hasOwn(state,name)) {
+        state[name] = value
+        handle.update()
+      }
+    }
+    const handlers = {input:edit,change:edit}
+    function choice(name,props) {
+      return h('select',{name,on:handlers,...props},
+        ...['a','b','c'].map(value=>h('option',{value},value.toUpperCase())))
+    }
+    return () => {
+      const info = h('p',{key:'info'},'Details')
+      const card = h('fieldset',{key},
+        h('input',{name:'title',value:state.title,on:handlers}),
+        h('textarea',{name:'note',defaultValue:note,on:handlers}),
+        h('textarea',{name:'story',value:state.story,on:handlers}),
+        choice('choice',{value:state.choice}),
+        choice('book',{defaultValue:'b'}),
+        choice('same',{defaultValue:'b'}),
+        h('input',{type:'checkbox',name:'read',checked:state.read,on:handlers}),
+        h('input',{type:'range',name:'normalised',on:handlers}),
+        h('input',{name:'fixed',value:'Initial',on:handlers}),
+        h('input',{type:'radio',name:'radio',value:'one',defaultChecked:true,on:handlers}),
+        h('input',{type:'radio',name:'radio',value:'two',on:handlers}),
+        choice('pick',{multiple:!moved,defaultValue:moved?'c':['b']}),
+        key==='next' && h('select',{name:'fallback',defaultValue:'missing'},
+          h('option',{value:'a',disabled:true},'A'),h('option',{value:'b'},'B')),
+        h('select',{name:'manual',on:handlers},
+          ...['a','b','c'].map(value=>h('option',{value,selected:value===(moved?'c':'b')},value.toUpperCase())))
+      )
+      return h('form',{},...(moved?[card,info]:[info,card]))
+    }
+  }
+  if (local) {
+    const controller = new AbortController()
+    entry(Form)({root,props:{},signal:controller.signal})({})
+    dispose = () => controller.abort()
+  } else {
+    const app = createRoot(root)
+    app.render(jsx(Form,{}))
+    app.flush()
+    dispose = () => app.dispose()
+  }
+  function capture() {
+    const active=document.activeElement
+    steps.push({
+      form:[...new FormData(form)], same:original===field('note'),
+      defaults:['title','story','note'].map(name=>field(name).defaultValue),
+      choices:['choice','book','same','manual','pick'].map(name=>Array.from(field(name).options,i=>i.defaultSelected)),
+      active:[active.name??'',active.selectionStart,active.selectionEnd,active.selectionDirection],
+      events:events.splice(0),beforeTask,
+    })
+  }
+  await api.update()
+  capture()
+  const edits = [['title','New title'],['note','Late draft'],['story','Revised\nstory'],['book','c'],['choice','a']]
+  for (const [name,value] of edits) {
+    const node=field(name)
+    node.value=value
+    node.dispatchEvent(new Event('input',{bubbles:true}))
+    if (node.localName==='select') node.dispatchEvent(new Event('change',{bubbles:true}))
+  }
+  field('title').focus()
+  field('title').setSelectionRange(1,5,'backward')
+  note='Reset'
+  moved=true
+  await api.update()
+  capture()
+  original.focus()
+  original.setSelectionRange(0,4,'forward')
+  moved=false
+  await api.update()
+  capture()
+  const fixed=field('fixed')
+  fixed.value='Unaccepted'
+  fixed.dispatchEvent(new Event('input',{bubbles:true}))
+  await Promise.resolve()
+  capture()
+  form.reset()
+  capture()
+  key='next'
+  await api.update()
+  capture()
+  dispose()
+  root.remove()
+  return steps
 }
