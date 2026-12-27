@@ -7,6 +7,18 @@ layer Application(move state: Weather): plasma.WorkerApp needs { std.sys.Fs, std
 
     fn read_check(route: str) -> Option<fn(plasma.Request) -> Option<str>> { cirrus.read_check(route) }
 
+    fn revision_check(method: str, route: str) -> Option<fn(plasma.Request) -> Option<plasma.TextRevision>> {
+        if (method == "POST" && route == "write") || (method == "DELETE" && route == "delete") {
+            return .Some(checked_edit)
+        }
+        .None
+    }
+
+    fn respond_revisions(move initial: Vec<plasma.QueuedRevision>, pending: () -> Vec<plasma.QueuedRevision>,
+                         stopped: |plasma.Ticket| -> bool) -> Vec<plasma.Response> {
+        revise(state, move initial, pending, stopped)
+    }
+
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
         action(state, req, plasma.Ticket.local(), |_job: plasma.Ticket| -> bool { cancelled() })
     }
@@ -23,6 +35,9 @@ fn run() -> Result<(), str>
     provide { Application(move state) } {
         let workers = plasma.Workers.for_blocking_io()
         workers.dedicated_reads = true
+        // The validation callback shares the ordinary edit decoder. Larger
+        // commands and all other requests retain their normal dispatch.
+        workers.dedicated_revisions = std.sys.Env.var("WEATHER_NOTE_WORKER") != .Some("0")
         plasma.serve_concurrent(routes(), "Cirrus", options.host, options.port, workers)
     }
 }

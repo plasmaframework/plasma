@@ -169,6 +169,106 @@ def concurrent_writes(binary):
         print('16 clients across 9 waves each passed ordered readback, 128 stale edits, 16 failed readbacks, recovery and integrity checks.')
 
 
+def deferred_commit(binary):
+    """The row is valid at readback. Only the outermost COMMIT can fail."""
+    with TemporaryDirectory(prefix='cirrus-deferred-') as tmp:
+        path = Path(tmp) / 'journal.sqlite'
+        seed(path)
+        with closing(sqlite3.connect(path)) as db:
+            db.executescript("""
+                PRAGMA foreign_keys=ON;
+                CREATE TABLE parents(day TEXT PRIMARY KEY);
+                CREATE TABLE receipts(day TEXT PRIMARY KEY
+                    REFERENCES parents(day) DEFERRABLE INITIALLY DEFERRED);
+                CREATE TRIGGER track AFTER INSERT ON notes BEGIN
+                    UPDATE notes SET body='stored ' || NEW.body, version=7 WHERE day=NEW.day;
+                    INSERT INTO receipts(day) VALUES(NEW.day);
+                END;
+            """)
+            with serve(ROOT, binary, database=path, check_exit=True) as url:
+                fetch = client(url)
+                headers = {'Content-Type': 'application/json'}
+                # Both the short edit and the large fallback must withhold
+                # the trigger's new row if the deferred check fails.
+                for i, text in enumerate(('first', '☀' * 400)):
+                    day = str(START + timedelta(days=i))
+                    lookup = '/api/notes?day=' + day
+                    original = fetch(lookup)
+                    payload = json.dumps(dict(day=day, version=0, body=text), ensure_ascii=False).encode()
+                    assert (len(payload) > 512) == bool(i)
+                    with closing(HTTPConnection(HOST, urlsplit(url).port, timeout=8)) as conn:
+                        conn.connect()
+                        sock = conn.sock
+                        for expected in (500, 200, 409):
+                            conn.request('POST', '/api/notes', payload, headers)
+                            with conn.getresponse() as response:
+                                result = json.loads(response.read())
+                                assert response.status == expected, (expected, response.status, result)
+                                assert conn.sock is sock and response.getheader('Cache-Control') == 'no-store'
+                            if expected == 500:
+                                assert result == {'error': 'Cannot save the note'}
+                                assert fetch(lookup) == original
+                                assert db.execute('SELECT * FROM receipts WHERE day=?', [day]).fetchall() == []
+                                db.execute('INSERT INTO parents VALUES(?)', [day])
+                                db.commit()
+                            elif expected == 200:
+                                assert result == dict(original, body='stored ' + text, version=7)
+                            else:
+                                assert result['error'] and fetch(lookup) == dict(original, body='stored ' + text, version=7)
+            assert db.execute('SELECT count(*) FROM receipts').fetchone() == (2,)
+            assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+            assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+    print('Both edit paths withheld a failed commit and recovered on the same connection.')
+
+
+def competing_paths(binary):
+    """Short, large and frame writes all have to honour one database version."""
+    with TemporaryDirectory(prefix='cirrus-revision-order-') as tmp:
+        path = Path(tmp) / 'journal.sqlite'
+        seed(path)
+        day = '2011-05-21'
+        with serve(ROOT, binary, database=path, check_exit=True) as origin, ThreadPoolExecutor(3) as pool:
+            port = urlsplit(origin).port
+            request = client(origin)
+            saved = request('/api/notes?day=' + day)
+            assert saved['version'] == 0
+            gate = Barrier(3, timeout=8)
+
+            def write(text, version, frame):
+                payload = json.dumps(dict(day=day, body=text, version=version), ensure_ascii=False).encode()
+                fields = {'Content-Type': 'application/json'}
+                if frame:
+                    fields['X-Plasma-Frame'] = 'true'
+                assert (len(payload) > 512) == (len(text) == 500)
+                with closing(HTTPConnection(HOST, port, timeout=8)) as conn:
+                    conn.connect()
+                    gate.wait()
+                    conn.request('POST', '/api/notes', payload, fields)
+                    with conn.getresponse() as response:
+                        assert response.getheader('Cache-Control') == 'no-store'
+                        assert response.status in (200, 409)
+                        return text, response.status, json.loads(response.read())
+
+            for version in range(12):
+                changes = [(f'plain {version}', False), ('雪' * 497 + f'{version:03d}', False),
+                           (f'frame {version}', True)]
+                jobs = [pool.submit(write, text, version, frame) for text, frame in changes]
+                replies = [job.result() for job in jobs]
+                assert sorted(code for _, code, _ in replies) == [200, 409, 409], replies
+                for text, code, value in replies:
+                    if code == 409:
+                        assert value == {'error': 'This note has changed. Reload the day before saving.'}
+                    else:
+                        saved = dict(saved, version=version + 1, body=text)
+                        assert value == saved
+                assert request('/api/notes?day=' + day) == saved
+        with closing(sqlite3.connect(path)) as con:
+            assert con.execute('SELECT day,body,version FROM notes').fetchall() == [(day, saved['body'], 12)]
+            assert con.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+            assert con.execute('PRAGMA foreign_key_check').fetchall() == []
+    print('12 competing short, large and frame writes produced exactly one winner per version.')
+
+
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
@@ -177,4 +277,6 @@ if __name__ == '__main__':
     target = parser.parse_args().binary.resolve(strict=True)
     blocked_writes(target)
     concurrent_writes(target)
+    deferred_commit(target)
+    competing_paths(target)
     cancelled_group(target)

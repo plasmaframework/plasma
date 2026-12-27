@@ -1,0 +1,155 @@
+/// Optional short, conditional text changes on one reserved worker.
+namespace plasma
+
+/// An opt-in text edit. Only the application can authorise a change.
+/// This transport neither interprets the key nor checks a version itself.
+pub struct TextRevision {
+    pub key: str,
+    pub version: i64,
+    pub body: Option<str>,
+}
+
+pub struct QueuedRevision {
+    pub ticket: Ticket,
+    pub method: str,
+    pub route: str,
+    pub edit: TextRevision,
+}
+
+// Only exact method winners qualify. checked_path already excluded dynamic
+// declarations, constrained searches, development, middleware and rewrites.
+priv fn revision_route(router: Router, path: str, method: str) -> str needs { WorkerApp } {
+    let selected = Selection {}
+    if !scan_routes(router, method, path, "", mut selected) || selected.winner == 0 { return "" }
+    let route = router.routes[selected.winner - 1]
+    if route.method != method || WorkerApp.revision_check(method, route.name).is_none() { return "" }
+    route.name.clone()
+}
+
+priv fn has_revision_route(targets: Map<str, CheckedPath>) -> bool {
+    for path in targets.keys_view() {
+        if targets.get_view_str(path) is .Some(info) {
+            if !info.post.is_empty() || !info.remove.is_empty() { return true }
+        }
+    }
+    false
+}
+
+// The shortcut cannot run for application pipelines, development, stream
+// producers, path captures, frame redirects or constrained query routes.
+// Rejects continue through the ordinary path and keep its original status.
+priv fn checked_revision(targets: Map<str, CheckedPath>, raw: http.Request, ticket: Ticket, limit: u64)
+    -> Option<QueuedRevision> needs { WorkerApp } {
+    if limit == 0 || !(raw.head.method is .Post || raw.head.method is .Delete) ||
+        raw.body_span.len == 0 || raw.body_span.len.to_u64() > limit ||
+        raw.head.target.len > 2048 || raw.head.headers.len > 4096 { return .None }
+    let .Ok(path) = (try std.text.from_utf8_slice(raw.path())) else { return .None }
+    let target = targets.get_view_str(path)?
+    let name = if raw.head.method is .Post { target.post.clone() } else { target.remove.clone() }
+    if name.is_empty() { return .None }
+    let req = from_wire(raw.wire(), raw.rx.view_of())
+    if req.invalid || req.is_frame() || req.path != path || req.body.len() != raw.body_span.len.to_u64() {
+        return .None
+    }
+    req.original = req.method.clone()
+    req.route = name.clone()
+    let check = WorkerApp.revision_check(req.method, req.route)?
+    let change = check(req)?
+    if change.key.len() > 2048 { return .None }
+    if change.body is .Some(value) && value.len() > 512 { return .None }
+    // The callback may borrow req. The worker only receives owned text.
+    let content: Option<str> = if change.body is .Some(text) { .Some(text.clone()) } else { .None }
+    let edit = TextRevision { key: change.key.clone(), version: change.version, body: move content }
+    .Some(QueuedRevision { ticket, method: req.method.clone(), route: move name, edit: move edit })
+}
+
+priv linear struct RevisionJob {
+    job: http.OffloadJob<http.Outcome>,
+    change: QueuedRevision,
+}
+
+priv fn cancel_revision(move item: RevisionJob) {
+    let RevisionJob { job, .. } = move item
+    job.cancel()
+}
+
+priv fn finish_revisions(move edits: std.sync.Channel<RevisionJob>) {
+    edits.close_drain(|move item: RevisionJob| { cancel_revision(move item) })
+}
+
+priv fn send_revision(edits: std.sync.Channel<RevisionJob>, move work: RevisionJob) -> bool {
+    match edits.try_send(move work) {
+        .Ok(_) => true,
+        .Err(reason) => {
+            let back = match move reason {
+                .Closed { item } => move item,
+                .Full { item } => move item,
+            }
+            cancel_revision(move back)
+            false
+        },
+    }
+}
+
+// This channel carries direct non-frame POST and DELETE requests only.
+// Apply the same response rules as dispatch_with and run_request.
+priv fn revision_response(move res: Response) -> http.Outcome {
+    default_cache(mut res)
+    res.head_size = .None
+    if res.is_streaming() { return .Reply(reply(stream_policy(move res, false, false))) }
+    .Reply(reply(move res))
+}
+
+// Sole consumer. Every job holds its shared permit until its outcome is
+// collected or cancelled, including while pending() extends a transaction.
+priv fn take_revisions(edits: std.sync.Channel<RevisionJob>, limit: u64,
+                       mut awaiting: Vec<http.OffloadJob<http.Outcome>>) -> Vec<QueuedRevision> {
+    let batch: Vec<QueuedRevision> = []
+    while awaiting.len() < limit && !edits.is_closed() && !std.tasks.scope_cancelled() {
+        match edits.try_recv() {
+            .Ok(item) => {
+                let RevisionJob { job, change } = move item
+                awaiting.push_linear(move job)
+                batch.push(move change)
+            },
+            .Err(_) => break,
+        }
+    }
+    move batch
+}
+
+// The application must finish its transaction before returning to this
+// worker. Never retry a committed command if its peer went away.
+priv fn run_revisions(edits: std.sync.Channel<RevisionJob>, limit: u64,
+                      signal: std.sync.Atomic<u64>, wake: http.ServerHandle) needs { Pending, WorkerApp } {
+    loop {
+        let next: Option<RevisionJob> = try edits.recv()
+        let .Some(item) = move next else { break }
+        if edits.is_closed() || std.tasks.scope_cancelled() {
+            cancel_revision(move item)
+            break
+        }
+        let RevisionJob { job, change } = move item
+        if Pending.stopped(change.ticket) {
+            publish_checked(move job, .Abort, signal, wake)
+            continue
+        }
+        let awaiting: Vec<http.OffloadJob<http.Outcome>> = Vec.new_linear<http.OffloadJob<http.Outcome>>()
+        awaiting.push_linear(move job)
+        let first: Vec<QueuedRevision> = []
+        first.push(move change)
+        let replies = WorkerApp.respond_revisions(move first, { => take_revisions(edits, limit, mut awaiting) },
+                                                  |ticket: Ticket| -> bool { edits.is_closed() || Pending.stopped(ticket) })
+        let valid = replies.len() == awaiting.len()
+        let i = 0u64
+        for waiting in move awaiting {
+            let res = if valid {
+                std.mem.replace(mut replies[i], Response { status: 500, body: [], fields: http.HeaderBuf.new() })
+            } else {
+                error(500, "Wrong number of write responses")
+            }
+            publish_checked(move waiting, revision_response(move res), signal, wake)
+            i += 1
+        }
+    }
+}

@@ -5,11 +5,13 @@ namespace plasma
 priv struct CheckedPath {
     route: str,
     head: bool,
+    post: str,
+    remove: str,
 }
 
 // Pre-resolve only plain fixed routes. Search constraints, explicit
 // HEAD handlers and mixed routing stay on the regular worker path.
-priv fn checked_path(router: Router, path: str) -> Option<CheckedPath> needs { WorkerApp } {
+priv fn checked_path(router: Router, path: str, revisions: bool) -> Option<CheckedPath> needs { WorkerApp } {
     if !safe_route_path(path) || path.len() > 2048 || normal_route_path(path)? != path { return .None }
     let id = router.index.fixed.lookup(path)?
     while id != 0 {
@@ -23,15 +25,19 @@ priv fn checked_path(router: Router, path: str) -> Option<CheckedPath> needs { W
     if router.routes[get.winner - 1].method != "GET" || WorkerApp.read_check(name).is_none() { return .None }
     let head = Selection {}
     if !scan_routes(router, "HEAD", path, "", mut head) { return .None }
-    .Some(CheckedPath { route: name.clone(), head: head.fallback && head.winner == get.winner })
+    .Some(CheckedPath {
+        route: name.clone(), head: head.fallback && head.winner == get.winner,
+        post: if revisions { revision_route(router, path, "POST") } else { "" },
+        remove: if revisions { revision_route(router, path, "DELETE") } else { "" },
+    })
 }
 
-priv fn checked_paths(router: Router, direct: bool) -> Map<str, CheckedPath> needs { WorkerApp } {
+priv fn checked_paths(router: Router, direct: bool, revisions: bool = false) -> Map<str, CheckedPath> needs { WorkerApp } {
     let targets: Map<str, CheckedPath> = Map.new()
     if direct && router.dev.is_empty() && router.index.other == 0 &&
         router.index.first.is_empty() && router.index.second.is_empty() {
         for path in router.index.fixed.keys_view() {
-            if checked_path(router, path) is .Some(info) {
+            if checked_path(router, path, revisions) is .Some(info) {
                 let _ = targets.put(path.clone(), move info)
             }
         }
@@ -114,6 +120,20 @@ priv fn send_checked(jobs: std.sync.Channel<CheckedRead>, move work: CheckedRead
     }
 }
 
+priv fn publish_checked(move job: http.OffloadJob<http.Outcome>, move result: http.Outcome,
+                         signal: std.sync.Atomic<u64>, wake: http.ServerHandle) {
+    match job.complete(move result) {
+        .Ok(_) => {
+            // Publish before ringing. The reactor re-arms before it
+            // drains, so a concurrent publication either joins that
+            // batch or signals the next turn. One wake per burst.
+            let (_, first) = signal.compare_exchange(0, 1, .AcqRel, .Acquire)
+            if first { wake.wake() }
+        },
+        .Err(unused) => drop_checked(move unused),
+    }
+}
+
 priv fn run_reads(router: Router, jobs: std.sync.Channel<CheckedRead>, signal: std.sync.Atomic<u64>, wake: http.ServerHandle)
     needs { Pending, WorkerApp, Pipeline, Streams, std.sys.Fs } {
     loop {
@@ -129,16 +149,7 @@ priv fn run_reads(router: Router, jobs: std.sync.Channel<CheckedRead>, signal: s
         } else {
             run_request(router, false, false, meta, move input)
         }
-        match job.complete(move result) {
-            .Ok(_) => {
-                // Publish before ringing. The reactor re-arms before it
-                // drains, so a concurrent publication either joins that
-                // batch or signals the next turn. One wake per burst.
-                let (_, first) = signal.compare_exchange(0, 1, .AcqRel, .Acquire)
-                if first { wake.wake() }
-            },
-            .Err(unused) => drop_checked(move unused),
-        }
+        publish_checked(move job, move result, signal, wake)
     }
 }
 
@@ -148,10 +159,11 @@ priv fn read_overload(options: http.OffloadOptions, active: u64) -> http.Overloa
 }
 
 // The owning reactor produces early rejections and drains immediately
-// after ingress. Only a separate reader needs to wake that reactor.
+// after ingress. Both reserved workers wake it through the shared signal.
 priv layer CheckedLane(pool: http.WorkerPool, targets: Map<str, CheckedPath>, options: http.OffloadOptions,
                        move owner: std.sync.Atomic<u64>, move queue: http.OffloadQueue<http.Outcome>,
-                       split: bool, jobs: std.sync.Channel<CheckedRead>, signal: std.sync.Atomic<u64>)
+                       split: bool, jobs: std.sync.Channel<CheckedRead>, signal: std.sync.Atomic<u64>,
+                       edits: std.sync.Channel<RevisionJob>, revision_limit: u64)
     : http.WorkerLane needs { http.SseHub, Pending, WorkerApp } {
     defer release_read_queue(move queue)
     fn is_active() -> bool { true }
@@ -171,6 +183,7 @@ priv layer CheckedLane(pool: http.WorkerPool, targets: Map<str, CheckedPath>, op
         if owner.load(.Acquire) == id {
             owner.store(0, .Release)
             jobs.close()
+            edits.close()
             queue.close()
         }
         provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.release_reactor(id) }
@@ -181,11 +194,25 @@ priv layer CheckedLane(pool: http.WorkerPool, targets: Map<str, CheckedPath>, op
             return .Err((read_overload(options, queue.in_flight() + pool.in_flight()), move req))
         }
         let candidate = eligible_read(targets, req)
+        let editing = revision_limit != 0 && body is .Buffered && (req.head.method is .Post || req.head.method is .Delete)
         let ready = queue.in_flight()
-        if ready != 0 || candidate.is_some() {
+        if ready != 0 || candidate.is_some() || editing {
+            // The auxiliary queue does not observe WorkerPool.close by
+            // itself. Reject with the original bytes before any validation.
+            let closed = provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.is_closed() }
             let active = ready + pool.in_flight()
-            if active >= options.max_in_flight {
+            if closed || active >= options.max_in_flight {
                 return .Err((read_overload(options, active), move req))
+            }
+        }
+        if editing && !Pending.cancelled(meta) {
+            if checked_revision(targets, req, ticket_of(meta), revision_limit) is .Some(change) {
+                let job = queue.try_submit(conn) catch { e => return .Err((e, move req)) }
+                if send_revision(edits, RevisionJob { job: move job, change: move change }) {
+                    if req.rx.cap() > 0 { req.rx.zeroize() }
+                    return .Ok(())
+                }
+                return .Err((read_overload(options, queue.in_flight() + pool.in_flight()), move req))
             }
         }
         if candidate is .Some(target) && !Pending.cancelled(meta) {

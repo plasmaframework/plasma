@@ -1,0 +1,125 @@
+/// Standalone probe of the public revision API. The response identifies
+/// the chosen worker. A real application would return the same result.
+namespace app
+
+fn read(_request: plasma.Request) -> Option<str> { .None }
+
+fn change(req: plasma.Request) -> Option<plasma.TextRevision> {
+    if req.header("X-Apply") != .Some("yes") { return .None }
+    let key = req.query("key")?
+    let .Ok(text) = (try std.text.from_utf8_slice(req.body.view_of())) else { return .None }
+    let value = if text == "expand" { std.text.repeat("x", 513) } else if text == "fill" { std.text.repeat("x", 512) } else { text.clone() }
+    let label = if text == "length" { std.text.repeat("y", 2049) } else if text == "exact" { std.text.repeat("y", 2048) } else { key.clone() }
+    .Some(plasma.TextRevision { key: move label, version: 7, body: .Some(move value) })
+}
+
+fn deny(mut _req: plasma.Request) -> Option<plasma.Response> { .Some(plasma.text("Policy", 403)) }
+
+layer Policy: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.Before(deny), "apply")
+        chain
+    }
+}
+
+layer Probe: plasma.WorkerApp needs { std.sys.Fs } {
+    fn read_check(route: str) -> Option<fn(plasma.Request) -> Option<str>> {
+        if route == "view" { return .Some(read) }
+        .None
+    }
+    fn revision_check(method: str, route: str) -> Option<fn(plasma.Request) -> Option<plasma.TextRevision>> {
+        if route == "apply" && (method == "POST" || method == "DELETE") { return .Some(change) }
+        .None
+    }
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.query("key") == .Some("redirect") { return plasma.redirect("/done", 303) }
+        plasma.text("ordinary ${req.route}")
+    }
+    fn respond_revisions(move initial: Vec<plasma.QueuedRevision>, pending: () -> Vec<plasma.QueuedRevision>,
+                         stopped: |plasma.Ticket| -> bool) -> Vec<plasma.Response> {
+        let kind = initial[0].edit.key
+        if kind == "redirect" { return [plasma.redirect("/done", 303)] }
+        if kind == "pair" || kind == "drain" {
+            let wait = std.sync.WaitFlag.new()
+            defer wait.close()
+            if (try std.sys.write_text("waiting-$kind", "")) is .Err(_) { return [] }
+            for _ in 0..3000 {
+                if stopped(initial[0].ticket) {
+                    if kind == "drain" {
+                        if (try std.sys.write_text("writer-stopped", "")) is .Err(_) { return [] }
+                    }
+                    return [plasma.text("Cancelled", 503)]
+                }
+                if kind == "pair" && !pending().is_empty() {
+                    return [plasma.text("Wrong count")]
+                }
+                let _ = wait.wait_timeout(5_000_000)
+            }
+            return [plasma.text("Timed out", 500)]
+        }
+        if initial[0].edit.key == "short" { return [] }
+        if initial[0].edit.key == "long" { return [plasma.text("first"), plasma.text("second")] }
+        if initial[0].edit.key == "hold" {
+            let wait = std.sync.WaitFlag.new()
+            defer wait.close()
+            for _ in 0..2000 {
+                let more = pending()
+                for arrival in move more { initial.push(move arrival) }
+                let count = initial.len()
+                if (try std.sys.write_text("batch-$count", "")) is .Err(_) { return [] }
+                if count == 3 && stopped(initial[1].ticket) {
+                    if (try std.sys.write_text("abandoned", "")) is .Err(_) { return [] }
+                    break
+                }
+                if stopped(initial[0].ticket) { return [] }
+                let _ = wait.wait_timeout(5_000_000)
+            }
+        }
+        let results: Vec<plasma.Response> = []
+        for i in 0..initial.len() {
+            let item = initial[i]
+            let label = item.edit.key
+            if stopped(item.ticket) {
+                results.push(plasma.text("Cancelled", 503))
+            } else {
+                let text = item.edit.body ?? ""
+                let answer = plasma.text("$i ${item.method} ${item.route} $label ${item.edit.version} $text")
+                let _ = answer.append_header("Set-Cookie", "first=1")
+                let _ = answer.append_header("Set-Cookie", "second=2")
+                if label == "cache" { let _ = answer.set_header("Cache-Control", "private") }
+                results.push(move answer)
+            }
+        }
+        move results
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Probe, Policy } {
+        let router = plasma.Router.new()
+        router.add("GET", "/entries", "view")
+        router.add("POST", "/entries", "apply")
+        router.add("DELETE", "/entries", "apply")
+        router.add("PUT", "/entries", "apply")
+        router.add("GET", "/regular", "other")
+        router.add("POST", "/regular", "apply")
+        if std.sys.Fs.exists("captures") ?? false { router.add("GET", "/:key", "other") }
+        let workers = plasma.Workers { count: 3, max_in_flight: 3, dedicated_reads: true }
+        workers.dedicated_revisions = !(std.sys.Fs.exists("disabled") ?? false)
+        if std.sys.Fs.exists("automatic") ?? false { workers.count = 0 }
+        if std.sys.Fs.exists("streams") ?? false { workers.producers = 1 }
+        if std.sys.Fs.exists("small") ?? false { workers.count = 2 }
+        if std.sys.Fs.exists("shared") ?? false { workers.dedicated_reads = false }
+        if std.sys.Fs.exists("many") ?? false { workers.max_in_flight = 33 }
+        let result = if std.sys.Fs.exists("protected") ?? false {
+            plasma.serve_pipeline(router, "Edits", "127.0.0.1", 0, workers)
+        } else {
+            plasma.serve_concurrent(router, "Edits", "127.0.0.1", 0, workers)
+        }
+        match result {
+            .Ok(_) => 0,
+            .Err(message) => { std.sys.Stdio.eprintln(message); 1 },
+        }
+    }
+}

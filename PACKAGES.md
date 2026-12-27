@@ -76,7 +76,7 @@ Cirrus loads its 7,305 historical observations once per open archive. It prepare
 
 ### Share a commit across waiting writers
 
-[Cirrus](cirrus/notes.blood) uses `plasma.CommitQueue` for concurrent edits to one journal. The first worker starts immediately. Cirrus checks for waiting commands after acquiring the SQLite writer and applying each batch. It includes those commands in the same transaction. Edits arriving during commit wait together for one successor. There is no timer. A completed caller collects its own result without taking the database lock again.
+[Cirrus](cirrus/notes.blood) uses `plasma.CommitQueue` for edits on ordinary workers. Small, eligible changes can use [a reserved worker](REVISION-WORKER.md) with its own queue. Both use the same lock and transaction logic. The first worker starts immediately. Cirrus checks for waiting commands after acquiring the SQLite writer and applying each batch. It includes those commands in the same transaction. Edits arriving during commit wait together for one successor. There is no timer. A completed caller collects its own result without taking the database lock again.
 
 Use one bounded queue per store and submit the same operation from every worker. The default limit is 32 outstanding commands, including uncollected replies. A full queue or a recursive submission returns an error. The selected callback runs once for the whole batch. Include every request-specific value in the command, recheck the caller’s rights and `stopped(ticket)` inside the transaction, and return one result per command in order. A stale revision can return its own conflict. A failed transaction returns an error to every member. The queue never retries a write. Close it after the workers finish.
 
@@ -109,6 +109,10 @@ On macOS the HTTP loop already watches the signal descriptor. Plasma records the
 With an explicit count of at least two, `workers.dedicated_reads = true` reserves one of those workers for eligible reads. A valid checked request reuses the already parsed input and runs normal dispatch on that worker. The application still checks cancellation and validates the input. The reader uses the same admission bound as ordinary requests. When all slots are occupied, even an invalid read receives a 503. A long read can delay another read on that worker.
 
 This reservation applies only to `serve_concurrent` without stream producers, in a literal router outside development, for small public requests on routes with a registered `WorkerApp.read_check`. A single worker, the automatic worker count, dynamic routes, middleware and live events all keep normal scheduling. [The server comparison](tests/read_check.py) blocks the reader, tests both directions of cancellation and checks the serialised response limit.
+
+### Give short edits a worker
+
+[The revision worker](REVISION-WORKER.md) takes one more slot from that same pool. Cirrus enables it for small JSON edits from lesson six. Start Cirrus with `WEATHER_NOTE_WORKER=0` to send all edits to ordinary workers. The optional second reader (`WEATHER_MIXED_READS=1`) is independent. Measure the delay for both reads and edits when choosing these settings.
 
 ### Reuse a statement
 

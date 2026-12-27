@@ -1,0 +1,261 @@
+namespace plasma
+
+priv fn sample_revision(_request: Request) -> Option<TextRevision> {
+    .Some(TextRevision { key: "one", body: .Some("test"), version: 1 })
+}
+
+priv layer RevisionProbe: WorkerApp {
+    fn read_check(route: str) -> Option<fn(Request) -> Option<str>> {
+        if route == "read" { return .Some(reject_query) }
+        .None
+    }
+    fn revision_check(method: str, route: str) -> Option<fn(Request) -> Option<TextRevision>> {
+        if (method == "POST" && route == "create") || (method == "DELETE" && route == "erase") {
+            return .Some(sample_revision)
+        }
+        .None
+    }
+    fn respond(req: Request, _cancelled: || -> bool) -> Response { text(req.route) }
+}
+
+test "a checked edit uses only its own fixed method winner without middleware" {
+    provide { RevisionProbe } {
+        let r = Router.new()
+        r.add("GET", "/notes", "read")
+        r.add("POST", "/notes", "create")
+        r.add("DELETE", "/notes", "erase")
+        r.add("GET", "/other", "read")
+        r.add("POST", "/other", "blocked")
+        r.add("POST", "/other", "create")
+        r.add("GET", "/all", "read")
+        r.add("ANY", "/all", "create")
+        r.add("POST", "/only", "create")
+        r.add("GET", "/scoped", "read")
+        r.add("POST", "/scoped?format=text", "create")
+        let default_paths = checked_paths(r, true)
+        assert !has_revision_route(default_paths)
+        let paths = checked_paths(r, true, true)
+        assert has_revision_route(paths)
+        let allow = paths.lookup("/notes").get()?
+        assert allow.post == "create" && allow.remove == "erase"
+        let other = paths.lookup("/other").get()?
+        assert other.post.is_empty() && other.remove.is_empty()
+        let all = paths.lookup("/all").get()?
+        assert all.post.is_empty()
+        assert paths.lookup("/only").is_none() && paths.lookup("/scoped").is_none()
+        assert checked_paths(r, false, true).is_empty()
+        let dev = r.clone()
+        dev.dev = "0123456789abcdef"
+        assert checked_paths(dev, true, true).is_empty()
+        r.add("POST", "/:id", "create")
+        assert checked_paths(r, true, true).is_empty()
+    }
+}
+
+priv fn batch_wire(method: str, size: u64, frame: bool) -> Option<http.Request> {
+    let body = std.text.repeat("x", size)
+    let extra = if frame { "X-Plasma-Frame: true\r\n" } else { "" }
+    let raw = "$method /notes HTTP/1.1\r\nHost: example.test\r\n${extra}Content-Length: $size\r\n\r\n$body"
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(raw)
+    let scan: u64 = 0
+    let .Whole { req: wire } = http.next_request(bytes.view_of(), mut scan, 8192) else {
+        assert false
+        return .None
+    }
+    .Some(http.Request.from_wire(wire, move bytes))
+}
+
+test "only eligible small non-frame writes enter the revision channel" {
+    provide { RevisionProbe } {
+        let r = Router.new()
+        r.add("GET", "/notes", "read")
+        r.add("POST", "/notes", "create")
+        r.add("DELETE", "/notes", "erase")
+        let targets = checked_paths(r, true, true)
+        let ticket = Ticket { slot: 1, id: 63 }
+        for verb in ["POST", "DELETE"] {
+            for n in [0u64, 1u64, 511u64, 512u64, 513u64, 8192u64] {
+                let raw = batch_wire(verb, n, false).get()?
+                let selected = checked_revision(targets, raw, ticket, 512)
+                assert selected.is_some() == (n > 0 && n <= 512)
+                if selected is .Some(revision) {
+                    assert revision.method == verb
+                    assert revision.ticket.slot == 1 && revision.ticket.id == 63
+                    assert revision.route == (if verb == "POST" { "create" } else { "erase" })
+                }
+                assert checked_revision(targets, raw, ticket, 0).is_none()
+                assert checked_revision(targets, batch_wire(verb, n, true).get()?, ticket, 512).is_none()
+            }
+        }
+        assert checked_revision(targets, batch_wire("PUT", 5, false).get()?, ticket, 512).is_none()
+    }
+}
+
+priv fn submit_revision_sample(meta: http.RequestMeta, bytes: u64, occupied: u64 = 3) -> bool needs { http.WorkerLane, Pending } {
+    let .Some(req) = batch_wire("POST", bytes, false) else { assert false; return false }
+    let raw = req.rx.to_str() ?? ""
+    Pending.start(meta)
+    match http.WorkerLane.try_submit(37, meta.conn_id, meta, move req, .Buffered) {
+        .Ok(_) => true,
+        .Err((full, back)) => {
+            assert full.in_flight == occupied && full.max_in_flight == 3
+            assert (back.rx.to_str() ?? "") == raw
+            false
+        },
+    }
+}
+
+test "revision jobs hold permits through collection and retain late generations" {
+    exercise_revisions(std.sync.Atomic.new<u64>(0))?
+}
+
+priv fn exercise_revisions(signal: std.sync.Atomic<u64>) fails { http.WorkerLimitExceeded } {
+    provide { std.tasks.Tasks.Deterministic, http.SseHub.None, RevisionProbe,
+              InFlight(Vec.zeroed_atomic_u64(CONNECTIONS)) } {
+        let options = http.OffloadOptions { max_in_flight: 3 }
+        let pool = http.WorkerPool.new(http.WorkerConfig { offload: options, workers: 1 })?
+        defer pool.release()
+        let r = Router.new()
+        r.add("GET", "/notes", "read")
+        r.add("POST", "/notes", "create")
+        let targets = checked_paths(r, true, true)
+        let owner = std.sync.Atomic.new<u64>(0)
+        let jobs = std.sync.Channel.new<CheckedRead>(3)
+        defer finish_checked(move jobs)
+        let edits = std.sync.Channel.new<RevisionJob>(3)
+        defer finish_revisions(move edits)
+        let ready = http.OffloadQueue.new<http.Outcome>(options)
+        let old = http.RequestMeta { request_id: 18, conn_id: http.ConnId { slot: 1, gen: 22 } }
+        let next = http.RequestMeta { request_id: 19, conn_id: http.ConnId { slot: 1, gen: 23 } }
+        let shared = http.RequestMeta { request_id: 20, conn_id: http.ConnId { slot: 3, gen: 2 } }
+        let extra = http.RequestMeta { request_id: 21, conn_id: http.ConnId { slot: 4, gen: 1 } }
+        let out: Vec<http.OffloadResult<http.Outcome>> = []
+        provide { CheckedLane(pool, targets, options, move owner, move ready, true, jobs, signal, edits, 512) } {
+            assert http.WorkerLane.claim_reactor(37, http.OffloadWake.none())
+            assert submit_revision_sample(old, 511)
+            assert submit_revision_sample(shared, 513)
+            assert submit_revision_sample(next, 512)
+            Pending.finish(old)
+            assert http.WorkerLane.in_flight() == 3
+            assert !submit_revision_sample(extra, 1)
+            assert !submit_revision_sample(extra, 513)
+            let awaiting: Vec<http.OffloadJob<http.Outcome>> = Vec.new_linear<http.OffloadJob<http.Outcome>>()
+            let changes = take_revisions(edits, 3, mut awaiting)
+            assert changes.len() == 2 && awaiting.len() == 2
+            assert changes[0].ticket.id == 18 && Pending.stopped(changes[0].ticket)
+            assert changes[1].ticket.id == 19 && !Pending.stopped(changes[1].ticket)
+            assert take_revisions(edits, 3, mut awaiting).is_empty()
+            assert http.WorkerLane.in_flight() == 3
+            let i = 0u64
+            for job in move awaiting {
+                if i == 0 { job.cancel() }
+                else { assert job.complete(.Abort).is_ok() }
+                i += 1
+            }
+            assert http.WorkerLane.in_flight() == 2
+            assert http.WorkerLane.drain_into(91, mut out) == 0
+            assert http.WorkerLane.drain_into(37, mut out) == 1
+            assert out.len() == 1 && out[0].conn == next.conn_id
+            assert http.WorkerLane.in_flight() == 1
+            pool.close()
+            assert http.WorkerLane.in_flight() == 0 && http.WorkerLane.is_closed()
+            assert !submit_revision_sample(extra, 512, 0)
+            let .Some(read) = batch_wire("GET", 0, false) else { assert false; return }
+            let original = read.rx.to_str() ?? ""
+            match http.WorkerLane.try_submit(37, extra.conn_id, extra, move read, .Empty) {
+                .Ok(_) => { assert false },
+                .Err((refusal, returned)) => {
+                    assert refusal.in_flight == 0 && (returned.rx.to_str() ?? "") == original
+                },
+            }
+            assert http.WorkerLane.in_flight() == 0
+            http.WorkerLane.release_reactor(37)
+            assert jobs.is_closed() && edits.is_closed()
+        }
+    }
+}
+
+// A direct worker must never acquire a stream for one of these responses.
+priv layer RevisionOnlyStreams: Streams {
+    fn open(_meta: http.RequestMeta, move _plan: StreamPlan, move _shell: Vec<u8>) -> bool { assert false; false }
+    fn pull(_meta: http.RequestMeta, mut _out: std.bytes.Bytes) -> http.PullStep { assert false; .Abort }
+    fn close(_meta: http.RequestMeta) { assert false }
+    fn run() { assert false }
+    fn stop() { assert false }
+}
+
+priv fn revision_unopened() -> str { assert false; "" }
+
+priv fn sample_write_reply(name: str) -> Response needs { Events } {
+    if name == "head" {
+        let file = EmbeddedFile { size: 4096, fingerprint: 73, source: revision_unopened }
+        let res = file.serve(Request.new("HEAD", "/"), "application/gzip")
+        assert res.status == 200 && res.head_size == .Some(file.size)
+        return move res
+    }
+    if name == "chunk" { return stream("work", "text/plain") }
+    if name == "event" || name == "denied" {
+        let res = event_stream(Request.new("GET", "/watch"), "room:1")
+        assert res.status == 200 && res.is_streaming()
+        if name == "denied" {
+            res.status = 403
+            assert res.set_header("X-Refused", "yes")
+        }
+        return move res
+    }
+    if name == "empty" { return text("discard-me", 204) }
+    if name == "unchanged" { return text("discard-me", 304) }
+    let res = text("Saved", 201)
+    assert res.append_header("Set-Cookie", "one=1")
+    assert res.append_header("Set-Cookie", "two=2")
+    if name == "blank" { assert res.set_header("Cache-Control", "  ") }
+    if name == "cache" { assert res.set_header("Cache-Control", "private, max-age=12") }
+    move res
+}
+
+priv layer RevisionAnswerApp: WorkerApp needs { Events } {
+    fn respond(req: Request, _cancelled: || -> bool) -> Response { sample_write_reply(req.route) }
+}
+
+priv fn revision_wire(move answer: http.Outcome) -> str {
+    let .Reply(res) = move answer else { assert false; return "" }
+    let tx = std.bytes.Bytes.new()
+    http.write_response(mut tx, move res, b"Date: Thu, 01 Jan 1970 00:00:00 GMT\r\n", false, .Full)
+    tx.to_str() ?? ""
+}
+
+test "revision replies retain direct worker status, fields, framing and stream errors" {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, Events.Memory(EventOptions {}), RevisionAnswerApp,
+              Pipeline.Empty, InFlight(Vec.zeroed_atomic_u64(CONNECTIONS)), RevisionOnlyStreams } {
+        let meta = http.RequestMeta { request_id: 18, conn_id: http.ConnId { slot: 1, gen: 22 } }
+        for verb in ["POST", "DELETE"] {
+            for name in ["default", "blank", "cache", "empty", "unchanged", "head", "chunk", "event", "denied"] {
+                let router = Router.new()
+                router.add(verb, "/write", name)
+                Pending.start(meta)
+                let direct = revision_wire(run_request(router, false, false, meta, Request.new(verb, "/write")))
+                Pending.finish(meta)
+                let actual = revision_wire(revision_response(sample_write_reply(name)))
+                assert actual == direct
+                if name == "head" {
+                    assert actual.starts_with("HTTP/1.1 200 ") && actual.contains("Content-Length: 0\r\n")
+                } else if name == "chunk" {
+                    assert actual.starts_with("HTTP/1.1 500 ") && actual.contains("No stream producers configured")
+                } else if name == "event" {
+                    assert actual.starts_with("HTTP/1.1 500 ") && actual.contains("Use a live event server")
+                } else if name == "denied" {
+                    assert actual.starts_with("HTTP/1.1 403 ") && actual.contains("X-Refused: yes\r\n")
+                } else if name == "empty" || name == "unchanged" {
+                    let status = if name == "empty" { "HTTP/1.1 204 " } else { "HTTP/1.1 304 " }
+                    assert actual.starts_with(status) && actual.ends_with("\r\n\r\n")
+                } else {
+                    assert actual.starts_with("HTTP/1.1 201 ") && actual.ends_with("\r\n\r\nSaved")
+                    assert actual.contains("Set-Cookie: one=1\r\nSet-Cookie: two=2\r\n")
+                    let cache = if name == "cache" { "private, max-age=12" } else { "no-store" }
+                    assert actual.contains("Cache-Control: $cache\r\n")
+                }
+            }
+        }
+    }
+}

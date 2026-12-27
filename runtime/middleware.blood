@@ -176,6 +176,12 @@ pub fn Router.fetch_child(router: Router, move req: Request, chain: Chain, cance
     dispatch_with(router, chain, move req, false, cancelled, handle)
 }
 
+priv fn default_cache(mut res: Response) {
+    if (res.header("Cache-Control") ?? "").trim().is_empty() {
+        let _ = res.set_header("Cache-Control", "no-store")
+    }
+}
+
 priv fn dispatch_with(router: Router, chain: Chain, move req: Request, wire: bool, cancelled: || -> bool,
                       handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
     req.route = ""
@@ -188,9 +194,7 @@ priv fn dispatch_with(router: Router, chain: Chain, move req: Request, wire: boo
     let stack: Vec<u64> = []
     let strip = false
     let res = run_hooks(router, chain, mut req, mut stack, mut strip, cancelled, handle)
-    if (res.header("Cache-Control") ?? "").trim().is_empty() {
-        let _ = res.set_header("Cache-Control", "no-store")
-    }
+    default_cache(mut res)
     while (try stack.pop()) is .Ok(i) {
         match chain.hooks[i].step {
             .After(after) => after(mut req, mut res),

@@ -152,6 +152,14 @@ def check(cli, guides, root):
             client, sqlite = lesson >= 2, lesson >= 5
             same(project, 'README.md', ROOT / 'tutorial/weather.md')
             same(project, 'public/tutorial.html', guides / 'tutorial.html')
+            if lesson == 1:
+                main = 'tutorial/first.blood.in'
+            elif lesson < 6:
+                main = 'tutorial/reader-main.blood.in'
+            else:
+                main = 'cirrus/main.blood'
+            same(project, 'cirrus/main.blood', ROOT / main)
+            assert (project / 'cirrus/notes.blood').exists() == (lesson >= 6)
             if lesson == 7:
                 assert inventory(project / 'cirrus') == inventory(ROOT / 'cirrus')
                 for path in ('data/cities.json', 'data/forecast.json', 'data/history.csv.gz',

@@ -70,6 +70,8 @@ For an inexpensive check on a public endpoint, implement `WorkerApp.read_check(r
 
 `serve_concurrent` resolves eligible actions when it starts. Checks apply to literal GET routes and their implicit HEAD fallbacks. Requests need an empty body, a target of at most 2,048 bytes and a header block of at most 4,096 bytes. Empty messages and messages longer than 256 bytes fall through. The worker pool’s admission limit still applies. Explicit HEAD, search-constrained paths, mixed dynamic routers, development servers and middleware use regular dispatch.
 
+For a POST or DELETE on the same public path, you can [reserve another worker for short edits](REVISION-WORKER.md). The method must have its own accepted decoder. Frame requests and larger edits keep their ordinary route.
+
 [The generated project test](tests/read_check.py) covers two endpoints while the worker is busy, including a 503 when its queue fills. It also checks cancellation, connection reuse, method precedence and middleware refusal.
 
 ## Verify the behaviour
@@ -82,6 +84,7 @@ blood run plasmac.main -- bundle
 python -B tests/routing.py
 python -B tests/routing.py --alloc
 python -B tests/read_check.py
+python -B tests/revisions.py
 ```
 
 The first Python command generates an app, compares links and in-memory responses with the locked Remix 3.5.0 implementation, then replays requests against a concurrent loopback server. It checks Blood's stricter HTTP path rules separately. The allocation check uses the release profiler on 1, 32, 256 and 1,024 routes. Each table receives 40 successful requests alternating between the first and last routes, 40 misses and 40 method mismatches.

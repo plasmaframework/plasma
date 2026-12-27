@@ -83,7 +83,7 @@ fn inputs() -> Vec<str> {
         "runtime/route_pattern.blood", "runtime/route_match.blood", "runtime/route_pattern_tests.blood",
         "runtime/server_options.blood", "runtime/server_options_tests.blood",
         "runtime/transport.blood", "runtime/transport_tests.blood", "runtime/workers.blood",
-        "runtime/read_check.blood",
+        "runtime/read_check.blood", "runtime/revisions.blood", "runtime/revisions_tests.blood",
         "runtime/commits.blood", "runtime/commits_tests.blood",
         "runtime/streams.blood", "runtime/frames.blood", "runtime/frame_script.blood", "runtime/frames_tests.blood",
         "runtime/navigation.blood", "runtime/components.blood", "runtime/frame_client.blood",
@@ -119,7 +119,8 @@ fn inputs() -> Vec<str> {
         "cirrus/notes.blood", "cirrus/notes_tests.blood", "cirrus/application_tests.blood",
         "data/README.md", "data/cities.json", "data/forecast.json", "data/history.csv.gz",
         "shared/place.html", "shared/shell.html", "public/weather.js", "public/weather.css", "public/harbour.webp",
-        "tutorial/first.blood.in", "tutorial/forecast.blood.in", "tutorial/model.blood.in",
+        "tutorial/first.blood.in", "tutorial/reader-main.blood.in",
+        "tutorial/forecast.blood.in", "tutorial/model.blood.in",
         "tutorial/cards.blood.in", "tutorial/history.blood.in", "tutorial/hello.blood.in",
         "tutorial/albums/main.blood.in", "tutorial/albums/view.blood.in",
         "tutorial/albums/albums.css", "tutorial/albums/README.md",
@@ -172,7 +173,10 @@ fn weather_files(mut files: Vec<File>, n: u64) -> Result<(), str> needs { std.sy
     if n == 1 {
         return include(mut files, "cirrus/main.blood", "tutorial/first.blood.in")
     }
-    for path in ["data/README.md", "data/cities.json", "data/forecast.json", "cirrus/forecast.blood", "cirrus/forecast_tests.blood", "cirrus/main.blood"] {
+    // Only the journal lessons have the decoder and transaction callback.
+    let entry = if n < 6 { "tutorial/reader-main.blood.in" } else { "cirrus/main.blood" }
+    include(mut files, "cirrus/main.blood", entry)?
+    for path in ["data/README.md", "data/cities.json", "data/forecast.json", "cirrus/forecast.blood", "cirrus/forecast_tests.blood"] {
         include(mut files, path, path)?
     }
     if n < 5 {

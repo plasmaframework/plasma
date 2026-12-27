@@ -43,6 +43,7 @@ python -B tests/portable.py
 python -B tests/skills.py
 python -B tests/workers.py
 python -B tests/read_check.py
+python -B tests/revisions.py
 python -B tests/albums.py
 python -B tests/docs.py
 python -B tests/weather.py

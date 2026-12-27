@@ -35,6 +35,8 @@ The route compiler indexes literal paths and eligible prefixes. It holds capture
 
 ## Checks specific to Plasma
 
+- [The optional revision worker](REVISION-WORKER.md) checks short edits and ordinary dispatch on the same connection. [An independent application](tests/revisions.py) covers admission, cancellation, result counts, shutdown and fallback. The [journal test](tests/journal.py) races a small edit, a 500-character edit and a frame edit for the same version.
+
 - [Folio](FOLIO.md) uses the editor, revision and event APIs in a generated application. [The browser and HTTP checks](tests/workspace.py) include simultaneous edits, selections during remote edits, local recovery, late history responses, restoring the last page, live discussions, table and board views, multiline transfers, uploads and restart persistence. These application results are separate from the Remix reference counts.
 
 - The [first document checks](tests/workspace_opening.py) verify Folio's native HTML preview and conditional reuse of the first page. They compare the starter with its own API and static fallback. They do not test a Remix component renderer.

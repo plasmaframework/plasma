@@ -110,23 +110,35 @@ fn notes(state: Weather, req: plasma.Request, ticket: plasma.Ticket, stopped: |p
             .None => plasma.text("Cancelled", 503),
         }
     }
+    let edit = match decode_edit(req) {
+        .Ok(value) => move value,
+        .Err(res) => return move res,
+    }
+    edit_response(submit(state, move edit, ticket, stopped))
+}
+
+priv fn decode_edit(req: plasma.Request) -> Result<Edit, plasma.Response> {
     if req.header("sec-fetch-site") == .Some("cross-site") {
-        return plasma.error(403, "Cross-site write")
+        return .Err(plasma.error(403, "Cross-site write"))
     }
     let content_type = req.header("content-type") ?? ""
     let mime = content_type[0..(content_type.find(";") ?? content_type.len())].trim()
     if !std.text.eq_ignore_ascii_case(mime, "application/json") {
-        return plasma.error(415, "Expected application/json")
+        return .Err(plasma.error(415, "Expected application/json"))
     }
     let bytes = req.body.view_of()
     let skip: u64 = if bytes.len >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf { 3 } else { 0 }
     let data = std.json.Value.parse_bytes(bytes[skip..]) catch {
-        std.json.Bad { .. } => return plasma.error(400, "Invalid JSON")
+        std.json.Bad { .. } => return .Err(plasma.error(400, "Invalid JSON"))
     }
     let .Some(edit) = parse_edit(data, req.method == "DELETE") else {
-        return plasma.error(400, "Invalid note")
+        return .Err(plasma.error(400, "Invalid note"))
     }
-    match submit(state, move edit, ticket, stopped) {
+    .Ok(move edit)
+}
+
+priv fn edit_response(move saved: Saved) -> plasma.Response {
+    match move saved {
         .Changed(row) => plasma.json(row),
         .Conflict => plasma.error(409, NOTE_CONFLICT),
         .Cancelled => plasma.text("Cancelled", 503),
@@ -222,4 +234,47 @@ priv fn save_edits(mut db: plasma.sqlite.Database, batch: [Waiting], stopped: |p
         rows.push(move saved)
     }
     .Ok(())
+}
+
+// Both paths use decode_edit. An invalid or ineligible input receives the
+// normal handler's precise refusal, without queueing behind the writer.
+fn checked_edit(req: plasma.Request) -> Option<plasma.TextRevision> {
+    let .Ok(edit) = decode_edit(req) else { return .None }
+    let Edit { day, body, version } = move edit
+    .Some(plasma.TextRevision { key: move day, version, body: move body })
+}
+
+priv fn commands(move requests: Vec<plasma.QueuedRevision>) -> Vec<Waiting> {
+    let waiting: Vec<Waiting> = Vec.with_capacity(requests.len())
+    for request in move requests {
+        let plasma.QueuedRevision { ticket, edit, .. } = move request
+        let plasma.TextRevision { key, version, body } = move edit
+        waiting.push(Waiting { ticket, edit: Edit { day: move key, body: move body, version } })
+    }
+    move waiting
+}
+
+// One worker owns the completion slots for its group. The archive mutex
+// still serialises mixed traffic and all writes from the ordinary queue.
+fn revise(state: Weather, move initial: Vec<plasma.QueuedRevision>, pending: () -> Vec<plasma.QueuedRevision>,
+          stopped: |plasma.Ticket| -> bool) -> Vec<plasma.Response> needs { std.sys.Fs, std.sys.Clock } {
+    let batch = commands(move initial)
+    let taken = batch.len()
+    let saved = std.sync.Mutex.with<Archive, Result<Vec<Saved>, str>>(state.archive) { mut archive =>
+        serve_group(mut archive, state.reads, batch, stopped, { =>
+            let more = commands(pending())
+            taken += more.len()
+            move more
+        })
+    }
+    let results: Vec<plasma.Response> = Vec.with_capacity(taken)
+    match move saved {
+        .Ok(rows) if rows.len() == taken => {
+            for row in move rows { results.push(edit_response(move row)) }
+        },
+        _ => {
+            for _ in 0..taken { results.push(edit_response(.Failed)) }
+        },
+    }
+    move results
 }

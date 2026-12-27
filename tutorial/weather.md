@@ -197,9 +197,11 @@ Open the same historical day in two tabs. In the first, save **Rain after lunch*
 
 <!-- screenshot conflict -->
 
-Trace the write from `cirrus/controller.blood` through `cirrus/notes.blood` into `apply_note` in `cirrus/archive.blood`. The client sends the version it read. The database compares that version in the write and returns the fresh record in the same transaction. Under load, `plasma.CommitQueue` lets edits already waiting for the archive share one durable commit. Each edit has its own version check and a cancelled request is skipped. A database error rolls back that group and no successful response leaves before commit. A competing update receives HTTP 409. Deleting clears the body and preserves the last internal revision, so an old tab cannot edit a replacement note.
+Start in `cirrus/main.blood`. The server reserves a worker for small journal edits. It uses the same JSON decoder in `cirrus/notes.blood` as the ordinary handler in `cirrus/controller.blood`. Larger edits, frame requests and validation errors follow the ordinary path. To compare them, restart Cirrus with `WEATHER_NOTE_WORKER=0`.
 
-The journal and forecast cache have separate locks. A slow forecast leaves the database available for another worker to save a note. The handler checks `cancelled()` after waiting for the database. Once a transaction has started it can finish even if the browser disconnects.
+Follow the edit to `apply_note` in `cirrus/archive.blood`. The client sends the version it read. The database checks that version during the write and returns the current record from the same transaction. Try saving the same day in two tabs. The second edit to the original version receives HTTP 409. Deleting clears the body and preserves the internal revision, so an old tab cannot overwrite a replacement note.
+
+Each worker group can share one durable commit across waiting edits. The handler checks cancellation after waiting for the database and again before each change. A database error rolls back the group. No successful response leaves before commit. An edit can still finish after a disconnect once its change has begun. The journal and forecast cache have separate locks, so a slow forecast leaves the database available.
 
 Try saving `</textarea> & @@ids@@` and refresh. The note should still be plain text. These notes are shared by everyone who can reach this server, unlike browser favourites. There is no sign-in or access control in the demo.
 
