@@ -1,0 +1,86 @@
+namespace plasma.sqlite
+
+test "find many binds storage classes and uses literal table and column names" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE \"day.log\"(id INTEGER, \"read.at\" TEXT, sample BLOB, score REAL)", []))?
+        let seed = "INSERT INTO \"day.log\" VALUES(?,?,?,?)"
+        let _ = expect(db.execute(seed, [.Int(2), .Null, .Blob([0,255]), .Real(2.5)]))?
+        let _ = expect(db.execute(seed, [.Int(1), .Null, .Blob([0,255]), .Real(2.5)]))?
+        let _ = expect(db.execute(seed, [.Int(3), .Text(""), .Blob([0,255]), .Real(2.5)]))?
+        let _ = expect(db.execute(seed, [.Int(4), .Null, .Blob([1,255]), .Real(2.5)]))?
+        let _ = expect(db.execute(seed, [.Int(5), .Null, .Blob([0,255]), .Real(3.5)]))?
+        let table = expect(db.inspect_table("day.log"))?.get()?
+        let page = FindMany {
+            filter: [("sample", .Blob([0,255])), ("read.at", .Null), ("score", .Real(2.5))],
+            order_by: [("score", .Desc), ("id", .Asc)],
+        }
+        let rows = expect(db.find_many(table, page))?
+        assert rows.len() == 2 && rows[0].values[0].as_i64() == .Some(1)
+        assert rows[1].values[0].as_i64() == .Some(2) && rows[1].values[1] is .Null
+        page.offset = 1
+        page.limit = 1
+        let next = expect(db.find_many(table, page))?
+        assert next.len() == 1 && next[0].values[0].as_i64() == .Some(2)
+        page.offset = 2
+        assert expect(db.find_many(table, page))?.is_empty()
+    }
+}
+
+test "find many bounds pages and refuses unknown and repeated filters" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE tasks(id INTEGER PRIMARY KEY)", []))?
+        let seed: Result<(), str> = db.transaction() { mut tx =>
+            for i in 0..201u64 { let _ = tx.execute("INSERT INTO tasks VALUES(?)", [.Int(i.to_i64())])? }
+            .Ok(())
+        }
+        expect(seed)?
+        let table = expect(db.inspect_table("tasks"))?.get()?
+        let page = FindMany { order_by: [("id", .Asc)] }
+        assert expect(db.find_many(table, page))?.len() == 200
+        page.limit = 0
+        assert expect(db.find_many(table, page))?.is_empty()
+        page.limit = 1000
+        assert expect(db.find_many(table, page))?.len() == 201
+        page.limit = 1001
+        assert db.find_many(table, page).is_err()
+        page.limit = 1
+        page.offset = std.u64.MAX
+        assert db.find_many(table, page).is_err()
+        assert db.find_many(table, FindMany { order_by: [] }).is_err()
+        assert db.find_many(table, FindMany { order_by: [("unknown", .Asc)] }).is_err()
+        assert db.find_many(table, FindMany { filter: [("ID", .Int(0))], order_by: [("id", .Asc)] }).is_err()
+        assert db.find_many(table, FindMany {
+            filter: [("id", .Int(1)), ("id", .Int(2))], order_by: [("id", .Asc)],
+        }).is_err()
+        assert SortDirection.parse("aSc") is .Ok(.Asc) && SortDirection.parse("DESC") is .Ok(.Desc)
+        assert SortDirection.parse(" desc").is_err() && SortDirection.parse("").is_err()
+        assert !db.is_in_transaction()
+    }
+}
+
+test "find many sees current writes and rollback and refuses a dropped column" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY, colour TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO cards VALUES(1,'blue')", []))?
+        let table = expect(db.inspect_table("cards"))?.get()?
+        let page = FindMany { filter: [("colour", .Text("blue"))], order_by: [("id", .Desc)] }
+        let first = expect(db.find_many(table, page))?
+        assert first.len() == 1
+        let undo: Result<(), str> = db.transaction_immediate() { mut tx =>
+            let _ = tx.execute("UPDATE cards SET colour='orange'", [])?
+            assert tx.find_many(table, page)?.is_empty()
+            .Err("undo")
+        }
+        assert undo is .Err("undo") && expect(db.find_many(table, page))?.len() == 1
+        let _ = expect(db.execute("DROP TABLE cards", []))?
+        let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY)", []))?
+        assert db.find_many(table, page).is_err()
+        assert first[0].values[1].as_str() == .Some("blue")
+    }
+}

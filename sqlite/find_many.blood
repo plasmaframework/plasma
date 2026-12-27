@@ -1,0 +1,65 @@
+/// Bounded, ordered reads from a single inspected table.
+namespace plasma.sqlite
+
+@derive(Copy, Eq)
+pub enum SortDirection { Asc, Desc }
+
+/// Use a typed direction or parse the two public spellings at the boundary.
+pub fn SortDirection.parse(value: str) -> Result<SortDirection, str> {
+    if std.text.eq_ignore_ascii_case(value, "asc") { return .Ok(.Asc) }
+    if std.text.eq_ignore_ascii_case(value, "desc") { return .Ok(.Desc) }
+    .Err("Invalid order by direction")
+}
+
+pub struct FindMany {
+    pub filter: Vec<(str, Value)> = [],
+    pub order_by: Vec<(str, SortDirection)>,
+    pub limit: u64 = 200,
+    pub offset: u64 = 0,
+}
+
+// Match exact visible catalogue names, including literal dots. Qualifying
+// each field also keeps missing columns from becoming quoted string values.
+priv fn list_column(table: TableInfo, source: str, field: str) -> Result<str, str> {
+    for column in table.columns {
+        if field == column.name {
+            let name = schema_identifier(column.name)?
+            return .Ok("$source.$name")
+        }
+    }
+    .Err("Unknown list column")
+}
+
+/// Apply equality predicates together. SQL NULL uses IS NULL. Include a
+/// unique final sort column for stable pages when other columns tie.
+pub fn Database.find_many(mut db: Database, table: TableInfo, options: FindMany)
+    -> Result<Vec<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    if options.order_by.is_empty() { return .Err("Expected an explicit list order") }
+    if options.limit > 1000 { return .Err("List limit exceeds 1000 rows") }
+    if options.offset > std.i64.MAX.to_u64() { return .Err("List offset exceeds SQLite integer range") }
+    let source = schema_identifier(table.name)?
+    let sql = "SELECT * FROM main.$source"
+    let params: Vec<Value> = []
+    let seen: Map<str, u64> = Map.new()
+    for i in 0..options.filter.len() {
+        let pair = options.filter[i]
+        let field = list_column(table, source, pair.0)?
+        if seen.lookup(pair.0).is_some() { return .Err("Duplicate list filter") }
+        let _ = seen.put(pair.0.clone(), i)
+        sql.push(if i == 0 { " WHERE " } else { " AND " })
+        sql.push(field)
+        if pair.1 is .Null { sql.push(" IS NULL") }
+        else { sql.push(" = ?"); params.push(pair.1.clone()) }
+    }
+    sql.push(" ORDER BY ")
+    for i in 0..options.order_by.len() {
+        let pair = options.order_by[i]
+        if i > 0 { sql.push(", ") }
+        sql.push(list_column(table, source, pair.0)?)
+        sql.push(if pair.1 == .Desc { " DESC" } else { " ASC" })
+    }
+    sql.push(" LIMIT ? OFFSET ?")
+    params.push(.Int(options.limit.to_i64()))
+    params.push(.Int(options.offset.to_i64()))
+    db.query(sql, params)
+}

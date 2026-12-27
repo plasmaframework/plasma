@@ -1,0 +1,67 @@
+/// Run real list reads in a generated --sqlite project.
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, text: Option<str>, number: Option<i64> }
+
+@derive(std.Json)
+struct Ordering { name: str, direction: str }
+
+@derive(std.Json)
+struct Input { filter: Vec<Field>, order_by: Vec<Ordering>, limit: u64, offset: u64 }
+
+@derive(std.Json)
+struct Answer { rows: Option<Vec<std.json.Value>>, error: Option<str> }
+
+fn value(field: Field) -> plasma.sqlite.Value {
+    if field.text is .Some(text) { return .Text(text.clone()) }
+    if field.number is .Some(n) { return .Int(n) }
+    .Null
+}
+
+fn read(mut db: plasma.sqlite.Database, table: plasma.sqlite.TableInfo, input: Input)
+    -> Result<Vec<std.json.Value>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let options = plasma.sqlite.FindMany { order_by: [], limit: input.limit, offset: input.offset }
+    for item in input.filter { options.filter.push((item.name.clone(), value(item))) }
+    for term in input.order_by {
+        let direction = plasma.sqlite.SortDirection.parse(term.direction)?
+        options.order_by.push((term.name.clone(), direction))
+    }
+    let out: Vec<std.json.Value> = []
+    for row in db.find_many(table, options)? {
+        let object = std.json.object()
+        for i in 0..row.columns.len() {
+            let cell: std.json.Value = match row.values[i] {
+                .Int(n) => std.json.Value.from_i64(n)
+                .Text(text) => .Str(text.clone())
+                .Null => .Null
+                _ => return .Err("Unexpected fixture value")
+            }
+            object.push(row.columns[i], cell)
+        }
+        out.push(std.json.ObjectBuilder.finish(move object))
+    }
+    .Ok(move out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".list-test") ?? false) ||
+            !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
+        let inputs = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let .Ok(db) = plasma.sqlite.Database.open("fixture.sqlite") else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let .Ok(.Some(inbox)) = db.inspect_table("in\"box") else { return 5 }
+        let answers: Vec<Answer> = []
+        for input in inputs {
+            match read(mut db, inbox, input) {
+                .Ok(rows) => answers.push(Answer { rows: .Some(move rows), error: .None }),
+                .Err(reason) => answers.push(Answer { rows: .None, error: .Some(reason.clone()) }),
+            }
+        }
+        if db.is_in_transaction() { return 6 }
+        std.sys.Stdio.write_out(std.json.encode(answers)) catch { _ => return 7 }
+        0
+    }
+}
