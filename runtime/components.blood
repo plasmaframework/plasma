@@ -162,25 +162,28 @@ priv fn component_source() -> str {
       adopt(oldChildren, children, retained)
     }
   }
+  function focusState(node) {
+    return { node, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection }
+  }
+  function restoreFocus(focus) {
+    if (!focus?.node.isConnected) return
+    const { node, start, end, direction } = focus
+    if (node !== document.activeElement) node.focus({ preventScroll: true })
+    if (start != null && (start !== node.selectionStart || end !== node.selectionEnd ||
+        direction !== node.selectionDirection)) node.setSelectionRange(start, end, direction)
+  }
   function replaceRegion(previous, next, commit) {
     const active = document.activeElement
     const before = owners(previous)
     const after = owners([next])
     const retained = []
-    let focus
-    if (active && before.some(root => root.contains(active))) {
-      focus = { node: active, start: active.selectionStart, end: active.selectionEnd,
-        direction: active.selectionDirection }
-    }
+    const focus = active && before.some(root => root.contains(active)) ? focusState(active) : null
     commit()
     adopt(before, after, retained)
     syncFrames()
     for (const root of instances.keys()) if (!root.isConnected) dispose(root)
     for (const root of retained) hydrate(root)
-    if (focus?.node.isConnected) {
-      focus.node.focus({ preventScroll: true })
-      if (focus.start != null) focus.node.setSelectionRange(focus.start, focus.end, focus.direction)
-    }
+    restoreFocus(focus)
   }
   async function loadModule(record, revision) {
     const url = new URL(record.url)
@@ -192,6 +195,14 @@ priv fn component_source() -> str {
     if (!names.length || record.names.some(name => !names.includes(name)) ||
         names.some(name => definitions.has(name) && !record.names.includes(name)))
       throw Error('Incompatible component exports in ' + url.pathname)
+    // Read the selection after the import, so typing during a slow fetch
+    // survives both a successful remount and a failed setup.
+    const active = revision && document.activeElement
+    const focus = active && active.closest(selectorComponent) ? focusState(active) : null
+    try { installModule(record, module, names, revision) }
+    finally { restoreFocus(focus) }
+  }
+  function installModule(record, module, names, revision) {
     // Keep the old listeners until every live instance accepts the edit.
     // App code owns DOM writes and nested state, which cannot be rolled back.
     const pending = new Map()

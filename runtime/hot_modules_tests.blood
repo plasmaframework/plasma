@@ -1,0 +1,119 @@
+namespace plasma
+
+test "hot modules resolve declarations, re-exports and literal lazy imports" {
+    let paths: Set<str> = ["/app/main.js", "/leaf.js", "/app/parts/a.js"]
+    let source = r#"
+        import /* comment */ './parts/a.js'
+        import main, { a, b as c } from "../leaf.js?v=two#notes"
+        import * as cycle from '/app/main.js'
+        export { a as b } /* comment */ from "./parts/../parts/a.js"
+        export * as extra from "../leaf.js#note"
+        export * from "../leaf.js"
+        const later = () => import( /* comment */ './parts/a.js' )
+    "#
+    let edges = hot_imports(source, "/app/main.js", paths)
+    assert edges.len() == 7
+    assert edges[0].path == "/app/parts/a.js"
+    assert edges[1].path == "/leaf.js" && edges[1].separator == "&"
+    assert source[edges[1].at..].starts_with("#notes")
+    assert edges[2].path == "/app/main.js"
+    assert edges[3].path == "/app/parts/a.js"
+    assert edges[4].path == "/leaf.js" && edges[4].separator == "?"
+    assert source[edges[4].at..].starts_with("#note")
+    assert edges[5].path == "/leaf.js" && edges[6].path == "/app/parts/a.js"
+}
+
+test "hot modules ignore comments, strings, expressions, other origins and unknown assets" {
+    let paths: Set<str> = ["/leaf.js"]
+    let source = r#"
+        // import "./leaf.js"
+        /* export * from '/leaf.js' */
+        const s = "import './leaf.js'"
+        const t = `a ${`b ${1}`} import './leaf.js'`
+        const re = /[import './leaf.js']/
+        object.import('./leaf.js')
+        class Example { #import(value) {} run() { this.#import('./leaf.js') } }
+        const x = import('./leaf.js' + another)
+        const y = import(variable)
+        const z = import(`./leaf.js`)
+        import 'leaf.js'
+        import 'https://example.org/leaf.js'
+        import '//example.org/leaf.js'
+        import '/other.js'
+        import './%2e/leaf.js'
+        import '.\/leaf.js'
+        import '../../leaf.js'
+    "#
+    assert hot_imports(source, "/app.js", paths).is_empty()
+    assert hot_imports("#! import './leaf.js'\n", "/app.js", paths).is_empty()
+    assert hot_imports("\u{feff}import './leaf.js'", "/app.js", paths).len() == 1
+    for malformed in ["import", "import {", "export * as", "import(", "import /*", "import '", "import ./"] {
+        assert hot_imports(malformed, "/app.js", paths).is_empty()
+    }
+}
+
+test "hot modules keep public paths and version only the invalidated branch in development" {
+    let env = std.sys.EnvMap.from([("PLASMA_DEV", "1"), ("PLASMA_DEV_BUILD", "0f123456789abcde")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs, ExchangeProbe } {
+        let base = Router.new()
+        base.asset("/app.js", "secret-main", "text/javascript", FileOptions { ranges: .Some(true) })
+        base.asset("/a.css", "secret-css", "text/css")
+        base.asset("/helper.js", "secret-helper", "application/javascript; charset=utf-8")
+        base.asset("/sibling.js", "secret-other", "text/javascript")
+        base.asset("/big.js", "secret-large", "text/javascript", FileOptions { max_bytes: 1 })
+        let source = "import './helper.js?a#b'; import '/helper.js'; import './sibling.js'; import './a.css'"
+        std.sys.write_text("secret-main", source)?
+        std.sys.write_text("secret-helper", "export * from './app.js'")?
+        std.sys.write_text("secret-other", "export const untouched = true")?
+        std.sys.write_text("secret-css", "/* style */")?
+        std.sys.write_text("secret-large", source)?
+        let router = server_router(base)
+        let state = snapshot(router)
+        assert state.files[0].imports == ["/helper.js", "/sibling.js"]
+        assert state.files[1].imports.is_empty()
+        assert state.files[2].imports == ["/app.js"]
+        assert state.files[4].digest.is_empty() && state.files[4].imports.is_empty()
+        let poll = router.fetch(Request.new("GET", "/__plasma/state"))
+        assert !poll.body_text().contains("secret-") && !poll.body_text().contains("untouched")
+        assert poll.header("ETag").is_none()
+        let target = "/app.js?plasma=hmr-123-4.0.1."
+        assert base.fetch(Request.new("GET", target)).body_text() == source
+        assert router.fetch(Request.new("GET", "/app.js")).body_text() == source
+        let get = router.fetch(Request.new("GET", target))
+        assert get.status == 200 && get.header("Cache-Control") == .Some("no-store")
+        assert get.body_text() == "import './helper.js?a&plasma=hmr-123-4.0.1.#b'; import '/helper.js?plasma=hmr-123-4.0.1.'; import './sibling.js'; import './a.css'"
+        let range = Request.new("GET", target)
+        range.set_header("Range", "bytes=0-9")
+        assert base.fetch(range).status == 206
+        assert router.fetch(range).body_text() == get.body_text()
+        let head = wire_request(router, "HEAD $target HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n")
+        assert head.contains("Content-Length: ${get.body.len()}\r\n") && head.ends_with("\r\n\r\n")
+        for token in ["", "1", "hmr-42", "hmr-25-1%27", "hmr-25-1%0a", "hmr-25-1.foo.", "hmr-25-1..", "hmr-25-1.", "hmr-25-1.1"] {
+            assert router.fetch(Request.new("GET", "/app.js?plasma=$token")).body_text() == source
+        }
+        assert router.fetch(Request.new("GET", "/big.js?plasma=hmr-1-2")).status == 404
+        assert router.fetch(Request.new("GET", "/secret-main?plasma=hmr-1-2")).status == 404
+        assert router.fetch(Request.new("POST", target)).status == 405
+    }
+}
+
+test "hot modules respect a script-free document policy" {
+    provide { std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.dev = "0123456789abcdef"
+        let req = Request.new("GET", "/read")
+        req.original = "GET"
+        req.set_header("Sec-Fetch-Dest", "document")
+        let body = "<html><body>Read</body></html>"
+        for policy in ["default-src 'self'; script-src 'none'", "default-src 'none'", "SCRIPT-SRC-ELEM   'NONE'"] {
+            let res = html(body)
+            assert res.set_header("Content-Security-Policy", policy)
+            instrument(router, req, mut res)
+            assert res.body_text() == body
+        }
+        let res = html(body)
+        assert res.set_header("Content-Security-Policy", "default-src 'none'; script-src 'self'")
+        instrument(router, req, mut res)
+        assert res.body_text().contains("data-plasma-validator")
+    }
+}

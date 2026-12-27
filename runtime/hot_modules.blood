@@ -1,0 +1,295 @@
+namespace plasma
+
+// Discovery and rewriting share offsets into the same JavaScript source.
+// Only registered public module URLs qualify. No specifier supplies a
+// filesystem path, even when a browser requests a versioned entry.
+priv struct HotImport {
+    path: str,
+    at: u64,
+    separator: str,
+}
+
+priv fn hot_js(media: str) -> bool {
+    let end = media.find(";") ?? media.len()
+    let mime = media[0..end].trim()
+    std.text.eq_ignore_ascii_case(mime, "text/javascript") ||
+        std.text.eq_ignore_ascii_case(mime, "application/javascript")
+}
+
+// The client numbers JavaScript entries in registration order, excluding CSS
+// and templates. Empty masks select every registered JavaScript module.
+priv fn module_paths(router: Router, mask: str = "") -> Set<str> {
+    let paths: Set<str> = []
+    let index = 0u64
+    for asset in router.assets {
+        if !hot_js(asset.media) { continue }
+        if mask.is_empty() || mask.contains(".$index.") { paths.insert(asset.path.clone()) }
+        index += 1
+    }
+    paths
+}
+
+priv fn hot_path(owner: str, url: str) -> str {
+    if url.is_empty() || url.starts_with("//") || url.contains("%") { return "" }
+    let path = if url.starts_with("/") { url.clone() } else {
+        if !url.starts_with("./") && !url.starts_with("../") { return "" }
+        let at = owner.rfind("/") ?? { return "" }
+        let target = owner[0..at + 1].clone()
+        target.push(url)
+        move target
+    }
+    let parts: Vec<str> = []
+    let start = 1u64
+    while start <= path.len() {
+        let end = std.text.find_byte_in(path, start, path.len(), '/')
+        let part = path[start..end]
+        start = end + 1
+        if part.is_empty() { return "" }
+        if part == "." { continue }
+        if part == ".." {
+            if (try parts.pop()) is .Err(_) { return "" }
+        } else {
+            parts.push(part.clone())
+        }
+    }
+    let joined = std.text.join(parts, "/")
+    "/$joined"
+}
+
+// Skip comments even between declaration tokens. The browser remains the
+// syntax checker, including for an incomplete module during a save.
+priv fn hot_space(raw: [u8], start: u64) -> u64 {
+    let i = start
+    while i < raw.len() {
+        if raw[i] == ' ' || (raw[i] >= 9 && raw[i] <= 13) { i += 1; continue }
+        if i + 1 >= raw.len() || raw[i] != '/' { break }
+        if raw[i + 1] == '/' {
+            i += 2
+            while i < raw.len() && raw[i] != '\n' && raw[i] != '\r' { i += 1 }
+        } else if raw[i + 1] == '*' {
+            i += 2
+            while i + 1 < raw.len() && !(raw[i] == '*' && raw[i + 1] == '/') { i += 1 }
+            if i + 1 >= raw.len() { return raw.len() }
+            i += 2
+        } else { break }
+    }
+    i
+}
+
+priv fn hot_word(raw: [u8], start: u64) -> u64 {
+    let i = start
+    while i < raw.len() && (identifier_tail(raw[i]) || raw[i] >= 128) { i += 1 }
+    i
+}
+
+priv fn hot_quote(c: u8) -> bool {
+    c == '\'' || c == '"'
+}
+
+// A slash inside a regular expression character class is a literal.
+priv fn hot_end(raw: [u8], start: u64) -> u64 {
+    let delimiter = raw[start]
+    let inside = false
+    let i = start + 1
+    while i < raw.len() {
+        let c = raw[i]
+        if c == '\\' { i += 2; continue }
+        if c == delimiter && !inside { return i }
+        if c == '\n' || c == '\r' { return raw.len() }
+        if delimiter == '/' {
+            if c == '[' { inside = true }
+            if c == ']' { inside = false }
+        }
+        i += 1
+    }
+    raw.len()
+}
+
+// Locate only a complete import clause. A property named "from", or an
+// expression whose first term happens to be a string, is not a dependency.
+priv fn hot_specifier(source: str, start: u64, import_word: bool, top: bool) -> u64 {
+    let raw: [u8] = source
+    let n = raw.len()
+    let i = hot_space(raw, start)
+    if i == n { return n }
+    if import_word && raw[i] == '(' {
+        i = hot_space(raw, i + 1)
+        if i == n || !hot_quote(raw[i]) { return n }
+        let end = hot_end(raw, i)
+        if end == n { return n }
+        let after = hot_space(raw, end + 1)
+        if after < n && (raw[after] == ')' || raw[after] == ',') { return i }
+        return n
+    }
+    if !top { return n }
+    if import_word && hot_quote(raw[i]) { return i }
+    let named = true
+    if import_word && identifier_begin(raw[i]) {
+        i = hot_space(raw, hot_word(raw, i))
+        if i == n { return n }
+        if raw[i] == ',' { i = hot_space(raw, i + 1) }
+        else { named = false }
+    }
+    if named {
+        if i == n { return n }
+        if raw[i] == '*' {
+            i = hot_space(raw, i + 1)
+            let end = hot_word(raw, i)
+            if source[i..end] == "as" {
+                i = hot_space(raw, end)
+                if i == n || !identifier_begin(raw[i]) { return n }
+                i = hot_space(raw, hot_word(raw, i))
+            } else if import_word { return n }
+        } else if raw[i] == '{' {
+            i = hot_space(raw, i + 1)
+            while i < n && raw[i] != '}' {
+                if hot_quote(raw[i]) {
+                    i = hot_end(raw, i)
+                    if i == n { return n }
+                    i += 1
+                } else if raw[i] == ',' { i += 1 }
+                else if identifier_begin(raw[i]) || raw[i] >= 128 { i = hot_word(raw, i) }
+                else { return n }
+                i = hot_space(raw, i)
+            }
+            if i == n { return n }
+            i = hot_space(raw, i + 1)
+        } else { return n }
+    }
+    let end = hot_word(raw, i)
+    if source[i..end] != "from" { return n }
+    i = hot_space(raw, end)
+    if i < n && hot_quote(raw[i]) { i } else { n }
+}
+
+priv fn hot_imports(source: str, owner: str, paths: Set<str>) -> Vec<HotImport> {
+    let edges: Vec<HotImport> = []
+    if !source.contains("import") && !source.contains("export") { return edges }
+    let raw: [u8] = source
+    let n = raw.len()
+    let i = 0u64
+    if n >= 3 && raw[0] == 239 && raw[1] == 187 && raw[2] == 191 { i = 3 }
+    if i + 1 < n && raw[i] == '#' && raw[i + 1] == '!' {
+        while i < n && raw[i] != '\n' && raw[i] != '\r' { i += 1 }
+    }
+    let expression = true
+    let property = false
+    let depth = 0u64
+    let templates: Vec<u64> = []
+    while i < n {
+        i = hot_space(raw, i)
+        if i == n { break }
+        let c = raw[i]
+        if identifier_tail(c) || c >= 128 {
+            let end = hot_word(raw, i)
+            let word = source[i..end]
+            if !property && (word == "import" || (depth == 0 && word == "export")) {
+                let quote = hot_specifier(source, end, word == "import", depth == 0)
+                if quote < n {
+                    let close = hot_end(raw, quote)
+                    if close < n && close - quote <= 4096 {
+                        let url = source[quote + 1..close]
+                        let fragment = url.find("#") ?? url.len()
+                        let query = url[0..fragment].find("?") ?? fragment
+                        let path = hot_path(owner, url[0..query])
+                        if !url.contains("\\") && paths.contains(path) {
+                            if edges.len() == 4096 { return [] }
+                            edges.push(HotImport {
+                                path: move path, at: quote + 1 + fragment,
+                                separator: if query < fragment { "&" } else { "?" },
+                            })
+                        }
+                    }
+                }
+            }
+            expression = word == "return" || word == "throw" || word == "case" ||
+                word == "yield" || word == "await" || word == "default" || word == "typeof"
+            property = false
+            i = end
+            continue
+        }
+        property = c == '.' || c == '#'
+        if hot_quote(c) || (c == '/' && expression) {
+            i = hot_end(raw, i) + 1
+            expression = false
+            continue
+        }
+        let resume = c == '}' && !templates.is_empty() && templates[templates.len() - 1] == depth
+        if c == '`' || resume {
+            if resume {
+                if (try templates.pop()) is .Err(_) { return [] }
+                depth -= 1
+            }
+            expression = false
+            i += 1
+            while i < n {
+                if raw[i] == '\\' { i += 2; continue }
+                if raw[i] == '`' { i += 1; break }
+                if raw[i] == '$' && i + 1 < n && raw[i + 1] == '{' {
+                    if templates.len() >= 128 { return [] }
+                    depth += 1
+                    templates.push(depth)
+                    expression = true
+                    i += 2
+                    break
+                }
+                i += 1
+            }
+            continue
+        }
+        if c == '(' || c == '[' || c == '{' { depth += 1 }
+        let close = c == ')' || c == ']' || c == '}'
+        if close && depth > 0 { depth -= 1 }
+        expression = !close && !property
+        i += 1
+    }
+    move edges
+}
+
+// The revision is the only request-derived text inserted in JavaScript.
+// Validate the whole token even though our own client emits only numbers.
+priv fn hot_revision(value: str) -> bool {
+    if !value.starts_with("hmr-") || value.len() < 7 || value.len() > 512 { return false }
+    let raw: [u8] = value
+    let dash = false
+    let mask = value.find(".") ?? value.len()
+    if mask < value.len() && (!value.ends_with(".") || mask + 2 >= value.len()) { return false }
+    for i in 4..raw.len() {
+        if raw[i] >= '0' && raw[i] <= '9' { continue }
+        if i == 4 || raw[i - 1] < '0' || raw[i - 1] > '9' { return false }
+        if raw[i] == '-' && !dash && i + 1 < raw.len() { dash = true }
+        else if raw[i] != '.' || !dash { return false }
+    }
+    dash
+}
+
+priv fn development_asset(router: Router, asset: Asset, req: Request) -> Response needs { std.sys.Fs } {
+    if req.query_string.is_empty() || !hot_js(asset.media) { return static_response(asset, req) }
+    let revision = req.query("plasma") ?? ""
+    if !hot_revision(revision) { return static_response(asset, req) }
+    let input = req.clone()
+    input.file_body = true
+    // Byte ranges describe the disk representation. A revision has a new
+    // length, so serve it whole for both GET and the corresponding HEAD.
+    let options = asset.options.clone()
+    options.ranges = .Some(false)
+    let res = file_response(input, asset.file, asset.media, options)
+    if res.status != 200 { return move res }
+    let source = std.bytes.to_str(res.body.view_of()) ?? { return move res }
+    let first = revision.find(".") ?? revision.len()
+    let paths = module_paths(router, revision[first..])
+    let edges = hot_imports(source, asset.path, paths)
+    if edges.is_empty() { return move res }
+    let result = ""
+    let start = 0u64
+    for edge in edges {
+        result.push(source[start..edge.at])
+        result.push(edge.separator)
+        result.push("plasma=")
+        result.push(revision)
+        start = edge.at
+    }
+    result.push(source[start..])
+    res.body = std.bytes.of_str(result)
+    move res
+}

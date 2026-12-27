@@ -258,7 +258,7 @@ priv fn resolve(router: Router, mut req: Request, mut strip: bool) -> Option<Res
     if !router.dev.is_empty() && (req.path == DEV_SCRIPT || req.path == DEV_STATE) {
         if req.method != "GET" && req.method != "HEAD" { return .Some(denied(req.method, ["GET"])) }
         strip = req.method == "HEAD"
-        return .Some(development_response(router, req.path))
+        return .Some(development_response(router, req))
     }
     if !req.path.starts_with("/") { return unmatched(router, mut req) }
     if req.path.len() + req.query_string.len() > 65_536 { return .Some(text("URI Too Long", 414)) }
@@ -278,6 +278,7 @@ priv fn resolve(router: Router, mut req: Request, mut strip: bool) -> Option<Res
     for asset in router.assets {
         if req.path == asset.path {
             strip = req.method == "HEAD"
+            if req.file_dev { return .Some(development_asset(router, asset, req)) }
             return .Some(static_response(asset, req))
         }
     }

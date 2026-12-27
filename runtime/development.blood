@@ -29,6 +29,7 @@ priv struct Revision {
     path: str,
     kind: str,
     digest: str,
+    imports: Vec<str>,
 }
 
 @derive(std.Json)
@@ -37,35 +38,110 @@ priv struct Snapshot {
     files: Vec<Revision>,
 }
 
-priv fn fingerprint(path: str) -> str needs { std.sys.Fs } {
-    match (try std.sys.Fs.read_regular_bounded_nofollow(path, 16 * 1024 * 1024)) {
-        .Ok(data) => std.text.fmt_hex_u64(std.hash.xxh64(data.view_of(), 0), 16),
-        .Err(_) => "",
-    }
+priv fn hot_kind(asset: Asset) -> str {
+    if asset.media.starts_with("text/css") { "css" }
+    else if hot_js(asset.media) { "module" }
+    else { "" }
 }
 
-// The request supplies no filesystem paths. Match the static response limit
-// and only examine registered browser assets and explicit template inputs.
+priv fn revision(file: str, path: str, kind: str, paths: Set<str>, limit: u64) -> Revision needs { std.sys.Fs } {
+    let entry = Revision { path: path.clone(), kind: kind.clone(), digest: "", imports: [] }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(file, limit) ?? { return move entry }
+    entry.digest = std.text.fmt_hex_u64(std.hash.xxh64(data.view_of(), 0), 16)
+    if kind == "module" {
+        let source = std.bytes.to_str(data.view_of()) ?? { return move entry }
+        let seen: Set<str> = []
+        for edge in hot_imports(source, path, paths) {
+            if seen.contains(edge.path) { continue }
+            seen.insert(edge.path.clone())
+            entry.imports.push(edge.path.clone())
+        }
+    }
+    move entry
+}
+
+// The request supplies no filesystem paths. Respect the static response
+// limits and examine only registered assets and explicit template inputs.
 priv fn snapshot(router: Router) -> Snapshot needs { std.sys.Fs } {
     let files: Vec<Revision> = []
+    let paths = module_paths(router)
     for asset in router.assets {
-        let kind = if asset.media.starts_with("text/css") { "css" }
-            else if asset.media.starts_with("text/javascript") || asset.media.starts_with("application/javascript") {
-                "module"
-            } else { continue }
-        files.push(Revision { path: asset.path.clone(), kind, digest: fingerprint(asset.file) })
+        let kind = hot_kind(asset)
+        if kind.is_empty() { continue }
+        let limit = if asset.options.max_bytes < MAX_FILE_BYTES { asset.options.max_bytes } else { MAX_FILE_BYTES }
+        files.push(revision(asset.file, asset.path, kind, paths, limit))
     }
     for path in router.templates {
-        files.push(Revision { path: "", kind: "template", digest: fingerprint(path) })
+        files.push(revision(path, "", "template", paths, MAX_FILE_BYTES))
     }
     Snapshot { build: router.dev.clone(), files }
 }
 
-priv fn development_response(router: Router, path: str) -> Response needs { std.sys.Fs } {
-    if path == DEV_SCRIPT {
+// A conditional poll needs only file metadata on supported filesystems.
+// Include inode and status-change time for rename saves and restored mtimes.
+// A missing, virtual or unreadable file bypasses the shortcut entirely.
+priv fn hot_stat(file: str, mut key: str) -> bool needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(file) ?? { return false }
+    if stat.kind != .File || stat.dev == 0 || (stat.inode == 0 && stat.inode_hi == 0) ||
+        stat.changed.ns == 0 || stat.len > MAX_FILE_BYTES { return false }
+    key.push("|${stat.dev}:${stat.inode_hi}:${stat.inode}:${stat.len}:${stat.mode}:${stat.modified.ns}:${stat.changed.ns}")
+    true
+}
+
+priv fn hot_validator(router: Router) -> str needs { std.sys.Fs } {
+    let key = router.dev.clone()
+    for asset in router.assets {
+        let kind = hot_kind(asset)
+        if kind.is_empty() { continue }
+        key.push("$kind:${asset.path}")
+        if !hot_stat(asset.file, mut key) { return "" }
+    }
+    for path in router.templates {
+        if !hot_stat(path, mut key) { return "" }
+    }
+    let raw: [u8] = key
+    let hash = std.text.fmt_hex_u64(std.hash.xxh64(raw, 0), 16)
+    "W/\"$hash\""
+}
+
+priv fn complete_snapshot(state: Snapshot) -> bool {
+    for file in state.files { if file.digest.is_empty() { return false } }
+    true
+}
+
+priv fn development_response(router: Router, req: Request) -> Response needs { std.sys.Fs } {
+    if req.path == DEV_SCRIPT {
         return bytes(std.bytes.of_str(hot_source()), "text/javascript; charset=utf-8")
     }
-    json(snapshot(router))
+    let tag = hot_validator(router)
+    if !tag.is_empty() && req.header("If-None-Match") == .Some(tag.clone()) {
+        let res = Response { status: 304, fields: http.HeaderBuf.new(), body: [] }
+        let _ = res.set_header("ETag", tag)
+        return move res
+    }
+    let state = snapshot(router)
+    let res = json(state)
+    if !tag.is_empty() && complete_snapshot(state) { let _ = res.set_header("ETag", tag) }
+    move res
+}
+
+// Respect explicit script-free pages during local development as well.
+// Browsers apply the complete policy, including nonce and hash requirements.
+priv fn script_free(res: Response) -> bool {
+    let .Some(header) = res.header("Content-Security-Policy") else { return false }
+    let policy = header.ascii_lower_str().replace("\t", " ")
+    let scripts: Option<bool> = .None
+    let fallback = false
+    for item in policy.split_views(";") {
+        let rule = item.trim()
+        let split = rule.find(" ") ?? rule.len()
+        let name = rule[0..split]
+        let blocked = rule[split..].trim() == "'none'"
+        if name == "script-src-elem" { return blocked }
+        if name == "script-src" { scripts = .Some(blocked) }
+        if name == "default-src" { fallback = blocked }
+    }
+    scripts ?? fallback
 }
 
 priv fn instrument(router: Router, req: Request, mut res: Response) needs { std.sys.Fs } {
@@ -74,11 +150,17 @@ priv fn instrument(router: Router, req: Request, mut res: Response) needs { std.
         !(res.header("Content-Type") ?? "").starts_with("text/html") { return }
     let dest = req.header("Sec-Fetch-Dest") ?? ""
     if dest != "document" && !(dest == "" && (req.header("Accept") ?? "").starts_with("text/html")) { return }
+    if script_free(res) { return }
     let doc = std.bytes.to_str(res.body.view_of()) ?? { return }
     if doc.ascii_lower_str().contains("<base") { return }
     let at = doc.rfind("</body>") ?? doc.rfind("</html>") ?? { return }
-    let data = escape_html(std.json.encode(snapshot(router)))
-    let tag = "<script defer src=\"$DEV_SCRIPT\" data-plasma-dev=\"$data\"></script>"
+    // Take metadata first. A save during the read invalidates this validator
+    // on the next request. The initial poll can reuse the document snapshot.
+    let validator = hot_validator(router)
+    let state = snapshot(router)
+    let mark = if complete_snapshot(state) { escape_html(validator) } else { "" }
+    let data = escape_html(std.json.encode(state))
+    let tag = "<script defer src=\"$DEV_SCRIPT\" data-plasma-dev=\"$data\" data-plasma-validator=\"$mark\"></script>"
     if res.is_streaming() && doc.len() + tag.len() > MAX_SHELL { return }
     let out = doc[0..at].clone()
     out.push(tag)

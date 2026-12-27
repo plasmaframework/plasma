@@ -180,7 +180,7 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 
 ## Current limits
 
-The router handles origin-form paths and search constraints. A parameter stops at a raw dot or slash. See [route matching limits](ROUTING.md#validation-and-limits) before migrating existing patterns. Requests are buffered before multipart parsing. The default request limit is 8 KiB. Streams require a producer pool, and cancellation is cooperative. Marked same-origin links and GET or POST forms can update the page or a named frame. Unmarked forms keep native navigation. Direct component and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
+The router handles origin-form paths and search constraints. A parameter stops at a raw dot or slash. See [route matching limits](ROUTING.md#validation-and-limits) before migrating existing patterns. Requests are buffered before multipart parsing. The default request limit is 8 KiB. Streams require a producer pool, and cancellation is cooperative. Marked same-origin links and GET or POST forms can update the page or a named frame. Unmarked forms keep native navigation. [Component edits](HOT.md), changes to registered JavaScript dependencies and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
 
 The [behavioural checks](CONTRIBUTING.md) cover specific starter, package and Cirrus workflows. The broader Remix API remains a development target.
 

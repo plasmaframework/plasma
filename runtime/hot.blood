@@ -35,63 +35,132 @@ priv fn hot_source() -> str {
       old.after(link)
     })
   }
+  // The graph can contain cycles and shared children. A Set iterator sees
+  // newly added members, so each reachable module is visited at most once.
+  const versioned = new Set()
+  const retained = new Map()
+  function reach(paths, edges) {
+    const seen = new Set(paths)
+    for (const path of seen) for (const next of edges.get(path) || []) seen.add(next)
+    return seen
+  }
+  function modules(changes, next, stamp, accept) {
+    const parents = new Map(), children = new Map()
+    function link(graph, path, value) {
+      if (!graph.has(path)) graph.set(path, new Set())
+      graph.get(path).add(value)
+    }
+    // Use both graphs so a removed edge in the same save cannot orphan
+    // a changed child. Only the original trusted entries can accept work.
+    for (const snapshot of [current, next]) {
+      for (const file of snapshot.files) for (const child of file.imports) {
+        link(parents, child, file.path)
+        link(children, file.path, child)
+      }
+    }
+    for (const [path, dependencies] of retained) for (const child of dependencies) {
+      link(parents, child, path)
+      link(children, path, child)
+    }
+    const affected = reach(changes.map(file => file.path), parents)
+    for (const path of affected) versioned.add(path)
+    // Never revert an earlier edit to the browser's original module cache.
+    // Untouched sibling imports keep their URLs. Fall back to versioning the
+    // whole registered branch if a long session would create an oversized URL.
+    const ids = next.files.filter(file => file.kind === 'module')
+      .flatMap((file, index) => versioned.has(file.path) ? [index] : [])
+    const mask = '.' + ids.join('.') + '.'
+    const revision = 'hmr-' + stamp + (mask.length <= 460 ? mask : '')
+    const claimed = new Set()
+    for (const path of affected) {
+      const detail = { path, revision, accept(work) {
+        claimed.add(path)
+        accept(path, work)
+      } }
+      window.dispatchEvent(new CustomEvent('plasma:hot', { detail }))
+    }
+    const covered = reach(claimed, children)
+    if (changes.some(file => file.digest && !covered.has(file.path))) reload = true
+    return children
+  }
   async function update(next) {
-    if (next.build !== current.build) return location.reload()
+    if (next.build !== current.build || next.files.length !== current.files.length)
+      return location.reload()
     const jobs = []
     const owners = []
-    const revision = Date.now() + '-' + ++sequence
+    const changed = []
+    const stamp = Date.now() + '-' + ++sequence
+    function accept(path, work) {
+      failed.delete(path)
+      owners.push(path)
+      jobs.push(work)
+    }
     for (const [index, file] of next.files.entries()) {
       const old = current.files[index]
-      if (!old || old.kind !== file.kind || old.path !== file.path) return location.reload()
+      if (old.kind !== file.kind || old.path !== file.path) return location.reload()
       if (old.digest === file.digest) continue
-      // An editor may briefly remove the target. Wait for readable bytes.
-      if (!file.digest) continue
-      old.digest = file.digest
-      failed.delete(index)
-      const path = file.path
-      const accept = work => {
-        owners.push(index)
-        jobs.push(work)
-      }
-      if (file.kind === 'css') {
+      if (file.kind === 'module') {
+        changed.push(file)
+      } else if (!file.digest) {
+        // Editors can briefly unlink a target before replacing it.
+        continue
+      } else if (file.kind === 'css') {
         for (const link of document.querySelectorAll('link[rel~="stylesheet"][href]')) {
           const url = new URL(link.href)
-          if (url.origin === location.origin && url.pathname === path && !link.disabled)
-            accept(stylesheet(link, revision))
+          if (url.origin === location.origin && url.pathname === file.path && !link.disabled)
+            accept(file.path, stylesheet(link, stamp))
         }
-      } else if (file.kind === 'module') {
-        const before = jobs.length
-        window.dispatchEvent(new CustomEvent('plasma:hot', { detail: { path, revision, accept } }))
-        if (jobs.length === before) reload = true
       } else {
         reload = true
       }
     }
+    const graph = changed.length && modules(changed, next, stamp, accept)
+    current = next
     const results = await Promise.allSettled(jobs)
     for (const [i, result] of results.entries()) if (result.status === 'rejected') {
       failed.add(owners[i])
       console.error('[Plasma] Update failed', result.reason)
       window.dispatchEvent(new CustomEvent('plasma:error', { detail: result.reason }))
     }
+    // An incomplete declaration can hide the old edges. The last working
+    // listeners still own their children until the replacement succeeds.
+    if (graph) {
+      retained.clear()
+      for (const path of reach(failed, graph))
+        if (graph.has(path)) retained.set(path, graph.get(path))
+    }
     if (reload && !failed.size && running) location.reload()
   }
+  let validator = document.currentScript.dataset.plasmaValidator
+  let unchanged = 0
   async function poll() {
     if (!running || request) return
     request = new AbortController()
     const timeout = setTimeout(() => request?.abort(), 5000)
     try {
-      let next
+      let next, tag
       try {
         const response = await fetch('/__plasma/state', {
-          signal: request.signal, cache: 'no-store', mode: 'same-origin', redirect: 'error'
+          signal: request.signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
+          headers: validator ? { 'If-None-Match': validator } : {}
         })
+        if (response.status === 304) {
+          // Reconcile occasionally on filesystems with coarse timestamps.
+          if (++unchanged >= 20) validator = undefined
+          return
+        }
         if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) return
         next = await response.json()
+        tag = response.headers.get('etag')
       } catch {
         // Keep the last good page while a replacement takes over the socket.
         return
       }
-      if (running && typeof next?.build === 'string' && Array.isArray(next.files)) await update(next)
+      if (running && typeof next?.build === 'string' && Array.isArray(next.files)) {
+        await update(next)
+        validator = tag
+        unchanged = 0
+      }
     } finally {
       clearTimeout(timeout)
       request = undefined
