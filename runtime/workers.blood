@@ -1,9 +1,30 @@
 namespace plasma
 
+/// Identifies a request in this worker pool while respond_tracked runs.
+/// A writer may check a peer's ticket before including its queued edit.
+@derive(Copy)
+pub struct Ticket {
+    priv slot: u32,
+    priv id: u64,
+}
+
+pub fn Ticket.local() -> Ticket { Ticket { slot: 0, id: 0 } }
+
+pub fn Ticket.is_local(ticket: Ticket) -> bool { ticket.id == 0 }
+
+priv fn ticket_of(meta: http.RequestMeta) -> Ticket {
+    Ticket { slot: meta.conn_id.slot, id: meta.request_id }
+}
+
 /// Concurrent handlers run on a bounded pool. Check cancelled() before
 /// expensive work or a write, especially after waiting for another resource.
 pub shareable service WorkerApp {
     fn respond(req: Request, cancelled: || -> bool) -> Response
+    /// Optional for servers sharing a writer. Supply each command with its
+    /// ticket, then check stopped for each waiting caller before mutation.
+    fn respond_tracked(req: Request, ticket: Ticket, stopped: |Ticket| -> bool) -> Response {
+        WorkerApp.respond(req, || -> bool { stopped(ticket) })
+    }
     fn chunk(_source: str, _index: u64, _cancelled: || -> bool) -> Chunk { .Abort }
     fn frame(_src: str, _cancelled: || -> bool) -> Result<str, str> { .Err("Unknown frame") }
     fn frame_tree(_src: str, mut _page: Frames, _cancelled: || -> bool) -> Result<(), str> { .Err("Unknown frame") }
@@ -29,7 +50,10 @@ pub struct Workers {
 priv shareable service Pending {
     fn start(meta: http.RequestMeta)
     fn finish(meta: http.RequestMeta)
-    fn cancelled(meta: http.RequestMeta) -> bool
+    fn stopped(job: Ticket) -> bool
+    fn cancelled(meta: http.RequestMeta) -> bool {
+        meta.cancelled || Pending.stopped(ticket_of(meta))
+    }
     fn stop()
 }
 
@@ -49,10 +73,10 @@ priv layer InFlight(move slots: Vec<std.sync.Atomic<u64>>): Pending {
             let _ = slots[slot].compare_exchange(meta.request_id, 0, .AcqRel, .Acquire)
         }
     }
-    fn cancelled(meta: http.RequestMeta) -> bool {
-        let slot = meta.conn_id.slot.to_u64()
-        meta.cancelled || std.tasks.scope_cancelled() || meta.request_id == 0 ||
-            slot >= slots.len() || slots[slot].load(.Acquire) != meta.request_id
+    fn stopped(job: Ticket) -> bool {
+        let slot = job.slot.to_u64()
+        std.tasks.scope_cancelled() || job.is_local() ||
+            slot >= slots.len() || slots[slot].load(.Acquire) != job.id
     }
     fn stop() {
         for i in 0..slots.len() { slots[i].store(0, .Release) }
@@ -61,7 +85,7 @@ priv layer InFlight(move slots: Vec<std.sync.Atomic<u64>>): Pending {
 
 priv layer Active(meta: http.RequestMeta): App needs { WorkerApp, Pending } {
     fn handle(req: Request) -> Response {
-        WorkerApp.respond(req, || -> bool { Pending.cancelled(meta) })
+        WorkerApp.respond_tracked(req, ticket_of(meta), |job: Ticket| -> bool { Pending.stopped(job) })
     }
 }
 
@@ -129,6 +153,13 @@ fn Workers.validate(workers: Workers) -> Result<(), str> {
         return .Err("Expected 1 to 512 in-flight requests and no more workers than requests")
     }
     .Ok(())
+}
+
+/// Allow waiting writers to share a commit without exceeding Blood's
+/// carrier limit, the machine's parallelism or the default admission bound.
+pub fn Workers.available() -> Workers needs { std.tasks.Tasks } {
+    let n = std.num.min<u64>(32, std.num.min<u64>(http.WorkerPool.max_workers(), std.tasks.Tasks.width()))
+    Workers { count: n }
 }
 
 /// Bind a worker-backed IPv4 server. Count zero uses Blood's automatic

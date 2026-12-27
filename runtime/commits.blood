@@ -1,0 +1,119 @@
+/// Coalesce commands already waiting on a single writer. All submitters
+/// must use the same store and batch function. Keep every caller-specific
+/// value, including authorisation and cancellation, in its command.
+namespace plasma
+
+priv struct CommitState<T, U> {
+    outstanding: u64 = 0,
+    writing: bool = false,
+    owner: Option<u64> = .None,
+    ids: Vec<u64> = [],
+    waiting: Vec<T> = [],
+    signals: Vec<std.sync.Shared<std.sync.Latch>> = Vec.new_linear<std.sync.Shared<std.sync.Latch>>(),
+    replies: Map<u64, Result<U, str>>,
+}
+
+pub struct CommitQueue<T, U> {
+    priv limit: u64,
+    priv state: std.sync.Mutex<CommitState<T, U>>,
+}
+
+pub fn CommitQueue.new<T: std.Portable, U: std.Portable>(limit: u64 = 32) -> CommitQueue<T, U> {
+    CommitQueue<T, U> { limit, state: std.sync.Mutex.new<CommitState<T, U>>(CommitState<T, U> { replies: Map.new() }) }
+}
+
+pub fn CommitQueue.close<T: std.Portable, U: std.Portable>(move queue: CommitQueue<T, U>) {
+    let CommitQueue { state, .. } = move queue
+    let CommitState { signals, .. } = std.sync.Mutex.into_inner<CommitState<T, U>>(move state)
+    for signal in move signals { signal.release() }
+}
+
+priv fn notify_writer(move signal: std.sync.Shared<std.sync.Latch>) {
+    std.sync.Shared.with<std.sync.Latch, ()>(signal) { ready => ready.count_down() }
+    signal.release()
+}
+
+priv enum WorkTurn<T, U> {
+    Ready(Result<U, str>),
+    Lead { ids: Vec<u64>, batch: Vec<T>, signals: Vec<std.sync.Shared<std.sync.Latch>> },
+}
+
+priv fn enqueue<T: std.Clone, U>(mut state: CommitState<T, U>, limit: u64, id: u64, command: T)
+    -> Result<Option<std.sync.Shared<std.sync.Latch>>, str> {
+    if state.owner == .Some(std.tasks.job_id()) { return .Err("Recursive commit") }
+    if state.outstanding >= limit { return .Err("Commit queue full") }
+    state.outstanding += 1
+    state.ids.push(id)
+    state.waiting.push(command.clone())
+    if !state.writing {
+        state.writing = true
+        return .Ok(.None)
+    }
+    let signal = std.sync.Shared.new<std.sync.Latch>(std.sync.Latch.new(1))
+    state.signals.push_linear(signal.share())
+    .Ok(.Some(move signal))
+}
+
+/// Join an existing batch without running the callback for every command.
+/// Run immediately when idle. While busy, park on a one-shot signal. The
+/// last writer wakes one successor to take the entire waiting batch in
+/// submission order. Every other worker wakes only when its result is ready.
+/// The callback owns the transaction and must return one result per item in
+/// order after a successful commit. An error reaches every member of the batch.
+pub fn CommitQueue.submit<T: std.Portable + std.Clone + std.Storable, U: std.Portable + std.Clone + std.Storable>(
+    queue: CommitQueue<T, U>, command: T, work: |[T]| -> Result<Vec<U>, str> from {},
+) -> Result<U, str> {
+    let limit = queue.limit
+    let id = std.sync.next_unique_id()
+    let admitted = std.sync.Mutex.with<CommitState<T, U>, Result<Option<std.sync.Shared<std.sync.Latch>>, str>>(queue.state) { mut state =>
+        enqueue(mut state, limit, id, command)
+    }
+    match move admitted {
+        .Err(message) => return .Err(message),
+        .Ok(.None) => (),
+        .Ok(.Some(signal)) => {
+            std.sync.Shared.with<std.sync.Latch, ()>(signal) { ready => ready.wait() }
+            signal.release()
+        },
+    }
+    let turn = std.sync.Mutex.with<CommitState<T, U>, WorkTurn<T, U>>(queue.state) { mut state =>
+        if state.replies.remove(id) is .Some(reply) {
+            state.outstanding -= 1
+            return .Ready(reply.clone())
+        }
+        state.owner = .Some(std.tasks.job_id())
+        .Lead {
+            ids: std.mem.replace(mut state.ids, []),
+            batch: std.mem.replace(mut state.waiting, []),
+            signals: std.mem.replace(mut state.signals, Vec.new_linear<std.sync.Shared<std.sync.Latch>>()),
+        }
+    }
+    match move turn {
+        .Ready(reply) => move reply,
+        .Lead { ids, batch, signals } => {
+            let replies = work(batch)
+            let (current, next) = std.sync.Mutex.with<CommitState<T, U>, (Result<U, str>, Option<std.sync.Shared<std.sync.Latch>>)>(queue.state) { mut state =>
+                let own: Result<U, str> = .Err("Missing commit result")
+                for i in 0..ids.len() {
+                    let result: Result<U, str> = match replies {
+                        .Ok(rows) if rows.len() == ids.len() => .Ok(rows[i].clone()),
+                        .Ok(_) => .Err("Wrong number of commit results"),
+                        .Err(message) => .Err(message.clone()),
+                    }
+                    if ids[i] == id { own = move result }
+                    else { let _ = state.replies.put(ids[i], move result) }
+                }
+                state.outstanding -= 1
+                state.owner = .None
+                state.writing = !state.waiting.is_empty()
+                (move own, (try state.signals.pop_linear()).ok())
+            }
+            match move next {
+                .None => (),
+                .Some(signal) => notify_writer(move signal),
+            }
+            for signal in move signals { notify_writer(move signal) }
+            move current
+        },
+    }
+}

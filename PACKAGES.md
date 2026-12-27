@@ -64,6 +64,16 @@ Use `open_with` to pass `plasma.sqlite.Options`. The defaults are a 5,000 ms bus
 
 Cirrus loads its 7,305 historical observations once per open archive. Restart after correcting that dataset. Journal reads and writes still use SQLite on every request. In production, the application also prepares the saved forecast cards and their JSON once per catalogue. Live forecasts follow the provider cache, and development reloads the templates.
 
+### Share a commit across waiting writers
+
+[Cirrus](cirrus/notes.blood) uses `plasma.CommitQueue` for concurrent edits to one journal. One worker can submit immediately. While it commits, the next edits wait together. A single successor takes them in submission order. There is no timer. A completed caller collects its own result without taking the database lock again.
+
+Use one bounded queue per store and submit the same operation from every worker. The default limit is 32 outstanding commands, including uncollected replies. A full queue or a recursive submission returns an error. The selected callback runs once for the whole batch. Include every request-specific value in the command, recheck the caller’s rights and `stopped(ticket)` inside the transaction, and return one result per command in order. A stale revision can return its own conflict. A failed transaction returns an error to every member. The queue never retries a write. Close it after the workers finish.
+
+`WorkerApp.respond_tracked` supplies a ticket and a check that works for other requests in the same server. Implement `respond` for local calls. Applications that only implement `respond` keep their usual cancellation callback. `Workers.available()` limits the pool to the available parallelism, Blood’s worker limit and the default admission bound.
+
+### Statement results
+
 | Method | Result on success |
 | --- | --- |
 | `execute(sql, params)` | Number of rows directly changed |

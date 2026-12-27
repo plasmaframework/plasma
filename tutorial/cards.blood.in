@@ -21,7 +21,7 @@ fn close(move state: Weather) {
 
 fn routes() -> plasma.Router { page_routes() }
 
-fn action(state: Weather, req: plasma.Request, _cancelled: || -> bool) -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
+fn action(state: Weather, req: plasma.Request, _ticket: plasma.Ticket, _stopped: |plasma.Ticket| -> bool) -> plasma.Response needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
     let model = forecast_model(state.forecasts, req)
     show_page(req, model, state.templates, state.dev)
 }

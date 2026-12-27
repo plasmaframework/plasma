@@ -1,0 +1,64 @@
+namespace plasma
+
+test "commit queue bounds, errors and wrong result counts leave it reusable" {
+    let deny = CommitQueue.new<u64, str>(0)
+    defer deny.close()
+    assert deny.submit(7, |_items: [u64]| -> Result<Vec<str>, str> { .Ok(["unexpected"]) }) == .Err("Commit queue full")
+    let queue = CommitQueue.new<u64, str>()
+    defer queue.close()
+    assert queue.submit(8, |_items: [u64]| -> Result<Vec<str>, str> { .Err("rollback") }) == .Err("rollback")
+    assert queue.submit(9, |_items: [u64]| -> Result<Vec<str>, str> { .Ok([]) }) == .Err("Wrong number of commit results")
+    let result = queue.submit(10) { items =>
+        let nested = queue.submit(11, |_also: [u64]| -> Result<Vec<str>, str> { .Ok(["unexpected"]) })
+        if nested != .Err("Recursive commit") { return .Err("nested callback ran") }
+        .Ok(["Saved ${items[0]}"])
+    }
+    assert result == .Ok("Saved 10")
+}
+
+priv fn commit_probe(queue: CommitQueue<u64, str>, id: u64, start: std.sync.Latch, finish: std.sync.Latch)
+    -> Result<str, str> {
+    queue.submit(id) { jobs =>
+        if jobs[0] == 1 {
+            start.count_down()
+            if !finish.wait_timeout(std.time.seconds(10)) { return .Err("writer timeout") }
+        }
+        let rows: Vec<str> = []
+        for i in 0..jobs.len { rows.push("${jobs[i]}/${jobs.len}") }
+        .Ok(move rows)
+    }
+}
+
+test "commit queue hands one batch to a successor and returns each caller its own result" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        if std.tasks.Tasks.carrier_limit() < 4 { return }
+        let queue = CommitQueue.new<u64, str>(3)
+        defer queue.close()
+        let start = std.sync.Latch.new(1)
+        let finish = std.sync.Latch.new(1)
+        scope {
+            let first = fork { commit_probe(queue, 1, start, finish) }
+            assert start.wait_timeout(std.time.seconds(5))
+            let second = fork { commit_probe(queue, 2, start, finish) }
+            let third = fork { commit_probe(queue, 3, start, finish) }
+            let deadline = std.sys.Clock.now() + 5_000_000_000
+            let queued = false
+            while !queued && std.sys.Clock.now() < deadline {
+                queued = std.sync.Mutex.with<CommitState<u64, str>, bool>(queue.state) { mut state =>
+                    state.waiting.len() == 2
+                }
+                if !queued { std.tasks.fiber_yield() }
+            }
+            let fourth = if queued { commit_probe(queue, 4, start, finish) } else { Result<str, str>.Err("timeout") }
+            finish.count_down()
+            let one = std.tasks.Task.join_ok<Result<str, str>>(move first)
+            let two = std.tasks.Task.join_ok<Result<str, str>>(move second)
+            let three = std.tasks.Task.join_ok<Result<str, str>>(move third)
+            assert one == .Ok("1/1")
+            assert two == .Ok("2/2")
+            assert three == .Ok("3/2")
+            assert fourth == .Err("Commit queue full")
+        }
+        assert commit_probe(queue, 5, start, finish) == .Ok("5/1")
+    }
+}

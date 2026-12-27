@@ -239,14 +239,28 @@ pub fn Archive.change(
 ) -> Result<std.json.Value, str> needs { std.sys.Fs, std.sys.Clock } {
     if !valid_day(day) || version < 0 || body == .Some("") { return .Err("Invalid note") }
     archive.db.transaction_immediate() { mut db =>
-        let date = plasma.sqlite.Value.Text(day.clone())
-        let rev = plasma.sqlite.Value.Int(version)
-        let changed = match body {
-            .None => db.execute(DELETE_NOTE, [date, rev])?
-            .Some(text) if version == 0 => db.execute(CREATE_NOTE, [date, .Text(text.clone())])?
-            .Some(text) => db.execute(EDIT_NOTE, [.Text(text.clone()), date, rev])?
-        }
-        if changed != 1 { return .Err(NOTE_CONFLICT) }
-        one(mut db, RECORD, [.Text(day.clone())])
+        let result = apply_note(mut db, day, body, version)?
+        let .Some(row) = move result else { return .Err(NOTE_CONFLICT) }
+        .Ok(move row)
     }
+}
+
+// A stale version is an ordinary no-op. A database fault aborts the
+// surrounding transaction before any provisional row can leave it.
+fn apply_note(
+    mut db: plasma.sqlite.Database,
+    day: str,
+    body: Option<str>,
+    version: i64,
+) -> Result<Option<std.json.Value>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let date = plasma.sqlite.Value.Text(day.clone())
+    let rev = plasma.sqlite.Value.Int(version)
+    let changed = match body {
+        .None => db.execute(DELETE_NOTE, [date, rev])?
+        .Some(text) if version == 0 => db.execute(CREATE_NOTE, [date, .Text(text.clone())])?
+        .Some(text) => db.execute(EDIT_NOTE, [.Text(text.clone()), date, rev])?
+    }
+    if changed == 0 { return .Ok(.None) }
+    if changed != 1 { return .Err("Ambiguous note") }
+    .Ok(.Some(one(mut db, RECORD, [.Text(day.clone())])?))
 }

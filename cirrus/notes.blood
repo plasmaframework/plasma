@@ -1,11 +1,5 @@
 namespace cirrus
 
-struct Edit {
-    day: str,
-    body: Option<str>,
-    version: i64,
-}
-
 /// Match JavaScript String.trim, counting Unicode scalars rather than UTF-8 bytes.
 /// Keep internal spaces intact, including the ones before the final non-space.
 fn note_text(raw: str) -> Option<str> {
@@ -37,13 +31,18 @@ fn parse_edit(data: std.json.Value, deleting: bool) -> Option<Edit> {
     .Some(Edit { day, version, body: .Some(text) })
 }
 
-fn notes(mut archive: Archive, req: plasma.Request) -> plasma.Response needs { std.sys.Fs, std.sys.Clock } {
+fn notes(state: Weather, req: plasma.Request, ticket: plasma.Ticket, stopped: |plasma.Ticket| -> bool)
+    -> plasma.Response needs { std.sys.Fs, std.sys.Clock } {
+    if stopped(ticket) { return plasma.text("Cancelled", 503) }
     if req.method == "GET" || req.method == "HEAD" {
         let day = req.query("day") ?? ""
         if !valid_day(day) { return plasma.error(400, "Invalid date") }
-        return match archive.read(day) {
-            .Ok(row) => plasma.json(row),
-            .Err(_) => plasma.error(500, "Cannot read the note"),
+        return std.sync.Mutex.with<Archive, plasma.Response>(state.archive) { mut archive =>
+            if stopped(ticket) { return plasma.text("Cancelled", 503) }
+            match archive.read(day) {
+                .Ok(row) => plasma.json(row),
+                .Err(_) => plasma.error(500, "Cannot read the note"),
+            }
         }
     }
     if req.header("sec-fetch-site") == .Some("cross-site") {
@@ -62,9 +61,52 @@ fn notes(mut archive: Archive, req: plasma.Request) -> plasma.Response needs { s
     let .Some(edit) = parse_edit(data, req.method == "DELETE") else {
         return plasma.error(400, "Invalid note")
     }
-    match archive.change(edit.day, edit.body, edit.version) {
-        .Ok(row) => plasma.json(row),
-        .Err(e) if e == NOTE_CONFLICT => plasma.error(409, NOTE_CONFLICT),
-        .Err(_) => plasma.error(500, "Cannot save the note"),
+    match submit(state, move edit, ticket, stopped) {
+        .Changed(row) => plasma.json(row),
+        .Conflict => plasma.error(409, NOTE_CONFLICT),
+        .Cancelled => plasma.text("Cancelled", 503),
+        .Failed => plasma.error(500, "Cannot save the note"),
+    }
+}
+
+priv fn submit(state: Weather, move edit: Edit, ticket: plasma.Ticket, stopped: |plasma.Ticket| -> bool)
+    -> Saved needs { std.sys.Fs, std.sys.Clock } {
+    // Local fetches only have their own cancellation predicate.
+    if ticket.is_local() {
+        return std.sync.Mutex.with<Archive, Saved>(state.archive) { mut archive =>
+            if stopped(ticket) { return .Cancelled }
+            match archive.change(edit.day, edit.body, edit.version) {
+                .Ok(row) => .Changed(row.clone()),
+                .Err(message) if message == NOTE_CONFLICT => .Conflict,
+                .Err(_) => .Failed,
+            }
+        }
+    }
+    let command = Waiting { ticket, edit: move edit }
+    let result = state.journal.submit(command) { batch =>
+        std.sync.Mutex.with<Archive, Result<Vec<Saved>, str>>(state.archive) { mut archive =>
+            save_group(mut archive, batch, stopped)
+        }
+    }
+    match move result { .Ok(value) => move value, .Err(_) => .Failed }
+}
+
+fn save_group(mut archive: Archive, batch: [Waiting], stopped: |plasma.Ticket| -> bool)
+    -> Result<Vec<Saved>, str> needs { std.sys.Fs, std.sys.Clock } {
+    archive.db.transaction_immediate() { mut db =>
+        // Recheck after BEGIN IMMEDIATE, which can block on another writer.
+        let rows: Vec<Saved> = Vec.with_capacity(batch.len)
+        for i in 0..batch.len {
+            if stopped(batch[i].ticket) {
+                rows.push(.Cancelled)
+                continue
+            }
+            let edit = batch[i].edit
+            match apply_note(mut db, edit.day, edit.body, edit.version)? {
+                .Some(row) => rows.push(.Changed(row.clone())),
+                .None => rows.push(.Conflict),
+            }
+        }
+        .Ok(move rows)
     }
 }

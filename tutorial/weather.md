@@ -197,7 +197,7 @@ Open the same historical day in two tabs. In the first, save **Rain after lunch*
 
 <!-- screenshot conflict -->
 
-Trace the write from `cirrus/controller.blood` through `cirrus/notes.blood` into `Archive.change`. The client sends the version it read. The database compares that version in the write and returns the fresh record in the same transaction. A competing update receives HTTP 409. Deleting clears the body and preserves the last internal revision, so an old tab cannot edit a replacement note.
+Trace the write from `cirrus/controller.blood` through `cirrus/notes.blood` into `apply_note` in `cirrus/archive.blood`. The client sends the version it read. The database compares that version in the write and returns the fresh record in the same transaction. Under load, `plasma.CommitQueue` lets edits already waiting for the archive share one durable commit. Each edit has its own version check and a cancelled request is skipped. A database error rolls back that group and no successful response leaves before commit. A competing update receives HTTP 409. Deleting clears the body and preserves the last internal revision, so an old tab cannot edit a replacement note.
 
 The journal and forecast cache have separate locks. A slow forecast leaves the database available for another worker to save a note. The handler checks `cancelled()` after waiting for the database. Once a transaction has started it can finish even if the browser disconnects.
 

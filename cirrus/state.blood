@@ -1,10 +1,24 @@
 namespace cirrus
 
+struct Edit {
+    day: str,
+    body: Option<str>,
+    version: i64,
+}
+
+struct Waiting {
+    ticket: plasma.Ticket,
+    edit: Edit,
+}
+
+enum Saved { Changed(std.json.Value), Conflict, Cancelled, Failed }
+
 struct Weather {
     forecasts: Forecasts,
     templates: cirrus.cards.Templates,
     dev: bool,
     archive: std.sync.Mutex<Archive>,
+    journal: plasma.CommitQueue<Waiting, Saved>,
 }
 
 fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
@@ -21,11 +35,16 @@ fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.s
             return .Err(e.clone())
         },
     }
-    .Ok(Weather { forecasts: move forecasts, templates, dev, archive: std.sync.Mutex.new<Archive>(move archive) })
+    .Ok(Weather {
+        forecasts: move forecasts, templates, dev,
+        archive: std.sync.Mutex.new<Archive>(move archive),
+        journal: plasma.CommitQueue.new<Waiting, Saved>(),
+    })
 }
 
 fn close(move state: Weather) needs { std.sys.Fs } {
-    let Weather { forecasts, archive, .. } = move state
+    let Weather { forecasts, archive, journal, .. } = move state
+    journal.close()
     Forecasts.close(move forecasts)
     Archive.close(std.sync.Mutex.into_inner<Archive>(move archive))
 }

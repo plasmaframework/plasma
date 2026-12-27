@@ -6,7 +6,11 @@ layer Application(move state: Weather): plasma.WorkerApp needs { std.sys.Fs, std
     defer close(move state)
 
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
-        action(state, req, cancelled)
+        action(state, req, plasma.Ticket.local(), |_job: plasma.Ticket| -> bool { cancelled() })
+    }
+
+    fn respond_tracked(req: plasma.Request, ticket: plasma.Ticket, stopped: |plasma.Ticket| -> bool) -> plasma.Response {
+        action(state, req, ticket, stopped)
     }
 }
 
@@ -15,7 +19,7 @@ fn run() -> Result<(), str>
     let options = plasma.ServerOptions.from_env()?
     let state = Weather.load()?
     provide { Application(move state) } {
-        plasma.serve_concurrent(routes(), "Cirrus", options.host, options.port)
+        plasma.serve_concurrent(routes(), "Cirrus", options.host, options.port, plasma.Workers.available())
     }
 }
 

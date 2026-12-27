@@ -20,3 +20,66 @@ test "weather revisions reject fractions, strings and out-of-range numbers" {
     assert parse_edit(good, true).is_some()
     assert parse_edit(good, false).is_none()
 }
+
+priv fn queued(day: str, version: i64, body: Option<str>) -> Waiting {
+    Waiting { ticket: plasma.Ticket.local(), edit: Edit { day: day.clone(), version, body: body.clone() } }
+}
+
+test "a shared commit orders edits, skips cancellations and isolates conflicts" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let batch = [
+            queued(FIRST, 0, .Some("first")),
+            queued(FIRST, 0, .Some("stale")),
+            queued(FIRST, 1, .Some("cancelled")),
+            queued(LAST, 0, .Some("another day")),
+            queued(FIRST, 1, .Some("second")),
+            queued(FIRST, 2, .None),
+            queued(FIRST, 0, .Some("third")),
+            queued(FIRST, 2, .Some("stale after delete")),
+        ]
+        let calls = std.sync.Atomic.new<u64>(0)
+        let saved = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool {
+            calls.fetch_add(1, .Relaxed) == 2
+        }))?
+        assert saved.len() == batch.len()
+        let .Changed(a) = saved[0] else { assert false; return }
+        assert a.get("body")?.as_str() == .Some("first")
+        assert a.get("version")?.as_i64() == .Some(1)
+        assert saved[1] is .Conflict && saved[2] is .Cancelled
+        assert saved[3] is .Changed && saved[4] is .Changed
+        let .Changed(cleared) = saved[5] else { assert false; return }
+        assert cleared.get("version")?.as_i64() == .Some(0)
+        assert saved[6] is .Changed && saved[7] is .Conflict
+        let row = expect_archive(archive.read(FIRST))?
+        assert row.get("body")?.as_str() == .Some("third")
+        assert row.get("version")?.as_i64() == .Some(3)
+        assert expect_archive(archive.read(LAST))?.get("body")?.as_str() == .Some("another day")
+        assert !archive.db.is_in_transaction()
+    }
+}
+
+test "a readback error rolls back every provisional result in a shared commit" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let _ = expect_archive(archive.db.execute("""
+CREATE TRIGGER unreadable AFTER INSERT ON notes WHEN NEW.body='last' BEGIN
+    UPDATE notes SET body=X'FF' WHERE day=NEW.day;
+END;
+""", []))?
+        let batch = [queued(FIRST, 0, .Some("first")), queued(LAST, 0, .Some("last"))]
+        let saved = save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false })
+        assert saved.is_err()
+        assert !archive.db.is_in_transaction()
+        for day in [FIRST, LAST] {
+            assert expect_archive(archive.read(day))?.get("version")?.as_i64() == .Some(0)
+        }
+        let _ = expect_archive(archive.db.execute("DROP TRIGGER unreadable", []))?
+        let retry = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false }))?
+        assert retry.len() == 2 && retry[0] is .Changed && retry[1] is .Changed
+    }
+}
