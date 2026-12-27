@@ -12,11 +12,13 @@ Locate the router and the layer implementing `plasma.WorkerApp` or `plasma.App` 
 
 Use `/items/:id(.:format)` for optional extensions. An unescaped dot ends a capture. Keep optional separators inside their group. Use `routes.href` with named parameters and optional ordered search pairs. Test matching, the generated URL, a wrong method and a missing parameter. For a static file, register a fixed path with `routes.asset`. Use `plasma.FileOptions { cache_control: "no-cache" }` only for resources suitable for browser storage. Keep personalised data private.
 
+For collections, `routes.resources("/items", "items")` includes a member ID. For a singleton, use `routes.resource("/profile", "profile")`. Restrict the exposed actions with the `only` field of `plasma.ResourceOptions` and implement the selected action names in your handler. Updates use PUT. Browser forms can use a separate POST action. Check `routes.validate()` after registration. To combine two pattern strings and their search constraints before registering, use `plasma.join_patterns`.
+
 For a partial page, mark the link or form with `data-plasma-nav` and `data-plasma-target`. Return the fragment for the matching `req.frame_target()` and a full document for ordinary visits. Include both `X-Plasma-Frame` and `X-Plasma-Target` in `Vary`. Keep navigation optional. Test a 422, Back, and the form without JavaScript.
 
 ## One route at a time
 
-In the default starter, add `routes.add("GET", "/health", "health")` inside `router()`. Inside `Welcome.respond`, before rendering the greeting, add `if req.route == "health" { return plasma.text("ok") }`. Keep the original routes. A test in `app/health_tests.blood` can exercise the dispatcher without a socket.
+In the default starter, add `routes.add("GET", "/health", "health")` inside `router()`. Inside `Welcome.respond`, before rendering the greeting, add `if req.route == "health" { return plasma.text("ok") }`. Keep the original routes. Save these tests as `app/health_tests.blood`. The first exercises the dispatcher without a socket. The second checks links on its own router.
 
 ```blood
 namespace app
@@ -30,12 +32,25 @@ test "the health endpoint accepts reads only" {
         assert routes.fetch(plasma.Request.new("GET", "/health/missing")).status == 404
     }
 }
+
+test "collection links require a member key" {
+    let inventory = plasma.Router.new()
+    let options = plasma.ResourceOptions { only: .Some(["index", "show"]) }
+    inventory.resources("/items", "items", options)
+    assert inventory.validate().is_ok()
+    let args = [plasma.Param { name: "id", value: "north/3" }]
+    assert inventory.href("items.show", args) == .Some("/items/north%2F3")
+    assert inventory.href("items.show", []).is_none()
+    assert inventory.href("items.index", []) == .Some("/items")
+    assert inventory.href("items.create", []).is_none()
+}
 ```
 
 Run `plasma test`. For dynamic routes, read `req.param("id")` and `req.query("q")`. Generate URLs with `routes.href` and named `plasma.Param` values. Give each page its own URL and verify a direct load.
 
 ## Rendering and actions
 
+- For an enhanced control, serve the module the page uses with `req.controls_script()`, `req.dialogs_script()` or `req.listbox_script()`. Keep native labels, keyboard access and an ordinary form for edits. Test Tab and Shift+Tab at the edges. Dispose the controller when the owning element leaves the page.
 - Return `plasma.json(value)` for `std.Json` data. For HTML, bind user values with `HtmlFields.text` or `plasma.escape_html`. Reserve `trusted` for safe rendered markup. Finish a whole document with `plasma.html(plasma.render_document(move page))`.
 - Inside a group named `items`, `items.form("/:id/edit", "edit")` registers `items.edit.index` for GET and `items.edit.action` for POST. Use ordinary HTML forms. A URL-encoded POST works with browser JavaScript disabled.
 - Read `req.form_data()`. Use `required`, `optional`, `integer` and `choice`. Keep submitted values and show field issues with status 422. After a successful write return `routes.redirect("items.show", params, 303)` for a registered destination.

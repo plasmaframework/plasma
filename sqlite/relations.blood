@@ -166,7 +166,6 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
     let names: Vec<str> = []
     let selection = relation_selection(target, table, relation.page.select, mut names)?
     let order = list_order(target, table, relation.page)?
-    let sql = "SELECT * FROM (SELECT $selection$column AS k, ROW_NUMBER() OVER (PARTITION BY typeof($column), $column COLLATE BINARY $order) AS rn FROM main.$table WHERE ("
     let params: Vec<Value> = []
     let texts: Vec<Value> = []
     let keys: Vec<str> = []
@@ -186,8 +185,23 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
         }
         keys.push(move key)
     }
-    if !params.is_empty() { add_key_set(mut sql, column, "integer", params.len()) }
-    if !texts.is_empty() {
+    let distinct = params.len() + texts.len()
+    // A single partition needs no window. Keep the same decoder shape,
+    // including the unused trailing rank slot, and exact key semantics.
+    let sql = if distinct == 1 {
+        "SELECT $selection$column AS k, NULL AS rn FROM main.$table WHERE ("
+    } else {
+        "SELECT * FROM (SELECT $selection$column AS k, ROW_NUMBER() OVER (PARTITION BY typeof($column), $column COLLATE BINARY $order) AS rn FROM main.$table WHERE ("
+    }
+    if distinct == 1 {
+        if !params.is_empty() {
+            sql.push("$column = ? AND typeof($column) = 'integer'")
+        } else {
+            sql.push("$column COLLATE BINARY = ? AND typeof($column) = 'text'")
+            for item in texts { params.push(item.clone()) }
+        }
+    } else if !params.is_empty() { add_key_set(mut sql, column, "integer", params.len()) }
+    if distinct != 1 && !texts.is_empty() {
         if !params.is_empty() { sql.push(" OR ") }
         add_key_set(mut sql, column, "text", texts.len())
         for item in move texts { params.push(move item) }
@@ -196,12 +210,18 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
     sql.push(")")
     list_filters(target, table, relation.page.filter, relation.page.predicates, mut sql, mut params, false)?
     if any && relation.page.limit != 0 {
-        // Subtract the offset so the last page cannot overflow i64.
-        sql.push(") AS ranked WHERE rn > ? AND rn - ? <= ? ORDER BY rn LIMIT 10001")
         let count = if relation.kind == .HasMany { relation.page.limit.to_i64() } else { 1i64 }
-        params.push(.Int(relation.page.offset.to_i64()))
-        params.push(.Int(relation.page.offset.to_i64()))
-        params.push(.Int(count))
+        if distinct == 1 {
+            sql.push(" $order LIMIT ? OFFSET ?")
+            params.push(.Int(count))
+            params.push(.Int(relation.page.offset.to_i64()))
+        } else {
+            // Subtract the offset so the last page cannot overflow i64.
+            sql.push(") AS ranked WHERE rn > ? AND rn - ? <= ? ORDER BY rn LIMIT 10001")
+            params.push(.Int(relation.page.offset.to_i64()))
+            params.push(.Int(relation.page.offset.to_i64()))
+            params.push(.Int(count))
+        }
         collect_links(mut db, sql, params, names, mut groups, mut allowance)?
     }
     let out: Vec<Vec<Row>> = Vec.with_capacity(rows.len)

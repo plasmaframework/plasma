@@ -331,3 +331,67 @@ test "direct relations stop at the field limit before decoding later rows" {
         assert bytes.len() == 2 && bytes[1] == 4 && !db.is_in_transaction()
     }
 }
+
+test "direct relations page a single exact key once across repeated and null positions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE folder(id INTEGER PRIMARY KEY, name TEXT)", []))?
+        let _ = expect(db.execute("CREATE TABLE message(id INTEGER PRIMARY KEY, folder TEXT COLLATE NOCASE, rn INTEGER, k INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO folder VALUES(1,'inbox'), (2,NULL), (3,'inbox')", []))?
+        let _ = expect(db.execute("INSERT INTO message VALUES(10,'INBOX',50,0),(11,'inbox',40,1),(12,'inbox',30,0),(13,'inbox',20,0),(14,'inbox',20,0),(15,'inbox',10,0)", []))?
+        let p = expect(db.inspect_table("folder"))?.get()?
+        let t = expect(db.inspect_table("message"))?.get()?
+        let batch = expect(db.find_many(p, FindMany { order_by: [("id", .Asc)] }))?
+        let r = Relation {
+            kind: .HasMany, foreign_key: "folder", target_key: "name",
+            page: FindMany {
+                filter: [("k", .Int(0))], predicates: [("rn", .Gte(.Int(20)))],
+                order_by: [("rn", .Desc), ("id", .Desc)], offset: 1, limit: 3,
+                select: .Aliases([("k", "id"), ("rn", "k"), ("c0", "rn")]),
+            },
+        }
+        let groups = expect(db.related(p, batch, t, r))?
+        assert groups.len() == 3 && groups[0].len() == 2 && groups[1].is_empty() && groups[2].len() == 2
+        for i in [0u64, 2u64] {
+            let item = groups[i][0]
+            assert item.columns[0] == "k" && item.columns[1] == "rn" && item.columns[2] == "c0"
+            assert item.values[0].as_i64() == .Some(14) && item.values[1].as_i64() == .Some(0)
+            assert item.values[2].as_i64() == .Some(20) && groups[i][1].values[0].as_i64() == .Some(13)
+        }
+        r.kind = .HasOne
+        let first = expect(db.related(p, batch, t, r))?
+        assert first[0].len() == 1 && first[1].is_empty() && first[2].len() == 1
+        assert first[2][0].values[0].as_i64() == .Some(14)
+        r.page.limit = 0
+        let none = expect(db.related(p, batch, t, r))?
+        assert none.len() == 3 && none[0].is_empty() && none[1].is_empty() && none[2].is_empty()
+        r.page.filter = [("missing", .Int(1))]
+        assert db.related(p, batch, t, r) is .Err("Unknown list column")
+    }
+}
+
+test "direct relations bound single integer pages and ignore text with the same spelling" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE owner(id INTEGER PRIMARY KEY)", []))?
+        let _ = expect(db.execute("CREATE TABLE note(id INTEGER PRIMARY KEY, owner)", []))?
+        let _ = expect(db.execute("INSERT INTO owner VALUES(37)", []))?
+        let _ = expect(db.execute("INSERT INTO note VALUES(1,'37'), (2,37.0), (3,37)", []))?
+        let p = expect(db.inspect_table("owner"))?.get()?
+        let t = expect(db.inspect_table("note"))?.get()?
+        let batch = expect(db.find_many(p, FindMany { order_by: [("id", .Asc)] }))?
+        let r = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], limit: 1000, offset: std.i64.MAX.to_u64() },
+        }
+        let end = expect(db.related(p, batch, t, r))?
+        assert end.len() == 1 && end[0].is_empty()
+        r.page.offset += 1
+        assert db.related(p, batch, t, r) is .Err("List offset exceeds SQLite integer range")
+        r.page.offset = 0
+        let matches = expect(db.related(p, batch, t, r))?
+        assert matches.len() == 1 && matches[0].len() == 1 && matches[0][0].values[0].as_i64() == .Some(3)
+    }
+}

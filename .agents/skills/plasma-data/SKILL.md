@@ -13,13 +13,17 @@ Check the entry package’s `package.blood`, `workspace.blood` and `package.lock
 - For HTTP, provide `plasma.client.Live` at the app boundary. Build a `plasma.client.Request`, set reasonable `timeout_ms` and `max_response_bytes`, then call `plasma.client.fetch`. Handle transport errors separately from unsuccessful HTTP responses. Check `reply.ok()` before decoding.
 - For SQLite, open a private path outside public assets. Bind values with `?` placeholders and `plasma.sqlite.Value` variants. Use `execute`, `one` or `query`. Close the linear connection exactly once. A transaction callback commits on `.Ok` and rolls back on `.Err`. Check the affected row count when matching a version for an edit.
 
+After migrating, inspect the table again with `db.inspect_table(name)`. For one row, use `db.create(table, values)`, `db.update_by_key(table, key, changes)` or `db.delete_by_key(table, key)`. Use the complete declared primary key. With a composite key, pass a `plasma.sqlite.Key.Named` containing each field once. Keep authorisation and version checks in the transaction. A key identifies a row and says nothing about the caller. Creation and update return the statement row before any `AFTER` triggers. A missing update is an error. A missing delete returns `.Ok(false)`.
+
+For lists, specify a stable order and end it with a unique column or key. Use `db.related` or `db.related_nested` to load one or two levels. Keep pages small. Each parent gets its own page and repeated parents count towards the result budget.
+
 For versioned documents, call `db.install_revisions()` during setup. Save with `db.save_document(collection, id, expected, body, metadata)` using JSON strings and zero for a new document. Keep the expected revision attached to the edit. Return the current snapshot with status 409 on a conflict. Restore a retained revision by copying it to a new one. A surrounding immediate transaction can combine a save with updates to application tables.
 
 For browser editing, serve `req.drafts_script()` and accept `req.json_action<T>()` in a direct POST. Set both the router and the action limit if the document can exceed 8 KiB. A same-origin check alone does not establish identity. The optional local draft journal stores unencrypted copies on the current device. Exercise stale writes from two tabs and reopen the database in tests.
 
 ## Exercise both packages locally
 
-In a starter with both flags, save this as `app/import_tests.blood` and run `plasma test`. The test uses a fake service and an in-memory database.
+In a starter with both flags, save this as `app/import_tests.blood` and run `plasma test`. The tests use a fake service and in-memory databases.
 
 ```blood
 namespace app
@@ -43,6 +47,24 @@ test "only save a successful reply" {
         }
         let .Ok(rows) = db.query("SELECT name FROM tracks", []) else { assert false; return }
         assert rows.len() == 1 && rows[0].get("name").get()?.as_str() == .Some("A & B")
+    }
+}
+
+test "create and edit one track" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
+        defer plasma.sqlite.Database.close(move db)
+        assert db.execute("CREATE TABLE tracks(id INTEGER PRIMARY KEY, title TEXT UNIQUE)", []).is_ok()
+        let .Ok(.Some(tracks)) = db.inspect_table("tracks") else { assert false; return }
+        let .Ok(row) = db.create(tracks, [("title", .Text("First"))]) else { assert false; return }
+        assert db.create(tracks, [("title", .Text("First"))]).is_err()
+        let id = row.get("id").get()?.as_i64().get()?
+        let key = plasma.sqlite.Key.Scalar(.Int(id))
+        let .Ok(edited) = db.update_by_key(tracks, key, [("title", .Text("Second"))]) else { assert false; return }
+        assert edited.get("title").get()?.as_str() == .Some("Second")
+        assert db.delete_by_key(tracks, key) is .Ok(true)
+        assert db.delete_by_key(tracks, key) is .Ok(false)
+        assert db.update_by_key(tracks, key, [("title", .Text("Third"))]).is_err()
     }
 }
 ```

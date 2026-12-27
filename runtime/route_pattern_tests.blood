@@ -324,3 +324,119 @@ test "joined route patterns validate both inputs and the combined declaration" {
     let expansion = std.text.repeat("/", 21_845)
     assert join_patterns("/?q=$expansion", "/").is_err()
 }
+
+// This independent scan deliberately ignores every index. Visit the rules in
+// source order even when a later registration is the first one in a chain.
+priv fn compare_all_rules(router: Router, method: str, path: str, search: str) {
+    let indexed = Selection {}
+    let plain = Selection {}
+    assert scan_routes(router, method, path, search, mut indexed)
+    for i in 0..router.routes.len() {
+        assert match_candidate(router.routes, i + 1, method, path, search, mut plain)
+    }
+    assert indexed.winner == plain.winner && indexed.fallback == plain.fallback
+    assert indexed.allowed.len() == plain.allowed.len()
+    for name in indexed.allowed { assert plain.allowed.contains(name) }
+    assert indexed.winning.size == plain.winning.size
+    for i in 0..plain.winning.size {
+        let a = if i < 4 { indexed.winning.local[i] } else { indexed.winning.extra[i - 4] }
+        let b = if i < 4 { plain.winning.local[i] } else { plain.winning.extra[i - 4] }
+        assert a.token == b.token && a.start == b.start && a.end == b.end && a.rest == b.rest
+    }
+}
+
+test "route branches retain source order, methods and escaped boundaries" {
+    let router = Router.new()
+    router.add("GET", "/book/:team/pages/:id", "read")
+    router.add("GET", "/book/:team/pages/:entry", "later")
+    router.add("POST", "/book/:team/pages/:id", "save")
+    router.add("GET", "/book/:team/archive/:id", "read")
+    router.add("GET", "/book/:team/pages/:id?selected&label=red&label=green", "ranked")
+    router.add("GET", "/book/west/pages/:id", "west")
+    router.add("GET", "/book/west/pages/new", "fixed")
+    router.add("DELETE", "/book/:team/*rest", "tail")
+    router.add("HEAD", "/book/:team/pages/:id", "inspect")
+    router.add("GET", "/book/:team/a\\/b/:id", "change")
+    router.add("GET", "/book/a\\:b/:id", "clock")
+    router.add("GET", "/book/intro(/:id).json", "intro")
+    router.add("GET", "/book/:team/graph(/:id)(.json)", "graph")
+    router.add("GET", "/book/:team/list(/:id)", "list")
+    router.add("GET", "/book/:team/item(ised)/:id", "item")
+    router.add("GET", "/book/:team/hidden/*rest", "hidden")
+    router.add("GET", "/book/(:lang/)home/:id", "lang")
+    router.add("GET", "/book/:team/part-:id", "part")
+    router.add("GET", "/book/section/:id", "section")
+    router.add("ANY", "/other/:team/pages/:id", "other")
+    router.add("POST", "/:tenant/west/pages/:id", "global")
+    router.add("GET", "/:tenant/:site/pages/:id", "general")
+    assert router.validate().is_ok()
+    assert router.href("read", [Param { name: "team", value: "east" },
+                                Param { name: "id", value: "abc" }]) == .Some("/book/east/pages/abc")
+    for path in [
+        "/book/east/pages/4", "/book/west/pages/7", "/book/west/pages/new", "/book/north/pages",
+        "/book/east/graph.json", "/book/east/graph/8.json", "/book/intro.json", "/book/intro/9.json",
+        "/book/west/list", "/book/west/list/1", "/book/east/itemised/6", "/book/east/item/8",
+        "/book/east/a%2Fb/z", "/book/east/a/b/z", "/book/a:b/9", "/book/east/hidden/a/b",
+        "/book/home/6", "/book/en/home/6", "/book/east/part-X", "/book/section/4",
+        "/other/east/pages/4", "/book/E%2FW/pages/4%2E5", "/lost/west/pages/3", "/lost", "/",
+    ] {
+        for method in ["GET", "HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
+            for query in ["", "selected&label=red", "label=green&label=red&selected="] {
+                compare_all_rules(router, method, path, query)
+            }
+        }
+    }
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        expect_route(router, "GET", "/book/east/pages/4", 200, "read")
+        expect_route(router, "GET", "/book/west/pages/new", 200, "fixed")
+        expect_route(router, "GET", "/book/east/pages/4?label=red&selected&label=green", 200, "ranked")
+        expect_route(router, "GET", "/book/east/a%2fb/z%2Ft", 200, "id=z/t")
+        expect_route(router, "DELETE", "/book/east/other/a/b", 200, "other/a/b")
+        expect_route(router, "GET", "/book/east/graph.json", 200, "graph")
+        expect_route(router, "GET", "/book/intro.json", 200, "intro")
+        expect_route(router, "GET", "/book/east/itemised/6", 200, "item")
+        expect_route(router, "GET", "/book/east/a/b/z", 405, "Method Not Allowed: GET", "DELETE")
+        expect_route(router, "GET", "/other/east/a/b/z", 404, "Not Found: /other/east/a/b/z")
+        expect_route(router, "PUT", "/book/east/pages/4", 405, "Method Not Allowed: PUT", "GET, HEAD, POST, DELETE")
+        expect_route(router, "HEAD", "/book/west/pages/new", 200, "")
+        expect_route(router, "HEAD", "/book/east/pages/8", 200, "inspect")
+    }
+}
+
+test "route lookups skip unrelated second and third literals before matching" {
+    let router = Router.new()
+    for i in 0..1024 {
+        router.add("GET", "/api/items$i/:id", "item$i")
+        router.add("GET", "/teams/:team/jobs$i(/:id)", "job$i")
+        router.add("GET", "/area$i/:team/common/:id", "shared$i")
+    }
+    assert router.validate().is_ok()
+    for path in ["/api/items0/1", "/api/items1023/1", "/teams/n/jobs0", "/teams/s/jobs1023/1",
+                 "/area0/w/common/8", "/area1023/w/common/8"] {
+        let hit = Selection { remaining: 64 }
+        assert scan_routes(router, "GET", path, "", mut hit) && hit.winner != 0
+    }
+    for path in ["/api/items1024/1", "/teams/s/jobs1024/1", "/teams/s", "/area1024/n/common/8"] {
+        let miss = Selection { remaining: 1 }
+        assert scan_routes(router, "GET", path, "", mut miss)
+        assert miss.winner == 0 && miss.remaining == 1
+    }
+}
+
+test "literal branches keep assets and early checks on the ordinary worker" {
+    provide { std.sys.MemFs, CheckProbe } {
+        std.sys.write_text("/sheet", "body {}")?
+        for path in ["/api/jobs/:id", "/teams/:team/jobs/:id"] {
+            let r = Router.new()
+            r.add("GET", "/checked", "query")
+            r.preload("/sheet", "/sheet", "text/css", FileOptions {})
+            assert r.prepare_assets().is_ok()
+            assert inline_asset(r, "/sheet")
+            assert checked_paths(r, true).len() == 1
+            r.add("GET", path, "dynamic")
+            assert r.validate().is_ok()
+            assert !inline_asset(r, "/sheet")
+            assert checked_paths(r, true).is_empty()
+        }
+    }
+}

@@ -105,6 +105,8 @@ Plasma checks candidates that accept the request method. A GET literal cannot hi
 
 A method mismatch returns 405 with an `Allow` header formed from matching paths and search requirements. GET implies HEAD. A complete miss falls through to an exact registered asset and then the configured default handler or 404.
 
+The index can skip unrelated collections with the same prefix. For `/teams/:team/cards/:id` it checks `teams` and `cards` before matching captures. For `/api/tasks/:id` it checks `api` and `tasks`. This only applies when the extra literal must occupy a whole segment. A suffix such as `(/:id).json` can change the preceding segment, so the matcher keeps the broader search in that case. The same registration order and method rules apply across all matches.
+
 ## Validation and limits
 
 Call `routes.validate()` during setup. Both servers check it before listening. A declaration must start with a single slash. Empty or unmatched groups, repeated capture names, ambiguous adjacent groups such as `/a(/:one)(/:two)`, variables without legal delimiters, non-terminal wildcards, invalid path escapes and fragments fail registration. Host, port and protocol patterns are outside this API. The server receives origin-form targets and does not infer a trusted origin from request headers. Links stay local, and standalone dot segments are rejected.

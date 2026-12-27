@@ -2,10 +2,16 @@
 /// tie breaker, independent of which bucket is consulted first.
 namespace plasma
 
+priv struct LiteralBranches {
+    head: u64 = 0,
+    second: Map<str, u64> = Map.new(),
+    third: Map<str, u64> = Map.new(),
+}
+
 priv struct RouteIndex {
     names: Map<str, u64> = Map.new(),
     fixed: Map<str, u64> = Map.new(),
-    first: Map<str, u64> = Map.new(),
+    first: Map<str, LiteralBranches> = Map.new(),
     second: Map<str, u64> = Map.new(),
     other: u64 = 0,
     source_bytes: u64 = 0,
@@ -30,6 +36,30 @@ priv fn ends_segment(tokens: [RouteToken], after: u64) -> bool {
     at == tokens.len() || tokens[at].op == .Slash
 }
 
+// Split a shared literal prefix only when the next test is mandatory.
+// /api/orders/:id uses "api" and "orders". /teams/:team/cards/:id uses
+// "teams" and "cards". A capture consumes no slashes. Stop before affixes,
+// optional prefixes and wildcard spans, which can shift segment boundaries.
+priv fn link_first(mut index: RouteIndex, tokens: [RouteToken], id: u64) -> u64 {
+    let first = tokens[1].text
+    let pair = tokens.len() >= 4 && tokens[2].op == .Slash && tokens[3].op == .Text &&
+        ends_segment(tokens, 4)
+    let third = tokens.len() >= 6 && tokens[2].op == .Slash && tokens[3].op == .Capture &&
+        tokens[4].op == .Slash && tokens[5].op == .Text && ends_segment(tokens, 6)
+    let group = index.first.remove(first) ?? LiteralBranches {}
+    let previous = if pair {
+        link_route(mut group.second, tokens[3].text, id)
+    } else if third {
+        link_route(mut group.third, tokens[5].text, id)
+    } else {
+        let old = group.head
+        group.head = id
+        old
+    }
+    let _ = index.first.put(first.clone(), move group)
+    previous
+}
+
 priv fn index_route(mut index: RouteIndex, program: RoutePattern, id: u64) -> u64 {
     let literal = ""
     let exact = for token in program.tokens {
@@ -50,7 +80,7 @@ priv fn index_route(mut index: RouteIndex, program: RoutePattern, id: u64) -> u6
         } else if token.op == .Open || token.op == .Rest {
             break
         } else if token.op == .Text && i > 0 && tokens[i - 1].op == .Slash && ends_segment(tokens, i + 1) {
-            if segment == 1 { return link_route(mut index.first, token.text, id) }
+            if segment == 1 { return link_first(mut index, tokens, id) }
             if segment == 2 { return link_route(mut index.second, token.text, id) }
         }
     }
@@ -255,14 +285,31 @@ priv fn match_candidate(routes: [Route], id: u64, method: str, path: str, query:
 
 priv fn scan_routes(router: Router, method: str, path: str, query: str, mut selection: Selection) -> bool {
     let end = std.text.find_byte_in(path, 1, path.len(), '/')
-    let first = router.index.first.lookup(path[1..end]) ?? 0
-    let second: u64 = 0
-    if end < path.len() && router.index.second.len() > 0 {
+    let first = 0u64
+    let second = 0u64
+    let pair = 0u64
+    let third = 0u64
+    let group = router.index.first.get_view_str(path[1..end])
+    let split = false
+    if group is .Some(branches) {
+        first = branches.head
+        split = !branches.second.is_empty() || !branches.third.is_empty()
+    }
+    if end < path.len() && (!router.index.second.is_empty() || split) {
         let stop = std.text.find_byte_in(path, end + 1, path.len(), '/')
-        second = router.index.second.lookup(path[end + 1..stop]) ?? 0
+        if router.index.second.len() > 0 {
+            second = router.index.second.lookup(path[end + 1..stop]) ?? 0
+        }
+        if group is .Some(branches) {
+            if branches.second.len() > 0 { pair = branches.second.lookup(path[end + 1..stop]) ?? 0 }
+            if stop < path.len() && branches.third.len() > 0 {
+                let limit = std.text.find_byte_in(path, stop + 1, path.len(), '/')
+                third = branches.third.lookup(path[stop + 1..limit]) ?? 0
+            }
+        }
     }
     let fixed = router.index.fixed.lookup(path) ?? 0
-    for head in [fixed, first, second, router.index.other] {
+    for head in [fixed, first, second, pair, third, router.index.other] {
         let id = head
         while id != 0 {
             if !match_candidate(router.routes, id, method, path, query, mut selection) { return false }

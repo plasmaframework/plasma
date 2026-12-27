@@ -117,6 +117,7 @@ def check_examples(cli, tmp):
     for name, filename in [('plasma-routes', 'health'), ('plasma-data', 'import')]:
         text = (app / path(name)).read_text()
         (block,) = re.findall(r'```blood\n(.*?)```', text, re.DOTALL)
+        assert block.count('test "') == 2, name
         (app / 'app' / f'{filename}_tests.blood').write_text(block)
     source = app / 'app/main.blood'
     routes = (app / path('plasma-routes')).read_text()
@@ -140,4 +141,4 @@ if __name__ == '__main__':
         check_bundle(executable, directory)
         check_install(executable, directory)
         check_examples(executable, directory)
-        print('Portable skills, installation, lesson updates and both runnable examples passed.')
+        print('Portable skills, installation, lesson updates and all four guide tests passed.')
