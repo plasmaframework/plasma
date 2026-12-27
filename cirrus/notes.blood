@@ -47,12 +47,14 @@ fn notes(state: Weather, req: plasma.Request, ticket: plasma.Ticket, stopped: |p
     if stopped(ticket) { return plasma.text("Cancelled", 503) }
     if req.method == "GET" || req.method == "HEAD" {
         let day = note_day(req) ?? { return plasma.error(400, BAD_DAY) }
-        return std.sync.Mutex.with<Archive, plasma.Response>(state.archive) { mut archive =>
-            if stopped(ticket) { return plasma.text("Cancelled", 503) }
-            match archive.read(day) {
-                .Ok(row) => plasma.json(row),
-                .Err(_) => plasma.error(500, "Cannot read the note"),
-            }
+        let result = std.sync.Mutex.with<Archive, Option<Result<std.json.Value, str>>>(state.archive) { mut archive =>
+            if stopped(ticket) { .None } else { .Some(archive.read(day)) }
+        }
+        // Encoding belongs to the request. The next worker can read or write now.
+        return match result {
+            .Some(.Ok(row)) => plasma.json(row),
+            .Some(.Err(_)) => plasma.error(500, "Cannot read the note"),
+            .None => plasma.text("Cancelled", 503),
         }
     }
     if req.header("sec-fetch-site") == .Some("cross-site") {

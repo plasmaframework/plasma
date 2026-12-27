@@ -203,3 +203,28 @@ test "an invalid observation in an existing archive fails before serving" {
         assert expect_open_error("/invalid.sqlite") == "Invalid observation on 2006-01-01"
     }
 }
+
+test "Cirrus reads trigger-adjusted notes and weather and rejects missing days on a warm archive" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let initial = expect_archive(archive.read(FIRST))?
+        assert initial.get("version")?.as_i64() == .Some(0)
+        let _ = expect_archive(archive.db.execute("""
+CREATE TRIGGER revise AFTER INSERT ON notes BEGIN
+    UPDATE notes SET body='adjusted',version=9 WHERE day=NEW.day;
+    UPDATE weather SET rain=2.5 WHERE day=NEW.day;
+END;
+""", []))?
+        let saved = expect_archive(archive.change(FIRST, .Some("submitted"), 0))?
+        assert saved.get("version")?.as_i64() == .Some(9)
+        assert saved.get("body")?.as_str() == .Some("adjusted")
+        assert saved.get("rain")?.as_f64() == .Some(2.5)
+        assert expect_archive(archive.read(FIRST))? == saved
+        assert expect_archive(archive.read(LAST))?.get("version")?.as_i64() == .Some(0)
+        let _ = expect_archive(archive.db.execute("DELETE FROM weather WHERE day=?", [.Text(LAST)]))?
+        assert archive.read(LAST).error()? == "Missing weather history"
+        assert expect_archive(archive.read(FIRST))? == saved
+    }
+}
