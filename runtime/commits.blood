@@ -78,6 +78,24 @@ priv fn distribute<T, U: std.Storable>(mut state: CommitState<T, U>, ids: [u64],
     .Err(move message)
 }
 
+// Move already admitted commands, in submission order, into the current
+// writer's group. Retain their admission slots and one-shot signals through
+// the callback, including when that callback later fails.
+priv fn take_pending<T: std.Portable + std.Storable, U: std.Portable + std.Storable>(
+    queue: CommitQueue<T, U>, mut ids: Vec<u64>, mut signals: Vec<std.sync.Shared<std.sync.Latch>>,
+) -> Vec<T> {
+    if ids.len() >= queue.limit { return [] }
+    std.sync.Mutex.with<CommitState<T, U>, Vec<T>>(queue.state) { mut state =>
+        if state.waiting.is_empty() || state.owner != .Some(std.tasks.job_id()) { return [] }
+        ids.append_copy(state.ids)
+        state.ids.clear()
+        let pending = std.mem.replace(mut state.signals, Vec.new_linear<std.sync.Shared<std.sync.Latch>>())
+        signals.reserve(pending.len())
+        for signal in move pending { signals.push_linear(move signal) }
+        std.mem.replace(mut state.waiting, [])
+    }
+}
+
 /// Join an existing batch without running the callback for every command.
 /// Run immediately when idle. While busy, park on a one-shot signal. The
 /// last writer wakes one successor to take the entire waiting batch in
@@ -86,6 +104,16 @@ priv fn distribute<T, U: std.Storable>(mut state: CommitState<T, U>, ids: [u64],
 /// order after a successful commit. An error reaches every member of the batch.
 pub fn CommitQueue.submit<T: std.Portable + std.Clone + std.Storable, U: std.Portable + std.Clone + std.Storable>(
     queue: CommitQueue<T, U>, command: T, work: |[T]| -> Result<Vec<U>, str> from {},
+) -> Result<U, str> {
+    queue.submit_with_pending(command) { batch, _pending => work(batch) }
+}
+
+/// Like submit, with an optional way to extend the current transaction.
+/// Take only commands already waiting. No caller is admitted twice, and the
+/// queue limit bounds the entire group. Return one result per item in the
+/// first batch followed by every batch taken, all in submission order.
+pub fn CommitQueue.submit_with_pending<T: std.Portable + std.Clone + std.Storable, U: std.Portable + std.Clone + std.Storable>(
+    queue: CommitQueue<T, U>, command: T, work: ([T], () -> Vec<T>) -> Result<Vec<U>, str> from {},
 ) -> Result<U, str> {
     let limit = queue.limit
     let id = std.sync.next_unique_id()
@@ -118,7 +146,7 @@ pub fn CommitQueue.submit<T: std.Portable + std.Clone + std.Storable, U: std.Por
     match move turn {
         .Ready(reply) => move reply,
         .Lead { ids, batch, signals } => {
-            let replies = work(batch)
+            let replies = work(batch, { => take_pending(queue, mut ids, mut signals) })
             let (current, next) = std.sync.Mutex.with<CommitState<T, U>, (Result<U, str>, Option<std.sync.Shared<std.sync.Latch>>)>(queue.state) { mut state =>
                 let finished = std.mem.replace(mut replies, .Err(""))
                 let own = distribute(mut state, ids, id, move finished)

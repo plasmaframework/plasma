@@ -84,3 +84,81 @@ test "commit queue moves large results to their owners and fans out failures" {
     }
     assert good
 }
+
+priv fn one_waiting(queue: CommitQueue<u64, str>) -> bool needs { std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 5_000_000_000
+    while std.sys.Clock.now() < deadline {
+        let ready = std.sync.Mutex.with<CommitState<u64, str>, bool>(queue.state) { mut state =>
+            state.waiting.len() == 1
+        }
+        if ready { return true }
+        std.tasks.fiber_yield()
+    }
+    false
+}
+
+priv fn receive_pending(pending: () -> Vec<u64>) -> Vec<u64> { pending() }
+
+priv fn late_writer(queue: CommitQueue<u64, str>, id: u64, mode: str, start: std.sync.Latch,
+                    receive: std.sync.Latch, taken: std.sync.Latch, finish: std.sync.Latch)
+    -> Result<str, str> {
+    queue.submit_with_pending(id) { first, pending =>
+        if id != 1 { return .Ok(["next $id"]) }
+        assert first.len == 1 && first[0] == 1
+        assert receive_pending(pending).is_empty()
+        start.count_down()
+        if !receive.wait_timeout(std.time.seconds(10)) { return .Err("first arrival timed out") }
+        let second = receive_pending(pending)
+        assert second == [2]
+        let nested = queue.submit(4) { _jobs => .Ok(["nested"]) }
+        assert nested == .Err("Recursive commit")
+        taken.count_down()
+        if !finish.wait_timeout(std.time.seconds(10)) { return .Err("second arrival timed out") }
+        if mode == "handoff" { return .Ok(["first", "second"]) }
+        assert receive_pending(pending) == [3]
+        assert receive_pending(pending).is_empty()
+        if mode == "rollback" { return .Err("rolled back") }
+        if mode == "short" { return .Ok(["wrong"]) }
+        .Ok(["first", "second", "third"])
+    }
+}
+
+test "commit queue pending arrivals keep their slots, order, signal and rollback outcome" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        if std.tasks.Tasks.carrier_limit() < 4 { return }
+        let queue = CommitQueue.new<u64, str>(3)
+        defer queue.close()
+        for mode in ["success", "rollback", "short", "handoff"] {
+            let start = std.sync.Latch.new(1)
+            let receive = std.sync.Latch.new(1)
+            let taken = std.sync.Latch.new(1)
+            let finish = std.sync.Latch.new(1)
+            scope {
+                let a = fork { late_writer(queue, 1, mode, start, receive, taken, finish) }
+                assert start.wait_timeout(std.time.seconds(5))
+                let b = fork { late_writer(queue, 2, mode, start, receive, taken, finish) }
+                assert one_waiting(queue)
+                receive.count_down()
+                assert taken.wait_timeout(std.time.seconds(5))
+                let c = fork { late_writer(queue, 3, mode, start, receive, taken, finish) }
+                assert one_waiting(queue)
+                let refused = queue.submit(4) { _jobs => .Ok(["unexpected"]) }
+                finish.count_down()
+                let first = std.tasks.Task.join_ok<Result<str, str>>(move a)
+                let second = std.tasks.Task.join_ok<Result<str, str>>(move b)
+                let third = std.tasks.Task.join_ok<Result<str, str>>(move c)
+                assert refused == .Err("Commit queue full")
+                if mode == "short" || mode == "rollback" {
+                    let message = if mode == "short" { "Wrong number of commit results" } else { "rolled back" }
+                    assert first == .Err(message.clone()) && second == first && third == first
+                } else {
+                    assert first == .Ok("first") && second == .Ok("second")
+                    if mode == "handoff" { assert third == .Ok("next 3") }
+                    else { assert third == .Ok("third") }
+                }
+            }
+        }
+        let next = queue.submit(5) { _jobs => .Ok(["recovered"]) }
+        assert next == .Ok("recovered")
+    }
+}

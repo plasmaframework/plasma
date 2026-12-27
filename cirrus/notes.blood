@@ -95,31 +95,45 @@ priv fn submit(state: Weather, move edit: Edit, ticket: plasma.Ticket, stopped: 
         }
     }
     let command = Waiting { ticket, edit: move edit }
-    let result = state.journal.submit(command) { batch =>
+    let result = state.journal.submit_with_pending(command) { batch, pending =>
         std.sync.Mutex.with<Archive, Result<Vec<Saved>, str>>(state.archive) { mut archive =>
-            save_group(mut archive, batch, stopped)
+            save_group(mut archive, batch, stopped, pending)
         }
     }
     match move result { .Ok(value) => move value, .Err(_) => .Failed }
 }
 
-fn save_group(mut archive: Archive, batch: [Waiting], stopped: |plasma.Ticket| -> bool)
+fn save_group(mut archive: Archive, batch: [Waiting], stopped: |plasma.Ticket| -> bool,
+              pending: () -> Vec<Waiting>)
     -> Result<Vec<Saved>, str> needs { std.sys.Fs, std.sys.Clock } {
     archive.db.transaction_immediate() { mut db =>
-        // Recheck after BEGIN IMMEDIATE, which can block on another writer.
         let rows: Vec<Saved> = Vec.with_capacity(batch.len)
-        for i in 0..batch.len {
-            if stopped(batch[i].ticket) {
-                rows.push(.Cancelled)
-                continue
-            }
-            let edit = batch[i].edit
-            let selected = apply_note(mut db, edit.day, edit.body, edit.version)?
-            match move selected {
-                .Some(row) => rows.push(.Changed(move row)),
-                .None => rows.push(.Conflict),
-            }
+        save_edits(mut db, batch, stopped, mut rows)?
+        // Include arrivals during BEGIN IMMEDIATE or earlier edits. Never
+        // wait for another caller, and keep the queue limit through commit.
+        while true {
+            let more = pending()
+            if more.is_empty() { break }
+            save_edits(mut db, more, stopped, mut rows)?
         }
         .Ok(move rows)
     }
+}
+
+priv fn save_edits(mut db: plasma.sqlite.Database, batch: [Waiting], stopped: |plasma.Ticket| -> bool, mut rows: Vec<Saved>)
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    // Recheck each ticket after acquiring the writer, just before its edit.
+    for i in 0..batch.len {
+        if stopped(batch[i].ticket) {
+            rows.push(.Cancelled)
+            continue
+        }
+        let edit = batch[i].edit
+        let selected = apply_note(mut db, edit.day, edit.body, edit.version)?
+        match move selected {
+            .Some(row) => rows.push(.Changed(move row)),
+            .None => rows.push(.Conflict),
+        }
+    }
+    .Ok(())
 }

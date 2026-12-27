@@ -66,9 +66,11 @@ Cirrus loads its 7,305 historical observations once per open archive. Restart af
 
 ### Share a commit across waiting writers
 
-[Cirrus](cirrus/notes.blood) uses `plasma.CommitQueue` for concurrent edits to one journal. One worker can submit immediately. While it commits, the next edits wait together. A single successor takes them in submission order. There is no timer. A completed caller collects its own result without taking the database lock again.
+[Cirrus](cirrus/notes.blood) uses `plasma.CommitQueue` for concurrent edits to one journal. The first worker starts immediately. Cirrus checks for waiting commands after acquiring the SQLite writer and applying each batch. It includes those commands in the same transaction. Edits arriving during commit wait together for one successor. There is no timer. A completed caller collects its own result without taking the database lock again.
 
 Use one bounded queue per store and submit the same operation from every worker. The default limit is 32 outstanding commands, including uncollected replies. A full queue or a recursive submission returns an error. The selected callback runs once for the whole batch. Include every request-specific value in the command, recheck the caller’s rights and `stopped(ticket)` inside the transaction, and return one result per command in order. A stale revision can return its own conflict. A failed transaction returns an error to every member. The queue never retries a write. Close it after the workers finish.
+
+With `queue.submit(command)` the worker receives one fixed batch. For a store that can extend a transaction, use `queue.submit_with_pending(command)`. The second argument to the callback is a function of type `() -> Vec<T>`. Pass it to a named helper as [Cirrus does in `save_group`](cirrus/notes.blood). Inside the transaction, apply the first batch and call the function to take already waiting commands. An empty result means there is nothing to take now. Never wait for more work. The original admission limit still covers every command until its reply is collected.
 
 The [concurrent journal check](tests/journal.py) holds an external write lock until the workers fill, then disconnects clients and changes a revision through another connection. A second test checks the rows returned by a trigger, refused stale edits, failed readbacks and recovery. Both use temporary databases.
 

@@ -43,7 +43,7 @@ test "a shared commit orders edits, skips cancellations and isolates conflicts" 
         let calls = std.sync.Atomic.new<u64>(0)
         let saved = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool {
             calls.fetch_add(1, .Relaxed) == 2
-        }))?
+        }, { => [] }))?
         assert saved.len() == batch.len()
         let .Changed(a) = saved[0] else { assert false; return }
         assert a.get("body")?.as_str() == .Some("first")
@@ -72,14 +72,68 @@ CREATE TRIGGER unreadable AFTER INSERT ON notes WHEN NEW.body='last' BEGIN
 END;
 """, []))?
         let batch = [queued(FIRST, 0, .Some("first")), queued(LAST, 0, .Some("last"))]
-        let saved = save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false })
+        let saved = save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false }, { => [] })
         assert saved.is_err()
         assert !archive.db.is_in_transaction()
         for day in [FIRST, LAST] {
             assert expect_archive(archive.read(day))?.get("version")?.as_i64() == .Some(0)
         }
         let _ = expect_archive(archive.db.execute("DROP TRIGGER unreadable", []))?
-        let retry = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false }))?
+        let retry = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false }, { => [] }))?
         assert retry.len() == 2 && retry[0] is .Changed && retry[1] is .Changed
+    }
+}
+
+test "edits arriving during a shared commit observe earlier revisions and check cancellation again" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let initial = [queued(FIRST, 0, .Some("one"))]
+        let calls = std.sync.Atomic.new<u64>(0)
+        let waves = std.sync.Atomic.new<u64>(0)
+        let result = save_group(mut archive, initial, |_ticket: plasma.Ticket| -> bool {
+            calls.fetch_add(1, .Relaxed) == 2
+        }) {
+            match waves.fetch_add(1, .Relaxed) {
+                0 => [queued(FIRST, 0, .Some("stale")), queued(FIRST, 1, .Some("cancelled"))],
+                1 => [queued(FIRST, 1, .Some("two")), queued(LAST, 0, .Some("new day"))],
+                _ => [],
+            }
+        }
+        let saved = expect_archive(result)?
+        assert saved.len() == 5 && calls.load(.Relaxed) == 5
+        let .Changed(a) = saved[0] else { assert false; return }
+        assert a.get("body")?.as_str() == .Some("one") && a.get("version")?.as_i64() == .Some(1)
+        assert saved[1] is .Conflict && saved[2] is .Cancelled
+        let .Changed(b) = saved[3] else { assert false; return }
+        assert b.get("body")?.as_str() == .Some("two") && b.get("version")?.as_i64() == .Some(2)
+        assert expect_archive(archive.read(FIRST))? == b
+        assert expect_archive(archive.read(LAST))?.get("body")?.as_str() == .Some("new day")
+        assert !archive.db.is_in_transaction()
+    }
+}
+
+test "a failed late readback rolls back earlier edits in the same durable commit" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let _ = expect_archive(archive.db.execute("""
+CREATE TRIGGER unreadable AFTER INSERT ON notes WHEN NEW.body='late' BEGIN
+    UPDATE notes SET body=X'FF' WHERE day=NEW.day;
+END;
+""", []))?
+        let initial = [queued(FIRST, 0, .Some("early"))]
+        let waves = std.sync.Atomic.new<u64>(0)
+        let failed = save_group(mut archive, initial, |_ticket: plasma.Ticket| -> bool { false }) {
+            if waves.fetch_add(1, .Relaxed) == 0 { [queued(LAST, 0, .Some("late"))] } else { [] }
+        }
+        assert failed is .Err("Invalid weather data")
+        assert !archive.db.is_in_transaction()
+        for day in [FIRST, LAST] {
+            assert expect_archive(archive.read(day))?.get("version")?.as_i64() == .Some(0)
+        }
+        assert expect_archive(archive.change(FIRST, .Some("retry"), 0))?.get("version")?.as_i64() == .Some(1)
     }
 }
