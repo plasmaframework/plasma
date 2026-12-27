@@ -5,7 +5,7 @@ fn skills() -> Vec<(str, str)> {
     [
         ("plasma-start", "Choose a starter, run tests and build a native app"),
         ("plasma-routes", "Add named routes, HTML, JSON, forms and middleware"),
-        ("plasma-data", "Use HTTP and SQLite with isolated tests"),
+        ("plasma-data", "Use HTTP, SQLite and S3 with isolated tests"),
     ]
 }
 
