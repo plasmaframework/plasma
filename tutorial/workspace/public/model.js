@@ -98,7 +98,14 @@ export function library(items) {
   const hidden = new Set(items.filter(item => item.trashed || ancestors(item.id).some(p => p.trashed))
     .map(p => p.id))
   const pages = items.filter(item => !hidden.has(item.id)).sort(orderPages)
-  const children = parent => pages.filter(p => p.parent === parent)
+  // Build the tree once. Asking about every expanded row should not
+  // require filtering the entire workspace again for each child.
+  const groups = new Map()
+  for (const page of pages) {
+    if (!groups.has(page.parent)) groups.set(page.parent, [])
+    groups.get(page.parent).push(page)
+  }
+  const children = parent => groups.get(parent)?.slice() ?? []
   const rank = parent => (children(parent).at(-1)?.rank ?? 0) + 1024
   const find = id => byId.get(id)
   const visible = id => byId.has(id) && !hidden.has(id)

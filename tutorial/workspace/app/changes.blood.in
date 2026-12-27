@@ -1,0 +1,60 @@
+namespace app
+
+// The existing changed event names only the first page in an import. A
+// creation therefore carries the authoritative page count. The browser
+// requests a snapshot if merging the returned heads leaves a gap.
+@derive(std.Json)
+priv struct Changes { space: str, pages: Vec<Overview>, total: u64 }
+
+priv fn changed_heads(mut db: plasma.sqlite.Database, after: str, tip: str, watch: str)
+    -> Result<Option<plasma.Response>, str> needs { std.sys.Fs, std.sys.Clock, plasma.Events } {
+    if after.is_empty() || after.len() > 128 { return .Ok(.None) }
+    let cursor = after.clone()
+    let seen: Set<str> = Set.new()
+    let pages: Vec<Overview> = []
+    let created = false
+    let discussion = false
+    for _ in 0..plasma.Events.options().history {
+        if cursor == tip { break }
+        let .Some(entry) = plasma.Events.read("folio", cursor) else { return .Ok(.None) }
+        cursor = entry.id.clone()
+        let .Ok(item) = (try std.json.decode<Notice>(entry.data)) else { return .Ok(.None) }
+        if entry.event == "discussion" {
+            if item.id == watch { discussion = true }
+            continue
+        }
+        if entry.event != "changed" { return .Ok(.None) }
+        if item.revision == 1 { created = true }
+        if seen.contains(item.id) { continue }
+        seen.insert(item.id.clone())
+        let .Some(head) = db.document_info(COLLECTION, item.id)? else { return .Ok(.None) }
+        pages.push(overview(head)?)
+    }
+    if cursor != tip { return .Ok(.None) }
+    let total = if created {
+        let .Some(row) = db.one("SELECT count(*) FROM folio_index", [])? else { return .Err("Missing page count") }
+        let n = row.values[0].as_i64() ?? 0
+        if n <= 0 { return .Ok(.None) }
+        n.to_u64()
+    } else { 0u64 }
+    let res = plasma.json(Changes { space: workspace_id(mut db)?, pages: move pages, total })
+    if discussion { let _ = res.set_header("X-Folio-Discussion", "1") }
+    .Ok(.Some(move res))
+}
+
+// Capture the replay boundary while holding the workspace lock, before
+// reading any heads. A late notification for a committed write can then
+// repeat a revision but cannot move the cursor past an unseen change.
+fn page_index(mut db: plasma.sqlite.Database, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, plasma.Events } {
+    let tip = plasma.Events.cursor("folio")
+    let changes: Option<plasma.Response> = if req.route == "changes" {
+        changed_heads(mut db, req.query("after") ?? "", tip, req.query("watch") ?? "")?
+    } else { .None }
+    let res = match move changes {
+        .Some(delta) => move delta,
+        .None => library(mut db)?,
+    }
+    let _ = res.set_header("X-Folio-Cursor", tip)
+    .Ok(move res)
+}

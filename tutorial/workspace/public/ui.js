@@ -235,11 +235,17 @@ export function confirmChoice(heading, message, submit, danger = false) {
   })
 }
 
-export async function request(path, { body, name = 'Guest', signal } = {}) {
+let workspace
+export function bindWorkspace(space) {
+  workspace = space
+}
+
+export async function request(path, { body, name = 'Guest', signal, onHeaders } = {}) {
   const options = { cache: 'no-store', redirect: 'error', signal: signal || AbortSignal.timeout(20000) }
   if (body !== undefined) {
     options.method = 'POST'
     options.headers = { 'X-Folio': '1', 'X-Folio-Name': encodeURIComponent(name) }
+    if (workspace) options.headers['X-Folio-Space'] = workspace
     if (body instanceof FormData) options.body = body
     else {
       options.headers['Content-Type'] = 'application/json'
@@ -260,6 +266,7 @@ export async function request(path, { body, name = 'Guest', signal } = {}) {
     error.data = data
     throw error
   }
+  onHeaders?.(response.headers)
   return data
 }
 

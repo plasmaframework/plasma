@@ -2,7 +2,7 @@ import { address, asset, events, networked, pathOf } from './transport.js'
 import { createDraft, createDraftJournal } from './drafts.js'
 import { key, bytes, clone, nameOf, page, pageUrl, pageId, coverUrl, library, templates } from './model.js'
 import { $, $$, small, el, svg, btn, action, item, separator, menu, closeMenu, ask, toast,
-  request, guard, avatar, mod, pageIcon, pageLink, dateTime } from './ui.js'
+  request, bindWorkspace, guard, avatar, mod, pageIcon, pageLink, dateTime } from './ui.js'
 import { mergePage } from './merge.js'
 import { drawTable, drawProperties } from './tables.js'
 import { makeEditor } from './editor.js'
@@ -10,14 +10,16 @@ import * as tools from './dialogs.js'
 
 const endpoint = id => '/api/pages/' + id
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b)
-const treeFields = ['parent', 'rank', 'title', 'kind', 'icon', 'trashed']
+const treeFields = ['parent', 'rank', 'kind', 'icon', 'trashed']
 function indexChanges(before, after) {
   const affected = new Set()
+  const renamed = new Set()
   let navigation = false
   for (const page of after.items) {
     const prior = before.find(page.id)
     if (prior?.revision === page.revision && before.visible(page.id) === after.visible(page.id)) continue
     if (!prior || treeFields.some(key => page[key] !== prior[key])) navigation = true
+    else if (prior.title !== page.title) renamed.add(page.id)
     affected.add(page.id)
     // A row can leave one linked collection and enter another.
     if (prior?.parent) affected.add(prior.parent)
@@ -28,8 +30,46 @@ function indexChanges(before, after) {
     affected.add(page.id)
     if (page.parent) affected.add(page.parent)
   }
-  return { affected, navigation }
+  return { affected, navigation, renamed }
 }
+
+function rowLabels(page, expanded) {
+  const title = nameOf(page)
+  return { title, more: 'Options for ' + title, add: 'Add page inside ' + title,
+    toggle: (expanded ? 'Collapse ' : 'Expand ') + title }
+}
+
+// Only the native app supplies a replay cursor. Studio uses its existing
+// IndexedDB snapshot through the same transport abstraction.
+async function readIndex(previous, after, watch) {
+  let cursor, discussion
+  const path = after ? '/api/changes?' + new URLSearchParams({ after, watch }) : '/api/pages'
+  const { space, pages, total } = await request(path, {
+    onHeaders: headers => {
+      cursor = headers.get('X-Folio-Cursor')
+      discussion = headers.has('X-Folio-Discussion')
+    },
+  })
+  if (!space || !Array.isArray(pages) ||
+    (total !== undefined && (!Number.isSafeInteger(total) || total < 0)))
+    throw new Error('Could not read the workspace index.')
+  // Missing or expired cursors return a fresh, complete snapshot.
+  if (!after || total === undefined) return { space, index: library(pages), cursor, discussion: !!after }
+  if (!pages.length) return { space, index: previous, cursor, discussion }
+  const byId = new Map(previous.items.map(page => [page.id, page]))
+  for (const page of pages) {
+    const before = byId.get(page.id)
+    if (!before || before.revision < page.revision) byId.set(page.id, page)
+  }
+  // One import notice can stand for a whole batch. Never apply a partial
+  // tree, and never advance the replay cursor until the catch-up succeeds.
+  if (total && total !== byId.size) return { ...await readIndex(), discussion: true }
+  const items = [...byId.values()]
+  if (items.length !== previous.items.length)
+    items.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  return { space, index: library(items), cursor, discussion }
+}
+
 const defaults = {
   name: 'Guest', spaceName: 'Tide Studio', theme: 'light', collapsed: false,
   stars: ['brief', 'cove'], open: [], views: {}, recents: [],
@@ -58,9 +98,11 @@ class Workspace {
   }
 
   async start() {
-    const { pages, space } = await request('/api/pages')
+    const { index, space, cursor } = await readIndex()
     this.space = space
-    this.index = library(pages)
+    bindWorkspace(space)
+    this.index = index
+    this.cursor = cursor
     this.storageKey = 'folio:settings:' + space
     this.journal = createDraftJournal({ namespace: space, onError: () => this.noStorage() })
     try {
@@ -68,7 +110,7 @@ class Workspace {
       this.prefs = { ...defaults, ...stored }
     } catch { this.noStorage() }
     this.preferences({})
-    this.renderNav()
+    // go() renders both the selected page and its tree, including empty workspaces.
     await this.go(pageId(pathOf(location)) || this.index.home?.id || '', { replace: true })
     this.connect()
     const entries = this.recoverable()
@@ -185,7 +227,7 @@ class Workspace {
     this.revision = snapshot.revision
     session.draft = createDraft({
       url: endpoint(this.id), snapshot, delay: 480,
-      headers: { 'X-Folio': '1', 'X-Folio-Name': encodeURIComponent(this.prefs.name) },
+      headers: { 'X-Folio': '1', 'X-Folio-Name': encodeURIComponent(this.prefs.name), 'X-Folio-Space': this.space },
       onChange: value => this.changed(session, value),
     })
   }
@@ -207,7 +249,7 @@ class Workspace {
       const changes = Object.fromEntries(Object.entries(view.state).filter(([k, v]) => !equal(this.state[k], v)))
       this.state = view.state
       if (Object.keys(changes).length) this.patch(changes, true)
-      this.schedule()
+      if (this.index.find(session.id)?.revision !== view.revision) this.schedule()
     }
     if (view.status === 'conflict' && session.merged < view.revision && session.base.revision === view.baseRevision) {
       // Do not combine overlapping changes. Any successful merge is itself
@@ -257,49 +299,77 @@ class Workspace {
     }
   }
 
-  // Coalesce invalidations. The server's revisions, rather than delivery
-  // order on a reconnecting event stream, determine which version is newer.
-  schedule() {
-    if (this.timer) return
-    this.timer = setTimeout(() => { this.timer = null; this.refresh().catch(() => this.connection(false)) }, 110)
+  // Events only wake the reader. Replaying from the last applied cursor
+  // covers missed notifications, reconnects and the first connection race.
+  schedule(delay = 110) {
+    if (this.timer || !this.events) return
+    this.timer = setTimeout(() => this.refresh().catch(() => this.connection(false)), delay)
   }
   refresh() {
+    if (this.switched) return Promise.reject(new Error('Reload to switch workspaces.'))
+    clearTimeout(this.timer)
+    this.timer = null
     this.repeat = true
     if (!this.syncing) this.syncing = (async () => {
       try {
         while (this.repeat) {
           this.repeat = false
-          const { pages, space } = await request('/api/pages')
+          const previous = this.index
+          const watch = this.id
+          const { index, cursor, space, discussion } = await readIndex(previous, this.cursor, watch)
           if (space !== this.space) {
-            this.events?.close()
+            this.workspaceChanged()
             throw new Error('The workspace has changed. Reload to switch databases.')
           }
-          const previous = this.index
-          this.index = library(pages)
-          const session = this.session
-          const meta = this.index.find(this.id)
-          if (session && meta && meta.revision > this.revision) {
-            const data = await this.load(this.id)
-            if (session !== this.session) continue
-            session.draft.receive(data)
+          if (this.id !== watch) {
+            this.repeat = true
+            continue
           }
-          if (session && !this.index.visible(this.id) && session.status === 'saved') {
-            await this.go(this.index.home?.id || '', { replace: true })
-          } else if (!session && this.index.visible(this.id)) {
-            await this.go(this.id, { replace: true })
-          } else if (!session && !this.id && !previous.home && this.index.home) {
-            // The first visible page may have been restored from Trash or
-            // created by another editor while this window was empty.
-            await this.go(this.index.home.id, { replace: true })
-          } else {
-            const { affected, navigation } = indexChanges(previous, this.index)
-            if (navigation) this.renderNav({ linksOnly: true })
+          const session = this.session
+          const meta = index.find(this.id)
+          let data
+          if (session && meta && meta.revision > this.revision) {
+            data = await this.load(this.id)
+            if (session !== this.session) {
+              this.repeat = true
+              continue
+            }
+            if (!data.state || !Number.isSafeInteger(data.revision) || data.revision < meta.revision)
+              throw new Error('Could not load the latest page.')
+          }
+          // Keep the old cursor and index together if either read failed.
+          this.index = index
+          this.cursor = cursor
+          if (data) session.draft.receive(data)
+          if (discussion) { this.commentCount(); this.panelRefresh?.() }
+          let destination
+          if (session?.status === 'saved' && !index.visible(this.id)) destination = index.home?.id || ''
+          else if (!session && index.visible(this.id)) destination = this.id
+          else if (!session && !this.id && index.home) destination = index.home.id
+          if (destination !== undefined && !this.navigating) {
+            await this.go(destination, { replace: true })
+            continue
+          }
+          // A remote removal of the current page must not supersede the
+          // user's in-flight navigation. Check again once it settles.
+          if (destination !== undefined) this.reconcile = true
+          if (previous !== index) {
+            const { affected, navigation, renamed } = indexChanges(previous, index)
+            if (navigation || renamed.size) this.renderNav({ linksOnly: true, renamed: navigation ? null : renamed })
             if (this.state && affected.size) {
               this.refreshTables(affected)
               this.backlinks()
             }
           }
         }
+        if (this.retryMs && this.events && (this.events.readyState ?? 1) === 1) this.connection(true)
+        this.retryMs = 0
+      } catch (error) {
+        if (networked && this.events && !this.switched && ![401, 403].includes(error.status)) {
+          this.retryMs = Math.min((this.retryMs || 250) * 2, 10000)
+          this.schedule(this.retryMs)
+        }
+        throw error
       } finally { this.syncing = null }
     })()
     return this.syncing
@@ -318,22 +388,60 @@ class Workspace {
     this.status()
     if (online && this.session?.status === 'error') this.session.draft.retry()
   }
-  connect() {
+  disconnect() {
+    clearTimeout(this.timer)
+    this.timer = null
     this.events?.close()
+    this.events = null
+  }
+  connect() {
+    if (this.switched) return
+    this.disconnect()
     const stream = events()
     this.events = stream
-    stream.onopen = () => { this.connection(true); this.schedule(); this.panelRefresh?.() }
-    stream.onerror = () => this.connection(false)
+    stream.onopen = () => {
+      if (this.events !== stream) return
+      this.connection(true)
+      this.schedule()
+      if (!this.cursor) this.panelRefresh?.()
+    }
+    stream.onerror = () => { if (this.events === stream) this.connection(false) }
     stream.addEventListener('changed', () => this.schedule())
-    stream.addEventListener('reset', () => { this.schedule(); this.panelRefresh?.() })
+    stream.addEventListener('reset', () => this.schedule())
     stream.addEventListener('discussion', event => {
-      if (JSON.parse(event.data).id === this.id) { this.commentCount(); this.panelRefresh?.() }
+      if (JSON.parse(event.data).id !== this.id) return
+      if (this.cursor) this.schedule()
+      else { this.commentCount(); this.panelRefresh?.() }
     })
   }
 
-  async go(id, { focusTitle = false, replace = false, pop = false } = {}) {
+  workspaceChanged() {
+    this.switched = true
+    this.target++
+    this.disconnect()
+    this.session?.draft.dispose()
+    const warning = el('dialog', { class: 'modal compact', 'aria-label': 'Workspace changed' },
+      el('div', 'modal-top', el('h2', '', 'Workspace changed')),
+      el('div', 'modal-body', el('p', 'muted', 'The server now has a different workspace. Editing has stopped to protect your changes.'),
+        el('div', 'buttons', action('Reload workspace', () => location.reload(), 'primary'))))
+    warning.oncancel = event => event.preventDefault()
+    document.body.append(warning)
+    warning.showModal()
+  }
+  async go(id, options) {
+    if (this.switched) return false
     // Returning to the visible page also supersedes any outstanding load.
     const ticket = ++this.target
+    this.navigating = true
+    try { return await this.navigate(id, ticket, options) }
+    finally {
+      if (ticket === this.target) {
+        this.navigating = false
+        if (this.reconcile) { this.reconcile = false; this.schedule() }
+      }
+    }
+  }
+  async navigate(id, ticket, { focusTitle = false, replace = false, pop = false } = {}) {
     const path = id ? pageUrl(id) : '/'
     const commitPath = () => {
       if (!pop && (pathOf(location) !== path || replace))
@@ -357,10 +465,16 @@ class Workspace {
     try {
       if (!await this.flush()) return refused()
       if (ticket !== this.target) return false
-      if (id && !this.index.find(id)) await this.refresh()
+      if (this.events && id && !this.index.find(id)) await this.refresh()
       if (ticket !== this.target) return false
-      if (id && this.index.visible(id)) snapshot = await this.load(id)
-      if (ticket !== this.target) return false
+      if (id && this.index.visible(id)) {
+        snapshot = await this.load(id)
+        if (ticket !== this.target) return false
+        // An index update may have overtaken the document while navigating.
+        if (this.index.find(id)?.revision > snapshot.revision) snapshot = await this.load(id)
+        if (ticket !== this.target) return false
+        if (!this.index.visible(id)) snapshot = null
+      }
       // The user could still have typed in the old page while loading this one.
       if (this.session && this.session.status !== 'saved' && !await this.flush()) return refused()
     } catch (error) {
@@ -389,7 +503,7 @@ class Workspace {
       this.renderPage()
       this.commentCount()
       this.backlinks()
-      if (this.index.find(id)?.revision > snapshot.revision) this.schedule()
+      if (this.index.find(id)?.revision !== snapshot.revision || !this.index.visible(id)) this.schedule()
     } else {
       const hidden = this.index.find(id)
       const gone = id && !hidden
@@ -424,9 +538,10 @@ class Workspace {
     const id = this.id
     const host = $('#backlinks')
     if (!host) return
+    const reading = this.backlinkRead = Symbol()
     try {
       const ids = await request(endpoint(id) + '/backlinks')
-      if (id !== this.id || !host.isConnected) return
+      if (reading !== this.backlinkRead || id !== this.id || !host.isConnected) return
       const pages = ids.filter(k => this.index.visible(k)).map(k => this.index.find(k))
       host.replaceChildren()
       if (pages.length) host.append(el('details', '',
@@ -437,9 +552,10 @@ class Workspace {
   async commentCount() {
     const id = this.id
     if (!this.state) return
+    const reading = this.commentRead = Symbol()
     try {
       const { comments } = await request(endpoint(id) + '/comments')
-      if (this.id !== id) return
+      if (reading !== this.commentRead || this.id !== id) return
       this.discussion = comments.filter(c => !c.parent && !c.resolved).length
       const badge = $('.discussion-count')
       if (badge) badge.textContent = this.discussion || ''
@@ -537,9 +653,32 @@ class Workspace {
     field.style.height = field.scrollHeight + 'px'
   }
 
-  renderNav({ linksOnly = false } = {}) {
+  // A title edit cannot reorder the tree. Preserve all live links, buttons,
+  // keyboard focus and scroll position, including the pinned copy of a row.
+  renameRows(ids) {
+    const label = (button, text) => {
+      if (!button) return
+      button.title = text
+      button.setAttribute('aria-label', text)
+    }
+    for (const row of $$('.nav-row', sidebar)) {
+      const id = row.dataset.id
+      if (!ids.has(id)) continue
+      const toggle = $('.tree-trigger', row)
+      const page = id === this.id && this.state ? this.state : this.index.find(id)
+      const names = rowLabels(page, toggle?.getAttribute('aria-expanded') === 'true')
+      $('a', row).title = names.title
+      $('.nav-name', row).textContent = names.title
+      label(toggle, names.toggle)
+      const [more, add] = $$('.nav-tools button', row)
+      label(more, names.more)
+      label(add, names.add)
+    }
+  }
+  renderNav({ linksOnly = false, renamed } = {}) {
     const state = this.state
-    this.tree()
+    if (renamed) this.renameRows(renamed)
+    else this.tree()
     const crumbs = el('nav', { class: 'crumbs', 'aria-label': 'Breadcrumbs' })
     for (const parent of this.index.ancestors(this.id)) {
       crumbs.append(pageLink(parent, 'crumb'), el('span', 'crumb-sep', '/'))
@@ -642,22 +781,23 @@ class Workspace {
     }
     const row = (p, depth, star = false) => {
       const selected = p.id === this.id
+      const names = rowLabels(selected && this.state ? this.state : p, open.has(p.id))
       const sub = !star && index.children(p.id)
       const outer = el('div', { class: 'nav-row' + (selected ? ' selected' : '') + (star ? ' pinned' : ''),
         'data-id': p.id })
       outer.style.setProperty('--level', Math.min(4, depth))
-      const anchor = el('a', { href: pageUrl(p.id), title: nameOf(p), draggable: star ? 'false' : 'true',
+      const anchor = el('a', { href: pageUrl(p.id), title: names.title, draggable: star ? 'false' : 'true',
         'aria-current': selected ? 'page' : undefined },
-        pageIcon(selected && this.state ? this.state : p, 17), el('span', 'nav-name ellipsis', nameOf(p)))
+        pageIcon(selected && this.state ? this.state : p, 17), el('span', 'nav-name ellipsis', names.title))
       if (sub?.length) {
         const control = btn(open.has(p.id) ? 'chevron-down' : 'chevron-right',
-          (open.has(p.id) ? 'Collapse ' : 'Expand ') + nameOf(p), () => toggle(p.id), 'tree-trigger')
+          names.toggle, () => toggle(p.id), 'tree-trigger')
         control.setAttribute('aria-expanded', String(open.has(p.id)))
         outer.append(control)
       } else if (!star) outer.append(el('span', 'tree-placeholder'))
       const actions = el('div', 'nav-tools',
-        btn('ellipsis', 'Options for ' + nameOf(p), event => tools.more(this, event.currentTarget, p.id)))
-      if (!star) actions.append(btn('plus', 'Add page inside ' + nameOf(p), () => this.add(p.id)))
+        btn('ellipsis', names.more, event => tools.more(this, event.currentTarget, p.id)))
+      if (!star) actions.append(btn('plus', names.add, () => this.add(p.id)))
       outer.append(anchor, actions)
       nav.append(outer)
       if (sub?.length && open.has(p.id)) for (const child of sub) row(child, depth + 1)
@@ -753,7 +893,7 @@ class Workspace {
     })
     window.addEventListener('online', () => { if (this.space) this.connect() })
     if (networked) window.addEventListener('offline', () => this.connection(false))
-    window.addEventListener('pagehide', () => { this.events?.close(); this.flush() })
+    window.addEventListener('pagehide', () => { this.disconnect(); this.flush() })
     window.addEventListener('pageshow', event => { if (event.persisted && this.space) this.connect() })
     window.addEventListener('plasma:error', event => {
       console.error(event.detail)

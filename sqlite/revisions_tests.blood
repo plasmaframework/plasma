@@ -29,6 +29,33 @@ test "revisions return the winner on conflicts without committing stale changes"
     }
 }
 
+test "document info follows only the current committed head in its own collection" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        expect(db.install_revisions())?
+        assert expect(db.document_info("pages", "a"))?.is_none()
+        assert db.document_info("", "a").is_err()
+        assert db.document_info("pages", "bad\0key").is_err()
+        let _ = expect(db.save_document("pages", "a", 0, "true", "1"))?
+        let _ = expect(db.save_document("drafts", "a", 0, "null", "2"))?
+        let _ = expect(db.save_document("pages", "a", 1, "false", "3"))?
+        assert expect(db.save_document("pages", "a", 1, "null", "4"))? is .Conflict
+        let head = expect(db.document_info("pages", "a"))?.get()?
+        assert head == expect(db.documents("pages"))?[0]
+        assert head.revision == 2 && head.metadata == "3"
+        assert expect(db.document_info("drafts", "a"))?.get()?.metadata == "2"
+        let rollback: Result<(), str> = db.transaction() { mut tx =>
+            let _ = tx.save_document("pages", "a", 2, "null", "5")?
+            .Err("undo")
+        }
+        assert rollback is .Err("undo")
+        assert expect(db.document_info("pages", "a"))?.get()? == head
+        let _ = expect(db.execute("UPDATE plasma_documents SET metadata='{' WHERE collection='pages'", []))?
+        assert db.document_info("pages", "a").is_err()
+    }
+}
+
 test "revisions list only the requested collection and advance a stable id cursor" {
     provide { std.sys.MemFs, std.sys.Clock.Test } {
         let db = expect(Database.open(":memory:"))?

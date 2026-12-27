@@ -1,0 +1,325 @@
+"""Check bounded Folio index replay, concurrent writes and real browser transfers."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from http.client import HTTPConnection
+import argparse
+import json
+import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest.mock import patch
+from urllib.parse import quote, urlsplit
+
+from playwright.sync_api import expect, sync_playwright
+
+from server import HOST, serve
+from workspace import BROWSERS, generate, instance
+from workspace_extras import fetch as discussion
+from workspace_import import batch, item, submit
+from workspace_store import block, page, read, save
+
+
+def index(origin, cursor=None, gate=None):
+    path = '/api/pages' if cursor is None else '/api/changes?after=' + quote(cursor, safe='')
+    with closing(HTTPConnection(HOST, urlsplit(origin).port, timeout=12)) as client:
+        if gate:
+            client.connect()
+            gate.wait(timeout=6)
+        client.request('GET', path)
+        with client.getresponse() as response:
+            raw = response.read()
+            assert response.status == 200, (response.status, raw[:100])
+            assert response.getheader('Cache-Control') == 'no-store'
+            assert response.getheader('Content-Type') == 'application/json'
+            token = response.getheader('X-Folio-Cursor')
+            assert token and len(token) <= 128
+            return json.loads(raw), token
+
+
+def replay(origin):
+    original, start = index(origin)
+    space = original['space']
+    assert original == dict(space=space, pages=[])
+    empty = dict(space=space, pages=[], total=0)
+    assert index(origin, start) == (empty, start)
+    save(origin, 'one', 0, page('First'), headers={'X-Folio-Space': space})
+    save(origin, 'two', 0, page('Other'))
+    save(origin, 'one', 1, page('Renamed'))
+    delta, cursor = index(origin, start)
+    assert cursor != start
+    assert delta == {**read(origin), 'total': 2}
+    assert [p['revision'] for p in delta['pages']] == [2, 1]
+    save(origin, 'one', 1, page('Stale'), 409)
+    other = {'X-Folio-Space': 'different'}
+    save(origin, 'one', 2, page('Wrong workspace'), 412, headers=other)
+    submit(origin, batch(item('wrong')), (412,), headers=other)
+    assert read(origin) == original | {'pages': delta['pages']}
+    assert index(origin, cursor) == (empty, cursor)
+    save(origin, 'two', 1, page('Other', trashed=True))
+    changed, cursor = index(origin, cursor)
+    assert changed == {**empty, 'pages': [read(origin)['pages'][1]]}
+    assert changed['pages'][0]['trashed']
+    submit(origin, batch(item('three'), item('four', parent='three')))
+    imported, cursor = index(origin, cursor)
+    assert imported['total'] == 4 and [p['id'] for p in imported['pages']] == ['three']
+    snapshot = read(origin)
+    for bad in ('', 'not-a-cursor', 'x' * 129, 'another/space', '0-0'):
+        assert index(origin, bad) == (snapshot, cursor)
+    # The import is a single notice. Exactly 64 later notices can be
+    # replayed from this cursor, even if they all refer to the same page.
+    for revision in range(2, 66):
+        save(origin, 'one', revision, page(f'Name {revision}'))
+    latest, tip = index(origin, cursor)
+    assert [(p['id'], p['revision']) for p in latest['pages']] == [('one', 66)]
+    assert latest['total'] == 0
+    save(origin, 'one', 66, page('Full history'))
+    snapshot, reset = index(origin, cursor)
+    assert snapshot == read(origin)
+    assert tip != reset
+    assert index(origin, reset) == (empty, reset)
+    # A response racing a commit may include its metadata immediately or
+    # in the following response. It must never skip a change.
+    known = {p['id']: p for p in snapshot['pages']}
+    cursor = reset
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        for offset in range(6):
+            gate = Barrier(3)
+            reading = pool.submit(index, origin, cursor, gate)
+            left = pool.submit(save, origin, 'one', 67 + offset, page(f'Left {offset}'), gate=gate)
+            right = pool.submit(save, origin, 'two', 2 + offset, page(f'Right {offset}'), gate=gate)
+            changes, cursor = reading.result()
+            left.result()
+            right.result()
+            follow, cursor = index(origin, cursor)
+            for response in [changes, follow]:
+                assert response['space'] == space and response['total'] == 0
+                for row in response['pages']:
+                    known[row['id']] = row
+            assert known == {p['id']: p for p in read(origin)['pages']}
+    return cursor, read(origin)
+
+
+def check(app):
+    @contextmanager
+    def run(db):
+        with patch.dict(os.environ, FOLIO_DB=str(db), FOLIO_EMPTY='1'):
+            with serve(app, app / 'bin/app', name='Folio', clean_path=True, check_exit=True) as origin:
+                yield origin
+
+    with TemporaryDirectory(prefix='folio-cursors-') as tmp:
+        source = Path(tmp) / 'original.sqlite'
+        with run(source) as origin:
+            cursor, snapshot = replay(origin)
+        with run(source) as origin:
+            data, current = index(origin, cursor)
+            assert current != cursor and data == snapshot
+        with run(Path(tmp) / 'other.sqlite') as origin:
+            data, replaced = index(origin, current)
+            assert replaced != current and data['space'] != snapshot['space']
+            assert data == read(origin)
+    print('Index replay passed coalescing, conflicts, imports, retention, races and restarts.', flush=True)
+
+
+def record(i):
+    name = f'page{i:04}'
+    body = 'Weekly planning. ' + ('Market research summary. ' * 9) + name
+    return dict(id=name, state=page(f'Research note {i:04}', rank=float(i), blocks=[block(text=body)]))
+
+
+def is_change(response):
+    return urlsplit(response.url).path == '/api/changes'
+
+
+def transfer(browser, origin, count):
+    for start in range(0, count, 180):
+        submit(origin, batch(*(record(i) for i in range(start, min(start + 180, count)))))
+    errors, api = [], []
+    with browser.new_context(base_url=origin, viewport={'width': 390, 'height': 844}) as context:
+        tab = context.new_page()
+        tab.set_default_timeout(15000)
+        tab.on('pageerror', lambda error: errors.append(str(error)))
+        tab.on('response', lambda r: api.append(r) if '/api/' in r.url else None)
+        with tab.expect_response(is_change) as ready:
+            tab.goto('/p/page0000', wait_until='domcontentloaded')
+        title = tab.get_by_role('textbox', name='Page title')
+        expect(title).to_have_value('Research note 0000')
+        assert ready.value.json()['pages'] == []
+        startup = [r for r in api if urlsplit(r.url).path == '/api/pages']
+        assert len(startup) == 1 and len(startup[0].json()['pages']) == count
+        prior = tab.locator('.nav-row[data-id="page0000"] a').element_handle()
+        title.focus()
+        title.evaluate('(input) => input.setSelectionRange(3, 10)')
+        api.clear()
+        other = record(count - 1)
+        changed = f'Renamed page {count-1:04}'
+        with tab.expect_response(is_change) as change:
+            save(origin, other['id'], 1, dict(other['state'], title=changed))
+        patch = change.value.json()
+        assert patch['space'] == startup[0].json()['space']
+        assert [(p['id'], p['revision'], p['title']) for p in patch['pages']] == [(other['id'], 2, changed)]
+        label = tab.locator(f'.nav-row[data-id="{other["id"]}"] a')
+        expect(label).to_have_text(changed)
+        expect(label).to_have_attribute('title', changed)
+        expect(title).to_be_focused()
+        assert title.evaluate('input => [input.selectionStart, input.selectionEnd]') == [3, 10]
+        expect(title).to_have_value('Research note 0000')
+        assert not errors, errors
+        paths = [urlsplit(r.url).path for r in api]
+        assert paths.count('/api/changes') == 1, paths
+        assert '/api/pages' not in paths and '/api/pages/page0000' not in paths, paths
+        size, before, after = len(startup[0].body()), len(ready.value.body()), len(change.value.body())
+        assert after < 1024 and before < 256
+        assert prior.evaluate("node => node.isConnected")
+        print(browser.browser_type.name, f'{count} pages, decoded index bytes {size} initial, {before} catch-up,',
+              f'{after} remote rename.', flush=True)
+
+
+def interruptions(browser, origin):
+    # Commit between sending the index and establishing EventSource. The
+    # first onopen must catch this without downloading the index again.
+    submit(origin, batch(item('a'), item('b'), item('c')))
+    with browser.new_context(base_url=origin, reduced_motion='reduce') as context:
+        tab = context.new_page()
+        errors, snapshots = [], []
+        tab.set_default_timeout(9500)
+        tab.on('pageerror', lambda e: errors.append(str(e)))
+        tab.on('response', lambda r: snapshots.append(r) if urlsplit(r.url).path == '/api/pages' else None)
+        title = tab.get_by_role('textbox', name='Page title')
+
+        def link(key):
+            return tab.locator(f'.nav-row[data-id="{key}"] a')
+
+        def commit_during_open(route):
+            initial = route.fetch()
+            save(origin, 'b', 1, page('Written during startup'))
+            route.fulfill(response=initial)
+
+        tab.route('/api/pages', commit_during_open, times=1)
+        tab.goto('/p/a')
+        expect(title).to_have_value('a')
+        expect(link('b')).to_have_text('Written during startup')
+        assert len(snapshots) == 1
+
+        # Lose an entire response and then just the current document.
+        # Both reads must recover without another event or a full index.
+        attempts = []
+
+        def interrupt(route):
+            attempts.append(route.request.url)
+            if len(attempts) == 1:
+                route.fulfill(status=503, json={'error': 'Try again'})
+            else:
+                route.continue_()
+
+        tab.route('**/api/changes?*', interrupt)
+        save(origin, 'b', 2, page('Recovered change'))
+        expect(link('b')).to_have_text('Recovered change')
+        assert len(attempts) >= 2 and attempts[0] == attempts[1], attempts
+        tab.unroute('**/api/changes?*', interrupt)
+        tab.route('/api/pages/a', lambda route: route.abort(), times=1)
+        save(origin, 'a', 1, page('Recovered detail'))
+        expect(title).to_have_value('Recovered detail')
+        expect(tab.locator('#save-state')).to_have_text('Saved')
+
+        # Leave a navigation in flight while the active page moves to the
+        # bin and its destination is edited. A late snapshot must neither
+        # steal the navigation nor permanently replace the newer version.
+        held = []
+
+        def pause(route):
+            held.append((route, route.fetch()))
+
+        tab.route('/api/pages/c', pause, times=1)
+        with tab.expect_request('/api/pages/c'):
+            link('c').click()
+        save(origin, 'a', 2, page('Removed', trashed=True))
+        save(origin, 'c', 1, page('Latest destination'))
+        expect(link('a')).to_have_count(0)
+        expect(link('c')).to_have_text('Latest destination')
+        route, reply = held.pop()
+        route.fulfill(response=reply)
+        expect(title).to_have_value('Latest destination')
+        expect(tab).to_have_url('/p/c')
+
+        # Leave a refresh in flight, then choose another page.
+        tab.route('/api/pages/c', pause, times=1)
+        with tab.expect_request('/api/pages/c'):
+            save(origin, 'c', 2, page('Late update'))
+        link('b').click()
+        expect(title).to_have_value('Recovered change')
+        route, reply = held.pop()
+        route.fulfill(response=reply)
+        expect(link('c')).to_have_text('Late update')
+        expect(title).to_have_value('Recovered change')
+        assert len(snapshots) == 1
+
+        # Exercise the back-forward cache hooks. A newly opened stream
+        # starts at the tip, with no live notification for this change.
+        tab.evaluate("window.dispatchEvent(new Event('pagehide'))")
+        save(origin, 'b', 3, page('During disconnect'))
+        message = dict(body='Update from Sam', author='Sam', quote='', block='b', parent='')
+        discussion(origin, '/api/pages/b/comments', body=dict(revision=0, state=message))
+        tab.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+        expect(title).to_have_value('During disconnect')
+        expect(tab.locator('.discussion-count')).to_have_text('1')
+        assert len(snapshots) == 1
+        submit(origin, batch(item('d'), item('e')))
+        expect(link('d')).to_have_text('d')
+        expect(link('e')).to_have_text('e')
+        assert len(snapshots) == 2
+
+        # Replacing a server with a different database must never merge
+        # two workspaces or let the old editor silently keep writing.
+        def replace_workspace(route):
+            response = route.fetch()
+            data = response.json()
+            route.fulfill(response=response, json={**data, 'space': 'another-workspace'})
+
+        # A write arriving before the next cursor read carries the old
+        # identity. Simulate the server rejecting it, then send a new index.
+        def reject(route):
+            route.fulfill(status=412, json={'error': 'Workspace changed'})
+
+        tab.route('/api/pages/b', reject, times=1)
+        with tab.expect_request('/api/pages/b') as pending:
+            title.fill('Local unsent title')
+        assert pending.value.headers.get('x-folio-space') == snapshots[0].json()['space']
+        expect(tab.locator('#save-state')).to_have_text('Unsaved')
+        tab.route('**/api/changes?*', replace_workspace, times=1)
+        save(origin, 'b', 4, page('Different workspace'))
+        warning = tab.get_by_role('dialog', name='Workspace changed')
+        expect(warning).to_be_visible()
+        tab.keyboard.press('Escape')
+        expect(warning).to_be_visible()
+        assert tab.locator('.page-title').input_value() == 'Local unsent title'
+        assert tab.evaluate("Object.values(localStorage).some(v => v.includes('Local unsent title'))")
+        assert not errors, errors
+    print(browser.browser_type.name, 'passed startup, two retries, late loads, reconnect, comments, imports and reset.',
+          flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--app', type=Path, help='Use an existing disposable built Folio project')
+    parser.add_argument('--engine', action='append', choices=BROWSERS)
+    parser.add_argument('--pages', type=int, default=750)
+    args = parser.parse_args()
+    if not 2 <= args.pages <= 750:
+        parser.error('Choose 2 to 750 pages')
+    with TemporaryDirectory(prefix='generated-folio-') as tmp:
+        app = args.app.resolve() if args.app else generate(Path(tmp))
+        check(app)
+        with sync_playwright() as pw:
+            for engine in args.engine or BROWSERS:
+                with getattr(pw, engine).launch() as browser:
+                    with instance(app, empty=True) as origin:
+                        transfer(browser, origin, args.pages)
+                    with instance(app, empty=True) as origin:
+                        interruptions(browser, origin)
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise RuntimeError('Run without -O')
+    main()

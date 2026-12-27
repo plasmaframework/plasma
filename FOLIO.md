@@ -47,9 +47,13 @@ The [version store](REVISIONS.md) returns one of three outcomes.
 
 ## 4. Work in two windows
 
-Give each window a different profile name by using separate browser profiles. Open the same page in both and edit one paragraph. Once the first window reports **Saved**, the second follows the change. If the channel disconnects, the app fetches the index again on reconnect.
+Give each window a different profile name by using separate browser profiles. Open the same page in both and edit one paragraph. Once the first window reports **Saved**, the second follows the change. After a disconnect, Folio asks for changes since the last index it applied.
 
 The [application](tutorial/workspace/public/app.js) creates one [draft](DRAFTS.md) per active page. It stores unsent edits and their base revision in a per-tab journal. A pending save coalesces later edits. [Server-sent events](EVENTS.md) carry the page ID and revision, so clients can fetch current data after missed notifications.
+
+In the Network panel, find `GET /api/pages`. The [index handler](tutorial/workspace/app/changes.blood.in) returns the complete `{space, pages}` index with an `X-Folio-Cursor` header. The browser checks `GET /api/changes?after=…&watch=…` when the stream opens, after an event and on reconnect. This covers edits between the first response and opening the stream. Rename another page and watch for a single updated row. If the watched page has new comments, `X-Folio-Discussion: 1` tells the editor to refresh its discussion.
+
+The server keeps 64 events. An expired cursor or a restart returns the complete index. For new pages the response includes the page count in `total`. Otherwise `total` is zero. An import sends one event for a batch, so the browser fetches the full index if the count disagrees. Editor writes carry `X-Folio-Space`. A server using a different workspace rejects the write with HTTP 412, even before the editor notices the change and asks you to reload.
 
 Try changing two different paragraphs before either copy saves. [The merge function](tutorial/workspace/public/merge.js) compares the common base, the local page and the server page. It can combine edits to distinct blocks or record properties. The result goes through the same conditional save. If both editors change one block, Folio lets you compare, use the server copy, keep your edits or save a separate page.
 

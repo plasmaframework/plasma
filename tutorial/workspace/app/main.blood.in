@@ -8,6 +8,7 @@ fn router() -> plasma.Router {
     r.add("GET", "/", "shell")
     r.add("GET", "/p/:id", "shell")
     r.add("GET", "/drafts.js", "drafts")
+    r.add("GET", "/api/changes", "changes")
     r.add("GET", "/api/pages", "index")
     r.add("POST", "/api/import", "import")
     r.add("GET", "/api/search", "search")
@@ -47,7 +48,7 @@ priv fn check_write(mut req: plasma.Request) -> Option<plasma.Response> {
         req.header("X-Folio") != .Some("1") || req.headers("X-Folio").len() != 1 {
         return .Some(plasma.error(403, "Save changes from the workspace."))
     }
-    for name in ["Origin", "Host", "Sec-Fetch-Site", "X-Folio-Name"] {
+    for name in ["Origin", "Host", "Sec-Fetch-Site", "X-Folio-Name", "X-Folio-Space"] {
         if req.headers(name).len() > 1 { return .Some(plasma.error(400, "Invalid headers.")) }
     }
     .None
@@ -125,9 +126,16 @@ priv fn read_page(mut db: plasma.sqlite.Database, req: plasma.Request, id: str)
 }
 
 fn database_request(mut db: plasma.sqlite.Database, req: plasma.Request)
-    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, plasma.Events } {
+    // A pending autosave may reach a replacement server before its first
+    // index refresh. Reject it even if the page ID and revision match.
+    if req.method == "POST" && req.header("X-Folio-Space") is .Some(space) {
+        if space != workspace_id(mut db)? {
+            return .Ok(plasma.error(412, "The workspace has changed. Reload to switch databases."))
+        }
+    }
     match req.route {
-        "index" => library(mut db),
+        "index" | "changes" => page_index(mut db, req),
         "import" => import_pages(mut db, req),
         "search" => find_pages(mut db, (req.query("q") ?? "").trim()),
         "mediaGet" | "mediaAdd" => extras(mut db, req),

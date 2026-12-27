@@ -111,6 +111,17 @@ priv fn summaries(rows: Vec<Row>) -> Result<Vec<RevisionInfo>, str> {
     .Ok(move items)
 }
 
+/// Read the current head for one document without decoding its full body.
+/// This uses the same collection key and metadata validation as documents().
+pub fn Database.document_info(mut db: Database, collection: str, id: str)
+    -> Result<Option<RevisionInfo>, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_name(collection)?
+    check_name(id)?
+    let sql = "SELECT id,revision,updated_ms,metadata FROM plasma_documents WHERE collection=? AND id=?"
+    let .Some(row) = db.one(sql, [.Text(collection.clone()), .Text(id.clone())])? else { return .Ok(.None) }
+    .Ok(.Some(revision_info(row)?))
+}
+
 /// Return the newest surviving revision. A JSON null body is still a document.
 pub fn Database.document(mut db: Database, collection: str, id: str)
     -> Result<Option<Revision>, str> needs { std.sys.Fs, std.sys.Clock } {

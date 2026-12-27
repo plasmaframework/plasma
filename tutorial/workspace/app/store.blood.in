@@ -155,9 +155,13 @@ fn prepare_store(mut db: plasma.sqlite.Database, seed: str, persistent: bool)
     .Ok(())
 }
 
-fn library(mut db: plasma.sqlite.Database) -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+fn workspace_id(mut db: plasma.sqlite.Database) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
     let .Some(row) = db.one("SELECT name FROM folio_space WHERE id=1", [])? else { return .Err("No workspace") }
-    let space = row.values[0].as_str() ?? { return .Err("Missing workspace id") }
+    .Ok(row.values[0].as_str() ?? { return .Err("Missing workspace id") })
+}
+
+fn library(mut db: plasma.sqlite.Database) -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let space = workspace_id(mut db)?
     let pages: Vec<Overview> = []
     for info in db.documents(COLLECTION, "", PAGE_LIMIT)? { pages.push(overview(info)?) }
     .Ok(plasma.json(Index { space, pages: move pages }))

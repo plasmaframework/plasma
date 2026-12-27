@@ -39,6 +39,7 @@ The methods below return `Result<T, str>` and require `std.sys.Fs` and `std.sys.
 | Method | Success value |
 | --- | --- |
 | `document(collection, id)` | `Option<Revision>` for the latest saved value |
+| `document_info(collection, id)` | `Option<RevisionInfo>` for the latest revision, timestamp and metadata without reading the body |
 | `document_at(collection, id, revision)` | `Option<Revision>` for one retained revision |
 | `documents(collection, after, limit)` | `Vec<RevisionInfo>` ordered by id. Start with `after = ""` and pass the final id as the next exclusive cursor. The default limit is 200, with a range of 1 to 1,000. |
 | `history(collection, id)` | `Vec<RevisionInfo>` ordered by descending revision, including the current value |
