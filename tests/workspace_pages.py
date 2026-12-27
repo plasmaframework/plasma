@@ -166,10 +166,10 @@ def journey(page, origin, phone):
     navigation()
     button(re.compile('^Search'), sidebar)
     search = dialog('Search pages')
-    query = search.get_by_role('searchbox')
+    query = search.get_by_role('combobox', name='Search pages and content')
     query.fill(words)
     expect(search.get_by_text('Search results', exact=True)).to_be_visible()
-    hit = search.get_by_role('button', name=re.compile('^' + branch))
+    hit = search.get_by_role('option', name=re.compile('^' + branch))
     expect(hit).to_contain_text(words)
     if phone:
         click(hit)
@@ -192,10 +192,10 @@ def journey(page, origin, phone):
 
     options('Move to')
     move = dialog('Move to')
-    move.get_by_role('searchbox').fill(child)
+    move.get_by_role('combobox', name='Find a page').fill(child)
     expect(move.get_by_text('No matching pages')).to_be_visible()
-    move.get_by_role('searchbox').fill('Team handbook')
-    button(re.compile('^Team handbook'), move)
+    move.get_by_role('combobox', name='Find a page').fill('Team handbook')
+    click(move.get_by_role('option', name=re.compile('^Team handbook')))
     expect(page.get_by_text('Page moved', exact=True)).to_be_visible()
     assert read(origin, root_id)['state']['parent'] == 'handbook'
     navigation()

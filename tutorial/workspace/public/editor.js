@@ -625,9 +625,11 @@ export function makeEditor(app, host, blocks) {
     ]
     if (node.isTextblock) {
       contents.push(item('type', 'Turn into', () => menu(pos, Object.entries(textKinds).map(([type, [label, icon]]) =>
-        item(icon, label, () => choose({ type }, { id }), type === node.type.name && svg('check', 15))))))
+        item(icon, label, () => choose({ type }, { id }), type === node.type.name && svg('check', 15))),
+      { commands: true, label: 'Turn into' })))
       contents.push(item('palette', 'Colour', () => menu(pos, Object.entries(tones).map(([tone, label]) =>
-        item('', label, () => setAttr(id, { tone }), tone === node.attrs.tone && svg('check'), 'colour ' + tone)))))
+        item('', label, () => setAttr(id, { tone }), tone === node.attrs.tone && svg('check'), 'colour ' + tone)),
+      { commands: true, label: 'Colour' })))
     }
     contents.push(separator())
     if (index) contents.push(item('arrow-up', 'Move up', () => shift(id, -1)))
@@ -637,7 +639,7 @@ export function makeEditor(app, host, blocks) {
     if (index && depth < 6) contents.push(item('indent-increase', 'Indent', () => setAttr(id, { depth: depth + 1 }), 'Tab'))
     if (depth) contents.push(item('indent-decrease', 'Outdent', () => setAttr(id, { depth: depth - 1 }), 'Shift Tab'))
     contents.push(separator(), item('trash', 'Delete', () => deleteGroup(id), '', 'danger'))
-    menu(anchor, contents, { cls: 'block-menu', label: 'Block actions', dismiss: () => hideHandles() })
+    menu(anchor, contents, { commands: true, cls: 'block-menu', label: 'Block actions', dismiss: () => hideHandles() })
   }
 
   const add = btn('plus', 'Insert block below', () => insertLine(hover, true))

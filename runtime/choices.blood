@@ -1,0 +1,862 @@
+namespace plasma
+
+/// Serve the module from a plain route without negotiation.
+pub fn choices_script() -> Response {
+    bytes(std.bytes.of_str(choices_source()), "text/javascript; charset=utf-8")
+}
+
+/// Use the built-in GET, HEAD, revalidation and compression rules.
+pub fn Request.choices_script(req: Request) -> Response {
+    script_resource(req, choices_source())
+}
+
+/// The same ES module can be bundled into a static application.
+pub fn choices_source() -> str {
+    r#"// A choice control owns only its trigger, list and current options.
+// Replacing a list must not leave a previous query or focus handler alive.
+const owners = new WeakMap()
+let serial = 0
+
+function identifier(node, used) {
+  const root = node.getRootNode()
+  let id = node.id
+  if (id) {
+    const other = root.getElementById?.(id)
+    if (/\s/.test(id) || used.has(id) || other && other !== node) {
+      throw new TypeError('Use distinct IDs without spaces')
+    }
+  } else {
+    do { id = 'plasma-choice-' + ++serial } while (used.has(id) || root.getElementById?.(id))
+  }
+  used.add(id)
+  return id
+}
+
+// Restore owned attributes when an option leaves the list, without undoing
+// unrelated changes by its author. Only live elements stay in this map.
+function attributes() {
+  const changes = new Map()
+  function original(node,name) {
+    const current = node.getAttribute(name)
+    const last = changes.get(node)?.get(name)
+    return last?.next === current ? last.before : current
+  }
+  function set(node, name, value) {
+    const next = value == null ? null : String(value)
+    const before = node.getAttribute(name)
+    if (next === before) return
+    let attrs = changes.get(node)
+    if (!attrs) changes.set(node, attrs = new Map())
+    const previous = attrs.get(name)
+    attrs.set(name, {before:previous?.next === before ? previous.before : before, next})
+    if (next === null) node.removeAttribute(name)
+    else node.setAttribute(name, next)
+  }
+  function release(node) {
+    for (const [name, {before,next}] of changes.get(node) || []) {
+      if (node.getAttribute(name) !== next) continue
+      if (before === null) node.removeAttribute(name)
+      else node.setAttribute(name,before)
+    }
+    changes.delete(node)
+  }
+  return {original, set, release, clear() { for (const node of changes.keys()) release(node) }}
+}
+
+function collect(list, search) {
+  const ids = new Set()
+  const listId = identifier(list,ids)
+  const values = new Map()
+  for (const node of list.children) {
+    const value = node.dataset.value
+    if (value === undefined) continue
+    if (values.has(value)) throw new TypeError('Duplicate option value')
+    const label = node.dataset.label ?? node.textContent.trim()
+    const text = search?.(node) ?? node.dataset.searchValue ?? node.dataset.textValue ?? label
+    const terms = Array.isArray(text) ? text : [text]
+    if (!terms.every(t => typeof t === 'string')) throw new TypeError('Use strings for search terms')
+    values.set(value,{node,value,label,id:identifier(node,ids),terms:terms.map(t=>t.toLowerCase())})
+  }
+  return {listId,values}
+}
+
+function typeahead(node, find, signal) {
+  let text = '', timer
+  function clear() {
+    clearTimeout(timer)
+    text = ''
+  }
+  signal.addEventListener('abort',clear,{once:true})
+  node.addEventListener('focusout',clear,{signal})
+  node.addEventListener('keydown', event => {
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+        event.ctrlKey || event.altKey || event.metaKey) return
+    const key = event.key
+    if (key === 'Escape') return clear()
+    if (key === 'Backspace') {
+      event.preventDefault()
+      text = text.slice(0,-1)
+    } else if (key.length === 1) text = (text+key.toLowerCase()).slice(0,256)
+    else return
+    clearTimeout(timer)
+    timer = setTimeout(clear,750)
+    if (text) find(text)
+  },{signal})
+}
+
+function positionPanel(trigger,panel) {
+  const win = trigger.ownerDocument.defaultView
+  const visual = win.visualViewport
+  const left = (visual?.offsetLeft ?? 0)+8
+  const top = (visual?.offsetTop ?? 0)+8
+  const right = left+(visual?.width ?? win.innerWidth)-16
+  const bottom = top+(visual?.height ?? win.innerHeight)-16
+  const anchor = trigger.getBoundingClientRect()
+  const spaceAbove = Math.max(0,anchor.top-top-4)
+  const spaceBelow = Math.max(0,bottom-anchor.bottom-4)
+  const css = panel.style
+  css.position = 'fixed'
+  css.margin = '0'
+  css.boxSizing = 'border-box'
+  css.minWidth = Math.min(anchor.width,right-left)+'px'
+  css.maxWidth = Math.max(0,right-left)+'px'
+  css.overflowY = 'auto'
+  const flip = panel.scrollHeight > spaceBelow && spaceAbove > spaceBelow
+  css.maxHeight = (flip ? spaceAbove : spaceBelow)+'px'
+  css.left = Math.max(left,Math.min(right-panel.offsetWidth,anchor.left))+'px'
+  css.top = Math.max(top,flip ? anchor.top-panel.offsetHeight-4 : anchor.bottom+4)+'px'
+}
+
+// Treat a portalled list as if it immediately followed the select button.
+// WebKit can omit buttons from its native sequential focus order.
+function nextStop(button, surface) {
+  const query = 'input,button,textarea,select,a[href],area[href],[tabindex],[contenteditable],summary,audio[controls],video[controls]'
+  const order = node => node.tabIndex > 0 ? node.tabIndex : Infinity
+  const stops = [...button.getRootNode().querySelectorAll(query)].filter(node => {
+    if (node === button) return true
+    if (surface.contains(node) || node.matches(':disabled,input[type=hidden]') || node.closest('[hidden],[inert]')) return false
+    if (node.tabIndex < 0 && (!node.isContentEditable || node.hasAttribute('tabindex'))) return false
+    if (node.type === 'radio' && node.name && !node.checked && !node.matches(':indeterminate')) return false
+    return node.getClientRects().length && getComputedStyle(node).visibility !== 'hidden'
+  }).sort((a,b) => order(a)-order(b))
+  return stops[stops.indexOf(button)+1]
+}
+
+function flags(...values) {
+  for (const flag of values) {
+    if (flag !== undefined && typeof flag !== 'boolean') throw new TypeError('Expected a boolean')
+  }
+}
+
+function control(kind, trigger, list, options) {
+  const button = kind === 'select'
+  const free = kind === 'autocomplete'
+  const combo = kind === 'combobox'
+  const {manual, inline, activate, surface=list, hiddenInput:field, clearButton, labelNode} = options
+  const dom = trigger?.ownerDocument
+  if (!dom || trigger.tagName !== (button ? 'BUTTON' : 'INPUT') ||
+      !button && !['text','search','tel','url','email'].includes(trigger.type)) {
+    throw new TypeError('Expected a button for select or a text input for suggestions')
+  }
+  if (list?.ownerDocument !== dom || surface?.ownerDocument !== dom || !surface.contains(list) ||
+      surface.contains(trigger) || trigger.contains(surface) || trigger.getRootNode() !== list.getRootNode()) {
+    throw new TypeError('Place the trigger outside the panel in the same tree')
+  }
+  if (field && (free || field.ownerDocument !== dom || field.tagName !== 'INPUT' || field.type !== 'hidden')) {
+    throw new TypeError('Expected a separate hidden input for the selected value')
+  }
+  if (clearButton && (!free || clearButton.ownerDocument !== dom || clearButton.tagName !== 'BUTTON')) {
+    throw new TypeError('Expected a clear button for autocomplete')
+  }
+  if (labelNode && (!button || !trigger.contains(labelNode))) throw new TypeError('Supply a label on the button')
+  if (inline && button || manual && !button) throw new TypeError('Inline inputs and manual buttons only')
+  const label = button && !manual ? labelNode ?? trigger.querySelector('[data-choice-label]') ??
+    (trigger.childElementCount ? null : trigger) : null
+  const placeholder = options.defaultLabel ?? label?.textContent ?? ''
+  const controlledValue = free && options.value !== undefined
+  const controlledOpen = free && options.open !== undefined
+  flags(manual,inline,activate,options.position,options.portal,options.disabled,options.readOnly,
+    options.open,options.defaultOpen,options.inlinePreview,options.loopHighlight,options.openOnInputClick)
+  if (options.autoHighlight !== 'always') flags(options.autoHighlight)
+  const initial = controlledValue ? options.value : options.defaultValue
+  const defaultValue = initial === undefined ? (free ? trigger.value : field?.value || null) : initial
+  if (typeof defaultValue !== 'string' && (free || defaultValue !== null)) throw new TypeError('Expected a string value')
+  const nodes = [trigger,list,surface,field,clearButton].filter(Boolean)
+  const attrs = attributes()
+  const set = attrs.set
+  const life = new AbortController()
+  const {signal} = life
+  const interactive = () => !signal.aborted && trigger.isConnected && list.isConnected &&
+    !trigger.matches(':disabled') && (button || !trigger.readOnly)
+  const current = row => row && row.node.parentElement === list && row.node.dataset.value === row.value
+  const enabled = row => current(row) && !row.node.hidden && !row.node.matches(':disabled') &&
+    row.node.getAttribute('aria-disabled') !== 'true'
+  const filtering = combo && !inline
+  const filtered = new WeakSet()
+  const search = options.searchValue
+  let rows = new Map()
+  let committed = defaultValue
+  let initialLabel = options.defaultLabel
+  let ownerOpen = options.open
+  let pendingStrategy = null
+  let expanded = false
+  let active = null
+  let query = ''
+  let request = null
+  let pending = false
+  let preview = false
+  let composing = false
+  let positioned = null
+  let filter = ''
+
+  function notify(type, detail) {
+    if (signal.aborted) return
+    const event = new Event('plasma:'+type,{bubbles:true})
+    Object.assign(event,detail)
+    trigger.dispatchEvent(event)
+  }
+
+  function selectionLabel(row) {
+    if (manual) return
+    const hint = attrs.original(trigger,'aria-describedby')
+    const ids = new Set(hint?.split(/\s+/).filter(Boolean))
+    if (row) ids.add(row.id)
+    set(trigger,'aria-describedby',ids.size ? [...ids].join(' ') : null)
+    if (label) label.textContent = initialLabel ?? row?.label ?? placeholder
+  }
+
+  function selection(next) {
+    const value = next?.value ?? null
+    const changed = committed !== value
+    const previous = rows.get(committed)
+    if (current(previous)) set(previous.node,'aria-selected',false)
+    committed = value
+    if (next) set(next.node,'aria-selected',true)
+    if (field) field.value = value ?? ''
+    if (button) {
+      initialLabel = undefined
+      selectionLabel(next)
+    }
+    if (changed) notify(kind+'-change', {value,label:next?.label ?? null,optionId:next?.id ?? null})
+  }
+
+  function restorePreview() {
+    if (preview) trigger.value = committed
+    preview = false
+  }
+
+  function highlight(row, reason='none') {
+    if (free && reason !== 'refresh') restorePreview()
+    const previous = active
+    active = row ?? null
+    if (current(previous) && previous !== active) set(previous.node,'data-highlighted',false)
+    if (active) set(active.node,'data-highlighted',true)
+    set(button ? list : trigger,'aria-activedescendant',active?.id)
+    if (reason === 'keyboard' && active) {
+      if (free && options.inlinePreview && !inline && !composing) {
+        preview = true
+        trigger.value = active.value
+      }
+      active.node.scrollIntoView({block:'nearest',inline:'nearest'})
+    }
+    if (previous?.value !== active?.value) {
+      const callback = options.onHighlightChange ?? options.onHighlight
+      callback?.(active?.value ?? null,reason)
+    }
+  }
+
+  function find(node) {
+    const row = node && rows.get(node.dataset.value)
+    return row?.node === node && enabled(row) ? row : null
+  }
+
+  function atEdge(step) {
+    return step > 0 ? list.firstElementChild : list.lastElementChild
+  }
+
+  function walk(step, node=atEdge(step)) {
+    while (node) {
+      const row = find(node)
+      if (row) return row
+      node = step > 0 ? node.nextElementSibling : node.previousElementSibling
+    }
+    return null
+  }
+
+  function move(step) {
+    const start = enabled(active) && active.node
+    let next = walk(step,!start ? atEdge(step) :
+      step > 0 ? start.nextElementSibling : start.previousElementSibling)
+    if (!next && start) {
+      if (inline || !free && step > 0) next = walk(step)
+      else if (!free || options.loopHighlight === false) return
+    }
+    highlight(next,'keyboard')
+  }
+
+  const matches = (row, text) => row.terms.some(term => term.startsWith(text))
+  const eligible = row => current(row) && (!row.node.hidden || filtered.has(row.node))
+  function exact() {
+    const previous = rows.get(committed)
+    if (enabled(previous) && previous.label === trigger.value) return previous
+    const typed = trigger.value.toLowerCase()
+    if (typed) for (const row of rows.values()) {
+      if (eligible(row) && !row.node.matches(':disabled') && row.node.getAttribute('aria-disabled') !== 'true' &&
+          row.terms.includes(typed)) return row
+    }
+    return null
+  }
+
+  function applyFilter(text) {
+    if (!filtering) return
+    filter = text
+    for (const row of rows.values()) {
+      if (!eligible(row)) continue
+      const hide = !!text && !matches(row,text)
+      if (hide) filtered.add(row.node)
+      else filtered.delete(row.node)
+      set(row.node,'hidden',hide ? '' : null)
+    }
+  }
+
+  function visible() {
+    for (const row of rows.values()) if (current(row) && !row.node.hidden) return true
+    return false
+  }
+
+  function stopQuery() {
+    const previous = request
+    request = null
+    previous?.abort()
+  }
+
+  function searchFor(value) {
+    if (signal.aborted) return false
+    if (value === query && (request || !value)) return true
+    query = value
+    // Install the new request before notifying listeners. An abort handler
+    // can synchronously replace this query or even dispose the picker.
+    const previous = request
+    request = new AbortController()
+    const {signal:token} = request
+    previous?.abort()
+    if (token.aborted) return false
+    const callback = options.onQueryChange ?? options.onQuery
+    callback?.(value,token)
+    if (!token.aborted) notify('autocomplete-query-change',{query:value,signal:token})
+    return !token.aborted
+  }
+
+  function freeText(value,reason) {
+    preview = false
+    const previous = committed
+    if (!controlledValue) committed = value
+    // A controlled field keeps its edit until the owner synchronises it.
+    trigger.value = reason === 'clear' ? committed : value
+    if (clearButton) set(clearButton,'hidden',committed ? null : '')
+    if (value === previous) return
+    options.onValueChange?.(value,reason)
+    notify('autocomplete-value-change',{value, reason})
+  }
+
+  function place() {
+    if (expanded && !inline && options.position !== false) positionPanel(trigger,surface)
+  }
+
+  // Capture individual margins only while this open panel owns its position.
+  const styleFields = ['position','margin-top','margin-right','margin-bottom','margin-left',
+    'box-sizing','min-width','max-width','overflow-y','max-height','left','top']
+  let saved = []
+  function releasePosition() {
+    if (!positioned) return
+    positioned.abort()
+    positioned = null
+    for (const [key,value,priority] of saved) surface.style.setProperty(key,value,priority)
+    saved = []
+  }
+
+  function display(show) {
+    if (signal.aborted || expanded === show) return
+    expanded = show
+    set(trigger,'aria-expanded',show)
+    if (!inline) set(surface,'hidden',show ? null : '')
+    releasePosition()
+    if (show && !inline && options.position !== false) {
+      const css = surface.style
+      saved = styleFields.map(key=>[key,css.getPropertyValue(key),css.getPropertyPriority(key)])
+      const win = dom.defaultView
+      const self = positioned = new AbortController()
+      const positions = {signal:self.signal,passive:true}
+      let scheduled = false
+      function schedule() {
+        if (scheduled) return
+        scheduled = true
+        win.requestAnimationFrame(() => {
+          scheduled = false
+          if (!self.signal.aborted) place()
+        })
+      }
+      win.addEventListener('resize',schedule,positions)
+      win.addEventListener('scroll',schedule,{...positions,capture:true})
+      win.visualViewport?.addEventListener('resize',schedule,positions)
+      win.visualViewport?.addEventListener('scroll',schedule,positions)
+      if (win.ResizeObserver) {
+        const observer = new win.ResizeObserver(schedule)
+        observer.observe(trigger)
+        observer.observe(surface)
+        self.signal.addEventListener('abort',() => observer.disconnect(),{once:true})
+      }
+      place()
+    }
+  }
+
+  function close(reason='programmatic', restore=true, force=false) {
+    if (signal.aborted) return
+    if (reason !== 'empty') pending = false
+    pendingStrategy = null
+    if (!expanded) return
+    if (inline) return highlight(null)
+    if (controlledOpen && ownerOpen && !force) {
+      if (reason !== 'option-select') restorePreview()
+      options.onOpenChange?.(false,reason)
+      return
+    }
+    if (filtering) applyFilter('')
+    display(false)
+    if (!controlledOpen && !force) options.onOpenChange?.(false,reason)
+    if (!button && !expanded && !signal.aborted) highlight(null)
+    if (force && !signal.aborted) options.onOpenChange?.(false,reason)
+    if (restore && button && interactive() && !expanded) trigger.focus({preventScroll:true})
+    if (!signal.aborted) options.onClose?.(reason)
+  }
+
+  function open(strategy,reason='programmatic') {
+    if (!interactive()) return
+    if (expanded) return
+    if (inline) return display(true)
+    if (controlledOpen && !ownerOpen) {
+      pendingStrategy = strategy
+      options.onOpenChange?.(true,reason)
+      return
+    }
+    let next = null
+    if (button) {
+      // The default is a selection even before the first arrow key.
+      next = rows.get(committed)
+      if (!enabled(next)) next = null
+    } else if (combo) {
+      const match = exact()
+      applyFilter(match ? '' : trigger.value.toLowerCase())
+      if (!visible()) applyFilter('')
+      const selected = rows.get(committed)
+      if (strategy === 'selected-or-none') next = enabled(selected) ? selected : null
+      else if (strategy === 'first' || strategy === 'last') next = walk(strategy === 'last' ? -1 : 1)
+      else next = match ?? (enabled(selected) ? selected : walk(1))
+    } else if (strategy === 'first' || strategy === 'last') {
+      next = walk(strategy === 'last' ? -1 : 1)
+    } else if (options.autoHighlight === 'always') next = walk(1)
+    if (!button && !controlledOpen && !visible()) return
+    pending = false
+    display(true)
+    if (button) list.focus({preventScroll:true})
+    if (!expanded || !interactive()) return
+    highlight(next,reason === 'arrow-key' && !button ? 'keyboard' : next ? 'auto' : 'none')
+    if (!controlledOpen && !signal.aborted) options.onOpenChange?.(true,reason)
+  }
+
+  function accept(row) {
+    if (!interactive() || !enabled(row)) return
+    if (free) {
+      stopQuery()
+      if (signal.aborted) return
+      freeText(row.value,'option-select')
+    } else {
+      if (combo) {
+        trigger.value = row.label
+        if (trigger.getRootNode().activeElement === trigger) trigger.select()
+      } else highlight(row)
+      selection(row)
+    }
+    if (!interactive()) return
+    options.onSelect?.(row.value,row.node)
+    if (expanded && !inline) close('option-select')
+  }
+
+  function commit(row) {
+    if (!interactive() || !enabled(row)) return
+    if (activate) row.node.click()
+    else accept(row)
+  }
+
+  function openSuggestions() {
+    if (!pending || !interactive()) return
+    if (!visible()) {
+      close('empty')
+      return
+    }
+    pending = false
+    if (!expanded) {
+      if (controlledOpen && !ownerOpen) {
+        pendingStrategy = 'none'
+        options.onOpenChange?.(true,'input')
+        return
+      }
+      display(true)
+      if (!controlledOpen) options.onOpenChange?.(true,'input')
+    }
+    if (expanded && !signal.aborted &&
+        (options.autoHighlight === 'always' || options.autoHighlight && trigger.value)) {
+      highlight(walk(1),'auto')
+    }
+  }
+
+  function edit() {
+    if (!interactive()) return
+    const typed = trigger.value
+    preview = false
+    highlight(null)
+    if (inline) {
+      if (free) {
+        if (searchFor(typed)) freeText(typed,'input')
+      } else if (committed !== null) selection(null)
+      return
+    }
+    if (combo) {
+      selection(null)
+      if (signal.aborted) return
+      applyFilter(typed.toLowerCase())
+      if (typed && visible()) {
+        if (!expanded) {
+          display(true)
+          options.onOpenChange?.(true,'input')
+        }
+      } else {
+        close('input')
+        applyFilter('')
+      }
+      return
+    }
+    if (!searchFor(typed)) return
+    freeText(typed,'input')
+    if (!interactive()) return
+    if (!typed && !options.openOnInputClick) close('input')
+    else {
+      pending = true
+      openSuggestions()
+    }
+  }
+
+  function clear() {
+    if (!interactive()) return
+    if (free) {
+      if (!searchFor('')) return
+      freeText('','clear')
+    } else {
+      if (combo) trigger.value = ''
+      selection(null)
+    }
+    if (signal.aborted) return
+    highlight(null)
+    close('clear')
+    if (interactive()) trigger.focus({preventScroll:true})
+  }
+
+  function keydown(event) {
+    if (event.defaultPrevented || composing || event.isComposing || event.keyCode === 229 ||
+        !interactive()) return
+    const key = event.key
+    const down = key === 'ArrowDown'
+    if (down || key === 'ArrowUp') {
+      if (free && (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey)) return
+      if (!expanded && free && !visible()) return
+      event.preventDefault()
+      if (combo && !inline && trigger.selectionStart != null) {
+        const end = trigger.value.length
+        trigger.setSelectionRange(end,end)
+      }
+      if (expanded) move(down ? 1 : -1)
+      else open(combo && exact() ? 'selected' : down ? 'first' : 'last','arrow-key')
+    } else if (button && expanded && (key === 'Home' || key === 'End')) {
+      event.preventDefault()
+      highlight(walk(key === 'Home' ? 1 : -1),'keyboard')
+    } else if (expanded && (key === 'Enter' || button && key === ' ')) {
+      const candidate = enabled(active) ? active : inline ? walk(1) : null
+      if (inline || !free || candidate) event.preventDefault()
+      if (candidate) commit(candidate)
+      else if (free) close('enter-key')
+    } else if (!inline && key === 'Escape') {
+      pending = false
+      if (!expanded && (!combo || trigger.value === '')) return
+      event.preventDefault()
+      if (combo && !exact()) {
+        trigger.value = ''
+        selection(null)
+      }
+      close('escape-key')
+    } else if (button && expanded && key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      if (!options.portal) return close('tab',false)
+      const target = event.shiftKey ? trigger : nextStop(trigger,surface)
+      if (target) event.preventDefault()
+      else trigger.focus({preventScroll:true})
+      close('tab',false)
+      if (target?.isConnected) target.focus()
+    }
+  }
+
+  function point(event) {
+    const node = event.target.closest?.('[data-value]')
+    return node && node.parentElement === list ? node : null
+  }
+
+  function handleInputBlur() {
+    composing = false
+    if (!interactive()) return
+    if (filtering) {
+      const match = exact()
+      if (!match) trigger.value = ''
+      selection(match)
+    }
+    close('focus-out',false)
+  }
+
+  function type(text, start) {
+    if (!interactive()) return
+    const first = (current(start) && start.node.nextElementSibling) || list.firstElementChild
+    let node = first
+    while (node) {
+      const row = find(node)
+      if (row && matches(row,text)) {
+        if (expanded) highlight(row,'keyboard')
+        else commit(row)
+        return
+      }
+      node = node.nextElementSibling ?? list.firstElementChild
+      if (node === first) return
+    }
+  }
+
+  function refresh({preserveHighlight=false}={}) {
+    if (signal.aborted) return
+    const {listId, values} = collect(list,search)
+    for (const row of rows.values()) {
+      if (values.get(row.value)?.node === row.node) continue
+      attrs.release(row.node)
+      filtered.delete(row.node)
+    }
+    rows = values
+    set(list,'id',listId)
+    set(trigger,'aria-controls',listId)
+    set(trigger,'aria-haspopup','listbox')
+    set(trigger,'aria-expanded',expanded)
+    set(list,'role','listbox')
+    if (options.label !== undefined) set(list,'aria-label',options.label)
+    if (!list.hasAttribute('tabindex')) set(list,'tabindex','-1')
+    if (!button) {
+      set(trigger,'role','combobox')
+      if (!trigger.hasAttribute('autocomplete')) set(trigger,'autocomplete','off')
+      if (!trigger.hasAttribute('aria-autocomplete')) {
+        set(trigger,'aria-autocomplete',free && options.inlinePreview ? 'both' : 'list')
+      }
+    }
+    const choice = free ? null : rows.get(committed)
+    for (const row of rows.values()) {
+      const {node,id} = row
+      set(node,'id',id)
+      set(node,'role','option')
+      set(node,'tabindex','-1')
+      if (node.tagName === 'BUTTON' && !node.hasAttribute('type')) set(node,'type','button')
+      set(node,'aria-disabled',node.matches(':disabled') || attrs.original(node,'aria-disabled') === 'true')
+      set(node,'aria-selected',row === choice)
+      set(node,'data-highlighted',false)
+    }
+    if (field) {
+      field.value = committed ?? ''
+      set(field,'disabled',trigger.disabled ? '' : null)
+    }
+    if (clearButton) {
+      set(clearButton,'type','button')
+      set(clearButton,'tabindex','-1')
+      set(clearButton,'disabled',trigger.disabled || trigger.readOnly ? '' : null)
+      set(clearButton,'hidden',committed ? null : '')
+    }
+    if (button) selectionLabel(choice)
+    applyFilter(filter)
+    if (inline) {
+      const kept = preserveHighlight && active && rows.get(active.value)
+      expanded = true
+      set(trigger,'aria-expanded',true)
+      if (interactive() && enabled(kept)) highlight(kept,'keyboard')
+      else {
+        list.scrollTop = 0
+        highlight(null)
+      }
+      return
+    }
+    if (button) highlight(enabled(choice) ? choice : null)
+    else if (!active || !enabled(rows.get(active.value))) highlight(null)
+    else highlight(rows.get(active.value),'refresh')
+    if (!interactive()) close(trigger.readOnly ? 'programmatic' : 'disabled',false,true)
+    else if (controlledOpen) {
+      if (!ownerOpen) close()
+      else if (!expanded) {
+        const next = pendingStrategy
+        pendingStrategy = null
+        open(next, next === 'first' || next === 'last' ? 'arrow-key' : 'programmatic')
+      }
+    } else if (expanded && !button && !visible()) {
+      pending = free && !!committed
+      close('empty')
+    } else if (free) openSuggestions()
+    if (expanded) place()
+  }
+
+  function update(patch={}) {
+    if (signal.aborted) return
+    const {disabled,readOnly,value,open:opened} = patch
+    if (value !== undefined && typeof value !== 'string' && (free || value !== null)) {
+      throw new TypeError('Invalid choice value')
+    }
+    flags(disabled,readOnly,opened)
+    if (controlledOpen && opened !== undefined) ownerOpen = opened
+    if (disabled !== undefined) set(trigger,'disabled',disabled ? '' : null)
+    if (!button && readOnly !== undefined) set(trigger,'readonly',readOnly ? '' : null)
+    if (value !== undefined) {
+      pending = preview = false
+      if (!controlledValue) stopQuery()
+      if (signal.aborted) return
+      initialLabel = undefined
+      committed = value
+      if (free) trigger.value = value
+      if (combo) filter = ''
+    }
+    refresh()
+    if (combo && value !== undefined && !signal.aborted) trigger.value = rows.get(value)?.label ?? value ?? ''
+    if (!controlledOpen && opened === true) open()
+    if (!controlledOpen && opened === false) close()
+  }
+
+  function reset(event) {
+    queueMicrotask(() => {
+      if (event.defaultPrevented || signal.aborted) return
+      if (free && !searchFor('')) return
+      pending = preview = false
+      initialLabel = options.defaultLabel
+      if (!controlledValue) committed = defaultValue
+      if (!button) trigger.value = committed ?? ''
+      close('reset',false)
+      refresh()
+    })
+  }
+
+  function dispose() {
+    if (signal.aborted) return
+    life.abort()
+    expanded = pending = false
+    releasePosition()
+    restorePreview()
+    rows.clear()
+    active = null
+    attrs.clear()
+    for (const node of nodes) if (owners.get(node) === api) owners.delete(node)
+    stopQuery()
+  }
+
+  const api = {
+    get value() { return committed },
+    get label() { return free ? committed : rows.get(committed)?.label ?? null },
+    get isOpen() { return expanded },
+    get activeOptionId() { return active?.id ?? null },
+    open,close,clear,refresh,update,dispose,
+    select(value) { if (expanded) commit(rows.get(value)) }
+  }
+  // Validate the options before releasing an existing instance.
+  if (nodes.some(node => owners.has(node))) collect(list,search)
+  for (const node of nodes) owners.get(node)?.dispose()
+  for (const node of nodes) owners.set(node,api)
+  try {
+    if (!inline) set(surface,'hidden','')
+    if (!button && !inline && (controlledValue || !trigger.value) && committed !== null) trigger.value = committed
+    if (button && !manual && !trigger.hasAttribute('type')) set(trigger,'type','button')
+    update({disabled:options.disabled,readOnly:options.readOnly})
+    if (options.defaultOpen && !controlledOpen) open()
+  } catch (error) {
+    dispose()
+    throw error
+  }
+
+  const listen = (node,type,handler,capture=false) => node.addEventListener(type,handler,{signal,capture})
+  if (!manual) {
+    listen(trigger,'keydown',keydown)
+    listen(trigger,'click',() => {
+      if (!expanded && (!free || options.openOnInputClick)) open('selected-or-none','input-click')
+    })
+    listen(trigger,'compositionstart',() => { composing = true })
+    listen(trigger,'compositionend',() => { composing = false })
+  }
+  if (button) {
+    listen(list,'keydown',keydown)
+    typeahead(list,text=>type(text,active),signal)
+    if (!manual) typeahead(trigger,text=>type(text,rows.get(committed)),signal)
+  } else {
+    listen(trigger,'input',edit)
+    listen(trigger,'blur',handleInputBlur)
+  }
+  if (!inline) {
+    listen(dom,'pointerdown',event => {
+      if (!expanded) return
+      const path = event.composedPath()
+      if (!path.includes(trigger) && !path.includes(surface) && !path.includes(clearButton)) {
+        close('outside-click',false)
+        if (button && !manual) dom.defaultView.requestAnimationFrame(() => {
+          if (interactive() && !expanded && dom.activeElement === dom.body) trigger.focus({preventScroll:true})
+        })
+      }
+    },true)
+    if (button) listen(dom,'focusin',event => {
+      if (!expanded) return
+      const path = event.composedPath()
+      if (!path.includes(surface) && !path.includes(trigger)) close('focus-out',false)
+    })
+  }
+  if (trigger.form) listen(trigger.form,'reset',reset)
+  if (clearButton) {
+    listen(clearButton,'pointerdown',event => { if (event.button === 0) event.preventDefault() })
+    listen(clearButton,'click',clear)
+  }
+  listen(list,'pointerdown',event => {
+    if (event.button === 0 && point(event)) event.preventDefault()
+  })
+  listen(list,'click',event => {
+    const node = point(event)
+    if (!node) return
+    const row = find(node)
+    if (!interactive() || !expanded || !row) {
+      event.preventDefault()
+      event.stopPropagation()
+    } else if (!activate) {
+      event.preventDefault()
+      accept(row)
+    }
+  },true)
+  listen(list,'mousemove',event => {
+    if (!expanded || !interactive()) return
+    const row = find(point(event))
+    if (row && row !== active) highlight(row,'pointer')
+  })
+  listen(list,'mouseleave',event => {
+    if (expanded && active?.node === event.target) highlight(null,'pointer')
+  },true)
+  return api
+}
+
+export function select(button,list,options={}) {
+  return control('select',button,list,options)
+}
+export function combobox(input,list,options={}) {
+  return control('combobox',input,list,options)
+}
+export function autocomplete(input,list,options={}) {
+  return control('autocomplete',input,list,options)
+}
+"#
+}

@@ -188,6 +188,9 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 - [Choose a response](PREFERENCES.md) using `Accept`, `Accept-Language` or `Accept-Encoding` and merge `Vary` fields.
 - [Check preconditions](CONDITIONS.md) before rendering a response or applying a change to an existing representation.
 - [Dialogs](DIALOGS.md) manage focus, dismissal, scrolling and keyboard interaction in an inline panel.
+- [Menus and popovers](MENUS.md) let a keyboard user choose a command or edit a form without leaving the page.
+- [Select, combobox and autocomplete](CHOICES.md) connect accessible suggestions to a selected ID or free text.
+- [Tooltips and toasts](TOASTS.md) explain a control and offer actions such as Undo. Try all seven controls in [Folio](FOLIO.md#shared-controls).
 - [Standalone listboxes](LISTBOX.md) support keyboard navigation, prefix search and controlled selection.
 - [Browser controls](CONTROLS.md) add buttons, switches, tabs and accordions to an existing page. Load the optional module on the pages that use it.
 - [Parallel loaders](LOADERS.md) combine independent reads with per-source deadlines and bounded caching. [Event channels](EVENTS.md) let browsers reconnect, replay missed updates and recover from gaps. [Optimistic actions](ACTIONS.md) update a control immediately and reconcile rejected or conflicting writes.

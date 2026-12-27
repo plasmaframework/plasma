@@ -63,7 +63,7 @@ def add_property_and_record(page):
     expect(table(page).get_by_role('link')).to_have_count(5)
     edit_value(page, 'Estimate', NEW_ROW, '', '12.5')
     button(table(page), f'Status for {NEW_ROW}, In progress').click()
-    button(page.get_by_role('group', name='Status', exact=True), 'In review').click()
+    page.get_by_role('listbox', name='Status', exact=True).get_by_role('option', name='In review', exact=True).click()
     expect(button(table(page), f'Status for {NEW_ROW}, In review')).to_be_visible()
     page.reload()
     expect(button(table(page), f'Estimate for {NEW_ROW}, 12.5')).to_be_visible()
@@ -72,7 +72,11 @@ def add_property_and_record(page):
 
 def download(page, action, filename):
     with page.expect_download() as saved:
-        button(page, action).click()
+        if action == 'Export view as CSV':
+            panel = page.get_by_role('menu', name='Database options', exact=True)
+            panel.get_by_role('menuitem', name=action, exact=True).click()
+        else:
+            button(page, action).click()
     assert saved.value.suggested_filename == filename
     return saved.value.path().read_bytes()
 
@@ -82,7 +86,7 @@ def board_and_row(page, origin):
     progress = page.get_by_role('region', name='In progress', exact=True)
     review = page.get_by_role('region', name='In review', exact=True)
     button(progress, 'Move ' + HARBOUR).click()
-    button(page.get_by_role('group', name='Status', exact=True), 'In review').click()
+    page.get_by_role('listbox', name='Status', exact=True).get_by_role('option', name='In review', exact=True).click()
     expect(review.get_by_role('article')).to_have_count(3)
     expect(progress.get_by_role('article')).to_have_count(0)
     edit_value(page, 'Owner', HARBOUR, 'Lee, Zoë', 'Zoë, Lin')
@@ -120,7 +124,7 @@ def export_view(page):
     ascending = ['Cove packaging', HARBOUR, NEW_ROW]
     for order in (ascending, ascending[::-1]):
         button(page, 'Sort').click()
-        button(page.get_by_role('group', name='Sort by'), 'Name').click()
+        page.get_by_role('menu', name='Sort by').get_by_role('menuitem', name='Name', exact=True).click()
         expect(rows).to_have_text(order)
     page.reload()
     expect(rows).to_have_text(ascending[::-1])

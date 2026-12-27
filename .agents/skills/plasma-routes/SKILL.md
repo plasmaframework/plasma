@@ -50,7 +50,8 @@ Run `plasma test`. For dynamic routes, read `req.param("id")` and `req.query("q"
 
 ## Rendering and actions
 
-- For an enhanced control, serve the module the page uses with `req.controls_script()`, `req.dialogs_script()` or `req.listbox_script()`. Keep native labels, keyboard access and an ordinary form for edits. Test Tab and Shift+Tab at the edges. Dispose the controller when the owning element leaves the page.
+- For an enhanced control, serve the module the page uses with `req.controls_script()`, `req.dialogs_script()`, `req.listbox_script()`, `req.menus_script()`, `req.choices_script()` or `req.notices_script()`. Keep native labels, keyboard access and an ordinary form for edits. Test Tab and Shift+Tab at the edges. Dispose the controller when the owning element leaves the page.
+- Use a menu for commands and a popover for forms. Use select for a fixed value, combobox for an ID and autocomplete for free text. Refresh replaced options. Use inline toast announcements when touch users need a visible Undo action. Folio shows all these paths in `public/ui.js`, `public/dialogs.js` and `public/tables.js`.
 - Return `plasma.json(value)` for `std.Json` data. For HTML, bind user values with `HtmlFields.text` or `plasma.escape_html`. Reserve `trusted` for safe rendered markup. Finish a whole document with `plasma.html(plasma.render_document(move page))`.
 - Inside a group named `items`, `items.form("/:id/edit", "edit")` registers `items.edit.index` for GET and `items.edit.action` for POST. Use ordinary HTML forms. A URL-encoded POST works with browser JavaScript disabled.
 - Read `req.form_data()`. Use `required`, `optional`, `integer` and `choice`. Keep submitted values and show field issues with status 422. After a successful write return `routes.redirect("items.show", params, 303)` for a registered destination.

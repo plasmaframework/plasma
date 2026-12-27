@@ -4,6 +4,7 @@ import { $, $$, el, svg, btn, action, item, menu, closeMenu, dialog, section, fi
   upload, imageTypes, request, mod } from './ui.js'
 import { key, bytes, page, clone, nameOf, icons, emoji, templates, covers, coverUrl, imageUrl, pageId, pageUrl,
   safeLink, plain } from './model.js'
+import { autocomplete, combobox } from './choices.js'
 import { rowsFor } from './tables.js'
 
 const pagePath = id => '/api/pages/' + id
@@ -18,40 +19,38 @@ function pageInfo(app, p) {
   return app.index.ancestors(p.id).map(nameOf).join(' / ') || app.prefs.spaceName
 }
 function pageResult(app, p, onClick, excerpt) {
-  return el('button', { type: 'button', class: 'item page-result', onclick: guard(onClick) },
+  return el('button', { type: 'button', class: 'item page-result', 'data-value': p.id,
+    'data-label': nameOf(p), onclick: guard(onClick) },
     pageIcon(p, 20), el('span', 'words', el('strong', 'ellipsis', nameOf(p)),
       el('small', 'ellipsis', excerpt || pageInfo(app, p))))
 }
-function keyboardList(input, list) {
-  let index = -1
-  input.onkeydown = event => {
-    if (event.isComposing || !['ArrowUp', 'ArrowDown', 'Enter'].includes(event.key)) return
-    event.preventDefault()
-    const rows = $$('button:not(:disabled)', list)
-    if (!rows.length) return
-    if (event.key === 'Enter') { rows[index < 0 ? 0 : index]?.click(); return }
-    const step = event.key === 'ArrowDown' ? 1 : -1
-    index = (index + step + rows.length) % rows.length
-    rows.forEach((row, i) => row.classList.toggle('focused', index === i))
-    rows[index].scrollIntoView({ block: 'nearest' })
-  }
-  return () => { index = -1; list.scrollTop = 0 }
+// Preserve the browser's search editing keys. The dialog hint promises that
+// Escape dismisses the whole picker, including when a phrase is present.
+function pagePicker(controller, input, list, close) {
+  const picker = controller(input, list, { inline: true, activate: true })
+  input.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
+      event.preventDefault()
+      close()
+    }
+  })
+  return picker
 }
 
 export function search(app, recent = false) {
   let timer, pending, sequence = 0
   const { body, close } = dialog('', {
     cls: 'omnibox', label: recent ? 'Recently edited' : 'Search pages',
-    onClose: () => { clearTimeout(timer); pending?.abort() },
+    onClose: () => { ++sequence; clearTimeout(timer); pending?.abort(); picker.dispose() },
   })
   const input = el('input', { placeholder: 'Search pages and content…', 'aria-label': 'Search pages and content',
     type: 'search', autocomplete: 'off' })
-  const list = el('div', 'result-list')
-  const reset = keyboardList(input, list)
+  const list = el('div', { class: 'result-list', 'aria-label': 'Page results' })
   const result = (p, text) => pageResult(app, p, () => { close(); return app.go(p.id) }, text)
-  const display = (title, rows) => {
-    reset()
+  const display = (title, rows, preserveHighlight = false) => {
     list.replaceChildren(section(title), ...rows)
+    if (!preserveHighlight) list.scrollTop = 0
+    picker.refresh({ preserveHighlight })
     if (!rows.length) list.append(el('p', 'quiet', input.value ? 'No matching pages' : 'No pages yet'))
   }
   const showRecent = () => {
@@ -66,21 +65,26 @@ export function search(app, recent = false) {
     pending?.abort()
     const query = input.value.trim()
     if (!query) { showRecent(); return }
-    if (bytes(query) > 256) { list.replaceChildren(el('p', 'quiet', 'Use a shorter phrase.')); return }
+    if (bytes(query) > 256) {
+      list.replaceChildren(el('p', 'quiet', 'Use a shorter phrase.'))
+      picker.refresh()
+      return
+    }
     const titles = app.index.pages.filter(p => nameOf(p).toLocaleLowerCase().includes(query.toLocaleLowerCase()))
     display('Matching titles', titles.map(p => result(p)))
     timer = setTimeout(guard(async () => {
       pending = new AbortController()
       const hits = await request('/api/search?q=' + encodeURIComponent(query), { signal: pending.signal })
-      if (sequence !== id) return
+      if (sequence !== id || !list.isConnected) return
       const ids = new Set(titles.map(p => p.id))
       const extra = hits.filter(h => app.index.visible(h.id) && !ids.has(h.id))
       display('Search results', [...titles.map(p => result(p)),
-        ...extra.map(h => result(app.index.find(h.id), h.snippet.replace(/\s+/g, ' ').trim()))])
+        ...extra.map(h => result(app.index.find(h.id), h.snippet.replace(/\s+/g, ' ').trim()))], true)
     }), 130)
   }
   body.append(el('div', 'search-line', svg('search', 20), input, btn('x', 'Close', () => close())), list,
     el('div', 'search-hint', '↑ ↓  Choose', '   ↵  Open', '   Esc  Close'))
+  const picker = pagePicker(autocomplete, input, list, close)
   showRecent()
   input.focus()
 }
@@ -88,22 +92,29 @@ export function search(app, recent = false) {
 export function choosePage(app, { heading = 'Choose a page', filter = () => true, root = false } = {}) {
   return new Promise(resolve => {
     let value = null
-    const { body, close } = dialog(heading, { cls: 'page-selector', onClose: () => resolve(value) })
+    const { body, close } = dialog(heading, {
+      cls: 'page-selector', onClose: () => { picker.dispose(); resolve(value) },
+    })
     const input = el('input', { type: 'search', placeholder: 'Find a page…', 'aria-label': 'Find a page' })
-    const list = el('div', 'result-list')
-    const reset = keyboardList(input, list)
+    const list = el('div', { class: 'result-list', 'aria-label': 'Page results' })
     const select = id => { value = id; close() }
     const pages = app.index.pages.filter(filter)
     input.oninput = () => {
-      reset()
+      list.scrollTop = 0
       const term = input.value.trim().toLocaleLowerCase()
       list.replaceChildren()
-      if (root && !term) list.append(item('house', 'Workspace level', () => select('')))
+      if (root && !term) {
+        const home = item('house', 'Workspace level', () => select(''))
+        home.dataset.value = ''
+        list.append(home)
+      }
       for (const p of pages) if (nameOf(p).toLocaleLowerCase().includes(term))
         list.append(pageResult(app, p, () => select(p.id)))
+      picker.refresh()
       if (!list.children.length) list.append(el('p', 'quiet', term ? 'No matching pages' : 'No eligible pages yet'))
     }
     body.append(input, list)
+    const picker = pagePicker(combobox, input, list, close)
     input.oninput()
     input.focus()
   })

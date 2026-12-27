@@ -1,5 +1,8 @@
 import { address, asset, send } from './transport.js'
 import { iconOf, nameOf, pageUrl, emoji } from './model.js'
+import { menu as commandMenu, popover } from './menus.js'
+import { select } from './choices.js'
+import { createToastManager, toastRegion, tooltip, tooltipGroup } from './notices.js'
 
 export const $ = (selector, host = document) => host.querySelector(selector)
 export const $$ = (selector, host = document) => [...host.querySelectorAll(selector)]
@@ -71,15 +74,54 @@ export function dateOnly(value) {
     new Intl.DateTimeFormat('en-AU', { day: 'numeric', month: 'short', year: 'numeric' }).format(parsed)
 }
 
+const regions = new WeakMap()
+
+function noticeManager(host) {
+  if (regions.has(host)) return regions.get(host)
+  const manager = createToastManager()
+  const region = toastRegion(host, {
+    manager, label: 'Notifications', limit: 1, inlineAnnouncements: true,
+    render({ title, data: { type, follow } }) {
+      const dismiss = btn('x', 'Dismiss')
+      dismiss.dataset.toastClose = ''
+      return el('div', 'notice ' + type, svg(type === 'error' ? 'circle-alert' : 'check', 17),
+        el('span', { 'data-toast-title': '' }, title), follow, dismiss)
+    },
+  })
+  regions.set(host, manager)
+  const dialog = host.closest('dialog')
+  dialog?.addEventListener('close', () => {
+    region.dispose()
+    manager.closeAll()
+    regions.delete(host)
+    host.remove()
+  }, { once: true })
+  return manager
+}
+
 export function toast(text, type = '', follow) {
-  const host = $$('dialog[open]').at(-1) || $('#notices')
-  const notice = el('div', 'notice ' + type, svg(type === 'error' ? 'circle-alert' : 'check', 17),
-    el('span', '', String(text)), follow)
-  const remove = () => notice.remove()
-  notice.append(btn('x', 'Dismiss', remove))
-  host.querySelector('.notice')?.remove()
-  host.append(notice)
-  setTimeout(remove, type === 'error' || follow ? 8500 : 3200)
+  const box = $$('dialog[open]').at(-1)
+  let host = box ? $('.dialog-notices', box) : $('#notices')
+  if (!host) {
+    host = el('div', 'dialog-notices')
+    box.append(host)
+  }
+  noticeManager(host).add({
+    id: 'folio', title: String(text), timeout: type === 'error' || follow ? 8500 : 3200,
+    data: { type, follow },
+  })
+}
+
+export function toolbarHints(bar) {
+  const group = tooltipGroup({ delay: 550, closeDelay: 80, timeout: 350 })
+  const handles = $$('button[title]', bar).map(trigger => {
+    const popup = el('div', { class: 'bar-hint', hidden: true }, trigger.title)
+    trigger.removeAttribute('title')
+    document.body.append(popup)
+    const hint = tooltip(trigger, popup, { group, side: 'bottom', offset: 7 })
+    return () => { hint.dispose(); popup.remove() }
+  })
+  return () => { for (const stop of handles) stop() }
 }
 
 export function guard(fn) {
@@ -100,7 +142,7 @@ export function btn(icon, label, fn, cls = '', text = '') {
 }
 export const action = (label, fn, cls = '') => btn('', label, fn, cls, label)
 export function item(icon, label, fn, hint = '', cls = '') {
-  return el('button', { type: 'button', class: 'item ' + cls, onclick: guard(event => {
+  return el('button', { type: 'button', class: 'item ' + cls, 'data-label': label, onclick: guard(event => {
     const button = event.currentTarget
     if (active?.box.contains(button)) closeMenu()
     return fn(event, button)
@@ -137,8 +179,9 @@ export function place(box, anchor, { align = 'left', offset = 6, above = false }
 let active
 export function closeMenu(focus = false) {
   if (!active) return
-  const { box, anchor, dismiss } = active
+  const { box, anchor, dismiss, handle } = active
   active = undefined
+  handle.dispose()
   box.remove()
   dismiss?.()
   if (focus && anchor.isConnected) anchor.focus({ preventScroll: true })
@@ -148,34 +191,28 @@ export function menu(anchor, content, options = {}) {
   closeMenu()
   const box = el('div', { class: 'menu popup ' + (options.cls || ''), role: 'group',
     'aria-label': options.label || 'Actions' }, content)
-  active = { box, anchor, dismiss: options.dismiss }
   ;($$('dialog[open]').at(-1) || document.body).append(box)
-  place(box, anchor, options)
-  const initial = options.focus || $('input,select,textarea', box) || $('button:not(:disabled),a', box)
-  if (initial) initial.focus({ preventScroll: true })
-  box.onkeydown = event => {
-    if (!['ArrowUp', 'ArrowDown'].includes(event.key) || event.target.matches('select,textarea')) return
-    const choices = $$('button:not(:disabled),a,input', box).filter(b => b.offsetWidth)
-    if (!choices.length) return
-    event.preventDefault()
-    const step = event.key === 'ArrowDown' ? 1 : -1
-    choices[(choices.indexOf(event.target) + step + choices.length) % choices.length].focus()
+  const config = {
+    anchor, manual: true, position: false, lockScroll: false,
+    stopOutsideClickPropagation: false, closeOnFocusOut: true,
+    onClose() { if (active?.box === box) closeMenu() },
   }
-  return box
+  let handle
+  try {
+    if (options.choices) handle = select(anchor, box, { ...config, ...options.choices })
+    else if (options.commands) handle = commandMenu(box, config)
+    else handle = popover(box, { ...config, initialFocus: options.focus ||
+      $('input,select,textarea,button:not(:disabled),a[href]', box) })
+    active = { box, anchor, dismiss: options.dismiss, handle }
+    handle.open()
+    place(box, anchor, options)
+    return box
+  } catch (error) {
+    if (active?.box === box) closeMenu()
+    else box.remove()
+    throw error
+  }
 }
-document.addEventListener('pointerdown', event => {
-  if (active && !active.box.contains(event.target) && !active.anchor.contains?.(event.target)) closeMenu()
-}, true)
-document.addEventListener('keydown', event => {
-  if (active && event.key === 'Escape') {
-    event.preventDefault()
-    event.stopImmediatePropagation()
-    closeMenu(true)
-  }
-}, true)
-document.addEventListener('focusin', event => {
-  if (active && !active.box.contains(event.target) && !active.anchor.contains?.(event.target)) closeMenu()
-})
 document.addEventListener('scroll', event => {
   // A panel refresh or restored scroll position elsewhere in the workspace
   // must not dismiss a menu attached to the fixed page toolbar.

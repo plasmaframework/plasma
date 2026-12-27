@@ -1,0 +1,806 @@
+namespace plasma
+
+/// Serve the opt-in menus and popovers module.
+pub fn menus_script() -> Response {
+    bytes(std.bytes.of_str(menus_source()), "text/javascript; charset=utf-8")
+}
+
+/// Apply the shared script negotiation and revalidation policy.
+pub fn Request.menus_script(req: Request) -> Response {
+    script_resource(req, menus_source())
+}
+
+/// Use the same browser module in an embedded or static application.
+pub fn menus_source() -> str {
+    r#"const owners = new WeakMap()
+const anchors = new WeakMap()
+const dismissedClicks = new WeakSet()
+const controls = new WeakMap()
+const documents = new WeakMap()
+const actions = 'button,a[href],[data-name],[role^="menuitem"]'
+const notices = '[aria-live]:not([aria-live=off]),[role=status],[role=log],[role=alert],[data-toast],[data-plasma-notices]'
+let serial = 0
+
+export class MenuSelectEvent extends Event {
+  constructor(item) {
+    super('rmx:menu-select', {bubbles:true})
+    this.item = item
+  }
+}
+
+export function onMenuSelect(node, listener, options) {
+  const signal = options?.signal
+  let invocation
+  function handle(event) {
+    invocation?.abort(new DOMException('', 'EventReentry'))
+    invocation = new AbortController()
+    if (typeof listener === 'function') listener.call(node, event, invocation.signal)
+    else listener.handleEvent(event, invocation.signal)
+  }
+  function stop() {
+    node.removeEventListener('rmx:menu-select', handle, options)
+    signal?.removeEventListener('abort', stop)
+    invocation?.abort()
+    invocation = undefined
+  }
+  node.addEventListener('rmx:menu-select', handle, options)
+  if (!signal?.aborted) signal?.addEventListener('abort', stop, {once:true})
+  return stop
+}
+
+function attr(node, key, value) {
+  if (value==null) node.removeAttribute(key)
+  else if (node.getAttribute(key)!==String(value)) node.setAttribute(key,String(value))
+}
+
+function focus(node) {
+  if (!node?.isConnected || node.closest('[inert]')) return
+  if (node !== node.ownerDocument.activeElement) node.focus({preventScroll:true})
+}
+
+function isDisabled(node) {
+  return node.matches(':disabled,[aria-disabled="true"]') || !!node.closest('[inert]')
+}
+
+function escape(event) {
+  return event.key === 'Escape' && !event.defaultPrevented && !event.repeat &&
+    !event.isComposing && event.keyCode !== 229
+}
+
+// Restore only attributes touched by this controller. A refreshed menu may
+// lose some of its children long before the entire menu is disposed.
+function attributes() {
+  const before = new Map()
+  return {
+    set(node, key, value) {
+      let saved = before.get(node)
+      if (!saved) before.set(node, saved = new Map())
+      if (!saved.has(key)) saved.set(key, node.getAttribute(key))
+      attr(node, key, value)
+    },
+    id(node) {
+      if (node.id) {
+        if (/\s/.test(node.id) || node.ownerDocument.getElementById(node.id) !== node)
+          throw new TypeError('Use distinct menu IDs without spaces')
+        return node.id
+      }
+      let id
+      do { id = 'plasma-menu-' + ++serial } while (node.ownerDocument.getElementById(id))
+      this.set(node, 'id', id)
+      return id
+    },
+    release(node) {
+      for (const [key,value] of before.get(node) ?? []) attr(node,key,value)
+      before.delete(node)
+    },
+    restore() {
+      for (const node of before.keys()) this.release(node)
+    }
+  }
+}
+
+function point(target) {
+  const r = target?.getBoundingClientRect?.() ?? target
+  const x = r?.x ?? r?.left, y = r?.y ?? r?.top
+  const w = r?.width ?? (r?.right == null ? 0 : r.right-x)
+  const h = r?.height ?? (r?.bottom == null ? 0 : r.bottom-y)
+  if (![x,y,w,h].every(Number.isFinite) || w<0 || h<0)
+    throw new TypeError('Expected an element or a finite anchor rectangle')
+  return {x,y,w,h}
+}
+
+// Choose the side with room for the panel, then clamp both axes. Work in
+// viewport coordinates, including the visible region above the soft keyboard.
+function place(node, target, settings, previous) {
+  const view=node.ownerDocument.defaultView
+  const rect=point(target)
+  const vv=view.visualViewport
+  const left=(vv?.offsetLeft ?? 0)+16, top=(vv?.offsetTop ?? 0)+16
+  const right=left+(vv?.width ?? view.innerWidth)-32
+  const bottom=top+(vv?.height ?? view.innerHeight)-32
+  const [side,align]=settings.placement.split('-')
+  const vertical=side==='bottom' || side==='top'
+  const {width,height}=node.getBoundingClientRect()
+  const offset=settings.offset ?? 0
+  const cross=(start,size,panel) => start+(size-panel)*(align==='start'?0:align==='end'?1:.5)
+  const alternative={top:'bottom',bottom:'top',left:'right',right:'left'}[side]
+  function measure(direction) {
+    const positive=direction==='bottom' || direction==='right'
+    const along=(start,size,panel) => start+(positive?size:0)+
+      (positive?offset:-offset)-(positive===!!settings.inset?panel:0)
+    const x=(vertical?cross:along)(rect.x,rect.w,width)+(settings.offsetX ?? 0)
+    const y=(vertical?along:cross)(rect.y,rect.h,height)+(settings.offsetY ?? 0)
+    const overflow=Math.max(0,left-x,x+width-right)+Math.max(0,top-y,y+height-bottom)
+    return {x,y,overflow,direction}
+  }
+  const preferred=measure(side), other=measure(alternative)
+  const stable=settings.preferStablePlacement && previous===alternative && !other.overflow
+  const choice=stable || other.overflow<preferred.overflow ? other : preferred
+  node.style.left=Math.round(Math.max(left,Math.min(choice.x,right-width)))+'px'
+  node.style.top=Math.round(Math.max(top,Math.min(choice.y,bottom-height)))+'px'
+  return choice.direction
+}
+
+// A portalled surface follows its original siblings when tabbing. Leave
+// ordinary traversal to the browser and redirect only at a portal boundary.
+const focusable='a[href],button,input,select,textarea,[tabindex],[contenteditable],summary,audio[controls],video[controls]'
+function stops(root) {
+  const doc=root.ownerDocument ?? root
+  return [...root.querySelectorAll(focusable)]
+    .filter(el => el.tabIndex >= 0 && !el.matches(':disabled,input[type=hidden]') &&
+      !(el.type==='radio' && el.name && !el.checked && !el.matches(':indeterminate')) &&
+      !el.closest('[inert]') && el.getClientRects().length && doc.defaultView.getComputedStyle(el).visibility!=='hidden')
+}
+
+function nextTo(items, origin, backwards) {
+  const test = backwards ? 2 : 4
+  return backwards ? items.findLast(el => !!(origin.compareDocumentPosition(el)&test)) :
+    items.find(el => !!(origin.compareDocumentPosition(el)&test))
+}
+
+function portalNavigation(surface, marker) {
+  const doc=surface.ownerDocument
+  const active=new AbortController()
+  const muted=new Map()
+  const guards=[]
+  // Preserve application edits to tabindex while focus is outside the portal.
+  function remember(records) {
+    for (const {target,attributeName} of records)
+      if (attributeName==='tabindex' && muted.has(target)) muted.set(target,target.getAttribute('tabindex'))
+  }
+  const observer=new doc.defaultView.MutationObserver(records => {
+    remember(records)
+    mute()
+  })
+  function restore() {
+    remember(observer.takeRecords())
+    observer.disconnect()
+    for (const [node,value] of muted) attr(node,'tabindex',value)
+    muted.clear()
+  }
+  function mute() {
+    restore()
+    for (const node of surface.querySelectorAll(focusable)) {
+      if (node.tabIndex<0) continue
+      muted.set(node,node.getAttribute('tabindex'))
+      node.tabIndex=-1
+    }
+    observer.observe(surface,{childList:true,subtree:true,attributes:true,
+      attributeFilter:['tabindex','href','contenteditable','type','controls']})
+    for (const node of edges) node.tabIndex=-1
+  }
+  function enable() {
+    restore()
+    for (const node of edges) node.tabIndex=0
+  }
+  function leave(backwards) {
+    const outside=stops(doc).filter(el => !surface.contains(el) && !guards.includes(el))
+    const next=nextTo(outside,marker,backwards)
+    if (next) focus(next)
+    else doc.activeElement?.blur()
+  }
+  function enter(backwards) {
+    enable()
+    const inside=stops(surface)
+    if (inside.length) focus(inside.at(backwards?-1:0))
+    else leave(backwards)
+  }
+  // Keep the browser's native tab order *inside* each region. A browser can
+  // omit buttons from sequential navigation depending on system preferences.
+  function guard(node, after, route) {
+    const stop=doc.createElement('span')
+    stop.tabIndex=0
+    stop.setAttribute('aria-hidden','true')
+    stop.style.cssText='position:fixed;width:1px;height:1px;clip-path:inset(50%);pointer-events:none'
+    stop.addEventListener('focus',route,{signal:active.signal})
+    if (after) node.after(stop)
+    else node.before(stop)
+    guards.push(stop)
+    return stop
+  }
+  const edges=[guard(surface,false,()=>leave(true)),guard(surface,true,()=>leave(false))]
+  guard(marker,false,()=>enter(false))
+  guard(marker,true,()=>enter(true))
+  function sync() {
+    if (guards.includes(doc.activeElement)) return
+    if (surface.contains(doc.activeElement)) enable()
+    else mute()
+  }
+  doc.addEventListener('focusin',sync,{capture:true,signal:active.signal})
+  sync()
+  return () => {
+    active.abort()
+    restore()
+    for (const stop of guards) stop.remove()
+  }
+}
+
+// One gesture record per active document. Opening another popup during a
+// press or dragging out of a surface cannot dismiss the new top layer.
+function manager(doc) {
+  if (documents.has(doc)) return documents.get(doc)
+  const layers = []
+  const owner = new AbortController()
+  const listen = (type, handler, capture=false) =>
+    doc.addEventListener(type, handler, {capture,signal:owner.signal})
+  const top = () => layers.at(-1)
+  let sheet, down, timer
+  function lock() {
+    const locked = layers.some(item => item.settings.lockScroll!==false)
+    if (locked === !!sheet) return
+    if (locked) {
+      sheet = new doc.defaultView.CSSStyleSheet()
+      const gutter = doc.defaultView.innerWidth > doc.documentElement.clientWidth
+      sheet.replaceSync(':root {overflow:hidden!important;'+(gutter?'scrollbar-gutter:stable!important':'')+'}')
+      doc.adoptedStyleSheets = [...doc.adoptedStyleSheets,sheet]
+    } else {
+      doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(existing => existing!==sheet)
+      sheet = undefined
+    }
+  }
+  function reset() { clearTimeout(timer); down = undefined }
+  function inside(layer, e) {
+    const path = e.composedPath()
+    return path.includes(layer.surface) ||
+      (layer.settings.closeOnAnchorClick===false && path.includes(layer.anchor)) ||
+      path.some(node => node.nodeType===1 && layer.settings.ignoreOutsideClick?.(node))
+  }
+  listen('pointerdown', e => {
+    reset()
+    down = {layer:top(), inside:inside(top(),e)}
+  },true)
+  listen('pointerup', () => { down ??= {}; timer=setTimeout(reset,0) },true)
+  listen('pointercancel', reset,true)
+  listen('click', e => {
+    const layer=top(), origin=down
+    reset()
+    if (e.button!==0 || (origin && (origin.layer!==layer || origin.inside)) ||
+        e.target.closest?.(notices) || inside(layer,e)) return
+    if (layer.settings.stopOutsideClickPropagation!==false) e.stopPropagation()
+    dismissedClicks.add(e)
+    layer.dismiss('outside-click',e)
+  },true)
+  listen('keydown', e => {
+    const layer=top()
+    if (e.target.closest?.('[data-toast],[data-plasma-notices]')) return
+    if (escape(e)) {
+      e.preventDefault()
+      e.stopPropagation()
+      layer.dismiss('escape-key',e)
+    }
+  })
+  listen('focusin', e => {
+    const layer=top()
+    if (layer.settings.closeOnFocusOut && !inside(layer,e) && !e.target.closest?.(notices))
+      layer.dismiss('focus-out',e)
+  })
+  const registry = {
+    lock,top,
+    add(layer) {
+      layers.push(layer)
+      lock()
+    },
+    drop(layer) {
+      layers.splice(layers.indexOf(layer),1)
+      lock()
+      if (!layers.length) {
+        owner.abort()
+        reset()
+        documents.delete(doc)
+      }
+    }
+  }
+  documents.set(doc,registry)
+  return registry
+}
+
+function connectMenu(layer, saved, on) {
+  const {menu:list,children} = layer
+  const named=list.getAttribute('aria-label'), labelled=list.getAttribute('aria-labelledby')
+  let items = [], active, search = '', expiry, hover, flash, flashing, prior
+  const disabled = el => !el?.isConnected || el.hidden || isDisabled(el) ||
+    !!el.parentElement.closest('[hidden]')
+  const available = () => items.filter(el => !disabled(el))
+  const label = el => (el.dataset.label ?? el.textContent).trim().replace(/\s+/g,' ')
+  function clearSearch() { clearTimeout(expiry); search = '' }
+  function clearFlash() {
+    clearTimeout(flash)
+    if (!flashing) return
+    flashing.removeAttribute('data-menu-flash')
+    if (prior!=null) attr(flashing,'aria-checked',prior)
+    flashing = undefined
+  }
+  function move(next, takeFocus=false) {
+    if (flashing || (next && disabled(next))) return
+    if (next!==active) {
+      clearTimeout(hover)
+      if (active) {
+        children.get(active)?.close({restoreFocus:false,reason:'sibling'})
+        active.removeAttribute('data-highlighted')
+      }
+      active=next
+      if (active) active.dataset.highlighted='true'
+    }
+    if (takeFocus && active) {
+      focus(active)
+      active.scrollIntoView({block:'nearest',inline:'nearest'})
+    }
+  }
+  function refresh() {
+    const nodes=[...list.querySelectorAll(actions)].filter(node =>
+      node.parentElement.closest('[role="menu"],[data-popover]')===list)
+    if (nodes.length>1024) throw new RangeError('Use at most 1024 menu entries')
+    const next=new Set(nodes)
+    if (active && (!next.has(active) || disabled(active))) {
+      const current=list.ownerDocument.activeElement
+      const refocus=layer.isOpen && (current===active || current===list.ownerDocument.body)
+      move()
+      if (refocus) focus(list)
+    }
+    for (const node of items) if (!next.has(node)) saved.release(node)
+    items=nodes
+    for (const node of items) {
+      saved.id(node)
+      const type=node.dataset.type
+      const role=type==='checkbox'||type==='radio' ? 'menuitem'+type :
+        ['menuitemcheckbox','menuitemradio'].includes(node.role) ? node.role : 'menuitem'
+      saved.set(node,'role',role)
+      saved.set(node,'tabindex',-1)
+      saved.set(node,'data-highlighted',node===active?'true':null)
+      saved.set(node,'data-menu-flash',node===flashing?'true':null)
+      if (node.localName==='button' && !node.hasAttribute('type')) saved.set(node,'type','button')
+      if (role!=='menuitem' && !node.hasAttribute('aria-checked')) saved.set(node,'aria-checked',false)
+    }
+    const name=layer.settings.label || named
+    saved.set(list,'aria-label',name)
+    saved.set(list,'aria-labelledby',layer.settings.label ? null :
+      labelled ?? (!name && layer.trigger ? saved.id(layer.trigger) : null))
+  }
+  function activate(node) {
+    const branch=children.get(node)
+    if (branch) {
+      move(node,true)
+      return branch.open({strategy:'none'})
+    }
+    move(node)
+    const type=node.role.slice(8) || 'item'
+    prior=type==='item' ? null : node.getAttribute('aria-checked')
+    const checked=type==='item' ? undefined : type==='radio' || prior!=='true'
+    flashing=node
+    node.dataset.menuFlash='true'
+    if (type!=='item') attr(node,'aria-checked',checked)
+    flash=setTimeout(() => {
+      clearFlash()
+      layer.root.close({reason:'select'})
+    },60)
+    node.dispatchEvent(new MenuSelectEvent({
+      id:node.id, name:node.dataset.name ?? node.getAttribute('name') ?? node.id,
+      type, checked, label:label(node), value:node.dataset.value ?? node.getAttribute('value')
+    }))
+  }
+  function find(event) {
+    const node=event.target.closest?.(actions)
+    return node && items.includes(node) ? node : undefined
+  }
+  function schedule(item) {
+    clearTimeout(hover)
+    const branch=children.get(item)
+    if (!branch || branch.isOpen) return
+    hover=setTimeout(() => {
+      if (layer.isOpen && active===item && !disabled(item)) branch.open({strategy:'none'})
+    },300)
+  }
+  function typeahead(event) {
+    if (event.ctrlKey || event.altKey || event.metaKey) return
+    if (event.key==='Backspace') {
+      event.preventDefault()
+      search=search.slice(0,-1)
+    } else if (event.key.length===1) search=(search+event.key.toLowerCase()).slice(0,256)
+    else return
+    event.stopPropagation()
+    clearTimeout(expiry)
+    expiry=setTimeout(clearSearch,750)
+    if (!search) return
+    const pool=available()
+    const from=pool.indexOf(active)
+    for (let j=1;j<=pool.length;j++) {
+      const node=pool[(from+j)%pool.length]
+      const aliases=layer.settings.searchValue?.(node) ?? node.dataset.searchValue ?? label(node)
+      if ([].concat(aliases).some(word => typeof word==='string' && word.toLowerCase().startsWith(search))) {
+        move(node,true)
+        break
+      }
+    }
+  }
+  on(list,'click',event => {
+    const node=find(event)
+    if (node && (event.button!==0 || disabled(node) || !layer.isOpen || flashing)) {
+      event.preventDefault()
+      event.stopImmediatePropagation()
+    }
+  },true)
+  on(list,'click',event => {
+    const node=find(event)
+    if (node && !event.defaultPrevented && layer.isOpen && !disabled(node) && !flashing) activate(node)
+  })
+  on(list,'focusin',event => {
+    const node=find(event)
+    if (!node || !layer.isOpen || disabled(node)) return
+    move(node)
+    if (!children.get(node)?.surface.contains(event.relatedTarget)) schedule(node)
+  })
+  on(list,'focusout',event => {
+    clearTimeout(hover)
+    if (!list.contains(event.relatedTarget)) clearSearch()
+  })
+  on(list,'pointermove',event => {
+    const node=find(event)
+    if (node && layer.isOpen && !disabled(node) && active!==node) {
+      move(node,true)
+      schedule(node)
+    }
+  })
+  on(list,'pointerleave',event => {
+    if (!layer.isOpen || (event.relatedTarget?.nodeType && event.target.contains(event.relatedTarget))) return
+    if (event.target===list && !children.get(active)?.isOpen) move()
+    if (event.target!==active) return
+    clearTimeout(hover)
+    if (!children.get(active)?.isOpen && !items.includes(event.relatedTarget?.closest?.(actions))) move()
+  },true)
+  on(list,'keydown',event => {
+    if (event.target.closest('[role="menu"]')!==list || event.defaultPrevented ||
+        event.isComposing || !layer.isOpen || flashing) return
+    const pool=available()
+    const index=pool.indexOf(active)
+    const key=event.key
+    if (key==='Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+      const {surface,marker}=layer.root
+      // Leave an inline list in native tab order. A portalled one must
+      // navigate from the declaration rather than the portal container.
+      if (marker || layer.marker) {
+        const others=stops(surface.ownerDocument).filter(el => !surface.contains(el))
+        const target=nextTo(others,marker ?? surface,event.shiftKey)
+        event.preventDefault()
+        layer.root.close({reason:'tab',restoreFocus:false})
+        focus(target)
+      } else queueMicrotask(() => layer.root.close({reason:'tab',restoreFocus:false}))
+      return
+    }
+    if (key==='ArrowLeft' && !layer.parent) return
+    if (!['Home','End','ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter',' '].includes(key))
+      return typeahead(event)
+    event.preventDefault()
+    event.stopPropagation()
+    if (key==='Home') move(pool[0],true)
+    else if (key==='End') move(pool.at(-1),true)
+    else if (key==='ArrowDown') move(pool[Math.min(index+1,pool.length-1)],true)
+    else if (key==='ArrowUp') move(index<0?pool.at(-1):pool[Math.max(index-1,0)],true)
+    else if (key==='ArrowLeft') layer.close({reason:'back'})
+    else if (index!==-1) {
+      const branch=children.get(active)
+      if (branch) branch.open({strategy:'first'})
+      else if (key!=='ArrowRight') active.click()
+    }
+  })
+  saved.set(list,'role','menu')
+  saved.set(list,'tabindex',-1)
+  refresh()
+  return {
+    refresh,
+    start(strategy) {
+      refresh()
+      const all=available()
+      const target=strategy==='first'?all[0]:strategy==='last'?all.at(-1):undefined
+      move(target,true)
+      if (!target && strategy!=='none') focus(list)
+    },
+    clear() {
+      clearSearch()
+      clearFlash()
+      clearTimeout(hover)
+      move()
+    },
+    get current() { return active }
+  }
+}
+
+function settings(options) {
+  const {placement} = options
+  if (typeof placement!=='string' || !/^(top|left|right|bottom)(-(start|end))?$/.test(placement))
+    throw new TypeError('Expected a popup placement')
+  for (const value of [options.offset,options.offsetX,options.offsetY])
+    if (value!=null && !Number.isFinite(value)) throw new TypeError('Expected a finite popup offset')
+  for (const name of ['manual','context','open','lockScroll','restoreFocusOnHide','position',
+    'stopOutsideClickPropagation','closeOnFocusOut','closeOnAnchorClick','inset','preferStablePlacement']) {
+    if (options[name]!=null && typeof options[name]!=='boolean') throw new TypeError('Expected a boolean for '+name)
+  }
+  if (options.label!=null && typeof options.label!=='string') throw new TypeError('Expected a menu label')
+  for (const name of ['initialFocus','finalFocus']) {
+    const target=options[name]
+    if (target!=null && typeof target!=='function' && typeof target.focus!=='function')
+      throw new TypeError('Expected a focus target for '+name)
+  }
+  for (const name of ['ignoreOutsideClick','onHide','onOpen','onClose','searchValue']) {
+    if (options[name]!=null && typeof options[name]!=='function') throw new TypeError('Expected a function for '+name)
+  }
+  return options
+}
+
+function create(surface, config, isMenu) {
+  const doc=surface?.ownerDocument
+  const view=doc?.defaultView
+  const element=node => !!view && node instanceof view.HTMLElement && node.getRootNode()===doc
+  if (!element(surface) || !doc.body.contains(surface) || surface===doc.body)
+    throw new TypeError('Mount the panel in the document body')
+  if (owners.has(surface)) throw new TypeError('Panel already mounted')
+  const {anchor,manual=false,context=false} = config
+  const trigger=element(anchor) ? anchor : null
+  if (trigger ? surface.contains(trigger) : !manual || anchor?.nodeType)
+    throw new TypeError('Use a trigger outside the panel in the same document')
+  if (!trigger) point(anchor)
+  if (trigger && anchors.has(trigger)) throw new TypeError('Trigger already mounted')
+  const parent=config.parent ? controls.get(config.parent) : null
+  if (config.parent && (!parent || !trigger || !parent.surface.contains(trigger) || parent.children.has(trigger)))
+    throw new TypeError('Expected a trigger in the parent panel')
+  const list=isMenu ? config.list ?? surface : null
+  if (list && (!element(list) || !surface.contains(list))) throw new TypeError('Expected a list in the panel')
+  const portal=config.portal===true ? doc.body : config.portal
+  if (portal && (!element(portal) || !doc.body.contains(portal) || surface.contains(portal)))
+    throw new TypeError('Expected a portal in the same document outside the panel')
+  const marker=portal?doc.createComment('popup'):null
+  const opts=settings({
+    placement:parent?'right-start':isMenu?'bottom-start':'bottom',
+    closeOnAnchorClick:false,stopOutsideClickPropagation:!isMenu,...config
+  })
+  const saved=attributes()
+  const life=new AbortController()
+  const on=(node,key,handler,capture=false) =>
+    node.addEventListener(key,handler,{signal:life.signal,capture})
+  const plainStyle=!surface.hasAttribute('style')
+  const styles=new Map()
+  const fixed=['position','left','top','max-width','max-height','overflow-x','overflow-y','z-index']
+  for (const prop of ['display',...fixed]) {
+    styles.set(prop,[surface.style.getPropertyValue(prop),surface.style.getPropertyPriority(prop)])
+  }
+  const restoreStyle=prop => surface.style.setProperty(prop,...styles.get(prop))
+  let shown=false,registry,tracking,keyboard,unroute,side,target=anchor,epoch=0
+  const layer={
+    surface,trigger,anchor,marker,menu:list,settings:opts,parent,children:new Map(),
+    get root() { return parent?.root ?? layer },
+    get isOpen() { return shown },
+    open,close,dismiss,dispose
+  }
+  function position() {
+    if (!shown || opts.position===false) return
+    side=place(surface,target,opts,side)
+    const align=opts.placement.slice(opts.placement.split('-')[0].length)
+    saved.set(surface,'data-anchor-placement',side+align)
+  }
+  function watch() {
+    tracking?.abort()
+    if (opts.position===false) {
+      if (tracking) for (const prop of fixed) restoreStyle(prop)
+      tracking=undefined
+      return
+    }
+    surface.style.position='fixed'
+    const computed=view.getComputedStyle(surface)
+    if (computed.maxWidth==='none') surface.style.maxWidth='calc(100vw - 32px)'
+    if (computed.maxHeight==='none') surface.style.maxHeight='calc(100dvh - 32px)'
+    if (computed.overflowY==='visible') surface.style.overflowY='auto'
+    if (computed.zIndex==='auto') surface.style.zIndex='calc(var(--rmx-layer-base,0) + 2)'
+    tracking=new AbortController()
+    const signal=tracking.signal
+    const observer=new view.ResizeObserver(position)
+    observer.observe(surface)
+    if (trigger) observer.observe(trigger)
+    signal.addEventListener('abort',()=>observer.disconnect(),{once:true})
+    view.addEventListener('resize',position,{signal})
+    view.addEventListener('scroll',position,{signal,capture:true})
+    view.visualViewport?.addEventListener('resize',position,{signal})
+    view.visualViewport?.addEventListener('scroll',position,{signal})
+    position()
+  }
+  function visibility(visible) {
+    saved.set(surface,'hidden',visible?null:'')
+    saved.set(surface,'data-open',visible?'':null)
+    if (visible) restoreStyle('display')
+    else surface.style.display='none'
+  }
+  function state(open) {
+    shown=open
+    saved.set(surface,'data-state',open?'open':'closed')
+    if (trigger) saved.set(trigger,'aria-expanded',open)
+  }
+  function open({strategy=manual?'first':'list',at=anchor}={}) {
+    if (life.signal.aborted || (parent && !parent.isOpen) || !surface.isConnected ||
+        (trigger && (!trigger.isConnected || isDisabled(trigger)))) return false
+    if (!['first','last','none','list'].includes(strategy)) throw new TypeError('Unknown focus strategy')
+    if (opts.position!==false) point(at)
+    const opening=!shown
+    epoch++
+    if (opening || at!==target) side=undefined
+    target=at
+    if (parent) for (const child of parent.children.values()) {
+      if (child!==layer) child.close({restoreFocus:false,reason:'sibling'})
+    }
+    state(true)
+    visibility(true)
+    if (!registry) {
+      registry=manager(doc)
+      registry.add(layer)
+    }
+    watch()
+    if (isMenu) keyboard.start(strategy)
+    else if (opening) {
+      const initial=typeof opts.initialFocus==='function'?opts.initialFocus():opts.initialFocus
+      if (initial?.nodeType===1 && surface.contains(initial)) focus(initial)
+    }
+    if (marker && !isMenu && !unroute && shown) unroute=portalNavigation(surface,marker)
+    if (opening && shown) opts.onOpen?.()
+    return shown
+  }
+  function close({restoreFocus=opts.restoreFocusOnHide!==false,reason='programmatic',immediate=false}={}) {
+    if (!registry || (!shown && !immediate)) return false
+    const version=++epoch
+    state(false)
+    for (const child of layer.children.values()) child.close({restoreFocus:false,reason:'parent',immediate:true})
+    keyboard?.clear()
+    function finish() {
+      if (version!==epoch || !registry) return
+      const active=doc.activeElement
+      const canReturn=!active || active===doc.body || surface.contains(active)
+      tracking?.abort()
+      unroute?.()
+      unroute=undefined
+      visibility(false)
+      registry.drop(layer)
+      registry=undefined
+      if (restoreFocus && (isMenu || canReturn)) {
+        const final=typeof opts.finalFocus==='function'?opts.finalFocus():opts.finalFocus
+        focus(final ?? trigger)
+      }
+      if (!life.signal.aborted && !shown) opts.onClose?.({reason})
+    }
+    const exits=immediate?[]:surface.getAnimations().filter(a=>
+      Number.isFinite(a.effect?.getComputedTiming().endTime) && !['idle','finished'].includes(a.playState))
+    if (exits.length) Promise.allSettled(exits.map(a=>a.finished)).then(finish)
+    else finish()
+    return true
+  }
+  function dismiss(reason,event) {
+    if (!shown) return
+    const request=reason==='escape-key'?{reason}:{reason,target:event.target}
+    if (opts.onHide?.(request)===false) return
+    if (reason==='focus-out') return close({reason,restoreFocus:false})
+    if (isMenu && parent && (reason==='escape-key' || !layer.root.surface.contains(event.target)))
+      return layer.root.close({reason})
+    return close({reason,restoreFocus:!parent && opts.restoreFocusOnHide!==false})
+  }
+  function update(patch={}) {
+    if (life.signal.aborted) return
+    for (const prop of ['parent','anchor','manual','context','portal','list']) {
+      if (Object.hasOwn(patch,prop) && patch[prop]!==opts[prop])
+        throw new TypeError('Remount to change '+prop)
+    }
+    Object.assign(opts,settings({...opts,...patch}))
+    if (patch.placement) side=undefined
+    keyboard?.refresh()
+    if (shown) {
+      registry.lock()
+      watch()
+    }
+    if (Object.hasOwn(patch,'open')) {
+      if (patch.open && !shown) open()
+      else if (!patch.open && shown) close()
+    }
+  }
+  function dispose() {
+    if (life.signal.aborted) return
+    life.abort()
+    observer.disconnect()
+    for (const child of layer.children.values()) child.dispose()
+    close({restoreFocus:false,reason:'dispose',immediate:true})
+    parent?.children.delete(trigger)
+    keyboard?.clear()
+    saved.restore()
+    for (const prop of styles.keys()) restoreStyle(prop)
+    if (plainStyle && !surface.getAttribute('style')) surface.removeAttribute('style')
+    if (marker?.parentNode && surface.parentNode===portal) marker.replaceWith(surface)
+    else marker?.remove()
+    controls.delete(api)
+    owners.delete(surface)
+    if (trigger) anchors.delete(trigger)
+  }
+  const observer=new view.MutationObserver(() => {
+    if (!surface.isConnected || (trigger && !trigger.isConnected) || (marker && !marker.isConnected)) dispose()
+  })
+  const api={
+    open,close,update,dispose,
+    get isOpen() { return shown },
+    get activeItem() { return keyboard?.current ?? null },
+    get surface() { return surface }
+  }
+  owners.set(surface,api)
+  if (trigger) anchors.set(trigger,api)
+  controls.set(api,layer)
+  parent?.children.set(trigger,layer)
+  try {
+    if (portal) { surface.before(marker); portal.append(surface) }
+    saved.set(surface,'data-popover','')
+    state(false)
+    visibility(false)
+    if (trigger) {
+      saved.set(trigger,'aria-controls',saved.id(list ?? surface))
+      if (isMenu) {
+        saved.id(trigger)
+        saved.set(trigger,'aria-haspopup','menu')
+      }
+      if (!manual && !parent && trigger.localName==='button' && !trigger.hasAttribute('type'))
+        saved.set(trigger,'type','button')
+    }
+    if (isMenu) keyboard=connectMenu(layer,saved,on)
+    on(surface,'keydown',event => {
+      if (registry?.top()!==layer || !escape(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      dismiss('escape-key',event)
+    })
+    if (trigger && !manual && !parent) {
+      if (context) {
+        on(trigger,'contextmenu',event => {
+          if (isDisabled(trigger) || event.defaultPrevented) return
+          event.preventDefault()
+          event.stopPropagation()
+          open({at:{x:event.clientX,y:event.clientY}})
+        })
+      } else {
+        on(trigger,'click',event => {
+          if (event.defaultPrevented || dismissedClicks.has(event) || isDisabled(trigger)) return
+          if (shown) close({reason:'trigger'})
+          else open()
+        })
+      }
+      on(trigger,'keydown',event => {
+        if (event.defaultPrevented || event.isComposing || isDisabled(trigger)) return
+        const key=event.key
+        if (context ? key!=='ContextMenu' && !(key==='F10' && event.shiftKey) :
+            !isMenu || !['ArrowDown','ArrowUp',' ','Enter'].includes(key)) return
+        event.preventDefault()
+        event.stopPropagation()
+        open({strategy:key==='ArrowDown'?'first':key==='ArrowUp'?'last':'list'})
+      })
+    }
+    observer.observe(doc.body,{childList:true,subtree:true})
+    if (opts.open) open()
+  } catch (error) {
+    dispose()
+    throw error
+  }
+  return api
+}
+
+export function popover(surface, options={}) { return create(surface,options,false) }
+export function menu(surface, options={}) { return create(surface,options,true) }
+"#
+}

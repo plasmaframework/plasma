@@ -133,6 +133,9 @@ fn build(port: str) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.
     let _ = linked_html("", port)?
     compile(["run", "reader.main", "--", "--site"], "tutorial")?
     std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
+    std.sys.Fs.write_atomic("bin/studio-menus.js", plasma.menus_source()) catch { e => return .Err("$e") }
+    std.sys.Fs.write_atomic("bin/studio-choices.js", plasma.choices_source()) catch { e => return .Err("$e") }
+    std.sys.Fs.write_atomic("bin/studio-notices.js", plasma.notices_source()) catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("bin/studio-drafts.js", studio_drafts()) catch { e => return .Err("$e") }
     std.sys.Fs.write_atomic("bin/notices.txt", notices()?) catch { e => return .Err("$e") }
     compile(["build", "effect.frame", "--release", "--emit", "cdylib", "--target",

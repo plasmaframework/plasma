@@ -16,6 +16,9 @@ fn router(protected: bool = false, files: PublicFiles = .Live) -> plasma.Router 
         r.add("POST", "/login", "login")
         r.add("POST", "/logout", "logout")
     }
+    r.add("GET", "/menus.js", "menus")
+    r.add("GET", "/choices.js", "choices")
+    r.add("GET", "/notices.js", "notices")
     r.add("GET", "/drafts.js", "drafts")
     r.add("GET", "/api/changes", "changes")
     r.add("GET", "/api/pages", "index")
@@ -183,6 +186,9 @@ layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Opt
     defer close_library(move store)
 
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "menus" { return req.menus_script() }
+        if req.route == "choices" { return req.choices_script() }
+        if req.route == "notices" { return req.notices_script() }
         if req.route == "drafts" { return req.drafts_script() }
         if access.is_none() && check_workspace(req, space) is .Some(denied) { return move denied }
         if access.is_none() && req.route == "events" { return plasma.event_stream(req, "folio") }

@@ -37,6 +37,14 @@ The editor has three boundaries.
 
 In the generated project, `.blood.in` source templates become ordinary `.blood` files under `app/`.
 
+### Shared controls
+
+Open **Studio home** and choose **Sort**. Type `o` to focus Owner. Escape returns to the trigger. **Filter** opens a form instead, so the text field keeps its normal arrow keys. A status opens a [select](CHOICES.md) where Escape cancels and Enter saves. Reload the page to check the saved value.
+
+Press Command+K on macOS or Ctrl+K elsewhere. Up from the empty search field chooses the last page. Type `Harbour` and choose the second title before the full-text results arrive. Search keeps the same page highlighted if it is still present. **Page options → Move to** requires a valid page or the workspace root. An unmatched phrase cannot move the page.
+
+These paths use [menus and popovers](MENUS.md), [autocomplete and combobox](CHOICES.md), and [tooltips and toasts](TOASTS.md). F6 moves to a notification and back. Its actions also stay accessible by touch. The native server serves these modules through the [workspace routes](tutorial/workspace/app/main.blood.in). The browser-only Studio includes the same source files. The [Folio checks](tests/workspace_controls.py) exercise them together.
+
 ## 3. Save a version
 
 Change a paragraph and inspect the POST to `/api/pages/:id`. Each edit sends a complete page and the revision it was based on. The application supplies a same-origin header and a display name. Display names are editable, so they give no proof of identity.

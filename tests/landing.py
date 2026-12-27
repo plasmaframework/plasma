@@ -229,6 +229,9 @@ def assets():
         source = WEB / 'studio.js' if src.name == 'transport.js' else src
         assert (OUT / path).read_bytes() == source.read_bytes(), path
     for file, source in [
+        ('menus.js', BLOOD / 'bin/studio-menus.js'),
+        ('choices.js', BLOOD / 'bin/studio-choices.js'),
+        ('notices.js', BLOOD / 'bin/studio-notices.js'),
         ('drafts.js', BLOOD / 'bin/studio-drafts.js'), ('seed.json', studio / 'data/seed.json'),
         ('studio-store.js', WEB / 'studio-store.js'), ('studio.css', WEB / 'studio.css'),
     ]:

@@ -97,6 +97,12 @@ Use ⌘ on macOS or Ctrl on other platforms.
 | Shift Enter | Insert a line break |
 | ⌘ Z or ⌘ Shift Z | Undo or redo an editor change |
 
+### Keyboard and touch
+
+Open **Sort** and type `o` to reach Owner. In **Filter**, the arrow keys keep working in the text field. When editing a status, use the arrows and Enter to save, or Escape to cancel. In search, press Up from a blank field to reach the last page. A single Escape closes the picker even when it contains a phrase.
+
+F6 moves focus to a notification and back. A notification inside an open dialog stays in that dialog. Use the buttons directly on touch screens. The framework serves `/menus.js`, `/choices.js` and `/notices.js` from the runtime. Keep their routes when adapting the editor.
+
 ## Data and limits
 
 The server uses `folio.sqlite` in the current directory by default. Set `FOLIO_DB` to choose another file. Keep it outside `public/`. A new file receives the sample pages once. To start without sample pages, choose a new name.

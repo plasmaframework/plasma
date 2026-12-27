@@ -19,8 +19,12 @@ test "the film only serves named presentation assets" {
                 assert media == "image/jpeg" && source.starts_with(prefix) && source.ends_with(".jpg")
                 assert !source.contains(".blood") && !source.contains(".sqlite")
             } else if file.starts_with("studio/") {
-                assert source.starts_with("tutorial/workspace/") || source.starts_with("site/web/studio") ||
-                    source == "bin/studio-drafts.js"
+                if file == "studio/drafts.js" || file == "studio/menus.js" ||
+                    file == "studio/choices.js" || file == "studio/notices.js" {
+                    assert source == "bin/studio-${file[7..]}" && media == SCRIPT
+                } else {
+                    assert source.starts_with("tutorial/workspace/") || source.starts_with("site/web/studio")
+                }
                 assert !source.contains(".blood") && !source.contains(".sqlite")
             } else if file.starts_with("globe/") {
                 assert source.starts_with("tutorial/airspace/")

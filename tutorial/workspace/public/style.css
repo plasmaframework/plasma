@@ -144,6 +144,20 @@ small { font-size: 12px; }
 .ib { width: 31px; height: 31px; }
 :is(.btn, .ib, .item, .linked-page, .profile, .brand, .crumb):hover:not(:disabled),
 .item.focused { background: var(--hover); }
+.item[data-highlighted="true"] { background: var(--active); color: var(--link); }
+.bar-hint {
+  z-index: 75;
+  max-width: min(240px, calc(100vw - 18px));
+  padding: 5px 9px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: white;
+  background: #20334c;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  box-shadow: var(--shadow);
+}
 :is(.ib, .btn):active:not(:disabled) { background: var(--strong-hover); }
 .ib.active, .btn.active { color: var(--link); background: var(--active); }
 .btn.primary, .btn.danger-fill {
@@ -714,7 +728,8 @@ kbd {
 .notice .btn { font-weight: 630; text-decoration: underline; text-underline-offset: 3px; }
 .notice :is(.btn,.ib):hover:not(:disabled) { background: #ffffff25; }
 .notice.error { background: #8b292b; }
-.modal > .notice { position: absolute; bottom: 11px; left: 12px; right: 12px; margin: auto; max-width: calc(100% - 24px); }
+.dialog-notices { position: absolute; bottom: 11px; left: 12px; right: 12px; z-index: 50; pointer-events: none; }
+.dialog-notices .notice { margin: auto; max-width: 100%; }
 
 /* Page discussion */
 #panel { display: flex; flex-direction: column; width: min(348px,34%); background: var(--page); border-left: 1px solid var(--rule); }

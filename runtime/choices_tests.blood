@@ -1,0 +1,21 @@
+namespace plasma
+
+test "choice controls share one static and negotiated module" {
+    let direct = choices_script()
+    assert direct.status == 200
+    assert direct.body == std.bytes.of_str(choices_source())
+    assert direct.header("Content-Type") == .Some("text/javascript; charset=utf-8")
+    let req = Request.new("GET", "/choices.js")
+    let script = req.choices_script()
+    assert script.body == direct.body
+    assert script.header("Cache-Control") == .Some("no-cache")
+    assert script.header("Vary") == .Some("Accept-Encoding")
+    req.set_header("Accept-Encoding", "gzip")
+    let gzip = req.choices_script()
+    assert gzip.header("Content-Encoding") == .Some("gzip")
+    assert std.compress.gzip.decompress(gzip.body, script.body.len())? == script.body
+    req.set_header("If-None-Match", script.header("ETag").get()?)
+    let cached = req.choices_script()
+    assert cached.status == 304 && cached.body.is_empty()
+    assert Request.new("POST", "/choices.js").choices_script().status == 405
+}

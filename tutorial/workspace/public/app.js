@@ -2,7 +2,7 @@ import { address, asset, events, networked, pathOf } from './transport.js'
 import { createDraft, createDraftJournal } from './drafts.js'
 import { key, bytes, clone, nameOf, page, pageUrl, pageId, coverUrl, library, templates } from './model.js'
 import { $, $$, small, el, svg, btn, action, item, separator, menu, closeMenu, ask, toast,
-  request, bindWorkspace, guard, avatar, mod, pageIcon, pageLink, dateTime } from './ui.js'
+  request, bindWorkspace, guard, avatar, toolbarHints, mod, pageIcon, pageLink, dateTime } from './ui.js'
 import { mergePage } from './merge.js'
 import { drawTable, drawProperties } from './tables.js'
 import { makeEditor } from './editor.js'
@@ -758,7 +758,9 @@ class Workspace {
         btn('share-2', 'Share', () => tools.share(this), 'share', 'Share'),
         comments, favourite, btn('ellipsis', 'Page options', e => tools.more(this, e.currentTarget, this.id)))
     } else if (home) bar.append(pageLink(home))
+    this.clearHints?.()
     topbar.replaceChildren(collapse, crumbs, bar)
+    this.clearHints = toolbarHints(bar)
     this.status()
     this.updateTitle()
     this.syncSidebar()

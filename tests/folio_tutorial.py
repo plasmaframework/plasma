@@ -127,7 +127,7 @@ def track_launch(page, key):
     title(page, 'Projects')
     button(report(page, 1, 0, 0), 'Close').click()
     button(page, 'Move Drift website').click()
-    button(page.get_by_role('group', name='Status', exact=True), 'In progress').click()
+    page.get_by_role('listbox', name='Status', exact=True).get_by_role('option', name='In progress', exact=True).click()
     column = page.get_by_role('region', name='In progress', exact=True)
     column.get_by_role('link', name='Drift website').click()
     title(page, 'Drift website')

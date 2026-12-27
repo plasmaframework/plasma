@@ -76,7 +76,7 @@ function sortMenu(app, anchor, id, state) {
       changeView(app, id, { sort: active && settings.sort === 'asc' ? 'desc' : 'asc', by: c.id }),
     active && svg(settings.sort === 'desc' ? 'arrow-down' : 'arrow-up', 15))
   }), settings.sort && separator(), settings.sort && item('x', 'Clear sort', () => changeView(app, id, { sort: '' }))],
-  { align: 'right', label: 'Sort by' })
+  { align: 'right', commands: true, label: 'Sort by' })
 }
 
 function filterMenu(app, anchor, id, state) {
@@ -174,11 +174,19 @@ function cellEditor(app, anchor, row, state, property) {
   const save = value => setValue(app, row, state, property, value)
   if (property.type === 'checkbox') return save(current === 'true' ? 'false' : 'true')
   if (isChoice(property.type)) {
-    menu(anchor, [section(property.label),
-      ...property.options.map(value => el('button', { type: 'button', class: 'item',
-        'aria-label': value, onclick: guard(() => { closeMenu(); return save(value) }) },
-      chip(property, value), value === current && svg('check', 15))),
-      separator(), item('x', 'Clear value', () => save(''))], { label: property.label })
+    const choices = property.options.map(value => el('button', { type: 'button', class: 'item',
+      'data-value': value, 'data-label': value, 'aria-label': value },
+      chip(property, value), value === current && svg('check', 15)))
+    const clear = el('button', { type: 'button', class: 'item', 'data-value': '', 'data-label': 'Clear value' },
+      svg('x', 17), 'Clear value')
+    menu(anchor, [section(property.label), ...choices, separator(), clear], {
+      label: property.label,
+      choices: {
+        portal: true,
+        defaultValue: property.options.includes(current) ? current : '',
+        onSelect: guard(value => { closeMenu(true); return save(value) }),
+      },
+    })
     return
   }
   const text = property.type === 'text'
@@ -349,7 +357,7 @@ function controls(app, id, state, inline, settings, group) {
       menu(event.currentTarget, [section('Group by'),
         ...state.fields.filter(c => isChoice(c.type)).map(c =>
           item(glyph[c.type], c.label, () => changeView(app, id, { group: c.id }), c === group && svg('check'))),
-        item('plus', 'Add property', () => propertyEditor(app, id, state))], { align: 'right' })
+        item('plus', 'Add property', () => propertyEditor(app, id, state))], { align: 'right', commands: true, label: 'Group by' })
     }, 'table-tool'))
   }
   toolbar.append(btn('list-filter', 'Filter', event => filterMenu(app, event.currentTarget, id, state),
@@ -362,7 +370,7 @@ function controls(app, id, state, inline, settings, group) {
     item('file-down', 'Export view as CSV', () => app.tools.exportCSV(app, id, state)),
     item('settings-2', 'Reset view', () => changeView(app, id,
       { filter: '', sort: '', mode: 'table', group: '' })),
-  ], { align: 'right' })),
+  ], { align: 'right', commands: true, label: 'Database options' })),
   btn('plus', 'New record', () => newRow(app, id, state), 'primary new-row', 'New'))
   return el('div', '', toolbar, (filter || sort) && el('div', 'active-rules',
     filter && btn('x', 'Remove filter', () => changeView(app, id, { filter: '' }), 'subtle',

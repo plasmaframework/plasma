@@ -14,10 +14,11 @@ from urllib.request import Request, urlopen
 
 from playwright.sync_api import sync_playwright
 
+from files import script as check_script
 from server import ROOT, serve
 
 BROWSERS = ('chromium', 'firefox', 'webkit')
-FLOWS = ('editor', 'gestures', 'tables', 'pages', 'blank', 'sync')
+FLOWS = ('controls', 'editor', 'gestures', 'tables', 'pages', 'blank', 'sync')
 
 
 def generate(root):
@@ -75,10 +76,12 @@ def assets(app):
             except HTTPError as error:
                 assert error.code == status, error
                 error.close()
+        for name in ('menus', 'choices', 'notices'):
+            check_script(origin, '/' + name + '.js')
         with urlopen(origin + '/drafts.js', timeout=10) as module:
             data = module.read()
             assert b'createDraft(' in data and b'createDraftJournal(' in data
-    print('Folio shell, local files, tutorial and drafts module passed', flush=True)
+    print('Folio shell, local files, tutorial, UI controls and drafts passed', flush=True)
 
 
 def prepared_assets(app):

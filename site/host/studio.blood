@@ -7,6 +7,9 @@ fn studio_files() -> Vec<(str, str, str)> {
         ("studio/seed.json", "tutorial/workspace/data/seed.json", "application/json"),
         ("studio/studio-store.js", "site/web/studio-store.js", SCRIPT),
         ("studio/studio.css", "site/web/studio.css", "text/css; charset=utf-8"),
+        ("studio/menus.js", "bin/studio-menus.js", SCRIPT),
+        ("studio/choices.js", "bin/studio-choices.js", SCRIPT),
+        ("studio/notices.js", "bin/studio-notices.js", SCRIPT),
         ("studio/drafts.js", "bin/studio-drafts.js", SCRIPT),
     ]
     for name in plasmac.workspace_assets() {
@@ -46,14 +49,16 @@ fn studio_page(source: str) -> Result<str, str> needs { std.sys.Fs } {
 
 test "the static studio uses local storage and only the sample fixture" {
     let names: Vec<str> = []
+    let built: Vec<str> = ["bin/studio-drafts.js", "bin/studio-menus.js", "bin/studio-choices.js", "bin/studio-notices.js"]
     for (file, source, _) in studio_files() {
         if file == "studio/transport.js" { assert source == "site/web/studio.js" }
         assert source.starts_with("tutorial/workspace/public/") || source == "tutorial/workspace/data/seed.json" ||
-            source.starts_with("site/web/studio") || source == "bin/studio-drafts.js"
+            source.starts_with("site/web/studio") ||
+            built.contains(source)
         assert !source.contains(".sqlite") && !source.contains(".blood")
         names.push(file.clone())
     }
-    for name in ["drafts.js", "app.js", "transport.js", "index.html", "third-party.txt", "seed.json"] {
+    for name in ["menus.js", "choices.js", "notices.js", "drafts.js", "app.js", "transport.js", "index.html", "third-party.txt", "seed.json"] {
         assert names.contains("studio/$name")
     }
     assert !names.contains("studio/tutorial.html")
