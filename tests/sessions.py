@@ -51,7 +51,7 @@ def portal(app, env, **changes):
 
 
 def send(origin, path, client, *, token=None, source=PUBLIC, name='', code='', form=False, extra=(),
-         host='notes.example', data=(), allow_transport=False):
+         host='notes.example', data=(), allow_transport=False, sent=None):
     post = path in ('/login', '/write', '/logout')
     body = [('name', name), ('code', code), *data] if post else []
     headers = [('Host', host), *extra]
@@ -71,6 +71,8 @@ def send(origin, path, client, *, token=None, source=PUBLIC, name='', code='', f
             conn.putheader(key, value)
         conn.putheader('Content-Length', len(raw))
         conn.endheaders(raw)
+        if sent is not None:
+            sent()
         with conn.getresponse() as reply:
             if not allow_transport:
                 assert reply.getheader('Cache-Control') == 'no-store', (path, reply.status)
@@ -194,6 +196,103 @@ def request_notices(app, env):
     print('Remix 3.5.0 flash • 8 observations matched after direct, successful and refused requests.')
 
 
+def replica_notices(app, env, db, overlap):
+    client, steps, notices = {}, [], []
+
+    def request(origin, path, expect=200):
+        status, body, lines = send(origin, path, client, name='ada', code=env['PORTAL_FIRST_CODE'])
+        assert status == expect, (path, status)
+        if path in ('/start', '/login'):
+            assert len(lines) == 1 and body['csrf'] and body['csrf'] != client.get('token')
+            value = lines[0].split(';')[0]
+            assert value.startswith(COOKIE + '=') and value != client.get('cookie')
+            client.update(cookie=value, token=body['csrf'])
+            body = {}
+        elif path == '/logout':
+            assert len(lines) == 1 and lines[0].startswith(COOKIE + '=;')
+        else:
+            assert not lines
+        steps.append([path, status, body])
+
+    def failed_change(origin, path, operation):
+        # Fail the SQL statement inside the application's transaction. Verify
+        # the original row before sending a retry to the other process.
+        current = 'SELECT user, workspace, notice FROM plasma_sessions'
+        before = db.execute(current).fetchall()
+        assert before == [('ada', 'atlas', 'Welcome' if path == '/who' else '')]
+        db.execute(f"""CREATE TRIGGER refuse_change BEFORE {operation} ON plasma_sessions
+                       BEGIN SELECT RAISE(ABORT, 'disposable test fault'); END""")
+        try:
+            assert send(origin, path, client) == (503, {}, [])
+            assert db.execute(current).fetchall() == before
+        finally:
+            db.execute('DROP TRIGGER refuse_change')
+
+    with portal(app, env) as first:
+        with portal(app, env) as other:
+            assert first != other
+            request(first, '/start')
+            request(other, '/login')
+            if overlap:
+                # Hold the writer until both requests have gone out. Neither
+                # process can clear the notice during that interval.
+                queued = Barrier(3, timeout=10)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    db.execute('BEGIN IMMEDIATE')
+                    try:
+                        pending = [pool.submit(send, origin, '/who', client, sent=queued.wait)
+                                   for origin in (first, other)]
+                        queued.wait()
+                    finally:
+                        db.rollback()
+                    for job in pending:
+                        status, body, lines = job.result()
+                        assert status == 200 and not lines
+                        notices.append(body)
+                assert sorted(notices, key=lambda item: item['notice']) == [
+                    {'user': 'ada', 'notice': ''}, {'user': 'ada', 'notice': 'Welcome'},
+                ]
+            else:
+                failed_change(other, '/who', 'UPDATE OF notice')
+                request(first, '/who')
+                request(other, '/who')
+            request(first, '/who')
+            request(other, '/who')
+            request(first, '/write')
+            if not overlap:
+                failed_change(first, '/logout', 'DELETE')
+                assert send(first, '/who', client) == (200, {'user': 'ada', 'notice': ''}, [])
+            request(other, '/logout', 204)
+            request(first, '/who', 401)
+        with portal(app, env) as restarted:
+            request(restarted, '/who', 401)
+            assert send(restarted, '/write', client)[0] == 401
+    return steps
+
+
+def shared_sessions(app, folder):
+    oracle = ORACLE.with_name('blood-session-replicas.mjs')
+    expected = json.loads(subprocess.check_output(['node', oracle], cwd=ROOT, timeout=30))
+    assert [len(case['steps']) for case in expected] == [10, 8]
+    assert sum(status == 401 for case in expected for _, status, _ in case['steps']) == 4
+    assert expected[0]['notices'] == []
+    assert expected[1]['notices'] == [{'user': 'ada', 'notice': 'Welcome'}] * 2
+    for mode in ('delete', 'wal'):
+        for overlap, case in enumerate(expected):
+            env = configuration(folder / f'replicas-{mode}-{overlap}.sqlite')
+            with closing(sqlite3.connect(env['PORTAL_DB'])) as db:
+                assert db.execute(f'PRAGMA journal_mode={mode}').fetchall() == [(mode,)]
+                actual = replica_notices(app, env, db, overlap)
+                assert actual == case['steps'], (mode, actual, case['steps'])
+                assert db.execute('PRAGMA journal_mode').fetchall() == [(mode,)]
+                assert db.execute('SELECT count(*) FROM plasma_sessions').fetchall() == [(0,)]
+                assert db.execute('SELECT user,workspace FROM portal_writes').fetchall() == [('ada', 'atlas')]
+                assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
+                assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+    print('Remix 3.5.0 • 18 shared-store outcomes matched in DELETE and WAL modes. '
+          'Overlapping notice reads delivered once in Plasma and twice with the reference file store.')
+
+
 def strict_cases(origin, client):
     def denied(status, **options):
         actual = send(origin, '/write', client, **options)[0]
@@ -294,6 +393,7 @@ def check(app, folder):
     invalid_configuration(app, env)
     compare(app, env)
     request_notices(app, configuration(folder / "notices.sqlite"))
+    shared_sessions(app, folder)
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]
