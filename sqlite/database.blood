@@ -12,6 +12,8 @@ pub linear struct Database {
     priv raw: bsqlite.Database,
     priv depth: u32 = 0,
     priv failed: bool = false,
+    priv write: Option<Prepared> = .None,
+    priv read: Option<Prepared> = .None,
 }
 
 pub fn Database.open(path: str) -> Result<Database, str> needs { std.sys.Fs } {
@@ -41,7 +43,9 @@ pub fn Database.open_with(path: str, options: Options) -> Result<Database, str> 
 }
 
 pub fn Database.close(move db: Database) needs { std.sys.Fs } {
-    let Database { raw, .. } = move db
+    let Database { raw, read, write, .. } = move db
+    let _ = release_cached(mut raw, move read)
+    let _ = release_cached(mut raw, move write)
     bsqlite.Database.close(move raw)
 }
 
@@ -64,9 +68,12 @@ priv fn ready(db: Database) -> Result<(), str> {
     .Ok(())
 }
 
+@derive(Copy, Eq)
+priv enum StatementKind { Read, Write, Other }
+
 // Use the driver's lexer so comments and whitespace obey the same rules as
 // preparation. Single-statement calls must not bypass transaction ownership.
-priv fn statement(mut db: Database, sql: str) -> Result<(), str> needs { std.sys.Clock } {
+priv fn statement(mut db: Database, sql: str) -> Result<StatementKind, str> needs { std.sys.Clock } {
     ready(db)?
     // bsqlite otherwise freezes SQL time at its own fallback epoch. Read the
     // supplied wall clock once per statement, shared by every row and default.
@@ -76,23 +83,34 @@ priv fn statement(mut db: Database, sql: str) -> Result<(), str> needs { std.sys
     match word {
         ";" | "begin" | "end" | "commit" | "rollback" | "savepoint" | "release" =>
             .Err("Use Database.transaction to manage transactions")
-        _ => .Ok(())
+        "select" => .Ok(.Read),
+        "update" | "delete" | "insert" => .Ok(.Write),
+        _ => .Ok(.Other),
     }
 }
 
 /// Run a single statement, returning the number of directly affected rows.
 /// SQLite retains the previous DML count across DDL and reads.
 pub fn Database.execute(mut db: Database, sql: str, params: [Value]) -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
-    statement(mut db, sql)?
+    let kind = statement(mut db, sql)?
     let before = db.raw.total_changes()
-    let changed = db.raw.exec_params(sql, bindings(params)) catch { e => return .Err(bsqlite.error_text(e)) }
+    let changed = if db.depth > 0 && kind == .Write && reusable(sql, params) {
+        let _ = prepared(mut db.raw, mut db.write, sql, params, false)?
+        db.raw.changes()
+    } else {
+        db.raw.exec_params(sql, bindings(params)) catch { e => return .Err(bsqlite.error_text(e)) }
+    }
     .Ok(if db.raw.total_changes() == before { 0 } else { changed })
 }
 
 /// Collect a SELECT, PRAGMA or DML RETURNING to completion before exposing
 /// any rows. A failed RETURNING statement cannot report provisional results.
 pub fn Database.query(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
-    statement(mut db, sql)?
+    let _ = statement(mut db, sql)?
+    query_checked(mut db, sql, params)
+}
+
+priv fn query_checked(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str> needs { std.sys.Fs } {
     let result = db.raw.returning_params(sql, bindings(params)) catch { e => return .Err(bsqlite.error_text(e)) }
     let columns: Vec<str> = []
     for column in result.columns { columns.push(column.name.clone()) }
@@ -107,7 +125,11 @@ pub fn Database.query(mut db: Database, sql: str, params: [Value]) -> Result<Vec
 
 /// No row and SQL NULL are distinct. An ambiguous lookup is an error.
 pub fn Database.one(mut db: Database, sql: str, params: [Value]) -> Result<Option<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
-    let rows = db.query(sql, params)?
+    let kind = statement(mut db, sql)?
+    if kind == .Read && reusable(sql, params) {
+        return prepared(mut db.raw, mut db.read, sql, params, true)
+    }
+    let rows = query_checked(mut db, sql, params)?
     if rows.len() > 1 { return .Err("Expected at most one SQLite row") }
     .Ok((try rows.pop()).ok())
 }

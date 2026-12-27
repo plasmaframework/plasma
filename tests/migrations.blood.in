@@ -1,0 +1,81 @@
+/// Test executable in a fresh --sqlite app. Only tests/migrations.py supplies
+/// the local SQL fixtures. Never accept migration definitions from a request.
+namespace app
+
+@derive(std.Json)
+struct Spec { id: str, name: str, up: str, down: Option<str> }
+
+@derive(std.Json)
+struct Input {
+    action: str,
+    entries: Vec<Spec>,
+    journal: str,
+    dry: bool,
+    step: Option<u64>,
+    to: Option<str>,
+}
+
+@derive(std.Json)
+struct Row {
+    id: str, name: str, status: str,
+    checksum: Option<str>, batch: Option<i64>, appliedAt: Option<str>,
+}
+
+@derive(std.Json)
+struct Run { applied: Vec<Row>, reverted: Vec<Row>, sql: Vec<str> }
+
+@derive(std.Json)
+struct Refused { error: str }
+
+fn report(entries: [plasma.sqlite.MigrationStatus]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for item in entries {
+        let status = match item.state {
+            .Pending => "pending", .Applied => "applied",
+            .Missing => "missing", .Drifted => "drifted",
+        }
+        rows.push(Row {
+            id: item.id.clone(), name: item.name.clone(), status,
+            checksum: item.checksum.clone(), batch: item.batch, appliedAt: item.applied_at.clone(),
+        })
+    }
+    move rows
+}
+
+fn run(mut db: plasma.sqlite.Database, input: Input) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    let entries: Vec<plasma.sqlite.Migration> = []
+    for spec in input.entries {
+        entries.push(plasma.sqlite.Migration {
+            id: spec.id.clone(), name: spec.name.clone(), up: spec.up.clone(), down: spec.down.clone(),
+        })
+    }
+    if input.action == "status" {
+        return .Ok(std.json.encode(report(db.migration_status(entries, input.journal)?)))
+    }
+    let options = plasma.sqlite.MigrationOptions {
+        direction: if input.action == "up" { .Up } else { .Down },
+        step: input.step, to: input.to.clone(), dry_run: input.dry, journal_table: input.journal.clone(),
+    }
+    let result = db.migrate(entries, options)?
+    .Ok(std.json.encode(Run {
+        applied: report(result.applied), reverted: report(result.reverted), sql: move result.sql,
+    }))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".migration-test") ?? false) { return 2 }
+        let input = std.json.decode<Input>(args[0]) catch { _ => return 3 }
+        let .Ok(db) = plasma.sqlite.Database.open_with("fixture.sqlite", plasma.sqlite.Options { foreign_keys: true })
+            else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let body = match run(mut db, input) {
+            .Ok(value) => value.clone(),
+            .Err(message) => std.json.encode(Refused { error: message.clone() }),
+        }
+        if db.is_in_transaction() { return 5 }
+        std.sys.Stdio.write_out(body) catch { _ => return 6 }
+        0
+    }
+}

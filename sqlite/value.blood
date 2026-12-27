@@ -28,17 +28,19 @@ pub fn Row.get(row: Row, name: str) -> Option<view Value> from { row } {
     .None
 }
 
+priv fn binding(value: Value) -> bsqlite.OwnedVal {
+    match value {
+        .Null => .Null
+        .Int(n) => .Int(n)
+        .Real(n) => .Real(n)
+        .Text(text) => bsqlite.OwnedVal.text(text)
+        .Blob(bytes) => .Blob(bytes.clone())
+    }
+}
+
 priv fn bindings(values: [Value]) -> Vec<bsqlite.OwnedVal> {
     let out: Vec<bsqlite.OwnedVal> = Vec.with_capacity(values.len)
-    for value in values {
-        out.push(match value {
-            .Null => .Null
-            .Int(n) => .Int(n)
-            .Real(n) => .Real(n)
-            .Text(text) => bsqlite.OwnedVal.text(text)
-            .Blob(bytes) => .Blob(bytes.clone())
-        })
-    }
+    for value in values { out.push(binding(value)) }
     out
 }
 

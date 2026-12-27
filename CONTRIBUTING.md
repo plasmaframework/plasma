@@ -138,6 +138,7 @@ python -B tests/frames.py
 python -B tests/hot.py
 python -B tests/sessions.py
 python -B tests/packages.py --remix
+python -B tests/migrations.py
 python -B tests/weather.py --remix
 blood build cirrus.main --release -o bin/weather
 python -B tests/history_windows.py

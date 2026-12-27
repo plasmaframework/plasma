@@ -1,0 +1,156 @@
+namespace plasma.sqlite
+
+priv fn first_migration() -> Migration {
+    Migration {
+        id: "01", name: "créate", up: "CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT UNIQUE);",
+        down: .Some("DROP TABLE notes;"),
+    }
+}
+
+priv fn second_migration() -> Migration {
+    Migration {
+        id: "02", name: "seed", up: "INSERT INTO notes VALUES(1, 'it''s a; test');",
+        down: .Some("DELETE FROM notes WHERE id=1"),
+    }
+}
+
+test "migration status and dry run do not create the journal or run SQL" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let list = [second_migration(), first_migration()]
+        let before = expect(db.migration_status(list))?
+        assert before[0].id == "01" && before[0].state == .Pending && before[0].batch.is_none()
+        let dry = expect(db.migrate(list, MigrationOptions { to: .Some("01_créate"), dry_run: true }))?
+        assert dry.applied.len() == 1 && dry.reverted.is_empty() && dry.sql == [list[1].up.clone()]
+        assert db.migrate(list, MigrationOptions { step: .Some(0) }).is_err()
+        assert db.migrate(list, MigrationOptions { step: .Some(1), to: .Some("01") }).is_err()
+        assert db.migrate(list, MigrationOptions { to: .Some("03") }).is_err()
+        assert db.migrate([first_migration(), first_migration()]).is_err()
+        for id in ["", "one", "01_a", std.text.repeat("1", 65)] {
+            assert db.migrate([Migration { id: id.clone(), name: "blank", up: "" }]).is_err()
+        }
+        for table in ["", "main.", "sqlite_schema", "else.x", "x y", "a\"b", "x; SELECT 1"] {
+            assert db.migrate(list, MigrationOptions { journal_table: table.clone() }).is_err()
+        }
+        assert expect(db.query("SELECT name FROM sqlite_schema", []))?.is_empty()
+    }
+}
+
+test "migration batches survive a WAL reopen with drift and missing scripts visible" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let list = [second_migration(), first_migration()]
+        let _ = {
+            let db = expect(Database.open("/migrations"))?
+            defer Database.close(move db)
+            expect(db.enable_wal())?
+            assert expect(db.migrate(list, MigrationOptions { step: .Some(1) }))?.applied.len() == 1
+            assert expect(db.migrate(list))?.sql == [list[0].up.clone()]
+            assert expect(db.migrate(list))?.sql.is_empty()
+        }
+        let db = expect(Database.open("/migrations"))?
+        defer Database.close(move db)
+        let status = expect(db.migration_status(list))?
+        assert status[0].batch == .Some(1) && status[1].batch == .Some(2)
+        assert status[0].state == .Applied && status[0].applied_at.is_some()
+        assert expect(db.one("SELECT body FROM notes", []))?.get()?.values[0].as_str() == .Some("it's a; test")
+        assert expect(db.migration_status([first_migration()]))?[1].state == .Missing
+        assert db.migrate([first_migration()]).is_err()
+        let change = second_migration()
+        change.up.push(" ")
+        assert expect(db.migration_status([first_migration(), change.clone()]))?[1].state == .Drifted
+        let undo = MigrationOptions { direction: .Down }
+        assert db.migrate([first_migration(), change.clone()], undo).is_err()
+        let absent = first_migration()
+        absent.down = .None
+        assert db.migrate([move absent, second_migration()], undo).is_err()
+        assert expect(db.migration_status(list))?[1].state == .Applied
+        let reverted = expect(db.migrate(list, MigrationOptions { direction: .Down, to: .Some("01") }))?
+        assert reverted.reverted[0].id == "02" && reverted.reverted[1].id == "01"
+        assert expect(db.query("SELECT * FROM data_table_migrations", []))?.is_empty()
+        assert db.query("SELECT * FROM notes", []).is_err()
+    }
+}
+
+test "migration script failure rolls back only its own schema and rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let failure = Migration { id: "03", name: "duplicate",
+            up: "CREATE TABLE scratch(n INTEGER); INSERT INTO notes VALUES(2, 'b'); INSERT INTO notes VALUES(1, 'c')" }
+        assert db.migrate([first_migration(), second_migration(), move failure]).is_err()
+        assert !db.is_in_transaction()
+        assert db.query("SELECT * FROM scratch", []).is_err()
+        assert expect(db.query("SELECT * FROM notes", []))?.len() == 1
+        assert expect(db.query("SELECT id FROM data_table_migrations WHERE batch=1", []))?.len() == 2
+        let revert = second_migration()
+        revert.down = .Some("DELETE FROM notes; DROP TABLE nonexistent")
+        assert db.migrate([first_migration(), move revert], MigrationOptions { direction: .Down }).is_err()
+        assert expect(db.query("SELECT * FROM notes", []))?.len() == 1
+        assert expect(db.query("SELECT * FROM data_table_migrations", []))?.len() == 2
+    }
+}
+
+test "migration cannot take over transaction control or change connection durability" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let nested: Result<(), str> = db.transaction() { mut tx =>
+            assert tx.migration_status([first_migration()]).is_err()
+            assert tx.migrate([first_migration()]).is_err()
+            .Ok(())
+        }
+        expect(nested)?
+        for command in ["; /* a */ cOmMiT", "END", "-- test\nROLLBACK", "PRAGMA synchronous=OFF",
+                        "ATTACH 'file' AS child", "SAVEPOINT danger", "RELEASE bad", "VACUUM", "SELECT ?",
+                        "SELECT 'broken", "SELECT 1\0", "-- Data-Table/Transaction : None\nSELECT 1"] {
+            let script = first_migration()
+            script.up.push("\n")
+            script.up.push(command)
+            if db.migrate([move script]).is_ok() { fail UnexpectedError { message: command.clone() } }
+            assert !db.is_in_transaction()
+            assert db.query("SELECT * FROM notes", []).is_err()
+        }
+        assert expect(db.one("PRAGMA synchronous", []))?.get()?.values[0].as_i64() == .Some(2)
+        assert expect(db.migrate([first_migration()]))?.applied.len() == 1
+    }
+}
+
+test "migration trigger bodies, comments and blank statements retain statement boundaries" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let seed = Migration { id: "02", name: "logs", up: """
+            -- DATA-TABLE/TRANSACTION: REQUIRED
+            ;;CREATE TABLE logs(message TEXT); /*;*/;
+            CREATE TRIGGER record AFTER INSERT ON notes BEGIN
+                INSERT INTO logs VALUES('before;');
+                INSERT INTO logs VALUES(new.body);
+            END;
+            INSERT INTO notes VALUES(1, 'done'); -- ;
+        """ }
+        let _ = expect(db.migrate([first_migration(), move seed]))?
+        let logs = expect(db.query("SELECT message FROM logs ORDER BY rowid", []))?
+        assert logs.len() == 2 && logs[0].values[0].as_str() == .Some("before;")
+        assert logs[1].values[0].as_str() == .Some("done")
+    }
+}
+
+test "migration failed commit and damaged journal readback leave the schema intact" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open_with(":memory:", Options { foreign_keys: true }))?
+        defer Database.close(move db)
+        let child = Migration { id: "02", name: "references", up: """
+            CREATE TABLE child(id INTEGER REFERENCES notes(id) DEFERRABLE INITIALLY DEFERRED);
+            INSERT INTO child VALUES(2);
+        """ }
+        assert db.migrate([first_migration(), move child]).is_err()
+        assert !db.is_in_transaction() && db.query("SELECT * FROM child", []).is_err()
+        let _ = expect(db.execute("CREATE TRIGGER damage AFTER INSERT ON data_table_migrations BEGIN UPDATE data_table_migrations SET checksum='changed' WHERE id=new.id; END", []))?
+        assert db.migrate([first_migration(), second_migration()]).is_err()
+        assert expect(db.query("SELECT * FROM notes", []))?.is_empty()
+        assert expect(db.query("SELECT * FROM data_table_migrations", []))?.len() == 1
+        let _ = expect(db.execute("DROP TRIGGER damage", []))?
+        assert db.migrate([first_migration(), second_migration()]).is_ok()
+    }
+}

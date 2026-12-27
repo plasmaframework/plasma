@@ -1,0 +1,194 @@
+"""Compare a generated --sqlite app with the pinned Remix migration runner."""
+
+from contextlib import closing
+from datetime import UTC, datetime
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / 'bin/plasma'
+ORACLE = ROOT / 'framework/parity/blood-migrations.mjs'
+DEFAULT = 'data_table_migrations'
+
+
+def migration(key, name, up, down=None):
+    return dict(id=key, name=name, up=up, down=down)
+
+
+CREATE = migration('001', "notés_d'Ada", 'CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT UNIQUE);',
+                   'DROP TABLE notes')
+INSERT = migration('002', 'seed', """-- data-table/transaction: required
+INSERT INTO notes VALUES(1, 'a; ☁'); /* ; */ INSERT INTO notes VALUES(2, 'b');""",
+                   'DELETE FROM notes WHERE id IN (1, 2);')
+EMPTY = migration('003', 'blank', ' \n  ', '')
+ENTRIES = [EMPTY, CREATE, INSERT]
+EXTRA = migration('004', 'late', 'INSERT INTO notes VALUES(3, \'retry\')', 'DELETE FROM notes WHERE id=3')
+CUSTOM = 'main.Review_History'
+
+
+def cases(call):
+    # The journal must not appear on disk until the first valid write.
+    call('status')
+    call('up', dry=True)
+    call('down', dry=True)
+    call('up', step=0, fail='positive')
+    call('up', step=1, to='001', fail='step')
+    call('up', to='004', fail='unknown migration target')
+    call('up', [CREATE, CREATE], fail='duplicate migration')
+    call('up', to="001_notés_d'Ada")
+    call('status')
+    call('up', step=1, dry=True)
+    call('up')
+    call('up')
+    applied = call('status')
+    assert [row['batch'] for row in applied] == [1, 2, 2]
+    assert applied[1]['checksum'] == sha256(INSERT['up'].encode()).hexdigest()
+
+    drift = [CREATE, INSERT | {'up': INSERT['up'] + '\n'}, EMPTY]
+    assert call('status', drift)[1]['status'] == 'drifted'
+    call('up', drift, fail='drift|changed')
+    call('down', drift, step=1, fail='drift|changed')
+    assert call('status', [CREATE, EMPTY])[1]['status'] == 'missing'
+    call('up', [CREATE, EMPTY], fail='missing')
+    call('down', [CREATE, INSERT | {'down': None}, EMPTY], fail='no down script')
+    assert call('status') == applied
+    call('down', to='002_seed', dry=True)
+    call('down', [EMPTY], step=1)
+    call('down', to='002')
+    call('status')
+    call('up', step=1)
+    call('down', to='001')
+    call('down')
+    call('status')
+
+    # Earlier steps commit separately. The failed step must leave no
+    # transient table, partial data, or journal row in its own transaction.
+    broken = EXTRA | {'up': """CREATE TABLE transient(id INTEGER);
+        INSERT INTO notes VALUES(3, 'lost'); INSERT INTO notes VALUES(4, 'b');"""}
+    call('up', [broken] + ENTRIES, fail='constraint failed')
+    assert call('status', ENTRIES + [EXTRA])[-1]['status'] == 'pending'
+    call('up', ENTRIES + [EXTRA])
+    undo = EXTRA | {'down': 'DELETE FROM notes WHERE id=3; DROP TABLE absent;'}
+    call('down', ENTRIES + [undo], step=1, fail='no such table|not found')
+    assert call('status', ENTRIES + [EXTRA])[-1]['status'] == 'applied'
+    call('down', ENTRIES + [EXTRA], step=1)
+    call('down')
+    call('up', [migration('001', 'two', '-- data-table/transaction: required\n-- data-table/transaction: auto\n')], fail='transaction directive')
+
+    # A custom journal is independent of the existing empty default.
+    call('status', journal=CUSTOM)
+    call('up', journal=CUSTOM, to='002', dry=True)
+    call('up', journal=CUSTOM, to='002')
+    call('status', journal='Review_History')
+    call('status')
+    call('down', journal=CUSTOM, step=1)
+    call('down', journal=CUSTOM)
+    call('status', journal=CUSTOM)
+
+
+def snapshot(folder, expected_stamps, journal):
+    with closing(sqlite3.connect(folder / 'fixture.sqlite')) as db:
+        assert db.execute('PRAGMA quick_check').fetchall() == [('ok',)]
+        assert db.execute('PRAGMA foreign_key_check').fetchall() == []
+        tables = sorted(row[0] for row in db.execute("SELECT name FROM sqlite_schema WHERE type='table'"))
+        assert set(tables) <= {DEFAULT, 'Review_History', 'notes'}, tables
+        state = {}
+        for table in tables:
+            columns = db.execute(f'PRAGMA table_info("{table}")').fetchall()
+            records = db.execute(f'SELECT * FROM "{table}" ORDER BY id').fetchall()
+            if table != 'notes':
+                for row in records:
+                    stamp = datetime.strptime(row[-1], '%Y-%m-%d %H:%M:%S').replace(tzinfo=UTC)
+                    if table == journal and expected_stamps is not None:
+                        assert expected_stamps.pop(row[0]) == stamp
+                    assert re.fullmatch('[a-f0-9]{64}', row[2]) and row[3] > 0
+                records = [row[:-1] for row in records]
+            state[table] = columns, records
+        assert not expected_stamps
+        return state
+
+
+def normalise(result, action, stamps):
+    if 'error' in result:
+        assert result['error']
+        return 'failed'
+    rows = result if action == 'status' else result['applied'] + result['reverted']
+    for row in rows:
+        if action == 'status' and row['status'] != 'pending':
+            stamp = row.pop('appliedAt')
+            stamps[row['id']] = datetime.fromisoformat(stamp).replace(tzinfo=UTC)
+        else:
+            # Native Option.None encodes as null. JavaScript omits the field.
+            for key in ['appliedAt', 'batch', 'checksum']:
+                assert row.pop(key, None) is None
+    return result
+
+
+def compare(root, binary):
+    # Two independent copies and a third file passed back and forth
+    # between the drivers after every operation.
+    peers = [
+        (['node', ORACLE], dict(os.environ, TZ='UTC')),
+        ([binary], dict(os.environ, PATH='', TZ='UTC')),
+    ]
+    folders = [root / label for label in ('remix', 'native', 'shared')]
+    for folder in folders:
+        folder.mkdir()
+        (folder / '.migration-test').touch()
+    count = failures = 0
+
+    def call(action, entries=ENTRIES, *, journal=DEFAULT, dry=False, to=None, step=None, fail=None):
+        nonlocal count, failures
+        count += 1
+        failures += int(fail is not None)
+        data = json.dumps(dict(entries=entries, action=action, journal=journal, dry=dry, to=to, step=step))
+        results = []
+        for folder, (command, env) in zip(folders, [*peers, peers[count % 2]], strict=True):
+            raw = json.loads(subprocess.check_output([*command, data], cwd=folder, timeout=20, env=env))
+            if fail:
+                assert re.search(fail, raw.get('error', ''), re.I), (count, action, folder.name, raw)
+            else:
+                assert 'error' not in raw, (count, action, folder.name, raw)
+            stamps = {} if action == 'status' else None
+            result = normalise(raw, action, stamps)
+            disk = snapshot(folder, stamps, journal.removeprefix('main.'))
+            results.append((result, disk))
+        assert results[0] == results[1] == results[2], (count, action, results)
+        if count < 8:
+            assert not results[0][1], results
+        return results[0][0]
+
+    cases(call)
+    assert (count, failures) == (44, 11), (count, failures)
+    print(f'{count} migration calls with {failures} refusals, including shared-file handovers')
+
+
+def build(folder):
+    subprocess.run([CLI, 'new', 'journal', '--sqlite'], cwd=folder, check=True)
+    app = folder / 'journal'
+    for source in (ROOT / 'sqlite').glob('*.blood'):
+        assert (app / 'sqlite' / source.name).read_bytes() == source.read_bytes()
+    lock = (app / 'package.lock').read_bytes()
+    examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'MIGRATIONS.md').read_text(), re.DOTALL)
+    assert len(examples) == 1
+    (app / 'app/guide_tests.blood').write_text(examples[0] + '\n')
+    shutil.copyfile(ROOT / 'tests/migrations.blood.in', app / 'app/main.blood')
+    for action in ['test', 'build']:
+        subprocess.run([CLI, action], cwd=app, check=True, timeout=600)
+    assert lock == (app / 'package.lock').read_bytes()
+    return app / 'bin/app'
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise SystemExit('Run without -O')
+    with TemporaryDirectory(prefix='plasma-migrations-') as tmp:
+        root = Path(tmp).resolve()
+        compare(root, build(root))
