@@ -1,0 +1,293 @@
+namespace plasma.sqlite
+
+test "through relations page links before deduplication and targets after deduplication" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE playlists(id INTEGER PRIMARY KEY, code TEXT)", []))?
+        let _ = expect(db.execute("CREATE TABLE picks(id INTEGER PRIMARY KEY, owner TEXT COLLATE NOCASE, tag)", []))?
+        let _ = expect(db.execute("CREATE TABLE songs(id INTEGER PRIMARY KEY, tag COLLATE NOCASE, score INTEGER, k TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO playlists VALUES(1,'x'),(2,'X'),(3,'x'),(4,NULL)", []))?
+        let _ = expect(db.execute("INSERT INTO picks VALUES(1,'x','extra'),(2,'x',1),(3,'x',1),(4,'x','1'),(5,'x','extra'),(6,'X','One'),(7,NULL,'extra')", []))?
+        let _ = expect(db.execute("INSERT INTO songs VALUES(1,1,6,'a'),(2,'1',7,'b'),(3,1,5,'c'),(4,'One',5,'d'),(5,'ONE',9,'e'),(6,'extra',10,'f')", []))?
+        let sources = expect(db.inspect_table("playlists"))?.get()?
+        let picks = expect(db.inspect_table("picks"))?.get()?
+        let songs = expect(db.inspect_table("songs"))?.get()?
+        let roots = expect(db.find_many(sources, FindMany { order_by: [("id", .Asc)] }))?
+        let first = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "code",
+            page: FindMany { select: .Columns(["tag"]), order_by: [("id", .Asc)], limit: 3, offset: 1 },
+        }
+        let final = Relation {
+            kind: .HasMany, foreign_key: "tag", target_key: "tag",
+            page: FindMany {
+                select: .Aliases([("k","k"),("absent","score")]), order_by: [("score", .Desc), ("id", .Asc)],
+                predicates: [("score", .Between(.Int(5), .Int(10)))], limit: 2, offset: 1,
+            },
+        }
+        let groups = expect(db.related_through(sources, roots, picks, first, songs, final))?
+        assert groups.len() == 4 && groups[1].is_empty() && groups[3].is_empty()
+        for i in [0u64, 2u64] {
+            assert groups[i].len() == 2 && groups[i][0].columns.len() == 2
+            assert groups[i][0].get("k").get()?.as_str() == .Some("a")
+            assert groups[i][1].get("k").get()?.as_str() == .Some("c")
+            assert groups[i][1].get("absent").get()?.as_i64() == .Some(5)
+        }
+        first.page.offset = 0
+        first.page.predicates = [("id", .Gte(.Int(2)))]
+        first.page.limit = 2
+        final.page.offset = 0
+        let exact = expect(db.related_through(sources, roots, picks, first, songs, final))?
+        assert exact[0].len() == 2 && exact[0][0].values[0].as_str() == .Some("a")
+        assert exact[1].len() == 1 && exact[1][0].values[0].as_str() == .Some("d")
+        final.page.offset = std.i64.MAX.to_u64()
+        let end = expect(db.related_through(sources, roots, picks, first, songs, final))?
+        for rows in end { assert rows.is_empty() }
+    }
+}
+
+test "through relations treat nullable target identity as one row per source before the offset" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE edges(id INTEGER PRIMARY KEY, parent INTEGER, tag INTEGER)", []))?
+        let _ = expect(db.execute("CREATE TABLE songs(id TEXT PRIMARY KEY, tag INTEGER, score INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO edges VALUES(1,1,1),(2,1,2),(3,2,2)", []))?
+        let _ = expect(db.execute("INSERT INTO songs VALUES(NULL,1,1),(NULL,2,2),('a',1,3),('b',2,4)", []))?
+        let edges = expect(db.inspect_table("edges"))?.get()?
+        let songs = expect(db.inspect_table("songs"))?.get()?
+        let rows = expect(db.query("SELECT id FROM edges WHERE id<3 ORDER BY id", []))?
+        let first = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id", page: FindMany { order_by: [("id", .Asc)] },
+        }
+        let last = Relation {
+            kind: .HasMany, foreign_key: "tag", target_key: "tag",
+            page: FindMany { select: .Columns(["score"]), order_by: [("score", .Asc)], offset: 1 },
+        }
+        let groups = expect(db.related_through(edges, rows, edges, first, songs, last))?
+        assert groups[0].len() == 2 && groups[1].len() == 1
+        assert groups[0][0].values[0].as_i64() == .Some(3)
+        assert groups[0][1].values[0].as_i64() == .Some(4)
+        assert groups[1][0].values[0].as_i64() == .Some(4)
+    }
+}
+
+test "through relations reject invalid links and pages even for empty input" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE tree(id INTEGER PRIMARY KEY, owner INTEGER)", []))?
+        let _ = expect(db.execute("CREATE TABLE pairs(id INTEGER, owner INTEGER, PRIMARY KEY(id,owner))", []))?
+        let _ = expect(db.execute("CREATE TABLE links(id INTEGER, owner INTEGER)", []))?
+        let tree = expect(db.inspect_table("tree"))?.get()?
+        let pairs = expect(db.inspect_table("pairs"))?.get()?
+        let links = expect(db.inspect_table("links"))?.get()?
+        let rel = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id", page: FindMany { order_by: [("id", .Asc)] },
+        }
+        let rows: Vec<Row> = []
+        assert expect(db.related_through(tree, rows, tree, rel, tree, rel))?.is_empty()
+        assert db.related_through(tree, rows, tree, rel, pairs, rel) is .Err("Through targets require a single primary key column")
+        assert db.related_through(tree, rows, tree, rel, links, rel) is .Err("Table has no declared primary key")
+        let bad = rel.clone()
+        bad.kind = .HasOne
+        assert db.related_through(tree, rows, tree, bad, tree, rel) is .Err("Expected two has-many relations")
+        assert db.related_through(tree, rows, tree, rel, tree, bad) is .Err("Expected two has-many relations")
+        bad = rel.clone()
+        bad.page.select = .Columns(["owner"])
+        assert db.related_through(tree, rows, tree, bad, tree, rel) is .Err("Keep the middle relation key unchanged")
+        bad.page.select = .Aliases([("id", "owner")])
+        assert db.related_through(tree, rows, tree, bad, tree, rel) is .Err("Keep the middle relation key unchanged")
+        bad = rel.clone()
+        bad.page.offset = std.u64.MAX
+        assert db.related_through(tree, rows, tree, rel, tree, bad) is .Err("List offset exceeds SQLite integer range")
+        bad.page.offset = 0
+        bad.page.limit = 0
+        bad.page.filter = [("missing", .Int(1))]
+        assert db.related_through(tree, rows, tree, rel, tree, bad) is .Err("Unknown list column")
+        bad.page.filter = []
+        bad.page.order_by = []
+        assert db.related_through(tree, rows, tree, rel, tree, bad) is .Err("Expected an explicit list order")
+        bad = rel.clone()
+        bad.target_key = "unknown"
+        assert db.related_through(tree, rows, tree, rel, tree, bad) is .Err("Unknown relation column")
+    }
+}
+
+test "through relations share the row budget and stop before decoding a later malformed field" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE links(id INTEGER PRIMARY KEY, owner INTEGER)", []))?
+        let _ = expect(db.execute("CREATE TABLE notes(id INTEGER PRIMARY KEY, owner INTEGER, body TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO links VALUES(1,1),(2,2)", []))?
+        for _ in 0..9u64 { let _ = expect(db.execute("INSERT INTO notes(owner,body) VALUES(1,'a'),(2,'b')", []))? }
+        let links = expect(db.inspect_table("links"))?.get()?
+        let notes = expect(db.inspect_table("notes"))?.get()?
+        let rows: Vec<Row> = []
+        for _ in 0..999u64 { rows.push(Row { columns: ["id"], values: [.Int(1)] }) }
+        rows.push(Row { columns: ["id"], values: [.Int(2)] })
+        let rel = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id", page: FindMany { order_by: [("id", .Asc)] },
+        }
+        let groups = expect(db.related_through(links, rows, links, rel, notes, rel))?
+        assert groups.len() == 1000 && groups[0].len() == 9 && groups[999].len() == 9
+        let _ = expect(db.execute("INSERT INTO notes(owner,body) VALUES(2,CAST(? AS TEXT))", [.Blob([0xff])]))?
+        assert db.related_through(links, rows, links, rel, notes, rel) is .Err("Related result exceeds 10000 rows")
+        rel.page.limit = 9
+        assert expect(db.related_through(links, rows, links, rel, notes, rel))?[999].len() == 9
+        let _ = expect(db.execute("INSERT INTO links VALUES(3,2)", []))?
+        assert db.related_through(links, rows, links, rel, notes, rel) is .Err("Relation exceeds 1000 middle rows")
+        rows.push(Row { columns: ["id"], values: [.Null] })
+        assert db.related_through(links, rows, links, rel, notes, rel) is .Err("Relation exceeds 1000 source rows")
+    }
+}
+
+test "through relations budget repeated links and results before copying any field" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, p TEXT, q BLOB)", []))?
+        let _ = expect(db.execute("INSERT INTO docs VALUES(1,?,?)", [.Text(std.text.repeat("é", 16381)), .Blob([1,2])]))?
+        let docs = expect(db.inspect_table("docs"))?.get()?
+        let rows: Vec<Row> = []
+        for _ in 0..512u64 { rows.push(Row { columns: ["id"], values: [.Int(1)] }) }
+        let first = Relation {
+            kind: .HasMany, foreign_key: "id", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], select: .Columns(["id"]) },
+        }
+        let last = first.clone()
+        last.page.select = .Columns(["p", "q"])
+        // Each source charges 2 bytes for the middle label, 2 for the result
+        // labels, 32,762 for the text and 2 for the blob.
+        assert expect(db.related_through(docs, rows, docs, first, docs, last))?[511].len() == 1
+        let _ = expect(db.execute("UPDATE docs SET q=?", [.Blob([1,2,3])]))?
+        assert db.related_through(docs, rows, docs, first, docs, last) is .Err("Related fields exceed 16 MiB")
+        last.page.select = .Columns(["q"])
+        assert expect(db.related_through(docs, rows, docs, first, docs, last))?.len() == 512
+    }
+}
+
+test "through reads see pending links, skip discarded fields and roll back on a failed read" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE picks(id INTEGER PRIMARY KEY, owner INTEGER, tag)", []))?
+        let _ = expect(db.execute("CREATE TABLE songs(id INTEGER PRIMARY KEY, tag, body TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO picks VALUES(1,1,NULL)", []))?
+        let _ = expect(db.execute("INSERT INTO songs VALUES(1,7,CAST(? AS TEXT)),(2,7,'next')", [.Blob([0xff])]))?
+        let picks = expect(db.inspect_table("picks"))?.get()?
+        let songs = expect(db.inspect_table("songs"))?.get()?
+        let roots = expect(db.query("SELECT id FROM picks", []))?
+        let first = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], select: .Columns(["tag"]) },
+        }
+        let last = Relation {
+            kind: .HasMany, foreign_key: "tag", target_key: "tag",
+            page: FindMany { order_by: [("id", .Asc)], select: .Columns(["body"]) },
+        }
+        assert expect(db.related_through(picks, roots, picks, first, songs, last))?[0].is_empty()
+        let failed: Result<(), str> = db.transaction() { mut tx =>
+            let _ = tx.execute("INSERT INTO picks VALUES(2,1,7)", [])?
+            let skip = last.clone()
+            skip.page.offset = 1
+            let page = tx.related_through(picks, roots, picks, first, songs, skip)?
+            assert page[0].len() == 1 && page[0][0].values[0].as_str() == .Some("next")
+            skip.page.offset = 0
+            skip.page.select = .Columns(["id"])
+            let ids = tx.related_through(picks, roots, picks, first, songs, skip)?
+            assert ids[0].len() == 2 && ids[0][0].values[0].as_i64() == .Some(1)
+            let _ = tx.related_through(picks, roots, picks, first, songs, last)?
+            .Ok(())
+        }
+        assert failed is .Err("Invalid SQLite text") && !db.is_in_transaction()
+        assert expect(db.related_through(picks, roots, picks, first, songs, last))?[0].is_empty()
+        let _ = expect(db.execute("UPDATE picks SET tag=?", [.Blob([7])]))?
+        assert db.related_through(picks, roots, picks, first, songs, last) is .Err("Expected an integer or text relation key")
+        assert db.execute("UPDATE picks SET tag=NULL", []).is_ok()
+    }
+}
+
+test "through relations retire repeated source positions without starving a late key" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE links(id INTEGER PRIMARY KEY, owner INTEGER, tag INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO links VALUES(1,1,10),(2,2,20)", []))?
+        let _ = expect(db.execute("CREATE TABLE notes(id INTEGER PRIMARY KEY, tag INTEGER, body TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO notes VALUES(1,10,'first'),(2,10,CAST(? AS TEXT)),(3,20,'last')", [.Blob([0xff])]))?
+        let links = expect(db.inspect_table("links"))?.get()?
+        let notes = expect(db.inspect_table("notes"))?.get()?
+        let rows: Vec<Row> = []
+        for _ in 0..999u64 { rows.push(Row { columns: ["id"], values: [.Int(1)] }) }
+        rows.push(Row { columns: ["id"], values: [.Int(2)] })
+        let first = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], select: .Columns(["tag"]) },
+        }
+        let last = Relation {
+            kind: .HasMany, foreign_key: "tag", target_key: "tag",
+            page: FindMany { order_by: [("id", .Asc)], select: .Columns(["body"]), limit: 1 },
+        }
+        let result = expect(db.related_through(links, rows, links, first, notes, last))?
+        assert result.len() == 1000
+        for i in 0..999u64 {
+            assert result[i].len() == 1 && result[i][0].values[0].as_str() == .Some("first")
+        }
+        assert result[999].len() == 1 && result[999][0].values[0].as_str() == .Some("last")
+        last.page.limit = 2
+        assert db.related_through(links, rows, links, first, notes, last) is .Err("Invalid SQLite text")
+    }
+}
+
+test "through relations retain an offset and a null identity per source across shared keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE links(id INTEGER PRIMARY KEY, owner INTEGER, tag INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO links VALUES(1,1,10),(2,1,20),(3,1,20),(4,2,20),(5,3,20),(6,3,30)", []))?
+        let _ = expect(db.execute("CREATE TABLE songs(id TEXT PRIMARY KEY, tag INTEGER, score INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO songs VALUES(NULL,10,1),(NULL,20,2),('a',10,3),('b',30,4),('c',20,5),('d',20,6),('e',20,7)", []))?
+        let links = expect(db.inspect_table("links"))?.get()?
+        let songs = expect(db.inspect_table("songs"))?.get()?
+        let rows = expect(db.query("SELECT id FROM links WHERE id<=3 ORDER BY id", []))?
+        let first = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], select: .Columns(["tag"]) },
+        }
+        let last = Relation {
+            kind: .HasMany, foreign_key: "tag", target_key: "tag",
+            page: FindMany { order_by: [("score", .Asc)], select: .Columns(["score"]), offset: 1, limit: 2 },
+        }
+        // Score 5 fills the first and last pages. Only the middle source still needs score 6.
+        let result = expect(db.related_through(links, rows, links, first, songs, last))?
+        assert result.len() == 3
+        for group in result { assert group.len() == 2 }
+        assert result[0][0].values[0].as_i64() == .Some(3) && result[0][1].values[0].as_i64() == .Some(5)
+        assert result[1][0].values[0].as_i64() == .Some(5) && result[1][1].values[0].as_i64() == .Some(6)
+        assert result[2][0].values[0].as_i64() == .Some(4) && result[2][1].values[0].as_i64() == .Some(5)
+    }
+}
+
+test "through targets still observe a statement error after the last destination fills" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE faults(n INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO faults VALUES(7),(8),(-9223372036854775808)", []))?
+        // Keep this a streaming table scan so the last row fails at step time.
+        let query = expect(acquire(mut db.raw, .None, "SELECT abs(n), 1, 0 FROM faults"))?
+        let members = ThroughMembers {}
+        let _ = members.by_key.put("i:1", 0)
+        members.positions.push([0])
+        let pages: Vec<ThroughPage> = [ThroughPage { skip: 0 }]
+        let allowance = LinkBudget {}
+        let result = through_targets(mut db.raw, mut query.plan, [], ["n"], mut members, 1, mut pages, mut allowance)
+        let _ = release_cached(mut db.raw, .Some(move query))
+        assert result is .Err("integer overflow")
+        assert members.positions[0].is_empty() && allowance.rows == 1
+        assert pages[0].rows.len() == 1 && pages[0].rows[0].values[0].as_i64() == .Some(7)
+        assert db.execute("DELETE FROM faults", []).is_ok()
+    }
+}

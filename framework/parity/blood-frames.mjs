@@ -76,10 +76,110 @@ export async function exercise(which) {
     absent:frames.get('missing')===undefined}
 }
 
+// Park two fetches even after abort. A wrapper around fetch can still be
+// decoding, or can fail after a newer page has already become visible.
+export async function race(which, mode) {
+  const reference = which === 'remix'
+  const frames = reference ? window.referenceApp.frames : window.plasmaFrames
+  const panel = frames.get('panel')
+  const other = mode === 'cross' ? frames.get('later') : panel
+  const draft = document.getElementById('draft')
+  const link = document.getElementById('target')
+  const save = document.getElementById('save')
+  const base = navigation.currentEntry.index
+  const requests = [], starts = [], outcomes = [], errors = []
+  let completed = 0
+  const step = url => new URL(url, location.href).searchParams.get('turn')
+  const failed = error => error?.message?.match(/500|409|offline/)?.[0] ?? String(error)
+  const original = window.fetch
+  const listeners = new AbortController()
+  const watch = { signal:listeners.signal }
+  draft.value = 'unsaved'
+  for (const frame of new Set([panel, other])) {
+    frame.addEventListener('reloadStart', event => {
+      starts.push([step(event.src), event.method, event.element?.id ?? null])
+      const index = outcomes.push('pending') - 1
+      event.finished.then(signal => {
+        outcomes[index] = signal.aborted ? 'aborted' : 'shown'
+      }, error => { outcomes[index] = failed(error) })
+    }, watch)
+    frame.addEventListener('reloadComplete', () => completed++, watch)
+  }
+  if (reference) {
+    window.referenceApp.addEventListener('error', event => errors.push(failed(event.error)), watch)
+  } else {
+    window.addEventListener('plasma:error', event => errors.push(failed(event.detail)), watch)
+  }
+  window.fetch = (url, init) => {
+    if (!step(url)) return original(url, init)
+    return new Promise((resolve, reject) => {
+      const target = new Headers(init.headers).get(reference ? 'X-Remix-Target' : 'X-Plasma-Target')
+      requests.push({
+        turn:step(url), signal:init.signal, target, resolve, reject, body:init.body?.toString(),
+        send(code, text) {
+          const type = code === 409 ? 'application/json' : 'text/html'
+          const id = target === 'later' ? 'other' : 'readout'
+          resolve(new Response('<strong id="'+id+'">'+text+'</strong>',
+            {status:code, headers:{'Content-Type':type}}))
+        },
+      })
+      if (step(url) === 'wrong') requests.at(-1).send(200, 'Unexpected redirect')
+    })
+  }
+  async function visit(turn) {
+    const dest = '/piece?turn=' + turn
+    if (mode === 'post' && turn === 'first') {
+      save.form.id = 'edit'
+      save.form.action = dest
+      save.click()
+    } else {
+      if (mode === 'cross' && turn !== 'first') {
+        link.setAttribute(reference ? 'data-rmx-target' : 'data-plasma-target', 'later')
+      }
+      link.href = dest
+      link.click()
+    }
+    await until(() => requests.some(item => item.turn === turn), turn)
+  }
+  const snapshot = () => [document.querySelector('#readout').textContent,
+    document.querySelector('#other')?.textContent ?? null, step(other.src), step(location.href),
+    draft.isConnected && draft.value, frames.get('panel') === panel, completed,
+    [...outcomes], [...errors], navigation.entries().slice(base).map(item => step(item.url))]
+  try {
+    const early = panel.reload({src:'/piece?turn=direct'})
+    await until(() => requests.length === 1, 'the direct reload')
+    await visit('first')
+    await visit('latest')
+    const pending = snapshot()
+    const transition = navigation.transition?.finished.catch(() => {})
+    if (mode === 'offline') requests[2].reject(Error('offline'))
+    else requests[2].send(mode === 'post' || mode === 'cross' ? 422 : Number(mode), 'Current')
+    await until(() => outcomes.length === 3 && outcomes[2] !== 'pending', 'the current result')
+    await transition
+    const settled = snapshot()
+    if (mode === 'post') {
+      requests[1].resolve(new Response(null, {status:204, headers:{'X-Plasma-Redirect':'/piece?turn=wrong'}}))
+    } else requests[1].reject(Error('Late transfer failure'))
+    requests[0].send(200, 'Stale')
+    const aborted = (await early).aborted
+    if (mode === 'cross') await until(() => completed === 2, 'the interrupted frame')
+    const late = snapshot()
+    await visit('after')
+    requests.at(-1).send(200, 'Recovered')
+    await until(() => outcomes.length === 4 && outcomes[3] !== 'pending', 'the following visit')
+    return {starts, pending, settled, late, aborted, after:snapshot(),
+      requests:requests.map(item => [item.turn, item.target, item.signal.aborted, item.body ?? null])}
+  } finally {
+    listeners.abort()
+    window.fetch = original
+  }
+}
+
 if (typeof window === 'undefined') {
   const {readFileSync} = await import('node:fs')
   const pkg = name => JSON.parse(readFileSync(new URL('./node_modules/'+name+'/package.json', import.meta.url)))
-  if (pkg('remix').version !== '3.5.0' || pkg('@remix-run/ui').version !== '0.16.0') {
+  if (pkg('remix').version !== '3.5.0' || pkg('@remix-run/ui').version !== '0.16.0' ||
+      pkg('@remix-run/component').version !== '1.5.0') {
     throw Error('Install the pinned development comparison')
   }
   const api = await import('remix/component')
@@ -263,6 +363,70 @@ function until(probe, label) {
     }
     poll()
   })
+}
+
+// A committed URL can precede visible content. Traverse both sides of
+// the next visit, once with a visible shell whose stream is still open.
+export async function shellHistory(mode) {
+  const html = await (await fetch('/', {cache:'no-store'})).text()
+  const marker = '<!-- rmx:flush document -->'
+  const start = html.includes(marker) ? html : html + marker
+  const next = start.replace('<title>A</title>', '<title>New</title>')
+  const initial = document, draft = document.querySelector('#draft')
+  const errors = [], requests = []
+  const scope = new AbortController()
+  const original = window.fetch
+  const headers = {'Content-Type':'text/html'}
+  const history = () => navigation.entries().map(entry => new URL(entry.url).pathname)
+  const text = () => document.querySelector('#readout')?.textContent
+  const onError = event => errors.push(event.detail.message)
+  addEventListener('plasma:error', onError, {signal:scope.signal})
+  let release, streamed = false
+  window.fetch = async (url, init) => {
+    const path = new URL(url, location.href).pathname
+    requests.push([path, (init.method || 'get').toLowerCase(), new Headers(init.headers).get('x-plasma-target')])
+    if (path === '/') return new Response(start, {headers})
+    if (path === '/piece') return new Response('<strong id="readout">Changed</strong>', {headers})
+    if (path !== '/next') throw Error('Unexpected request ' + path)
+    if (mode === 'malformed') return new Response(Uint8Array.of(255), {headers})
+    if (mode === 'missing') return new Response(null, {status:204})
+    if (mode === 'failed') return new Response('Unavailable', {status:503, headers})
+    if (streamed) return new Response(next, {headers})
+    streamed = true
+    return new Response(new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(next))
+        release = () => controller.close()
+      },
+      cancel() { release = undefined },
+    }), {headers})
+  }
+  try {
+    draft.value = 'retained'
+    const link = document.querySelector('#next')
+    if (mode === 'malformed' || mode === 'missing') link.setAttribute('data-plasma-target', 'panel')
+    link.click()
+    await until(() => mode === 'stream' ? document.title === 'New' : errors.length === 1, 'first response')
+    if (mode !== 'stream') await navigation.transition?.finished
+    const key = navigation.currentEntry.key
+    const first = [text(), history(), errors.length]
+    document.querySelector('#target').click()
+    await until(() => text() === 'Changed', 'subsequent named visit')
+    await navigation.transition?.finished
+    release?.()
+    release = undefined
+    const after = [text(), history(), key === navigation.currentEntry.key]
+    await navigation.back().finished
+    const back = [text(), location.pathname]
+    await navigation.forward().finished
+    const forward = [text(), location.pathname]
+    return {first, after, back, forward, requests, errors,
+      retained:initial === document && draft === document.querySelector('#draft') && draft.value === 'retained'}
+  } finally {
+    release?.()
+    scope.abort()
+    window.fetch = original
+  }
 }
 
 export async function streams() {

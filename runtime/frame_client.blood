@@ -218,6 +218,11 @@ priv fn frame_client_source() -> str {
       }
     }
     let response = await fetch(input.src, init)
+    if (signal.aborted) {
+      // A stale write cannot request its redirect after a newer visit.
+      response.body?.cancel().catch(() => {})
+      throw signal.reason
+    }
     if (response.type === 'opaqueredirect') throw Error('Frame redirect must use a local GET')
     let redirect
     if (input.method === 'post' && response.status === 204 && response.headers.has('X-Plasma-Redirect')) {
@@ -253,6 +258,10 @@ priv fn frame_client_source() -> str {
     let finish, fail
     const finished = new Promise((resolve, reject) => { finish = resolve; fail = reject })
     finished.catch(() => {})
+    // A superseded fetch may ignore abort or finish decoding much later.
+    // Listeners can stop waiting as soon as this reload loses ownership.
+    const interrupted = () => finish(signal)
+    signal.addEventListener('abort', interrupted, {once:true})
     const start = Object.assign(new Event('reloadStart'), input, {
       finished, element:visit.element ?? null, submitter:visit.submitter ?? null,
     })
@@ -271,6 +280,7 @@ priv fn frame_client_source() -> str {
       } else report(error)
       throw error
     } finally {
+      signal.removeEventListener('abort', interrupted)
       visit.signal?.removeEventListener('abort', abort)
       if (frame.lazy === visit) frame.lazy = undefined
       finish(signal)
@@ -349,6 +359,7 @@ priv fn frame_client_source() -> str {
           }
         }
         committed = visit.committed = true
+        visit.rendered?.()
         buffer = cut < 0 ? '' : buffer.slice(cut + marker.length)
       }
       while (current()) {

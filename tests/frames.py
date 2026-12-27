@@ -45,9 +45,11 @@ def reference(route, pages):
 
 
 @contextmanager
-def session(browser, origin, pages, *, handles=False):
+def session(browser, origin, pages, *, handles=False, fallback=False):
     page = browser.new_page(viewport={'width': 660, 'height': 530})
     page.set_default_timeout(7000)
+    if fallback:
+        page.add_init_script("Object.defineProperty(window, 'NavigationPrecommitController', {value:undefined})")
     errors = []
     requests = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -169,6 +171,69 @@ def compare(browser, origin, pages):
     for key, got, want in zip(('reload', 'encoding', 'views', 'visits', 'targets', 'lazy'),
                               actual, expected, strict=True):
         assert got == want, (key, got, want)
+
+
+def frame_race(browser, origin, pages):
+    def sample_race(base, mode, fallback=False):
+        with session(browser, base, pages, fallback=fallback) as (page, _):
+            return page.evaluate("""async ([which, mode]) =>
+                (await import('/probe.mjs')).race(which, mode)""",
+                ['remix' if base == ORACLE else 'plasma', mode])
+
+    for mode in ('422', '500', '409', 'offline', 'post', 'cross'):
+        ref = sample_race(ORACLE, mode)
+        turns = ['direct', 'first', 'latest', 'after']
+        cross = mode == 'cross'
+        starts = [[step, 'get', 'target' if i else None] for i, step in enumerate(turns)]
+        if mode == 'post':
+            starts[1] = ['first', 'post', 'edit']
+        assert ref['starts'] == starts, ref
+        assert ref['aborted'] and ref['requests'] == [
+            [step, 'later' if cross and i >= 2 else 'panel', i < 3,
+             'v=hello' if i == 1 and mode == 'post' else None] for i, step in enumerate(turns)
+        ], ref
+        cancelled = ['aborted', 'aborted']
+        shown = mode in ('422', 'cross', 'post')
+        result = cancelled + ['shown' if shown else mode]
+        errors = [] if shown else [mode]
+        history = [None, 'latest']
+        assert ref['pending'] == ['Initial', None, 'latest', 'latest', 'unsaved', True, 0,
+                                  cancelled + ['pending'], [], history], ref
+        delivered = ['Current' if shown and not cross else 'Initial', 'Current' if cross else None]
+        state = [*delivered, 'latest', 'latest', 'unsaved', True]
+        assert ref['settled'] == [*state, 1, result, errors, history], ref
+        assert ref['late'] == [*state, 1 + cross, result, errors, history], ref
+        assert ref['after'] == ['Initial' if cross else 'Recovered', 'Recovered' if cross else None,
+                                'after', 'after', 'unsaved', True, 2 + cross,
+                                result + ['shown'], errors,
+                                history + ['after'] if shown else [None, 'after']], ref
+        actual = sample_race(origin, mode)
+        assert actual == ref, (mode, actual, ref)
+        # Exercise GET replacement without a history precommit hook even if the
+        # installed browsers all provide one. The original POST still runs once.
+        if browser.browser_type.name == 'chromium' and mode in ('500', 'post'):
+            assert sample_race(ORACLE, mode, True) == ref
+            assert sample_race(origin, mode, True) == ref
+
+
+def shell_history(browser, origin, pages):
+    for fallback in ([False, True] if browser.browser_type.name == 'chromium' else [False]):
+        for mode in ('failed', 'malformed', 'missing', 'stream'):
+            with session(browser, origin, pages, fallback=fallback) as (page, _):
+                result = page.evaluate("""async mode =>
+                    (await import('/probe.mjs')).shellHistory(mode)""", mode)
+            shown = mode == 'stream'
+            previous = '/next' if shown else '/'
+            visits = ['/', '/next', '/piece'] if shown else ['/', '/piece']
+            assert result['first'] == ['Initial', ['/', '/next'], int(not shown)], result
+            assert result['after'] == ['Changed', visits, not shown], result
+            assert result['back'] == ['Initial', previous] and result['forward'] == ['Changed', '/piece'], result
+            assert result['retained'] and len(result['errors']) == int(not shown), result
+            target = 'panel' if mode in ('malformed', 'missing') else None
+            assert result['requests'] == [
+                ['/next', 'get', target], ['/piece', 'get', 'panel'],
+                [previous, 'get', None], ['/piece', 'get', 'panel'],
+            ], result
 
 
 def ownership(browser, origin):
@@ -377,6 +442,8 @@ def check(app):
             for engine in (pw.chromium, pw.firefox, pw.webkit):
                 with engine.launch() as browser:
                     compare(browser, origin, pages)
+                    frame_race(browser, origin, pages)
+                    shell_history(browser, origin, pages)
                     ownership(browser, origin)
                     lifecycle(browser, origin)
                     writes(browser, origin)
@@ -385,7 +452,7 @@ def check(app):
                     controls(browser, origin)
                     enhancement(browser, origin)
                     print(engine.name, browser.version,
-                          'frames, lazy reveal and restoration, nested keys, form encodings, 422, redirects and history passed')
+                          'frames, pending navigations, lazy reveal and restoration, nested keys, form encodings, 422, redirects and history passed')
 
 
 if __name__ == '__main__':

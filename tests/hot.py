@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from server import ROOT, serve
+from hot_schedule import scheduling
 
 
 def prepare(project):
@@ -510,6 +511,29 @@ def pending_navigation(origin, public, files, browser, reference):
     page.close()
 
 
+def suspension(origin, public, files, shell):
+    """Use trusted hidden, freeze and resume events in a private Chromium shell."""
+    if not shell.is_absolute() or not shell.is_file():
+        raise ValueError('Set PLASMA_CHROMIUM_SHELL to the absolute path of the Chromium headless shell')
+    for name, body in files.items():
+        (public / name).write_text(body)
+    script = ROOT / 'framework/parity/blood-hot-suspension.mjs'
+    with TemporaryDirectory(prefix='plasma-suspension-') as profile:
+        with subprocess.Popen(['node', script, shell, profile, origin], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as browser:
+            # The driver closes its private browser and times out if no freeze arrives.
+            assert browser.stdout.readline() == 'frozen\n'
+            leaf = public / 'leaf.js'
+            before = leaf.stat()
+            assert 'first' in files['leaf.js']
+            save(leaf, files['leaf.js'].replace('first', 'other'))
+            after = leaf.stat()
+            assert (before.st_mtime_ns, before.st_size) == (after.st_mtime_ns, after.st_size)
+            output, _ = browser.communicate('saved\n', timeout=40)
+            print(output, end='')
+            assert browser.returncode == 0, browser.returncode
+
+
 def main():
     cli = ROOT / 'bin/plasma'
     reference = json.loads(subprocess.check_output(
@@ -530,6 +554,9 @@ def main():
                     print(engine.name, browser.version, flush=True)
                     browser_check(origin, public, files, browser, reference)
                     pending_navigation(origin, public, files, browser, reference)
+                    scheduling(origin, public, files, browser, save)
+            if shell := os.environ.get('PLASMA_CHROMIUM_SHELL'):
+                suspension(origin, public, files, Path(shell))
 
 
 if __name__ == '__main__':

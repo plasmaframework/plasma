@@ -7,6 +7,9 @@ priv fn hot_source() -> str {
   let current = JSON.parse(document.currentScript.dataset.plasmaDev)
   let running = true
   let timer, request
+  // Keep the idle cadence. Only a real file change with a usable validator
+  // starts a short run of conditional checks, including during a repair.
+  let quick = 0, pending = false, away = document.hidden
   let sequence = 0
   // A failed hot update must not consume a full reload from the same save.
   // Retry the reload only after every failed asset has a working replacement.
@@ -119,6 +122,7 @@ priv fn hot_source() -> str {
       const old = current.files[index]
       if (old.kind !== file.kind || old.path !== file.path) return location.reload()
       if (old.digest === file.digest) continue
+      quick = 12
       if (file.kind === 'module') {
         changed.push(file)
       } else if (!file.digest) {
@@ -153,6 +157,22 @@ priv fn hot_source() -> str {
   }
   let validator = document.currentScript.dataset.plasmaValidator
   let unchanged = 0
+  function schedule(delay) {
+    clearTimeout(timer)
+    timer = setTimeout(poll, delay)
+  }
+  // A poll can still be importing a replacement. Never let a return from
+  // the editor or the back-forward cache start a concurrent update.
+  function recheck() {
+    if (!running) return
+    if (request) pending = true
+    else schedule(0)
+  }
+  function resume() {
+    if (document.hidden || !away) return
+    away = false
+    recheck()
+  }
   async function poll() {
     if (!running || request) return
     request = new AbortController()
@@ -164,19 +184,22 @@ priv fn hot_source() -> str {
           signal: request.signal, cache: 'no-store', mode: 'same-origin', redirect: 'error',
           headers: validator ? { 'If-None-Match': validator } : {}
         })
+        if (request.signal.aborted) return
         if (response.status === 304) {
           // Reconcile occasionally on filesystems with coarse timestamps.
           if (++unchanged >= 20) validator = undefined
           return
         }
+        quick = 0
         if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) return
         next = await response.json()
         tag = response.headers.get('etag')
       } catch {
+        quick = 0
         // Keep the last good page while a replacement takes over the socket.
         return
       }
-      if (running && typeof next?.build === 'string' && Array.isArray(next.files)) {
+      if (running && !request.signal.aborted && typeof next?.build === 'string' && Array.isArray(next.files)) {
         await update(next)
         validator = tag
         unchanged = 0
@@ -184,16 +207,36 @@ priv fn hot_source() -> str {
     } finally {
       clearTimeout(timeout)
       request = undefined
-      if (running) timer = setTimeout(poll, 600)
+      if (running) {
+        if (!validator || document.hidden) quick = 0
+        schedule(pending ? 0 : quick ? 150 : 600)
+        if (quick) quick--
+        pending = false
+      }
     }
   }
+  window.addEventListener('blur', () => { away = true })
+  window.addEventListener('focus', resume)
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return resume()
+    away = true
+    quick = 0
+    pending = false
+    if (running && !request) schedule(600)
+  })
   window.addEventListener('pagehide', () => {
     running = false
+    quick = 0
+    pending = false
     clearTimeout(timer)
     request?.abort()
   })
   window.addEventListener('pageshow', event => {
-    if (event.persisted) { running = true; poll() }
+    if (event.persisted) {
+      running = true
+      away = document.hidden
+      recheck()
+    }
   })
   poll()
 })()"#

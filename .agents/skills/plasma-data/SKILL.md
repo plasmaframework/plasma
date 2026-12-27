@@ -17,6 +17,8 @@ After migrating, inspect the table again with `db.inspect_table(name)`. For one 
 
 For lists, specify a stable order and end it with a unique column or key. Use `db.related` or `db.related_nested` to load one or two levels. Keep pages small. Each parent gets its own page and repeated parents count towards the result budget.
 
+For a join table, use `db.related_through` with two explicit `.HasMany` relations. Page the links first. Repeated links to the same target use one place on the target page. Keep the source and link keys available. Read the source rows and both relations inside the same transaction for a consistent snapshot.
+
 For versioned documents, call `db.install_revisions()` during setup. Save with `db.save_document(collection, id, expected, body, metadata)` using JSON strings and zero for a new document. Keep the expected revision attached to the edit. Return the current snapshot with status 409 on a conflict. Restore a retained revision by copying it to a new one. A surrounding immediate transaction can combine a save with updates to application tables.
 
 For browser editing, serve `req.drafts_script()` and accept `req.json_action<T>()` in a direct POST. Set both the router and the action limit if the document can exceed 8 KiB. A same-origin check alone does not establish identity. The optional local draft journal stores unencrypted copies on the current device. Exercise stale writes from two tabs and reopen the database in tests.

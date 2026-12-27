@@ -156,6 +156,8 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 [Follow two links](NESTED.md) with `db.related_nested(source, rows, middle, outer, target, inner)`. Each middle row carries its own group of child rows. Both levels share one result budget.
 
+With a join table, [read through both links](THROUGH.md) using `db.related_through(source, rows, middle, outer, target, inner)`. Give each link its own page. The first page selects links. The second orders distinct targets for each parent. For example, three playlist entries can point to just two tracks.
+
 ### Upgrade a schema
 
 [Inspect a SQLite schema](SCHEMA.md) with `has_table` and `has_column`. For a complete list of visible columns, indexes and foreign key references on one table, call `inspect_table` with the exact name from `table_names`.

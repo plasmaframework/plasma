@@ -395,3 +395,253 @@ test "direct relations bound single integer pages and ignore text with the same 
         assert matches.len() == 1 && matches[0].len() == 1 && matches[0][0].values[0].as_i64() == .Some(3)
     }
 }
+
+test "related pages require a complete index with an integer leading key" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE queue(id INTEGER PRIMARY KEY, parent INTEGER, title TEXT)", []))?
+        let raw = expect(db.inspect_table("queue"))?.get()?
+        assert !indexed_link(raw, "parent")
+        let _ = expect(db.execute("CREATE INDEX subset ON queue(parent) WHERE id>2", []))?
+        let _ = expect(db.execute("CREATE INDEX other ON queue(title,parent)", []))?
+        let partial = expect(db.inspect_table("queue"))?.get()?
+        assert !indexed_link(partial, "parent") && !indexed_link(partial, "title")
+        let _ = expect(db.execute("CREATE INDEX whole ON queue(parent,id)", []))?
+        let full = expect(db.inspect_table("queue"))?.get()?
+        assert indexed_link(full, "parent") && !indexed_link(full, "id")
+        assert !indexed_link(full, "Parent")
+        let fake = move full
+        for i in 0..fake.indexes.len() {
+            if fake.indexes[i].name == "whole" {
+                fake.indexes[i].terms[1].name = .None
+                fake.indexes[i].terms[1].cid = -2
+            }
+        }
+        assert !indexed_link(fake, "parent")
+    }
+}
+
+test "indexed pages retain source positions, collation, filters and exact key membership" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE folders(id INTEGER PRIMARY KEY, team INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO folders VALUES(1,3),(2,NULL),(3,1),(4,3),(5,4)", []))?
+        let _ = expect(db.execute("CREATE TABLE ranked(id INTEGER PRIMARY KEY, \"group\" INTEGER, rn TEXT COLLATE NOCASE, k INTEGER, c0 TEXT, flag INTEGER)", []))?
+        let _ = expect(db.execute("CREATE INDEX eligible ON ranked(\"group\",k,rn,id DESC)", []))?
+        let _ = expect(db.execute("INSERT INTO ranked VALUES (10,1,'a',1,'alpha',NULL),(11,1,'z',1,'omega',NULL),(12,1,'B',1,'beta',NULL),(21,3,'Z',1,'tail',NULL),(22,3,'B',1,'one',NULL),(23,3,'b',1,'two',NULL)", []))?
+        // A hole, an omitted first row and both filter failures have bad text.
+        let _ = expect(db.execute("INSERT INTO ranked VALUES (16,2,'c',1,CAST(? AS TEXT),NULL),(20,3,'a',1,CAST(? AS TEXT),NULL),(24,3,'b',0,CAST(? AS TEXT),NULL),(25,3,'b',1,CAST(? AS TEXT),9)",
+            [.Blob([0xff]),.Blob([0xff]),.Blob([0xff]),.Blob([0xff])]))?
+        let p = expect(db.inspect_table("folders"))?.get()?
+        let t = expect(db.inspect_table("ranked"))?.get()?
+        let rows = expect(db.find_many(p, FindMany { order_by: [("id", .Asc)] }))?
+        let r = Relation {
+            kind: .HasMany, foreign_key: "group", target_key: "team",
+            page: FindMany { order_by: [("rn", .Asc), ("id", .Desc)],
+                limit: 2, offset: 1, filter: [("flag", .Null), ("k", .Int(1))] },
+        }
+        let groups = expect(db.related(p, rows, t, r))?
+        assert groups.len() == 5 && groups[1].is_empty() && groups[4].is_empty()
+        assert groups[2].len() == 2 && groups[2][0].values[0].as_i64() == .Some(12)
+        assert groups[2][1].values[0].as_i64() == .Some(11)
+        assert groups[0].len() == 2 && groups[3].len() == 2
+        assert groups[0][0].values[0].as_i64() == .Some(23) && groups[3][1].values[0].as_i64() == .Some(22)
+        assert groups[0][0].values[4].as_str() == .Some("two") && groups[3][1].values[4].as_str() == .Some("one")
+        r.kind = .HasOne
+        let singular = expect(db.related(p, rows, t, r))?
+        assert singular[3].len() == 1 && singular[3][0].values[0].as_i64() == .Some(23)
+        r.page.offset = 0
+        assert db.related(p, rows, t, r) is .Err("Invalid SQLite text")
+        let both = [Row { columns: ["team"], values: [.Text("3")] }, Row { columns: ["team"], values: [.Int(1)] }]
+        let exact = expect(db.related(p, both, t, r))?
+        assert exact[0].is_empty() && exact[1][0].values[0].as_i64() == .Some(10)
+        r.page.offset = 1
+        let _ = expect(db.execute("DROP INDEX eligible", []))?
+        let previous = expect(db.related(p, rows, t, r))?
+        assert previous[2][0].values[0].as_i64() == .Some(12) && previous[3][0].values[0].as_i64() == .Some(23)
+        r.page.filter = [("k", .Int(1)), ("k", .Int(1))]
+        assert db.related(p, rows, t, r) is .Err("Duplicate list filter")
+        assert !db.is_in_transaction()
+    }
+}
+
+test "indexed pages bind signed boundaries without rounding or narrowing a sparse set" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE chain(id INTEGER PRIMARY KEY, parent INTEGER)", []))?
+        let _ = expect(db.execute("CREATE INDEX parents ON chain(parent)", []))?
+        let _ = expect(db.execute("INSERT INTO chain VALUES(1,?),(2,?),(3,?),(4,?)", [
+            .Int(std.i64.MAX), .Int(std.i64.MAX - 1), .Int(std.i64.MAX - 2), .Int(std.i64.MIN),
+        ]))?
+        let t = expect(db.inspect_table("chain"))?.get()?
+        let rows = expect(db.query("SELECT parent AS id FROM chain WHERE chain.id != 2 ORDER BY chain.parent", []))?
+        let r = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], limit: 1 },
+        }
+        let all = expect(db.related(t, rows, t, r))?
+        assert all.len() == 3 && all[0].len() == 1 && all[1].len() == 1 && all[2].len() == 1
+        assert all[0][0].values[0].as_i64() == .Some(4)
+        assert all[1][0].values[0].as_i64() == .Some(3)
+        assert all[2][0].values[0].as_i64() == .Some(1)
+        let subset = expect(db.related(t, rows.view_of()[1..3], t, r))?
+        assert subset[0][0].values[0].as_i64() == .Some(3)
+        assert subset[1][0].values[0].as_i64() == .Some(1)
+    }
+}
+
+test "indexed pages charge repeated sources before later malformed rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE branch(id INTEGER PRIMARY KEY, parent INTEGER, payload BLOB)", []))?
+        let _ = expect(db.execute("CREATE INDEX by_parent ON branch(parent, id)", []))?
+        let _ = expect(db.execute("INSERT INTO branch VALUES(1,1,zeroblob(17000)), (2,1,CAST(? AS TEXT)), (3,2,NULL)", [.Blob([0xff])]))?
+        let t = expect(db.inspect_table("branch"))?.get()?
+        let sources: Vec<Row> = []
+        for _ in 0..999u64 { sources.push(Row { columns: ["id"], values: [.Int(1)] }) }
+        sources.push(Row { columns: ["id"], values: [.Int(2)] })
+        let r = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], limit: 11 },
+        }
+        assert db.related(t, sources, t, r) is .Err("Related fields exceed 16 MiB")
+        let _ = expect(db.execute("UPDATE branch SET payload=NULL", []))?
+        assert db.related_nested(t, sources, t, r, t, r) is .Err("Relation exceeds 1000 middle rows")
+        for i in 0..9u64 {
+            let _ = expect(db.execute("INSERT INTO branch VALUES(?,1,NULL)", [.Int(10 + i.to_i64())]))?
+        }
+        assert db.related(t, sources, t, r) is .Err("Related result exceeds 10000 rows")
+        r.page.limit = 1
+        let retry = expect(db.related(t, sources, t, r))?
+        assert retry.len() == 1000 && retry[999][0].values[0].as_i64() == .Some(3)
+        assert !db.is_in_transaction()
+    }
+}
+
+test "indexed pages keep the first rank ahead of a malformed second rank across keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY, parent INTEGER, body BLOB)", []))?
+        let _ = expect(db.execute("CREATE INDEX cards_link ON cards(parent, id)", []))?
+        let _ = expect(db.execute("INSERT INTO cards VALUES(1,1,NULL), (2,1,CAST(? AS TEXT)), (3,2,zeroblob(17000))", [.Blob([0xff])]))?
+        let t = expect(db.inspect_table("cards"))?.get()?
+        let rows: Vec<Row> = [Row { columns: ["id"], values: [.Int(1)] }]
+        for _ in 0..999u64 { rows.push(Row { columns: ["id"], values: [.Int(2)] }) }
+        let r = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], limit: 2 },
+        }
+        // The oversize field on key 2 is in rank 1. ID 2 belongs to rank 2.
+        // A global ORDER BY id would decode its malformed text too soon.
+        let rejected = db.related(t, rows, t, r)
+        assert !(rejected is .Err("Invalid SQLite text"))
+        assert rejected is .Err("Related fields exceed 16 MiB")
+        let _ = expect(db.execute("UPDATE cards SET body=NULL WHERE id=3", []))?
+        assert db.related(t, rows, t, r) is .Err("Invalid SQLite text")
+        let _ = expect(db.execute("UPDATE cards SET body=NULL WHERE id=2", []))?
+        let retry = expect(db.related(t, rows, t, r))?
+        assert retry.len() == 1000 && retry[0][1].values[0].as_i64() == .Some(2)
+        assert retry[999][0].values[0].as_i64() == .Some(3) && !db.is_in_transaction()
+    }
+}
+
+test "indexed pages limit repeated SQL and keep complex pages on the common path" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE nodes(id INTEGER PRIMARY KEY, parent INTEGER)", []))?
+        let before = expect(db.inspect_table("nodes"))?.get()?
+        let _ = expect(db.execute("CREATE INDEX links ON nodes(parent)", []))?
+        let t = expect(db.inspect_table("nodes"))?.get()?
+        let page = FindMany { order_by: [("id",.Desc)], offset: 64, limit: 16 }
+        assert !indexed_page(before, "parent", page, 2, 80)
+        assert indexed_page(t, "parent", page, 2, 80)
+        assert indexed_page(t, "parent", page, 32, 1024)
+        assert !indexed_page(t, "parent", page, 1, 80)
+        assert !indexed_page(t, "parent", page, 33, 80)
+        assert !indexed_page(t, "parent", page, 32, 1025)
+        page.offset = 65
+        assert !indexed_page(t, "parent", page, 2, 80)
+        page.offset = 0
+        page.limit = 17
+        assert !indexed_page(t, "parent", page, 2, 80)
+        page.limit = 2
+        page.select = .Columns(["id"])
+        assert !indexed_page(t, "parent", page, 2, 80)
+        page.select = .All
+        page.predicates = [("id", .Gt(.Int(0)))]
+        assert !indexed_page(t, "parent", page, 2, 80)
+        page.predicates = []
+        page.filter = [("id", .Text("9"))]
+        assert !indexed_page(t, "parent", page, 2, 80)
+    }
+}
+
+test "indexed pages preserve the full compound boundary and the next unexpanded page" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE nodes(id INTEGER PRIMARY KEY, parent INT)", []))?
+        let _ = expect(db.execute("CREATE INDEX links ON nodes(parent)", []))?
+        for i in 1..34u64 {
+            let id = i.to_i64()
+            let _ = expect(db.execute("INSERT INTO nodes VALUES(?,?)", [.Int(id),.Int(34 - id)]))?
+        }
+        let t = expect(db.inspect_table("nodes"))?.get()?
+        let rows = expect(db.find_many(t, FindMany { order_by: [("id", .Desc)] }))?
+        let r = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], limit: 1 },
+        }
+        let small = expect(db.related(t, rows.view_of()[0..32], t, r))?
+        let large = expect(db.related(t, rows, t, r))?
+        assert small.len() == 32 && large.len() == 33
+        for i in 0..32u64 {
+            assert small[i].len() == 1 && large[i].len() == 1
+            assert small[i][0].values[0].as_i64() == .Some(1 + i.to_i64())
+            assert large[i][0].values[0].as_i64() == .Some(1 + i.to_i64())
+        }
+        assert large[32][0].values[0].as_i64() == .Some(33)
+    }
+}
+
+test "the index hint keeps the first reported error for two invalid rows at the same rank" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE tied(id INTEGER PRIMARY KEY, owner INTEGER, note BLOB)", []))?
+        // Save the description before adding the index. Both queries use
+        // exactly the same database. Only the planner hint is different.
+        let plain = expect(db.inspect_table("tied"))?.get()?
+        let _ = expect(db.execute("CREATE INDEX by_owner ON tied(owner,id)", []))?
+        let indexed = expect(db.inspect_table("tied"))?.get()?
+        let r = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], limit: 1 },
+        }
+        for bad in [-4i64, 7i64] {
+            let large = if bad < 0 { 7i64 } else { -4i64 }
+            for first in [1i64, 2i64] {
+                let _ = expect(db.execute("DELETE FROM tied", []))?
+                let _ = expect(db.execute("INSERT INTO tied VALUES(?,?,CAST(? AS TEXT)), (?,?,zeroblob(17000))",
+                    [.Int(first),.Int(bad),.Blob([0xff]),.Int(3 - first),.Int(large)]))?
+                for front in [true, false] {
+                    let rows: Vec<Row> = []
+                    if front { rows.push(Row { columns: ["id"], values: [.Int(bad)] }) }
+                    for _ in 0..999u64 { rows.push(Row { columns: ["id"], values: [.Int(large)] }) }
+                    if !front { rows.push(Row { columns: ["id"], values: [.Int(bad)] }) }
+                    let .Err(expected) = db.related(indexed, rows, plain, r) else { assert false; return }
+                    let .Err(actual) = db.related(indexed, rows, indexed, r) else { assert false; return }
+                    assert expected == "Invalid SQLite text" || expected == "Related fields exceed 16 MiB"
+                    assert expected == actual
+                    assert !db.is_in_transaction()
+                }
+            }
+        }
+    }
+}

@@ -94,6 +94,29 @@ priv struct LinkBudget {
     middle: bool = false,
 }
 
+// Charge each destination before decoding the borrowed fields. Multiple
+// positions can receive the same row on direct, nested and through reads.
+priv fn decode_link_row(plan: bsqlite.Statement, names: Vec<str>, labels: u64, copies: u64, mut allowance: LinkBudget)
+    -> Result<Row, str> {
+    allowance.rows += copies
+    if allowance.middle && allowance.rows > RELATED_SOURCES { return .Err("Relation exceeds 1000 middle rows") }
+    if allowance.rows > RELATED_ROWS { return .Err("Related result exceeds 10000 rows") }
+    // A repeated key returns this row once per source position. Charge
+    // names and each borrowed field before copying them out of SQLite.
+    let budget = allowance.bytes_left / copies
+    let size = labels
+    if size > budget { return .Err("Related fields exceed 16 MiB") }
+    let values: Vec<Value> = Vec.with_capacity(names.len())
+    for i in 0..names.len() {
+        let cell = plan.column(i.to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
+        match cell { .Text(bytes) | .Blob(bytes) => { size += bytes.len() }, _ => () }
+        if size > budget { return .Err("Related fields exceed 16 MiB") }
+        values.push(decode(cell)?)
+    }
+    allowance.bytes_left -= size * copies
+    .Ok(Row { columns: names.clone(), values: move values })
+}
+
 // Decode only the selected fields. The statement supplies one borrowed row
 // at a time, so the driver need not retain a second copy of the whole page.
 priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, params: [Value],
@@ -109,23 +132,8 @@ priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, param
         let link = plan.column(names.len().to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
         let key = link_key(decode(link)?)?
         let .Some(group) = groups.remove(key) else { continue }
-        allowance.rows += group.copies
-        if allowance.middle && allowance.rows > RELATED_SOURCES { return .Err("Relation exceeds 1000 middle rows") }
-        if allowance.rows > RELATED_ROWS { return .Err("Related result exceeds 10000 rows") }
-        // A repeated key returns this row once per source position. Charge
-        // names and each borrowed field before copying them out of SQLite.
-        let budget = allowance.bytes_left / group.copies
-        let size = labels
-        if size > budget { return .Err("Related fields exceed 16 MiB") }
-        let values: Vec<Value> = Vec.with_capacity(names.len())
-        for i in 0..names.len() {
-            let cell = plan.column(i.to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
-            match cell { .Text(bytes) | .Blob(bytes) => { size += bytes.len() }, _ => () }
-            if size > budget { return .Err("Related fields exceed 16 MiB") }
-            values.push(decode(cell)?)
-        }
-        allowance.bytes_left -= size * group.copies
-        group.rows.push(Row { columns: names.clone(), values: move values })
+        let row = decode_link_row(plan, names, labels, group.copies, mut allowance)?
+        group.rows.push(move row)
         let _ = groups.put(move key, move group)
     }
     .Ok(())
@@ -150,6 +158,79 @@ pub fn Database.related(mut db: Database, source: TableInfo, rows: [Row], target
     relation: Relation) -> Result<Vec<Vec<Row>>, str> needs { std.sys.Fs, std.sys.Clock } {
     let allowance = LinkBudget {}
     read_related(mut db, source, rows, target, relation, mut allowance)
+}
+
+// The catalogue is a cost hint only. A stale description cannot force an
+// index, decide membership or omit the original storage-class check.
+priv fn indexed_link(target: TableInfo, link: str) -> bool {
+    if target.indexes.is_empty() { return false }
+    let integer = false
+    for column in target.columns {
+        if column.name != link { continue }
+        integer = std.text.eq_ignore_ascii_case(column.declared_type, "INTEGER") ||
+            std.text.eq_ignore_ascii_case(column.declared_type, "INT")
+        break
+    }
+    if !integer { return false }
+    for index in target.indexes {
+        if index.partial || index.terms.is_empty() { continue }
+        let .Some(first) = index.terms[0].name else { continue }
+        if first != link { continue }
+        let plain = for term in index.terms {
+            if term.cid < 0 || term.name.is_none() { break false }
+        } else { true }
+        if plain { return true }
+    }
+    false
+}
+
+// Restrict compound queries to short, narrow pages. Validate the filter
+// list once before this decision, including duplicate or missing names.
+priv fn indexed_page(target: TableInfo, link: str, page: FindMany, count: u64, width: u64) -> bool {
+    if count < 2 || count > 32 || page.limit > 16 || page.offset > 64 ||
+        !(page.select is .All) || !page.predicates.is_empty() || page.filter.len() > 2 ||
+        target.columns.len() > 32 || page.order_by.len() > 8 || width > 1024 ||
+        !indexed_link(target, link) { return false }
+    for field in page.filter {
+        match field.1 { .Int(_) | .Null => (), _ => return false }
+    }
+    true
+}
+
+priv struct IndexedPageSql {
+    table: str,
+    column: str,
+    selection: str,
+    order: str,
+    filters: str,
+}
+
+// Limit each key before ranking. The outer rank keeps selected rows in
+// the same order within each key. Visit equal ranks by ascending
+// integer key to keep decoder errors independent of the input order.
+priv fn indexed_pages(target: TableInfo, move parts: IndexedPageSql,
+    keys: [Value], args: [Value], offset: i64, count: i64, mut bound: Vec<Value>) -> Result<str, str> {
+    let IndexedPageSql { table, column, selection, order, filters } = move parts
+    let fields = ""
+    for field in target.columns {
+        if !fields.is_empty() { fields.push(", ") }
+        let name = schema_identifier(field.name)?
+        fields.push("$table.$name AS $name")
+    }
+    let arm = "SELECT $selection$column AS k, ROW_NUMBER() OVER ($order) AS rn FROM ("
+    arm.push("SELECT $fields FROM main.$table WHERE $column = ? AND typeof($column) = 'integer'")
+    arm.push("$filters $order LIMIT ? OFFSET ?) AS $table")
+    let sql = ""
+    for key in keys {
+        if !sql.is_empty() { sql.push(" UNION ALL ") }
+        sql.push(arm)
+        bound.push(key.clone())
+        for value in args { bound.push(value.clone()) }
+        bound.push(.Int(count))
+        bound.push(.Int(offset))
+    }
+    sql.push(" ORDER BY rn, k LIMIT 10001")
+    .Ok(move sql)
 }
 
 priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: TableInfo,
@@ -186,6 +267,7 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
         keys.push(move key)
     }
     let distinct = params.len() + texts.len()
+    let integers = texts.is_empty()
     // A single partition needs no window. Keep the same decoder shape,
     // including the unused trailing rank slot, and exact key semantics.
     let sql = if distinct == 1 {
@@ -208,6 +290,7 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
     }
     let any = !params.is_empty()
     sql.push(")")
+    let cut = sql.len()
     list_filters(target, table, relation.page.filter, relation.page.predicates, mut sql, mut params, false)?
     if any && relation.page.limit != 0 {
         let count = if relation.kind == .HasMany { relation.page.limit.to_i64() } else { 1i64 }
@@ -215,6 +298,16 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
             sql.push(" $order LIMIT ? OFFSET ?")
             params.push(.Int(count))
             params.push(.Int(relation.page.offset.to_i64()))
+        } else if integers && indexed_page(target, link, relation.page, distinct,
+                table.len() + selection.len() + column.len() + order.len() + sql.len() - cut) {
+            let bound: Vec<Value> = []
+            let parts = IndexedPageSql {
+                table: move table, column: move column, selection: move selection,
+                order: move order, filters: sql[cut..].clone(),
+            }
+            sql = indexed_pages(target, move parts, params.view_of()[0..distinct], params.view_of()[distinct..],
+                                relation.page.offset.to_i64(), count, mut bound)?
+            params = move bound
         } else {
             // Subtract the offset so the last page cannot overflow i64.
             sql.push(") AS ranked WHERE rn > ? AND rn - ? <= ? ORDER BY rn LIMIT 10001")

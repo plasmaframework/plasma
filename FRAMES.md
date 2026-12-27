@@ -69,6 +69,8 @@ The [request-aware script](FILES.md#built-in-scripts) negotiates gzip and valida
 
 Navigation requires a browser with Navigation API support including `sourceElement`. Unmarked controls, missing or ambiguous targets, downloads, external links, other browsing contexts and documents with a base element keep browser navigation. Back and Forward fetch the remembered destination with GET. Form bodies are never stored in history.
 
+If you follow another marked GET while the previous visit is fetching its first HTML, Plasma replaces the unfinished history entry when the browser allows it. Back can then return to the last page you saw. A visit that already displayed its shell keeps its place even while deferred content is arriving. A POST still uses its original submission path.
+
 Within one page, a fare change in Harbour leaves the timetable alone, even if the sailings are still arriving. Travel back from a different board and Plasma requests the complete board at the public URL. That restores the wharf, direction and fare together. Keep that URL capable of rendering the full page without the frame headers.
 
 If the browser restores a page from its back–forward cache, an interrupted automatic lazy read can start again when its fallback is visible. Explicit reloads, completed reads and form submissions stay untouched.
@@ -97,7 +99,7 @@ await times.replace('<p>Checking the next ferry…</p>')
 await times.reload()
 ```
 
-`reload` accepts `src`, `method` (`get` or `post`), `body` (a `FormData`) and `encType`. It returns a promise for the request’s `AbortSignal`. A superseding request aborts the previous signal. The `reloadStart` event exposes `method`, `encType`, `formData`, `element`, `submitter` and `finished`. The current request emits `reloadComplete` on success or failure. Observe `finished` to distinguish failures and cancellations.
+`reload` accepts `src`, `method` (`get` or `post`), `body` (a `FormData`) and `encType`. It returns a promise for the request’s `AbortSignal`. A superseding request aborts the previous signal. The `reloadStart` event exposes `method`, `encType`, `formData`, `element`, `submitter` and `finished`. The current request emits `reloadComplete` on success or failure. Observe `finished` to distinguish failures and cancellations. When a new request takes over, the earlier event’s `finished` resolves with an aborted signal even if its fetch has yet to settle. A late response or error cannot replace the newer result.
 
 `replace` accepts a trusted string or a `ReadableStream` of UTF-8 bytes. Replacement keeps the current source. Direct calls to `reload` and `replace` leave the address and history alone.
 
@@ -121,6 +123,8 @@ Keep the component name and key stable to retain its live input, listeners and s
 
 The update function returned by a component owns its ordinary DOM. Update text and attributes there and avoid rewriting the whole root when it contains child components. Plasma reconciles the marked children and frames. It does not diff arbitrary HTML or execute new modules from a fetched document.
 
+The generated frame test also checks which entries survive Back and Forward after a failed document request, invalid UTF-8, an empty response and a shell displayed before its stream closes. It checks the original draft input and the sequence of GET requests separately from the Remix comparison.
+
 ## Verification
 
-With the locked development packages, Playwright browsers and a fresh `bin/plasma`, run `python3 tests/frames.py` and `python3 tests/streams.py`. The first compares selected handle, form, navigation and lazy-loading behaviour with Remix 3.5.0, then checks Plasma-specific streaming, redirects, ownership and error paths. The second exercises the generated Harbour app with and without scripting. The comparisons cover these workflows only.
+With the locked development packages, Playwright browsers and a fresh `bin/plasma`, run `python3 tests/frames.py` and `python3 tests/streams.py`. The first compares selected handle, form, navigation and lazy-loading behaviour with Remix 3.5.0, then checks Plasma-specific streaming, redirects, ownership and error paths. The first also interrupts a reload and a targeted visit with another GET. It checks a 422 fragment, a 500 error, a 409 with the wrong content type, a network failure, an interrupted write and a change of named target. Each case checks cancellation before the late results arrive, the next visit and the remaining history entries. Chromium also repeats the 500 and interrupted write cases without a navigation precommit hook. The second exercises the generated Harbour app with and without scripting. The comparisons cover these workflows only.

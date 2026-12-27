@@ -165,6 +165,7 @@ python -B tests/counts.py
 python -B tests/predicates.py
 python -B tests/relations.py
 python -B tests/nested.py
+python -B tests/through.py
 python -B tests/projection.py
 python -B tests/weather.py --remix
 blood build cirrus.main --release -o bin/weather

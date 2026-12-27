@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 38 fixtures import **44 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 40 fixtures import **44 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -23,6 +23,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-find-many.mjs](framework/parity/blood-find-many.mjs) | [find_many.py](tests/find_many.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-frame-components.mjs](framework/parity/blood-frame-components.mjs) | [frames.py](tests/frames.py) | — | 0 |
 | [blood-frames.mjs](framework/parity/blood-frames.mjs) | [frames.py](tests/frames.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
+| [blood-hot-suspension.mjs](framework/parity/blood-hot-suspension.mjs) | [hot.py](tests/hot.py) | — | 0 |
 | [blood-hot.mjs](framework/parity/blood-hot.mjs) | [hot.py](tests/hot.py) | `remix/assets` | 0 |
 | [blood-json-actions.mjs](framework/parity/blood-json-actions.mjs) | [json_actions.py](tests/json_actions.py) | `remix/middleware/form-data`, `remix/router` | 0 |
 | [blood-key-writes.mjs](framework/parity/blood-key-writes.mjs) | [key_writes.py](tests/key_writes.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
@@ -45,6 +46,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-session-replicas.mjs](framework/parity/blood-session-replicas.mjs) | [sessions.py](tests/sessions.py) | `remix/cookie`, `remix/middleware/csrf`, `remix/middleware/session`, `remix/router`, `remix/session-storage/fs` | 0 |
 | [blood-sessions.mjs](framework/parity/blood-sessions.mjs) | [sessions.py](tests/sessions.py) | `remix/cookie`, `remix/middleware/auth`, `remix/middleware/csrf`, `remix/middleware/form-data`, `remix/middleware/session`, `remix/router`, `remix/session-storage/memory` | 0 |
 | [blood-streams.mjs](framework/parity/blood-streams.mjs) | [streams.py](tests/streams.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
+| [blood-through.mjs](framework/parity/blood-through.mjs) | [through.py](tests/through.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-uploads.mjs](framework/parity/blood-uploads.mjs) | [uploads.py](tests/uploads.py) | `remix/middleware/form-data`, `remix/middleware/method-override`, `remix/router` | 0 |
 | [packages.mjs](framework/parity/packages.mjs) | [packages.py](tests/packages.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [server.mjs](framework/parity/server.mjs) | [history_windows.py](tests/history_windows.py), [weather.py](tests/weather.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/middleware/render`, `remix/middleware/static`, `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |

@@ -1,0 +1,111 @@
+/// Each test case supplies the bridge and target pages to the public API.
+namespace app
+
+@derive(std.Json)
+struct Sort { name: str, order: str }
+
+@derive(std.Json)
+struct Filter { name: str, value: Option<str> }
+
+@derive(std.Json)
+struct Field { name: str, column: str }
+
+@derive(std.Json)
+struct Page { filters: Vec<Filter>, sort: Vec<Sort>, limit: u64, offset: u64 }
+
+@derive(std.Json)
+struct Edge { table: str, target_key: str, foreign_key: str, page: Page }
+
+@derive(std.Json)
+struct Input { table: str, root: Page, select: Vec<Field>, outer: Edge, inner: Edge }
+
+@derive(std.Json)
+struct Answer { rows: Option<Vec<std.json.Value>>, error: Option<str> }
+
+fn page(spec: Page) -> Result<plasma.sqlite.FindMany, str> {
+    let out = plasma.sqlite.FindMany { order_by: [], offset: spec.offset, limit: spec.limit }
+    for item in spec.filters {
+        let value: plasma.sqlite.Value = match item.value {
+            .Some(s) => .Text(s.clone()),
+            .None => .Null,
+        }
+        out.filter.push((item.name.clone(), move value))
+    }
+    for term in spec.sort {
+        out.order_by.push((term.name.clone(), plasma.sqlite.SortDirection.parse(term.order)?))
+    }
+    .Ok(move out)
+}
+
+fn edge(spec: Edge) -> Result<plasma.sqlite.Relation, str> {
+    .Ok(plasma.sqlite.Relation {
+        kind: .HasMany, target_key: spec.target_key.clone(), foreign_key: spec.foreign_key.clone(), page: page(spec.page)?,
+    })
+}
+
+fn object(row: plasma.sqlite.Row, name: str, move nested: std.json.Value) -> Result<std.json.Value, str> {
+    let out = std.json.object()
+    for i in 0..row.columns.len() {
+        let cell: std.json.Value = match row.values[i] {
+            .Int(n) => std.json.Value.from_i64(n),
+            .Text(s) => .Str(s.clone()),
+            .Null => .Null,
+            _ => return .Err("Unexpected fixture value"),
+        }
+        out.push(row.columns[i], cell)
+    }
+    if !name.is_empty() { out.push(name, nested) }
+    .Ok(std.json.ObjectBuilder.finish(move out))
+}
+
+priv fn group(rows: [plasma.sqlite.Row]) -> Result<std.json.Value, str> {
+    let items: buf<std.json.Value> = std.buf.new()
+    for row in rows { items.push(object(row, "", .Null)?) }
+    .Ok(.List { items })
+}
+
+fn read(mut db: plasma.sqlite.Database, spec: Input)
+    -> Result<Vec<std.json.Value>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(source) = db.inspect_table(spec.table)? else { return .Err("Missing source") }
+    let .Some(middle) = db.inspect_table(spec.outer.table)? else { return .Err("Missing middle") }
+    let .Some(target) = db.inspect_table(spec.inner.table)? else { return .Err("Missing target") }
+    let options = page(spec.root)?
+    if !spec.select.is_empty() {
+        let fields: Vec<(str, str)> = []
+        for item in spec.select { fields.push((item.name.clone(), item.column.clone())) }
+        options.select = .Aliases(move fields)
+    }
+    let rows = db.find_many(source, options)?
+    let outer = edge(spec.outer)?
+    let inner = edge(spec.inner)?
+    let groups = db.related_through(source, rows, middle, outer, target, inner)?
+    if rows.len() != groups.len() { return .Err("Missing group") }
+    let answer: Vec<std.json.Value> = []
+    for i in 0..rows.len() {
+        let items = group(groups[i])?
+        answer.push(object(rows[i], "items", move items)?)
+    }
+    .Ok(move answer)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".through-test") ?? false) ||
+            !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
+        let parsed: Option<Vec<Input>> = try std.json.decode<Vec<Input>>(args[0])
+        let .Some(inputs) = move parsed else { return 3 }
+        let .Ok(db) = plasma.sqlite.Database.open("fixture.sqlite") else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let answers: Vec<Answer> = []
+        for spec in inputs {
+            match read(mut db, spec) {
+                .Ok(rows) => answers.push(Answer { rows: .Some(move rows), error: .None }),
+                .Err(reason) => answers.push(Answer { rows: .None, error: .Some(reason.clone()) }),
+            }
+        }
+        if db.is_in_transaction() { return 5 }
+        if (try std.sys.Stdio.write_out(std.json.encode(answers))) is .Err(_) { return 6 }
+        0
+    }
+}

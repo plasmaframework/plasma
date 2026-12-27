@@ -39,14 +39,20 @@ priv fn navigation_source() -> str {
     if (!nav?.currentEntry || !window.NavigateEvent || !('sourceElement' in NavigateEvent.prototype) ||
         document.querySelector('base')) return
     const entries = new Map()
+    const replacements = new WeakMap()
+    let unrenderedId
     function remember(state, owner = state.owner ?? activeView) {
       const entry = nav.currentEntry
       if (!entry) return
-      if (!entries.has(entry.key)) {
-        entry.addEventListener('dispose', () => entries.delete(entry.key), { once:true })
+      // A replacement reuses the key but has its own entry ID.
+      if (entries.get(entry.key)?.id !== entry.id) {
+        entry.addEventListener('dispose', () => {
+          if (entries.get(entry.key)?.id === entry.id) entries.delete(entry.key)
+          if (unrenderedId === entry.id) unrenderedId = undefined
+        }, { once:true })
       }
       // Never keep a form body in a history entry. Traversal is always a GET.
-      entries.set(entry.key, {name:state.name, src:state.src, owner})
+      entries.set(entry.key, {id:entry.id, name:state.name, src:state.src, owner})
       topFrame.src = entry.url
     }
     remember({})
@@ -120,7 +126,9 @@ priv fn navigation_source() -> str {
     nav.addEventListener('navigate', event => {
       if (!event.canIntercept || event.defaultPrevented || event.hashChange ||
           event.downloadRequest != null || event.navigationType === 'reload') return
-      const state = optIn(event)
+      const replacement = replacements.get(event.info)
+      if (replacement) replacements.delete(event.info)
+      const state = replacement ?? optIn(event)
       if (!state) return
       const url = event.destination.url
       // Resolve relative alternative sources against the initiating page.
@@ -138,13 +146,33 @@ priv fn navigation_source() -> str {
       const owner = state.owner ?? (named ? activeView : Symbol())
       // The browser commits the destination before invoking the handler.
       const referrer = nav.currentEntry?.url
-      event.intercept({
+      // A newer GET takes the history slot of a push that never rendered.
+      // Keep writes on their original submission path. On engines without a
+      // precommit hook, carry the marked GET through a single local replace.
+      const push = event.navigationType === 'push'
+      const replace = push && !state.body && unrenderedId && unrenderedId === nav.currentEntry?.id
+      const precommit = typeof window.NavigationPrecommitController === 'function'
+      if (replace && !precommit && event.cancelable) {
+        event.preventDefault()
+        const info = {}
+        replacements.set(info, state)
+        const result = nav.navigate(url, {history:'replace', info})
+        result.committed.catch(() => {})
+        result.finished.catch(() => {})
+        return
+      }
+      const options = {
         focusReset: named || sources ? 'manual' : 'after-transition',
         scroll: named ? 'manual' : 'after-transition',
         handler: async () => {
-          remember(state, owner)
           if (event.signal.aborted) return
+          remember(state, owner)
+          // A late completion cannot clear the owner of a replacement
+          // that reused its key. Traversal forgets the interrupted visit.
+          const mark = push || replacement ? nav.currentEntry?.id : undefined
+          unrenderedId = mark
           const visit = {
+            rendered() { if (unrenderedId === mark) unrenderedId = undefined },
             element:state.element, submitter:state.submitter, signal:event.signal, referrer, owner,
             fallback() { if (!event.signal.aborted) location.replace(url) },
             redirect(href) {
@@ -157,7 +185,11 @@ priv fn navigation_source() -> str {
           // A failure after POST must never repeat the mutation.
           await reload(frame, {...state,src}, visit).catch(() => {})
         },
-      })
+      }
+      if (replace && precommit) {
+        options.precommitHandler = controller => controller.redirect(url, {history:'replace'})
+      }
+      event.intercept(options)
     })
   }
   bindNavigation(window.navigation)

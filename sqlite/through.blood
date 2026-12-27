@@ -1,0 +1,143 @@
+/// Load one ordered page of targets per source through a page of links.
+namespace plasma.sqlite
+
+priv struct ThroughPage {
+    skip: u64,
+    null_seen: bool = false,
+    rows: Vec<Row> = [],
+}
+
+priv struct ThroughMembers {
+    by_key: Map<str, u64> = Map.new(),
+    positions: Vec<Vec<u64>> = [],
+}
+
+// Deduplicate after applying the bridge page. Repeated links still
+// occupy positions in that page. Source rows retain their own slots.
+priv fn through_members(links: [Vec<Row>], field: str, mut integers: Vec<Value>, mut texts: Vec<Value>)
+    -> Result<ThroughMembers, str> {
+    let members = ThroughMembers {}
+    for i in 0..links.len {
+        for row in links[i] {
+            let value = source_key(row, field)?
+            let key = link_key(value)?
+            if key.is_empty() { continue }
+            let id = members.by_key.lookup(key) ?? members.positions.len()
+            if id == members.positions.len() {
+                let _ = members.by_key.put(move key, id)
+                members.positions.push([])
+                if value is .Int(_) { integers.push(value.to_owned()) }
+                else { texts.push(value.to_owned()) }
+            }
+            let count = members.positions[id].len()
+            if count == 0 || members.positions[id][count - 1] != i { members.positions[id].push(i) }
+        }
+    }
+    .Ok(move members)
+}
+
+// Retire a source from this key once its page fills. A different key
+// can also fill the same page. Keep offset and NULL identity per source.
+priv fn through_slots(mut positions: Vec<u64>, mut pages: Vec<ThroughPage>, limit: u64,
+                      is_null: bool, mut slots: Vec<u64>) {
+    slots.clear()
+    let kept = 0u64
+    for j in 0..positions.len() {
+        let i = positions[j]
+        let count = pages[i].rows.len()
+        if count == limit { continue }
+        if !is_null || !pages[i].null_seen {
+            if is_null { pages[i].null_seen = true }
+            if pages[i].skip != 0 { pages[i].skip -= 1 }
+            else {
+                slots.push(i)
+                if count + 1 == limit { continue }
+            }
+        }
+        if kept != j { positions[kept] = i }
+        kept += 1
+    }
+    positions.truncate(kept)
+}
+
+// A target row arrives once in the requested order, regardless of the
+// number of links to it. Its declared primary key is unique except for
+// SQL NULL, which the reference groups as a single identity per source.
+priv fn through_targets(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, params: [Value],
+    names: Vec<str>, mut members: ThroughMembers, limit: u64, mut pages: Vec<ThroughPage>,
+    mut allowance: LinkBudget) -> Result<(), str> needs { std.sys.Fs } {
+    bind_plan(mut plan, params)?
+    let labels = 0u64
+    for name in names { labels += name.len() }
+    let slots: Vec<u64> = []
+    while true {
+        let step = plan.step(mut raw) catch { e => return .Err(bsqlite.error_text(e)) }
+        if step is .Done { break }
+        if plan.column_count().to_u64() != names.len() + 2 { return .Err("Unexpected through row width") }
+        let link = plan.column(names.len().to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
+        let key = link_key(decode(link)?)?
+        let .Some(id) = members.by_key.lookup(key) else { return .Err("Unexpected through key") }
+        // Still step to Done so a later SQLite error fails the whole read.
+        if members.positions[id].is_empty() { continue }
+        let missing = plan.column((names.len() + 1).to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
+        through_slots(mut members.positions[id], mut pages, limit, missing is .Int(1), mut slots)
+        if slots.is_empty() { continue }
+        let row = decode_link_row(plan, names, labels, slots.len(), mut allowance)?
+        for i in 1..slots.len() { pages[slots[i]].rows.push(row.clone()) }
+        pages[slots[0]].rows.push(move row)
+    }
+    .Ok(())
+}
+
+/// Follow two explicit has-many links. Apply the first page to the middle
+/// table, then page all reachable target rows together for each source.
+/// For a shared snapshot wrap the source read and this call in a transaction.
+pub fn Database.related_through(mut db: Database, source: TableInfo, rows: [Row], middle: TableInfo,
+    outer: Relation, target: TableInfo, inner: Relation) -> Result<Vec<Vec<Row>>, str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    ready(db)?
+    if outer.kind != .HasMany || inner.kind != .HasMany { return .Err("Expected two has-many relations") }
+    if !preserves_key(outer.page.select, inner) { return .Err("Keep the middle relation key unchanged") }
+    check_page(inner.page)?
+    let _ = table_column(middle, schema_identifier(middle.name)?, inner.target_key, "relation")?
+    let table = schema_identifier(target.name)?
+    let column = table_column(target, table, inner.foreign_key, "relation")?
+    let lookup = target.lookup()?
+    if lookup.columns.len() != 1 { return .Err("Through targets require a single primary key column") }
+    let primary = table_column(target, table, lookup.columns[0], "relation")?
+    let names: Vec<str> = []
+    let selection = relation_selection(target, table, inner.page.select, mut names)?
+    let order = list_order(target, table, inner.page)?
+    let allowance = LinkBudget { middle: true }
+    let links = read_related(mut db, source, rows, middle, outer, mut allowance)?
+    allowance.middle = false
+    let params: Vec<Value> = []
+    let texts: Vec<Value> = []
+    let members = through_members(links, inner.target_key, mut params, mut texts)?
+    let sql = "SELECT $selection$column AS k, ($primary IS NULL) AS absent FROM main.$table WHERE ("
+    if !params.is_empty() { add_key_set(mut sql, column, "integer", params.len()) }
+    if !texts.is_empty() {
+        if !params.is_empty() { sql.push(" OR ") }
+        add_key_set(mut sql, column, "text", texts.len())
+        for item in move texts { params.push(move item) }
+    }
+    let any = !params.is_empty()
+    if !any { sql.push("0") }
+    sql.push(")")
+    list_filters(target, table, inner.page.filter, inner.page.predicates, mut sql, mut params, false)?
+    let pages: Vec<ThroughPage> = Vec.with_capacity(rows.len)
+    for _ in 0..rows.len { pages.push(ThroughPage { skip: inner.page.offset }) }
+    if any && inner.page.limit != 0 {
+        sql.push(" $order")
+        let _ = statement(mut db, sql)?
+        let query = acquire(mut db.raw, .None, sql)?
+        let result = through_targets(mut db.raw, mut query.plan, params, names, mut members, inner.page.limit,
+                                     mut pages, mut allowance)
+        let closed = release_cached(mut db.raw, .Some(move query))
+        result?
+        closed?
+    }
+    let out: Vec<Vec<Row>> = Vec.with_capacity(rows.len)
+    for page in move pages { out.push(move page.rows) }
+    .Ok(move out)
+}

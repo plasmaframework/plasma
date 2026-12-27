@@ -65,4 +65,4 @@ The 59 matching cases cover all nine pairs of relationship kinds, ties, nulls, m
 
 Remix loads descendants before slicing the parent page. Plasma limits the first read in SQLite. If no parent rows remain, Plasma can skip the second SELECT, so a database error on a discarded row might only surface in Remix. The [native checks](sqlite/nested_tests.blood) also cover projections on the related rows, shared limits, an invalid text value, a stale table description and rollback within a transaction.
 
-This operation follows two direct links. Join tables, sibling collections and deeper graphs need separate queries.
+This operation follows two direct links. For a join table use [a through relation](THROUGH.md). Sibling collections and deeper graphs need separate queries.

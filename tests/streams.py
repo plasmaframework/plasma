@@ -210,6 +210,10 @@ def fare_during_navigation(browser, origin):
     expect(page.locator('.wharf strong')).to_have_text('Wharf 1')
     expect(page.locator('.wharf')).to_contain_text('Step-free boarding')
     expect(page.locator('.total')).to_have_text('AUD 27.00 for 3 adults')
+    # The timetable was still arriving, but the board had already rendered.
+    assert page.evaluate("navigation.entries().slice(-2).map(entry => entry.url)") == [
+        origin + '/?from=manly', origin + '/?from=manly&party=3'
+    ]
     page.close()
 
 
@@ -241,6 +245,17 @@ def failed_board(browser, origin):
     assert page.evaluate("window.initialBoard === document && failures.length === 1 && failures[0].includes('503')")
     expect(page.locator('#draft')).to_have_value('Meet at the ferry')
     expect(page.locator('.wharf strong')).to_have_text('Wharf 3')
+    # This board never rendered. The fare should take its place in history.
+    page.get_by_role('button', name='3 adults').click()
+    expect(page.locator('.total')).to_have_text('AUD 27.00 for 3 adults')
+    for direction, path, price in [('back', '/', 'AUD 9.00 for 1 adult'),
+                                   ('forward', '/?from=quay&party=3', 'AUD 27.00 for 3 adults')]:
+        page.evaluate('d => navigation[d]().finished.then(() => null)', direction)
+        expect(page).to_have_url(origin + path)
+        expect(page.locator('.total')).to_have_text(price)
+        expect(page.locator('#draft')).to_have_value('Meet at the ferry')
+        assert page.evaluate('window.initialBoard === document && failures.length === 1')
+        assert requests == [False], requests
     page.close()
 
 
