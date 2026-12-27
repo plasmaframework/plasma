@@ -1,0 +1,82 @@
+namespace plasma.sqlite
+
+test "filtered totals bind every storage class and ignore unselected malformed text" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE \"day.log\" (n INTEGER, \"open.on\" TEXT, score REAL, tag BLOB, message TEXT)", []))?
+        let table = expect(db.inspect_table("day.log"))?.get()?
+        assert db.count(table) is .Ok(0)
+        assert db.exists(table) is .Ok(false)
+        let seed = "INSERT INTO \"day.log\" VALUES (?, ?, ?, ?, CAST(? AS TEXT))"
+        for i in 0..3u64 {
+            let _ = expect(db.execute(seed, [.Int(i.to_i64()), .Null, .Real(2.5), .Blob([0,255]), .Blob([0xff])]))?
+        }
+        let _ = expect(db.execute(seed, [.Int(3), .Text(""), .Real(2.5), .Blob([]), .Blob([0x80])]))?
+        assert db.query("SELECT * FROM \"day.log\"", []) is .Err("Invalid SQLite text")
+        assert db.count(table) is .Ok(4) && db.exists(table) is .Ok(true)
+        let terms: Vec<(str, Value)> = [("tag", .Blob([0,255])), ("open.on", .Null), ("score", .Real(2.5))]
+        assert db.count(table, terms) is .Ok(3)
+        assert db.exists(table, terms) is .Ok(true)
+        terms.push(("n", .Int(3)))
+        assert db.exists(table, terms) is .Ok(false)
+        assert db.count(table, terms) is .Ok(0)
+        assert db.count(table, [("open.on", .Text("")), ("tag", .Blob([]))]) is .Ok(1)
+        assert db.exists(table, [("n", .Int(3)), ("open.on", .Text(""))]) is .Ok(true)
+    }
+}
+
+test "filtered totals rebind values and see a transaction and its rollback" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE mail(id INTEGER PRIMARY KEY, team TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO mail VALUES(1,'East'),(2,'West'),(3,'East')", []))?
+        let table = expect(db.inspect_table("mail"))?.get()?
+        let page = FindMany { filter: [("team", .Text("East"))], order_by: [("id", .Asc)], limit: 1 }
+        assert expect(db.find_many(table, page))?.len() == 1
+        assert db.count(table, page.filter) is .Ok(2)
+        assert db.count(table, [("team", .Text("West"))]) is .Ok(1)
+        assert db.count(table, [("team", .Text("North"))]) is .Ok(0)
+        assert db.exists(table, [("team", .Text("North"))]) is .Ok(false)
+        assert db.exists(table, page.filter) is .Ok(true)
+        let before: Result<(), str> = db.transaction_immediate() { mut tx =>
+            let _ = tx.execute("DELETE FROM mail WHERE team=?", [.Text("East")])?
+            assert tx.count(table, page.filter)? == 0
+            assert !tx.exists(table, page.filter)?
+            assert tx.count(table)? == 1
+            .Err("undo")
+        }
+        assert before is .Err("undo")
+        assert db.count(table, page.filter) is .Ok(2)
+        assert db.exists(table, page.filter) is .Ok(true)
+        assert !db.is_in_transaction()
+    }
+}
+
+test "filtered totals reject repeated unknown or stale fields and recover" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE board(id INTEGER PRIMARY KEY, label TEXT)", []))?
+        let table = expect(db.inspect_table("board"))?.get()?
+        let repeated: Vec<(str, Value)> = [("id", .Int(1)), ("id", .Int(2))]
+        assert db.count(table, repeated) is .Err("Duplicate list filter")
+        assert db.exists(table, repeated) is .Err("Duplicate list filter")
+        for name in ["", "ID", "board.id", "missing", "id\0"] {
+            assert db.count(table, [(name.clone(), .Null)]) is .Err("Unknown list column")
+            assert db.exists(table, [(name.clone(), .Null)]) is .Err("Unknown list column")
+        }
+        let where_label: Vec<(str, Value)> = [("label", .Text("label"))]
+        let _ = expect(db.execute("INSERT INTO board VALUES(1,'label')", []))?
+        assert db.count(table, where_label) is .Ok(1)
+        let _ = expect(db.execute("DROP TABLE board", []))?
+        assert db.count(table).is_err() && db.exists(table).is_err()
+        let _ = expect(db.execute("CREATE TABLE board(id INTEGER PRIMARY KEY)", []))?
+        let _ = expect(db.execute("INSERT INTO board VALUES(1)", []))?
+        assert db.count(table, where_label).is_err() && db.exists(table, where_label).is_err()
+        let fresh = expect(db.inspect_table("board"))?.get()?
+        assert db.count(fresh) is .Ok(1) && db.exists(fresh) is .Ok(true)
+        assert !db.is_in_transaction()
+    }
+}

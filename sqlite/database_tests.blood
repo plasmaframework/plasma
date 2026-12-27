@@ -301,3 +301,113 @@ test "prepared autocommit reads see peer schema changes and release each read lo
         }
     }
 }
+
+test "prepared reads own names and values after rebinding and reject malformed text" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        let sql = "SELECT ? AS \"météo\", ? AS \"météo\", ? AS \"details for a very long column name\""
+        let text = std.text.repeat("雨 and ☁ ", 14)
+        let first = db.one(sql, [.Text(text.clone()), .Text(""), .Text("other")])
+        let second = db.one(sql, [.Text("☀"), .Text("updated"), .Null])
+        let decode = "SELECT CAST(? AS TEXT) AS label"
+        assert db.one(decode, [.Blob([0x61, 0xff])]).is_err()
+        let after = db.one(decode, [.Blob([0x62])])
+        Database.close(move db)
+        let a = expect(first)?.get()?
+        let b = expect(second)?.get()?
+        assert a.columns == ["météo", "météo", "details for a very long column name"]
+        assert b.columns == a.columns && b.values[0].as_str() == .Some("☀")
+        assert a.values[0].as_str() == .Some(text) && a.values[1].as_str() == .Some("")
+        assert a.values[2].as_str() == .Some("other") && b.values[2] is .Null
+        assert expect(after)?.get()?.values[0].as_str() == .Some("b")
+    }
+}
+
+test "read-only SQLite handles never create a missing file and follow committed WAL changes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        for path in ["/missing", "", ":memory:", "file:/db", "/db\0wrong"] {
+            match Database.open_read_only(path) {
+                .Ok(unexpected) => { Database.close(move unexpected); assert false },
+                .Err(_) => (),
+            }
+        }
+        assert (try std.sys.Fs.stat("/missing")).is_err()
+        let writer = expect(Database.open("/db"))?
+        defer Database.close(move writer)
+        expect(writer.enable_wal())?
+        let _ = expect(writer.execute("CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT)", []))?
+        let _ = expect(writer.execute("INSERT INTO notes VALUES(1,'old')", []))?
+        let reader = expect(Database.open_read_only("/db"))?
+        defer Database.close(move reader)
+        let sql = "SELECT body FROM notes WHERE id=?"
+        assert expect(reader.one(sql, [.Int(1)]))?.get()?.values[0].as_str() == .Some("old")
+        assert reader.execute("UPDATE notes SET body='unexpected'", []).is_err()
+        let _ = expect(writer.execute("UPDATE notes SET body='new'", []))?
+        assert expect(reader.one(sql, [.Int(1)]))?.get()?.values[0].as_str() == .Some("new")
+        let undo: Result<(), str> = writer.transaction_immediate() { mut tx =>
+            let _ = tx.execute("UPDATE notes SET body='provisional'", [])?
+            .Err("roll back")
+        }
+        assert undo is .Err("roll back")
+        assert expect(reader.one(sql, [.Int(1)]))?.get()?.values[0].as_str() == .Some("new")
+        let _ = expect(writer.execute("UPDATE notes SET body='pinned'", []))?
+        std.sys.Fs.rename("/db", "/prior")?
+        std.sys.Fs.write("/db", [])?
+        assert expect(reader.one(sql, [.Int(1)]))?.get()?.values[0].as_str() == .Some("pinned")
+        std.sys.Fs.remove("/db")?
+        std.sys.Fs.rename("/prior", "/db")?
+    }
+}
+
+test "savepoint reuse preserves nested ownership across errors and automatic rollback" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE actions (id INTEGER PRIMARY KEY, body TEXT)", []))?
+        let insert = "INSERT INTO actions VALUES(?,?)"
+        for pass in 0u64..3 {
+            let outer = db.transaction_immediate() { mut tx =>
+                for index in 0u64..8 {
+                    let id = index.to_i64()
+                    let value: Result<i64, str> = tx.transaction() { mut inner =>
+                        let _ = inner.execute(insert, [.Int(id), .Text("before")])?
+                        let child: Result<i64, str> = inner.transaction() { mut sub =>
+                            let written = sub.execute("UPDATE actions SET body=? WHERE id=?", [.Text("after"), .Int(id)])?
+                            if id % 2 == 0 { return .Err("skip child") }
+                            .Ok(written)
+                        }
+                        if id % 2 == 0 { assert child == .Err("skip child") }
+                        else { assert child == .Ok(1) }
+                        let .Some(row) = inner.one("SELECT body FROM actions WHERE id=?", [.Int(id)])? else {
+                            return .Err("missing row")
+                        }
+                        let expected = if id % 2 == 0 { "before" } else { "after" }
+                        assert row.values[0].as_str() == .Some(expected)
+                        if id == 3 { return .Err("undo parent") }
+                        .Ok(id)
+                    }
+                    if id == 3 { assert value == .Err("undo parent") }
+                    else { assert value == .Ok(id) }
+                }
+                let rows = tx.query("SELECT id FROM actions ORDER BY id", [])?
+                assert rows.len() == 7 && rows[3].values[0].as_i64() == .Some(4)
+                if pass == 0 { return .Err("discard") }
+                if pass == 1 {
+                    let failed = tx.transaction() { mut sub =>
+                        sub.execute("INSERT OR ROLLBACK INTO actions VALUES(?,?)", [.Int(1), .Text("again")])
+                    }
+                    assert failed.is_err()
+                    let again = tx.transaction() { mut rejected => rejected.execute(insert, [.Int(21), .Text("wrong")]) }
+                    assert again.is_err()
+                }
+                .Ok(rows.len())
+            }
+            if pass == 2 { assert outer == .Ok(7) }
+            else {
+                assert outer.is_err()
+                assert expect(db.query("SELECT id FROM actions", []))?.is_empty()
+            }
+            assert !db.is_in_transaction()
+        }
+    }
+}

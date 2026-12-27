@@ -9,7 +9,6 @@ import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
@@ -190,9 +189,7 @@ def prepared(app, binary, cases):
     print(f'{len(cases)} cases on both prepared adapters, reload, overload, reuse and middleware passed')
 
 
-def verify(app, binary):
-    cases = json.loads(subprocess.check_output(['node', ORACLE, app / 'media'], timeout=30))
-    assert len(cases) == 90
+def verify(app, binary, cases):
     compare(memory(app, binary), cases)
     prepared(app, binary, cases)
     for args in [('serial',), ()]:
@@ -216,7 +213,24 @@ def verify(app, binary):
             assert status == 200 and changed['etag'] != tag and body == original[::-1]
             source.write_bytes(original)
             os.utime(source, (1735689600, 1735689600))
-    print(f'{len(cases)} pinned Remix file cases checked through Router.fetch, serial HTTP and workers')
+    print(f'{len(cases)} pinned Remix file cases, including six weight differences, checked through Router.fetch, serial HTTP and workers')
+
+
+def weight_cases(oracle):
+    # Check the complete Remix response for each policy difference. For
+    # Plasma use the refusal from the same middleware with both weights zero.
+    rows = oracle['weighted']
+    weights = ('q=0.123', 'q=0.000', 'q=1.000', 'q=0.', 'Q=0', 'q=1.01', 'q=.5', 'q=0.0001', 'q=1e-3', 'q=+1')
+    anchors = {r['input']['Accept-Encoding']: r for r in oracle['cases']
+               if r['path'] == '/large.css' and r['method'] == 'GET' and list(r['input']) == ['Accept-Encoding']}
+    gzip_row = anchors['gzip']
+    refusal = anchors['gzip;q=0, identity;q=0']
+    assert gzip_row['status'] == 200 and gzip_row['encoding'] == 'gzip' and refusal['status'] == 406
+    for i, (weight, row) in enumerate(zip(weights, rows, strict=True)):
+        headers = {'Accept-Encoding': f'gzip;{weight}, identity;q=0'}
+        reference = refusal if weight in ('q=0.000', 'q=0.') else gzip_row
+        assert row == dict(reference, input=headers), weight
+        yield row if i < 4 else dict(refusal, input=headers)
 
 
 def check(root):
@@ -228,9 +242,17 @@ def check(root):
     assert len(snippets) == 2
     for snippet in snippets:
         assert ' '.join(snippet.split()) in ' '.join(source.read_text().split())
-    shutil.copyfile(source, app / 'app/main.blood')
+    oracle = json.loads(subprocess.check_output(['node', ORACLE, app / 'media', '--media'], timeout=30))
+    cases, formats = oracle['cases'], oracle['formats']
+    assert len(formats) == 53 and len(cases) == 90 + 5 * len(formats)
+    entries = []
+    for name, media in formats.items():
+        assert re.fullmatch(r'[a-z0-9-]+', name) and re.fullmatch(r'[a-z0-9/+.=; -]+', media)
+        entries.append(f'("{name}", "{media}"),')
+    template = source.read_text().replace('// MEDIA FIXTURES', '\n        '.join(entries))
+    (app / 'app/main.blood').write_text(template)
     subprocess.run([CLI, 'build'], cwd=app, check=True, timeout=600)
-    verify(app, app / 'bin/app')
+    verify(app, app / 'bin/app', cases + list(weight_cases(oracle)))
 
 
 def script(origin, path):

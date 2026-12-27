@@ -78,7 +78,19 @@ The [concurrent journal check](tests/journal.py) holds an external write lock un
 
 The [reader check](tests/journal_reads.py) confirms that a blocked writer and 31 readers share the admission limit. It verifies replacements, disconnects, failed reads, shutdown and ten rounds of external edits. The [weather comparison](tests/history_windows.py) compares both visible content and JSON with Remix during concurrent edits, date changes and stale submissions.
 
+Set `WEATHER_MIXED_READS=1` in Cirrus to try an extra read-only SQLite connection when journal reads overlap this server’s own writes. The first such read can open it after the writer acquires its transaction. Each overlapping read takes its own committed snapshot. Until the edit commits, a GET may see the previous value. An external lock that blocks the writer still makes journal reads wait. Pages keep using the main connection.
+
+Without this setting, or if the archive identity cannot be established, all reads use the main connection. The [mixed journal check](tests/journal_mixed.py) races a single writer against readers of the same date, including trigger failures, a separate connection’s committed changes and an application restart.
+
 `WorkerApp.respond_tracked` supplies a ticket and a check that works for other requests in the same server. Implement `respond` for local calls. Applications that only implement `respond` keep their usual cancellation callback. `Workers.available()` limits the pool to the available parallelism, Blood’s worker limit and the default admission bound.
+
+### Keep short reads separate from waiting writers
+
+`Workers.for_blocking_io()` gives each admitted request a worker up to Blood’s limit. It retains the default 32-request admission bound. Use it when independent requests can wait together for one resource such as a shared commit. A larger pool may increase memory use and contention. Compare reads with writes and each separately before choosing it. The default for `serve_concurrent` stays `Workers {}`.
+
+With an explicit count of at least two, `workers.dedicated_reads = true` reserves one of those workers for eligible reads. A valid checked request reuses the already parsed input and runs normal dispatch on that worker. The application still checks cancellation and validates the input. The reader uses the same admission bound as ordinary requests. When all slots are occupied, even an invalid read receives a 503. A long read can delay another read on that worker.
+
+This reservation applies only to `serve_concurrent` without stream producers, in a literal router outside development, for small public requests on routes with a registered `WorkerApp.read_check`. A single worker, the automatic worker count, dynamic routes, middleware and live events all keep normal scheduling. [The server comparison](tests/read_check.py) blocks the reader, tests both directions of cancellation and checks the serialised response limit.
 
 ### Reuse a statement
 
@@ -108,6 +120,10 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 [Select columns](PROJECTION.md) with `FindMany.select` or `table.projected_lookup`. Filtering, sorting and key lookups can use fields that the result omits.
 
+[Count matching rows](COUNTS.md) with `db.count(table, page.filter)` or test for one match with `db.exists(table, page.filter)`. Omit the filter to include all rows.
+
+[Load related rows](RELATIONS.md) with `db.related(source, rows, target, relation)`. Use `.HasMany` for a page per parent, `.HasOne` for the first match, or `.BelongsTo` to look up the parent of each row. A missing match leaves an empty group in the corresponding position.
+
 ### Upgrade a schema
 
 [Inspect a SQLite schema](SCHEMA.md) with `has_table` and `has_column`. For a complete list of visible columns, indexes and foreign key references on one table, call `inspect_table` with the exact name from `table_names`.
@@ -121,6 +137,6 @@ The optional [Remix comparison](framework/parity/packages.mjs) runs inside the [
 | Area | Compared | Still open |
 | --- | --- | --- |
 | HTTP | JSON POST, repeated headers, response status, invalid headers, GET with a body and invalid JSON | Streaming bodies, caller cancellation and automatic redirect handling |
-| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [primary-key lookups](LOOKUP.md), [ordered lists](FIND-MANY.md), [column selection](PROJECTION.md), [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
+| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [primary-key lookups](LOOKUP.md), [ordered lists](FIND-MANY.md), [counts and existence](COUNTS.md), [column selection](PROJECTION.md), [direct relations](RELATIONS.md), [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
 
 The [loopback check](tests/wire.blood.in) exercises concurrent transfers, response order, timeouts and size limits. The [weather replay](tests/weather.py) covers all seven lessons, including upgrades and an independent deployment.

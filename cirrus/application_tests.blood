@@ -21,6 +21,7 @@ test "Cirrus fetch renders a saved note and keeps its revision across applicatio
         let write = plasma.Request.new("POST", "/api/notes")
         write.set_body("{\"day\":\"$day\",\"version\":0,\"body\":\" Rain <today> & @@ids@@ \"}")
         let .Ok(first) = Weather.load() else { assert false; return }
+        assert first.reads.spare.is_empty()
         provide { Application(move first), plasma.Local } {
             let page = router.fetch(plasma.Request.new("GET", query))
             assert page.status == 200
@@ -53,6 +54,17 @@ test "Cirrus fetch renders a saved note and keeps its revision across applicatio
             assert router.fetch(remove).status == 200
             assert router.fetch(write).body_text().contains("\"version\":2")
             assert router.fetch(remove).status == 409
+        }
+        let env = std.sys.EnvMap.from([("WEATHER_MIXED_READS", "1")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let .Ok(third) = Weather.load() else { assert false; return }
+            defer close(move third)
+            assert third.reads.spare.len_linear() == 1 && cached_readers(third.reads) == 0
+            let selected = read.clone()
+            selected.route = "record"
+            let reply = action(third, selected, plasma.Ticket.local(), |_job: plasma.Ticket| -> bool { false })
+            assert reply.status == 200 && reply.body_text().contains("\"version\":2")
+            assert cached_readers(third.reads) == 0
         }
         assert plasma.client.Stub.request_count() == 0
     }

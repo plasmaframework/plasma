@@ -42,11 +42,64 @@ fn note_error(req: plasma.Request) -> Option<str> {
     if note_day(req).is_some() { .None } else { .Some(BAD_DAY) }
 }
 
+// Guard both sides of the only delayed open. A moved archive must never
+// make this application combine a new pathname with its original writer.
+priv fn open_spare(slot: ReadSlot) -> Option<plasma.sqlite.Database> needs { std.sys.Fs } {
+    if file_id(slot.path) != .Some(slot.id) { return .None }
+    let .Ok(db) = plasma.sqlite.Database.open_read_only(slot.path, 0) else { return .None }
+    if file_id(slot.path) != .Some(slot.id) {
+        plasma.sqlite.Database.close(move db)
+        return .None
+    }
+    .Some(move db)
+}
+
+// Only the writer holding BEGIN IMMEDIATE can publish an odd epoch.
+// Take a new autocommit snapshot on every call. No row survives a call.
+// A busy reader, a failed read or a change of epoch uses the primary.
+priv fn concurrent_note(reads: MixedReads, day: str, cancelled: || -> bool)
+    -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Clock } {
+    if reads.spare.is_empty() { return .None }
+    let epoch = reads.epoch.load(.Acquire)
+    if epoch % 2 == 0 || cancelled() { return .None }
+    let result = std.sync.Mutex.try_with<Vec<plasma.sqlite.Database>, Option<std.json.Value>>(reads.spare[0].cached) { mut handles =>
+        if reads.epoch.load(.Acquire) != epoch || cancelled() { return .None }
+        let db = match (try handles.pop_linear()) {
+            .Ok(current) => move current,
+            .Err(_) => {
+                let .Some(opened) = open_spare(reads.spare[0]) else { return .None }
+                move opened
+            },
+        }
+        if reads.epoch.load(.Acquire) != epoch || cancelled() {
+            handles.push_linear(move db)
+            return .None
+        }
+        match one(mut db, RECORD, [.Text(day.clone())]) {
+            .Ok(row) => {
+                handles.push_linear(move db)
+                .Some(move row)
+            },
+            .Err(_) => {
+                plasma.sqlite.Database.close(move db)
+                .None
+            },
+        }
+    }
+    if reads.epoch.load(.Acquire) != epoch { return .None }
+    match move result { .Some(row) => move row, .None => .None }
+}
+
 fn notes(state: Weather, req: plasma.Request, ticket: plasma.Ticket, stopped: |plasma.Ticket| -> bool)
     -> plasma.Response needs { std.sys.Fs, std.sys.Clock } {
     if stopped(ticket) { return plasma.text("Cancelled", 503) }
     if req.method == "GET" || req.method == "HEAD" {
         let day = note_day(req) ?? { return plasma.error(400, BAD_DAY) }
+        if !state.reads.spare.is_empty() {
+            let other = concurrent_note(state.reads, day, || -> bool { stopped(ticket) })
+            if stopped(ticket) { return plasma.text("Cancelled", 503) }
+            if other is .Some(row) { return plasma.json(row) }
+        }
         let result = std.sync.Mutex.with<Archive, Option<Result<std.json.Value, str>>>(state.archive) { mut archive =>
             if stopped(ticket) { .None } else { .Some(archive.read(day)) }
         }
@@ -97,7 +150,7 @@ priv fn submit(state: Weather, move edit: Edit, ticket: plasma.Ticket, stopped: 
     let command = Waiting { ticket, edit: move edit }
     let result = state.journal.submit_with_pending(command) { batch, pending =>
         std.sync.Mutex.with<Archive, Result<Vec<Saved>, str>>(state.archive) { mut archive =>
-            serve_group(mut archive, batch, stopped, pending)
+            serve_group(mut archive, state.reads, batch, stopped, pending)
         }
     }
     match move result { .Ok(value) => move value, .Err(_) => .Failed }
@@ -106,21 +159,28 @@ priv fn submit(state: Weather, move edit: Edit, ticket: plasma.Ticket, stopped: 
 // Callers can disconnect or the pool can close while a previous writer
 // waits for another process. Never start a second busy wait for that group.
 // A live caller still needs its individual check after BEGIN IMMEDIATE.
-priv fn serve_group(mut archive: Archive, batch: [Waiting], stopped: |plasma.Ticket| -> bool,
+priv fn serve_group(mut archive: Archive, reads: MixedReads, batch: [Waiting], stopped: |plasma.Ticket| -> bool,
                     pending: () -> Vec<Waiting>)
     -> Result<Vec<Saved>, str> needs { std.sys.Fs, std.sys.Clock } {
     for i in 0..batch.len {
-        if !stopped(batch[i].ticket) { return save_group(mut archive, batch, stopped, pending) }
+        if !stopped(batch[i].ticket) { return save_group(mut archive, reads, batch, stopped, pending) }
     }
     let rows: Vec<Saved> = Vec.with_capacity(batch.len)
     for _ in 0..batch.len { rows.push(.Cancelled) }
     .Ok(move rows)
 }
 
-fn save_group(mut archive: Archive, batch: [Waiting], stopped: |plasma.Ticket| -> bool,
+fn save_group(mut archive: Archive, reads: MixedReads, batch: [Waiting], stopped: |plasma.Ticket| -> bool,
               pending: () -> Vec<Waiting>)
     -> Result<Vec<Saved>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let mixed = !reads.spare.is_empty()
+    // The archive mutex serialises this transition. Keep it active through
+    // the commit, then restore an even epoch on success and on every error.
+    defer {
+        if mixed && reads.epoch.load(.Acquire) % 2 != 0 { let _ = reads.epoch.fetch_add(1, .AcqRel) }
+    }
     archive.db.transaction_immediate() { mut db =>
+        if mixed { let _ = reads.epoch.fetch_add(1, .AcqRel) }
         let rows: Vec<Saved> = Vec.with_capacity(batch.len)
         save_edits(mut db, batch, stopped, mut rows)?
         // Include arrivals during BEGIN IMMEDIATE or earlier edits. Never

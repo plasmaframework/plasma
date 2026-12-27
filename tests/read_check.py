@@ -2,6 +2,7 @@
 
 import json
 import shutil
+import socket
 import subprocess
 from contextlib import ExitStack, closing
 from http.client import HTTPConnection
@@ -94,6 +95,87 @@ def saturation(port, app):
         response(direct, 'GET', '/read?q=ok', 200)
 
 
+def reserved(port, app):
+    with ExitStack() as stack:
+        def connect():
+            return stack.enter_context(closing(HTTPConnection(HOST, port, timeout=5)))
+
+        main = connect()
+        main.request('GET', '/hold')
+        wait_for(app / 'main-started')
+        # Both public handlers must be available while the main pool is busy.
+        fast = connect()
+        assert response(fast, 'GET', '/read?q=ok', 200)[0] == b'read'
+        assert response(fast, 'GET', '/filter', 200, headers={'X-Test': 'yes'})[0] == b'filter'
+        held = connect()
+        held.request('GET', '/read?q=ok&wait=yes')
+        wait_for(app / 'reader-started')
+        # The reactor can still reject while both workers are busy.
+        response(fast, 'GET', '/read', 400)
+        waiting = {}
+        for _ in range(2):
+            client = connect()
+            client.request('GET', '/read?q=ok')
+            waiting[client.sock] = client
+        ready, _, _ = select(list(waiting), [], [], 3)
+        assert len(ready) == 1
+        with waiting.pop(ready[0]).getresponse() as refused:
+            assert refused.status == 503 and refused.getheader('Retry-After') == '1'
+            refused.read()
+        response(fast, 'GET', '/read', 503)
+        held.close()
+        wait_for(app / 'reader-cancelled')
+        client = next(iter(waiting.values()))
+        with client.getresponse() as answered:
+            assert answered.status == 200 and answered.read() == b'read'
+        # Alternate pairs of requests with isolated completions. No other
+        # socket traffic should be needed to wake the waiting reactor.
+        for _ in range(64):
+            fast.request('HEAD', '/read?q=ok')
+            client.request('GET', '/read?q=ok')
+            with fast.getresponse() as head:
+                assert head.status == 200 and head.getheader('Content-Length') == '4'
+                assert head.read() == b''
+            with client.getresponse() as answer:
+                assert answer.status == 200 and answer.read() == b'read'
+            assert response(fast, 'GET', '/read?q=ok', 200)[0] == b'read'
+        main.close()
+        wait_for(app / 'main-cancelled')
+        assert response(fast, 'POST', '/read', 200)[0] == b'submit'
+
+
+def response_limit(port):
+    # The queue bounds the whole serialised response including its head.
+    # A HEAD with the same number of decimal digits gives that overhead.
+    limit = 17 * 1024 * 1024
+    with socket.create_connection((HOST, port), timeout=10) as conn, conn.makefile('rb') as replies:
+        def request(method, size):
+            conn.sendall(f'{method} /read?q=ok&bytes={size} HTTP/1.1\r\nHost: local\r\n\r\n'.encode())
+
+        def head(size):
+            fields = bytearray()
+            while True:
+                line = replies.readline(4096)
+                assert line.endswith(b'\r\n'), line
+                fields.extend(line)
+                if line == b'\r\n':
+                    break
+            assert fields.startswith(b'HTTP/1.1 200 ')
+            assert f'Content-Length: {size}\r\n'.encode() in fields
+            return len(fields)
+
+        request('HEAD', limit)
+        count = limit - head(limit)
+        request('GET', count)
+        assert len(str(count)) == len(str(limit)) and head(count) + count == limit
+        content = replies.read(count)
+        assert len(content) == count and content.count(b'X') == count
+        request('GET', count + 1)
+        assert replies.read(1) == b''
+    with closing(HTTPConnection(HOST, port, timeout=5)) as check:
+        assert response(check, 'GET', '/read?q=ok', 200)[0] == b'read'
+
+
 def check(app):
     def local():
         return serve(app, app / 'bin/app', name='Checked', clean_path=True, check_exit=True)
@@ -102,6 +184,13 @@ def check(app):
         port = urlsplit(origin).port
         requests(port)
         saturation(port, app)
+        response_limit(port)
+    (app / 'reserved').touch()
+    with local() as origin:
+        port = urlsplit(origin).port
+        requests(port)
+        reserved(port, app)
+        response_limit(port)
     (app / 'mixed').touch()
     with local() as origin:
         port = urlsplit(origin).port

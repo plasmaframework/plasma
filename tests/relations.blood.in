@@ -1,0 +1,113 @@
+/// Compare direct relationships from a generated --sqlite project.
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, text: Option<str>, number: Option<i64> }
+
+@derive(std.Json)
+struct Ordering { name: str, direction: str }
+
+@derive(std.Json)
+struct Input {
+    kind: str,
+    foreign_key: str,
+    target_key: str,
+    filter: Vec<Field>,
+    order_by: Vec<Ordering>,
+    limit: u64,
+    offset: u64,
+    source_direction: str,
+    source_limit: u64,
+    source_offset: u64,
+}
+
+@derive(std.Json)
+struct Answer { rows: Option<Vec<std.json.Value>>, error: Option<str> }
+
+fn value(field: Field) -> plasma.sqlite.Value {
+    if field.text is .Some(text) { return .Text(text.clone()) }
+    if field.number is .Some(n) { return .Int(n) }
+    .Null
+}
+
+fn object(row: plasma.sqlite.Row, related: Option<std.json.Value>) -> Result<std.json.Value, str> {
+    let out = std.json.object()
+    for i in 0..row.columns.len() {
+        let cell: std.json.Value = match row.values[i] {
+            .Int(n) => std.json.Value.from_i64(n)
+            .Text(text) => .Str(text.clone())
+            .Null => .Null
+            _ => return .Err("Unexpected fixture value")
+        }
+        out.push(row.columns[i], cell)
+    }
+    if related is .Some(items) { out.push("related", items.clone()) }
+    .Ok(std.json.ObjectBuilder.finish(move out))
+}
+
+fn children(rows: [plasma.sqlite.Row], many: bool) -> Result<std.json.Value, str> {
+    if !many {
+        if rows.len > 1 { return .Err("Expected at most one result") }
+        if rows.len == 0 { return .Ok(.Null) }
+        return object(rows[0], .None)
+    }
+    let items: buf<std.json.Value> = std.buf.new()
+    for row in rows { items.push(object(row, .None)?) }
+    .Ok(.List { items })
+}
+
+fn read(mut db: plasma.sqlite.Database, source: plasma.sqlite.TableInfo,
+    target: plasma.sqlite.TableInfo, input: Input)
+    -> Result<Vec<std.json.Value>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let direction = plasma.sqlite.SortDirection.parse(input.source_direction)?
+    let rows = db.find_many(source, plasma.sqlite.FindMany {
+        order_by: [("id", direction)], limit: input.source_limit, offset: input.source_offset,
+    })?
+    let page = plasma.sqlite.FindMany { order_by: [], limit: input.limit, offset: input.offset }
+    for field in input.filter { page.filter.push((field.name.clone(), value(field))) }
+    for term in input.order_by {
+        let order = plasma.sqlite.SortDirection.parse(term.direction)?
+        page.order_by.push((term.name.clone(), order))
+    }
+    let kind: plasma.sqlite.RelationKind = match input.kind {
+        "hasMany" => .HasMany,
+        "hasOne" => .HasOne,
+        "belongsTo" => .BelongsTo,
+        _ => return .Err("Unknown relation"),
+    }
+    let groups = db.related(source, rows, target, plasma.sqlite.Relation {
+        kind, foreign_key: input.foreign_key.clone(), target_key: input.target_key.clone(), page: move page,
+    })?
+    if groups.len() != rows.len() { return .Err("Expected one group for each source row") }
+    let out: Vec<std.json.Value> = []
+    for i in 0..rows.len() {
+        let items = children(groups[i], input.kind == "hasMany")?
+        out.push(object(rows[i], .Some(move items))?)
+    }
+    .Ok(move out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".relations-test") ?? false) ||
+            !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
+        let inputs = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let .Ok(db) = plasma.sqlite.Database.open("fixture.sqlite") else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let .Ok(.Some(people)) = db.inspect_table("people") else { return 5 }
+        let .Ok(.Some(posts)) = db.inspect_table("po\"sts") else { return 6 }
+        let answers: Vec<Answer> = []
+        for input in inputs {
+            let result = if input.kind == "belongsTo" { read(mut db, posts, people, input) }
+                else { read(mut db, people, posts, input) }
+            match result {
+                .Ok(rows) => answers.push(Answer { rows: .Some(move rows), error: .None }),
+                .Err(reason) => answers.push(Answer { rows: .None, error: .Some(reason.clone()) }),
+            }
+        }
+        if db.is_in_transaction() { return 7 }
+        std.sys.Stdio.write_out(std.json.encode(answers)) catch { _ => return 8 }
+        0
+    }
+}

@@ -2,6 +2,7 @@ namespace plasma
 
 priv layer ExchangeProbe: App {
     fn handle(req: Request) -> Response {
+        if req.route == "problem" { return error(409, "雨 \"late\"\n") }
         if req.route == "document" {
             return html(render_document("<!doctype html><html><body>Page</body></html>"))
         }
@@ -49,6 +50,19 @@ test "the dev flag alone never enables the browser endpoint" {
         provide { std.sys.Env.Fixed(move env) } {
             assert server_router(Router.new()).dev.is_empty()
         }
+    }
+}
+
+test "blocking workers retain the usual admission bound and respect the carrier limit" {
+    provide { std.tasks.PoolTasks, std.sys.Clock.Live } {
+        let usual = Workers.available()
+        let blocked = Workers.for_blocking_io()
+        let limit = http.WorkerPool.max_workers()
+        assert blocked.validate().is_ok()
+        assert blocked.max_in_flight == (Workers {}).max_in_flight && blocked.producers == 0
+        assert blocked.count == std.num.min<u64>(blocked.max_in_flight, limit)
+        assert blocked.count >= usual.count && blocked.count > 0
+        assert usual.count == std.num.min<u64>(blocked.count, std.tasks.Tasks.width())
     }
 }
 
@@ -198,5 +212,22 @@ test "read checks take only unique winning GETs and their own HEAD fallbacks" {
             mixed.add("GET", path, "dynamic")
             assert checked_paths(mixed, true).is_empty()
         }
+    }
+}
+
+test "HEAD measures the escaped JSON error without sending it before the next GET" {
+    provide { std.sys.Fs.Empty, ExchangeProbe } {
+        let router = Router.new()
+        router.add("GET", "/problem", "problem")
+        let head = "HEAD /problem HTTP/1.1\r\nHost: local\r\n\r\n"
+        let get = "GET /problem HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n"
+        let out = wire_request(router, "$head$get")
+        let body = r#"{"error":"雨 \"late\"\n"}"#
+        let size = body.len()
+        assert out.split("HTTP/1.1 409 ").len() == 3
+        assert out.split("Content-Length: $size\r\n").len() == 3
+        assert out.split("Content-Type: application/json\r\n").len() == 3
+        assert out.split("Cache-Control: no-store\r\n").len() == 3
+        assert out.contains("\r\n\r\nHTTP/1.1 409 ") && out.ends_with("\r\n\r\n$body")
     }
 }

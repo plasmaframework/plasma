@@ -20,6 +20,15 @@ fn routes(snapshot: bool = false) -> plasma.Router {
             router.preload("/$path", "media/$path", mime, policy)
         } else { router.asset("/$path", "media/$path", mime, policy) }
     }
+    // The comparison driver registers each media type against the same 1 KiB file.
+    for (name, media) in [
+        // MEDIA FIXTURES
+    ] {
+        let options = plasma.FileOptions { cache_control: "private, max-age=120" }
+        if name == "octets-no-range" { options.ranges = .Some(false) }
+        if snapshot { router.preload("/$name", "media/large.css", media, options) }
+        else { router.asset("/$name", "media/large.css", media, options) }
+    }
     router.add("GET", "/", "home")
     router.add("GET", "/api", "api")
     router.add("GET", "/hold", "hold")

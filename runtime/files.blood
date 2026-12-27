@@ -8,8 +8,8 @@ priv const GZIP_REFUSAL: str = "Only 'gzip', 'identity' encodings are supported"
 pub struct FileOptions {
     /// Unversioned files can opt into "no-cache" for revalidation.
     pub cache_control: str = "no-store",
-    /// Binary formats default to byte ranges. A ranged representation
-    /// never receives a content coding, even on a full response.
+    /// Unknown types and generic binary downloads default to byte ranges.
+    /// A ranged representation never receives a content coding.
     pub ranges: Option<bool> = .None,
     pub gzip: bool = true,
     /// An application can reduce the framework's 16 MiB ceiling.
@@ -21,7 +21,11 @@ fn valid_file_options(options: FileOptions, media: str) -> bool {
         http.is_valid_header("Content-Type", media) && http.is_valid_header("Cache-Control", options.cache_control)
 }
 
+@derive(Copy)
+priv enum FileDelivery { Ranges, Identity, Negotiated }
+
 priv struct FileMeta {
+    delivery: FileDelivery,
     size: u64,
     tag: str,
     modified: Option<std.time.Timestamp> = .None,
@@ -47,8 +51,18 @@ priv fn file_error(status: u16, size: u64) -> Response {
     reply
 }
 
-priv fn negotiate_gzip(textual: bool, ranges: bool, options: FileOptions, size: u64) -> bool {
-    !ranges && textual && options.gzip && size >= GZIP_MIN_BYTES && transformable(options.cache_control)
+// A prepared file keeps this policy with its bytes. Negotiation still
+// selects a representation for each request, including a refusal.
+priv fn file_delivery(media: str, options: FileOptions, size: u64) -> FileDelivery {
+    if options.ranges == .Some(true) { return .Ranges }
+    let mime = media[0..(media.find(";") ?? media.len())].trim().ascii_lower_str()
+    // An untyped download should remain resumable by default.
+    if mime == "application/octet-stream" && options.ranges.is_none() { return .Ranges }
+    let eligible = compressible(mime)
+    if !eligible && options.ranges.is_none() { return .Ranges }
+    if eligible && options.gzip && size >= GZIP_MIN_BYTES && transformable(options.cache_control) {
+        .Negotiated
+    } else { .Identity }
 }
 
 priv fn gzip_headers(mut res: Response) {
@@ -60,10 +74,9 @@ priv fn gzip_headers(mut res: Response) {
 // A HEAD only needs its size unless an exit hook can inspect the body,
 // a dev script needs injecting or the gzip size is unknown.
 priv fn plan_file(req: Request, meta: FileMeta, media: str, options: FileOptions) -> FilePlan {
-    let textual = compressible(media)
-    let ranges = options.ranges ?? !textual
+    let ranges = meta.delivery is .Ranges
     let policy = if req.file_dev { "no-store" } else { options.cache_control.clone() }
-    let negotiate = !req.file_dev && negotiate_gzip(textual, ranges, options, meta.size)
+    let negotiate = !req.file_dev && (meta.delivery is .Negotiated)
     let condition = if req.file_dev { http.Precondition.Proceed } else {
         file_condition(req, meta.modified, meta.tag)
     }
@@ -161,9 +174,13 @@ fn script_resource(req: Request, source: str) -> Response {
     if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
     let data: [u8] = source
     let fingerprint = std.hash.xxh64(data, 0)
-    let meta = FileMeta { size: data.len(), tag: "W/\"${data.len()}-$fingerprint\"" }
     let options = FileOptions { cache_control: "no-cache", ranges: .Some(false) }
-    let plan = plan_file(req, meta, "text/javascript; charset=utf-8", options)
+    let media = "text/javascript; charset=utf-8"
+    let meta = FileMeta {
+        size: data.len(), tag: "W/\"${data.len()}-$fingerprint\"",
+        delivery: file_delivery(media, options, data.len()),
+    }
+    let plan = plan_file(req, meta, media, options)
     match move plan {
         .Done(res) => move res,
         .Read { reply, gzip, .. } => {
@@ -195,6 +212,7 @@ pub fn file_response(req: Request, path: str, media: str, options: FileOptions =
     let stat = std.sys.Fs.stat_fd(fd) ?? { return missing(req.path) }
     if stat.kind != .File || stat.len > MAX_FILE_BYTES || stat.len > options.max_bytes { return missing(req.path) }
     let meta = FileMeta {
+        delivery: file_delivery(media, options, stat.len),
         size: stat.len, tag: http.file_etag(stat.len, stat.modified), modified: .Some(stat.modified),
     }
     let plan = plan_file(req, meta, media, options)
@@ -261,6 +279,7 @@ pub fn EmbeddedFile.serve(file: EmbeddedFile, req: Request, media: str, options:
     // A content fingerprint is a weak validator. Build timestamps would
     // prevent independent builds from producing identical executables.
     let meta = FileMeta {
+        delivery: file_delivery(media, options, file.size),
         size: file.size, tag: "W/\"${file.size}-${file.fingerprint}\"", gzip_size: file.gzip_size,
     }
     let plan = plan_file(req, meta, media, options)

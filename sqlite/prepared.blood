@@ -41,12 +41,17 @@ priv fn acquire(mut raw: bsqlite.Database, move slot: Option<Prepared>, sql: str
     .Ok(Prepared { sql: sql.clone(), plan: move plan })
 }
 
-priv fn execute_bound(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, params: [Value], lookup: bool)
-    -> Result<Option<Row>, str> needs { std.sys.Fs } {
+priv fn bind_plan(mut plan: bsqlite.Statement, params: [Value]) -> Result<(), str> {
     if plan.parameter_count().to_u64() != params.len { return .Err(bsqlite.error_text(.Usage)) }
     for i in 0..params.len {
         plan.bind((i + 1).to_u32(), binding(params[i])) catch { e => return .Err(bsqlite.error_text(e)) }
     }
+    .Ok(())
+}
+
+priv fn execute_bound(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, params: [Value], lookup: bool)
+    -> Result<Option<Row>, str> needs { std.sys.Fs } {
+    bind_plan(mut plan, params)?
     let result: Option<Row> = .None
     let multiple = false
     while true {
@@ -60,7 +65,7 @@ priv fn execute_bound(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, pa
         let values: Vec<Value> = Vec.with_capacity(count.to_u64())
         for i in 0..count {
             let name = plan.column_name(i) catch { e => return .Err(bsqlite.error_text(e)) }
-            columns.push(std.text.from_utf8(name.to_vec()) catch { _ => return .Err("Invalid SQLite column name") })
+            columns.push(std.text.from_utf8_slice(name) catch { _ => return .Err("Invalid SQLite column name") })
             let cell = plan.column(i) catch { e => return .Err(bsqlite.error_text(e)) }
             values.push(decode(cell)?)
         }

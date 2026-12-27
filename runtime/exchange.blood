@@ -172,9 +172,11 @@ pub fn html(value: str, status: u16 = 200) -> Response {
 }
 
 pub fn json<T: std.Json>(value: T, status: u16 = 200) -> Response {
+    // Keep the standard encoder's UTF-8 handling and transfer its owned
+    // bytes to the response instead of copying the entire encoded value.
     let encoded = std.json.encode(value)
-    let raw: [u8] = encoded
-    bytes(raw.to_vec(), "application/json", status)
+    let body = std.text.into_bytes(move encoded)
+    bytes(body.into_vec(), "application/json", status)
 }
 
 @derive(std.Json)

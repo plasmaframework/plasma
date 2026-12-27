@@ -1,0 +1,28 @@
+/// Counts and existence checks use the predicates of an ordered list
+/// without asking the driver to return matching row contents.
+namespace plasma.sqlite
+
+priv fn measure_rows(mut db: Database, table: TableInfo, filter: [(str, Value)], existence: bool)
+    -> Result<Option<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let source = schema_identifier(table.name)?
+    let sql = if existence { "SELECT 1 FROM main.$source" } else { "SELECT count(*) FROM main.$source" }
+    let params: Vec<Value> = []
+    list_filters(table, source, filter, mut sql, mut params, true)?
+    if existence { sql.push(" LIMIT 1") }
+    db.one(sql, params)
+}
+
+/// Count every matching row. For the total behind an ordered page,
+/// pass page.filter. A page's limit and offset do not affect this result.
+pub fn Database.count(mut db: Database, table: TableInfo, filter: Vec<(str, Value)> = [])
+    -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(row) = measure_rows(mut db, table, filter, false)? else { return .Err("Missing SQLite count") }
+    if row.values.len() == 1 && row.values[0] is .Int(n) && n >= 0 { return .Ok(n) }
+    .Err("Invalid SQLite count")
+}
+
+/// Ask SQLite for at most one match, without counting the rest.
+pub fn Database.exists(mut db: Database, table: TableInfo, filter: Vec<(str, Value)> = [])
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    .Ok(measure_rows(mut db, table, filter, true)?.is_some())
+}

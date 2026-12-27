@@ -45,6 +45,9 @@ pub struct Workers {
     pub count: u64 = 0,
     pub max_in_flight: u64 = 32,
     pub producers: u64 = 0,
+    /// Reserve one of two or more explicit workers for small checked
+    /// public GETs. Enabled only on the direct non-streaming server.
+    pub dedicated_reads: bool = false,
 }
 
 // One request per connection slot. A client may abandon a partial body
@@ -96,26 +99,32 @@ priv layer Work(router: Router, streaming: bool, events: bool): http.WorkerHandl
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         if Pending.cancelled(meta) { return .Abort }
         let input = from_wire(req.wire(), req.rx.view_of())
-        let res = provide { Active(meta) } { dispatch(router, Pipeline.middleware(), move input, true, || -> bool { Pending.cancelled(meta) }) }
-        if res.is_streaming() {
-            if res.plan is .Some(.Events { .. }) {
-                // Recheck the final response after middleware. A handler or
-                // after-hook can refuse access after constructing a stream.
-                if res.status != 200 {
-                    res.plan = .None
-                    return .Reply(reply(move res))
-                }
-                if !events { return .Reply(reply(error(500, "Use a live event server"))) }
-                if !res.body.is_empty() || res.header("Content-Type") != .Some("text/event-stream") {
-                    return .Reply(reply(error(500, "Invalid event response")))
-                }
-            } else if !streaming {
-                return .Reply(reply(error(500, "No stream producers configured")))
-            }
-            return streaming_reply(meta, req.head.method is .Head, move res)
-        }
-        .Reply(reply(move res))
+        run_request(router, streaming, events, meta, move input)
     }
+}
+
+priv fn run_request(router: Router, streaming: bool, events: bool, meta: http.RequestMeta, move input: Request)
+    -> http.Outcome needs { Pipeline, WorkerApp, Pending, Streams, std.sys.Fs } {
+    let head = input.method == "HEAD"
+    let res = provide { Active(meta) } { dispatch(router, Pipeline.middleware(), move input, true, || -> bool { Pending.cancelled(meta) }) }
+    if res.is_streaming() {
+        if res.plan is .Some(.Events { .. }) {
+            // Recheck the final response after middleware. A handler or
+            // after-hook can refuse access after constructing a stream.
+            if res.status != 200 {
+                res.plan = .None
+                return .Reply(reply(move res))
+            }
+            if !events { return .Reply(reply(error(500, "Use a live event server"))) }
+            if !res.body.is_empty() || res.header("Content-Type") != .Some("text/event-stream") {
+                return .Reply(reply(error(500, "Invalid event response")))
+            }
+        } else if !streaming {
+            return .Reply(reply(error(500, "No stream producers configured")))
+        }
+        return streaming_reply(meta, head, move res)
+    }
+    .Reply(reply(move res))
 }
 
 priv layer Accept(router: Router, direct: bool): http.Exchange needs { Pending, Streams, std.sys.Fs } {
@@ -189,6 +198,15 @@ pub fn Workers.available() -> Workers needs { std.tasks.Tasks } {
     Workers { count: n }
 }
 
+/// For applications whose handlers can wait for a shared transaction.
+/// Keep the usual admission limit. Give every admitted request a worker
+/// where Blood's thread limit permits it, so one blocked group can fill.
+pub fn Workers.for_blocking_io() -> Workers needs { std.tasks.Tasks } {
+    let workers = Workers {}
+    workers.count = std.num.min<u64>(workers.max_in_flight, http.WorkerPool.max_workers())
+    workers
+}
+
 /// Bind a worker-backed IPv4 server. Count zero uses Blood's automatic
 /// worker count. The limit covers queued, running and uncollected requests.
 pub fn serve_concurrent(router: Router, name: str, host: str, port: u16, workers: Workers = Workers {})
@@ -234,8 +252,9 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
         addr: bind_address(host)?, port, max_conns: CONNECTIONS, drain_ms: 1500,
         config: http.Config { max_body: router.max_body, read_progress_ms: 10000 },
     }
+    let split = workers.dedicated_reads && count > 1 && workers.producers == 0 && !targets.is_empty()
     let settings = http.WorkerConfig {
-        workers: count,
+        workers: if split { count - 1 } else { count },
         offload: http.OffloadOptions { max_in_flight: workers.max_in_flight, retry_after_secs: .Some(1) },
         max_response_bytes: 17 * 1024 * 1024,
     }
@@ -274,8 +293,23 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
                 if !targets.is_empty() {
                     let ready = http.OffloadQueue.new<http.Outcome>(settings.offload)
                     let owner = std.sync.Atomic.new<u64>(0)
-                    provide { CheckedLane(pool, targets, settings.offload, move owner, move ready) } {
-                        listen_workers(move server, signals)
+                    let reads = std.sync.Channel.new<CheckedRead>(if split { workers.max_in_flight } else { 1u64 })
+                    defer finish_checked(move reads)
+                    let signal = std.sync.Atomic.new<u64>(0)
+                    scope {
+                        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+                        if split {
+                            let reader = fork { run_reads(prepared, reads, signal, handle) }
+                            tasks.push_linear(move reader)
+                        }
+                        let output = listen_checked(move server, signals, pool, targets, settings.offload,
+                                                    move owner, move ready, split, reads, signal)
+                        if split {
+                            Pending.stop()
+                            reads.close()
+                        }
+                        for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
+                        output
                     }
                 } else {
                     provide { http.WorkerLane.FromPool(pool) } { listen_workers(move server, signals) }
@@ -288,6 +322,17 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
             for producer in move producers { std.tasks.Task.join_ok<()>(move producer) }
             result
         }
+    }
+}
+
+priv fn listen_checked(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool,
+                       targets: Map<str, CheckedPath>, options: http.OffloadOptions,
+                       move owner: std.sync.Atomic<u64>, move ready: http.OffloadQueue<http.Outcome>,
+                       split: bool, reads: std.sync.Channel<CheckedRead>, signal: std.sync.Atomic<u64>) -> Result<(), str>
+    needs { Pending, WorkerApp, http.Exchange, http.Ticker, http.PipeLane, http.SseHub,
+            std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } {
+    provide { CheckedLane(pool, targets, options, move owner, move ready, split, reads, signal) } {
+        listen_workers(move server, signals)
     }
 }
 

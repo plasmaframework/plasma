@@ -54,3 +54,40 @@ test "direct HTTP browser writes check the supplied site and origin" {
     req.set_header("Sec-Fetch-Site", "cross-site")
     assert req.cross_site()
 }
+
+priv fn same_json_bytes<T: std.Json>(value: T, status: u16) -> bool {
+    let expected = std.json.encode(value)
+    let res = json(value, status)
+    res.status == status && res.header("Content-Type") == .Some("application/json") &&
+        std.bytes.eq(res.body.view_of(), expected)
+}
+
+@derive(std.Json)
+priv struct JsonResponseProbe {
+    title: str,
+    labels: Vec<str>,
+    @std.Json(raw: true) detail: str,
+}
+
+test "JSON responses keep the standard bytes for nested, raw and escaped fields" {
+    let raw = r#"{"rain":[true, null, -2.5, 7e2], "text":"\u0000\t☁"}"#
+    let value = std.json.Value.parse(raw)?
+    assert same_json_bytes(value, 200)
+    assert same_json_bytes<Option<str>>(.None, 404)
+    assert same_json_bytes(9007199254740993u64, 202)
+    let item = JsonResponseProbe {
+        title: "雲 \"quoted\"\r\n\\", labels: ["☁", "", "rain"], detail: raw.clone(),
+    }
+    assert same_json_bytes(item, 201)
+    let res = json(item, 201)
+    let decoded = std.json.decode_bytes<JsonResponseProbe>(res.body.view_of())?
+    assert decoded.title == item.title && decoded.labels.len() == 3 && decoded.detail == raw
+}
+
+test "JSON strings keep their bytes across the inline and two-pass encoding boundaries" {
+    // The encoded string also includes both quotation marks.
+    for size in [0u64, 21, 22, 23, 253, 254, 255, 4096] {
+        assert same_json_bytes(std.text.repeat("x", size), 200)
+    }
+    assert same_json_bytes(std.text.repeat("雨🌦\t\"\\\n", 512), 200)
+}

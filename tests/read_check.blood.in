@@ -24,13 +24,15 @@ layer Example: plasma.WorkerApp needs { std.sys.Fs } {
         .None
     }
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
-        if req.route == "hold" {
-            std.sys.write_text("started", "") catch { _ => return plasma.text("Marker error", 500) }
+        let slow_read = req.route == "read" && req.query("wait") == .Some("yes")
+        if req.route == "hold" || slow_read {
+            let mode = if slow_read { "reader-" } else if std.sys.Fs.exists("reserved") ?? false { "main-" } else { "" }
+            std.sys.write_text("${mode}started", "") catch { _ => return plasma.text("Marker error", 500) }
             let wait = std.sync.WaitFlag.new()
             defer wait.close()
             for _ in 0..2000 {
                 if cancelled() {
-                    std.sys.write_text("cancelled", "") catch { _ => return plasma.text("Marker error", 500) }
+                    std.sys.write_text("${mode}cancelled", "") catch { _ => return plasma.text("Marker error", 500) }
                     return plasma.text("Cancelled", 503)
                 }
                 let _ = wait.wait_timeout(5_000_000)
@@ -38,6 +40,13 @@ layer Example: plasma.WorkerApp needs { std.sys.Fs } {
             return plasma.text("Timed out", 504)
         }
         if reject(req) is .Some(reason) { return plasma.error(400, reason) }
+        if req.route == "read" && req.query("bytes") is .Some(size) {
+            let n: Option<u64> = try std.num.parse_u64(size)
+            if n is .Some(count) && count <= 17 * 1024 * 1024 {
+                return plasma.bytes(Vec.filled(count, 88u8), "application/octet-stream")
+            }
+            return plasma.text("Bad size", 400)
+        }
         plasma.text(req.route)
     }
 }
@@ -55,7 +64,11 @@ pub fn main() -> u8 {
         router.add("GET", "/choose", "read")
         router.add("GET", "/choose?view=full", "full")
         if std.sys.Fs.exists("mixed") ?? false { router.add("GET", "/:name", "dynamic") }
-        let workers = plasma.Workers { count: 1, max_in_flight: 2 }
+        let workers = plasma.Workers { count: 1, max_in_flight: 2, dedicated_reads: true }
+        if std.sys.Fs.exists("reserved") ?? false {
+            workers.count = 2
+            workers.max_in_flight = 3
+        }
         let result = if std.sys.Fs.exists("protected") ?? false {
             plasma.serve_pipeline(router, "Checked", "127.0.0.1", 0, workers)
         } else {

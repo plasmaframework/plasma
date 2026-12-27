@@ -1,0 +1,204 @@
+/// Read one level of direct relationships for an ordered page of records.
+namespace plasma.sqlite
+
+@derive(Copy, Eq)
+pub enum RelationKind { HasMany, HasOne, BelongsTo }
+
+pub struct Relation {
+    pub kind: RelationKind,
+    pub foreign_key: str,
+    pub target_key: str,
+    pub page: FindMany,
+}
+
+priv const RELATED_ROWS: u64 = 10000
+priv const RELATED_BYTES: u64 = 16 * 1024 * 1024
+
+// The pinned adapter groups returned rows in memory by the exact value,
+// even when a column's collation or affinity matched additional candidates.
+priv fn link_key(value: Value) -> Result<str, str> {
+    match value {
+        .Int(n) => .Ok("i:$n"),
+        .Text(text) => .Ok("t:$text"),
+        .Null => .Ok(""),
+        _ => .Err("Expected an integer or text relation key"),
+    }
+}
+
+priv fn source_key(row: Row, field: str) -> Result<view Value, str> from { row } {
+    if row.columns.len() != row.values.len() { return .Err("Malformed relation source row") }
+    let found = false
+    for name in row.columns {
+        if name == field {
+            if found { return .Err("Ambiguous relation source column") }
+            found = true
+        }
+    }
+    let .Some(value) = row.get(field) else { return .Err("Missing relation source column") }
+    .Ok(value)
+}
+
+// Keep internal columns out of the result, including when an application
+// uses an alias that would otherwise collide with a window column.
+priv fn relation_selection(table: TableInfo, source: str, select: Projection, mut names: Vec<str>)
+    -> Result<str, str> {
+    let _ = projection_sql(table, source, select)?
+    let sql = ""
+    let fields: Vec<str> = []
+    match select {
+        .All => {
+            for column in table.columns {
+                names.push(column.name.clone())
+                fields.push(column.name.clone())
+            }
+        }
+        .Columns(list) => {
+            for name in list { names.push(name.clone()); fields.push(name.clone()) }
+        }
+        .Aliases(list) => {
+            for pair in list { names.push(pair.0.clone()); fields.push(pair.1.clone()) }
+        }
+    }
+    if fields.is_empty() { return .Err("Missing relation target columns") }
+    for i in 0..fields.len() {
+        let quoted = schema_identifier(fields[i])?
+        sql.push("$source.$quoted AS c$i, ")
+    }
+    .Ok(move sql)
+}
+
+// Use the same storage class and bytewise comparison for membership and
+// grouping. Otherwise an unrelated row could fail decoding or exhaust the
+// row budget before the caller's exact keys have been selected.
+priv fn add_key_set(mut sql: str, column: str, kind: str, count: u64) {
+    sql.push("(typeof($column) = '$kind' AND $column COLLATE BINARY IN (")
+    for i in 0..count {
+        if i != 0 { sql.push(", ") }
+        sql.push("?")
+    }
+    sql.push("))")
+}
+
+priv struct LinkGroup {
+    copies: u64,
+    rows: Vec<Row> = [],
+}
+
+// Decode only the selected fields. The statement supplies one borrowed row
+// at a time, so the driver need not retain a second copy of the whole page.
+priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, params: [Value],
+    names: Vec<str>, mut groups: Map<str, LinkGroup>) -> Result<(), str> needs { std.sys.Fs } {
+    bind_plan(mut plan, params)?
+    let total = 0u64
+    let remaining = RELATED_BYTES
+    let labels = 0u64
+    for name in names { labels += name.len() }
+    while true {
+        let step = plan.step(mut raw) catch { e => return .Err(bsqlite.error_text(e)) }
+        if step is .Done { break }
+        if plan.column_count().to_u64() != names.len() + 2 { return .Err("Unexpected relation row width") }
+        let link = plan.column(names.len().to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
+        let key = link_key(decode(link)?)?
+        let .Some(group) = groups.remove(key) else { continue }
+        total += group.copies
+        if total > RELATED_ROWS { return .Err("Related result exceeds 10000 rows") }
+        // A repeated key returns this row once per source position. Charge
+        // names and each borrowed field before copying them out of SQLite.
+        let budget = remaining / group.copies
+        let size = labels
+        if size > budget { return .Err("Related fields exceed 16 MiB") }
+        let values: Vec<Value> = Vec.with_capacity(names.len())
+        for i in 0..names.len() {
+            let cell = plan.column(i.to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
+            match cell { .Text(bytes) | .Blob(bytes) => { size += bytes.len() }, _ => () }
+            if size > budget { return .Err("Related fields exceed 16 MiB") }
+            values.push(decode(cell)?)
+        }
+        remaining -= size * group.copies
+        group.rows.push(Row { columns: names.clone(), values: move values })
+        let _ = groups.put(move key, move group)
+    }
+    .Ok(())
+}
+
+priv fn collect_links(mut db: Database, sql: str, params: [Value], names: Vec<str>,
+    mut groups: Map<str, LinkGroup>) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let _ = statement(mut db, sql)?
+    // A one-use SELECT. Finalise even on an early size or decoding error.
+    // Leave the connection's cached statements alone and withhold all groups
+    // until the final step and close have both succeeded.
+    let query = acquire(mut db.raw, .None, sql)?
+    let result = read_links(mut db.raw, mut query.plan, params, names, mut groups)
+    let closed = release_cached(mut db.raw, .Some(move query))
+    result?
+    move closed
+}
+
+/// One result group for each input position, including duplicate keys.
+/// Use a transaction for a single snapshot across both application reads.
+pub fn Database.related(mut db: Database, source: TableInfo, rows: [Row], target: TableInfo,
+    relation: Relation) -> Result<Vec<Vec<Row>>, str> needs { std.sys.Fs, std.sys.Clock } {
+    ready(db)?
+    if rows.len > 1000 { return .Err("Relation exceeds 1000 source rows") }
+    check_page(relation.page)?
+    let reverse = relation.kind == .BelongsTo
+    let field = if reverse { relation.foreign_key.clone() } else { relation.target_key.clone() }
+    let link = if reverse { relation.target_key.clone() } else { relation.foreign_key.clone() }
+    let _ = table_column(source, schema_identifier(source.name)?, field, "relation")?
+    let table = schema_identifier(target.name)?
+    let column = table_column(target, table, link, "relation")?
+    let names: Vec<str> = []
+    let selection = relation_selection(target, table, relation.page.select, mut names)?
+    let order = list_order(target, table, relation.page)?
+    let sql = "SELECT * FROM (SELECT $selection$column AS k, ROW_NUMBER() OVER (PARTITION BY typeof($column), $column COLLATE BINARY $order) AS rn FROM main.$table WHERE ("
+    let params: Vec<Value> = []
+    let texts: Vec<Value> = []
+    let keys: Vec<str> = []
+    let groups: Map<str, LinkGroup> = Map.new()
+    for row in rows {
+        let value = source_key(row, field)?
+        let key = link_key(value)?
+        if !key.is_empty() {
+            if groups.remove(key) is .Some(group) {
+                group.copies += 1
+                let _ = groups.put(key.clone(), move group)
+            } else {
+                if value is .Int(_) { params.push(value.to_owned()) }
+                else { texts.push(value.to_owned()) }
+                let _ = groups.put(key.clone(), LinkGroup { copies: 1 })
+            }
+        }
+        keys.push(move key)
+    }
+    if !params.is_empty() { add_key_set(mut sql, column, "integer", params.len()) }
+    if !texts.is_empty() {
+        if !params.is_empty() { sql.push(" OR ") }
+        add_key_set(mut sql, column, "text", texts.len())
+        for item in move texts { params.push(move item) }
+    }
+    let any = !params.is_empty()
+    sql.push(")")
+    list_filters(target, table, relation.page.filter, mut sql, mut params, false)?
+    if any && relation.page.limit != 0 {
+        // Subtract the offset so the last page cannot overflow i64.
+        sql.push(") AS ranked WHERE rn > ? AND rn - ? <= ? ORDER BY rn LIMIT 10001")
+        let count = if relation.kind == .HasMany { relation.page.limit.to_i64() } else { 1i64 }
+        params.push(.Int(relation.page.offset.to_i64()))
+        params.push(.Int(relation.page.offset.to_i64()))
+        params.push(.Int(count))
+        collect_links(mut db, sql, params, names, mut groups)?
+    }
+    let out: Vec<Vec<Row>> = Vec.with_capacity(rows.len)
+    for key in move keys {
+        if key.is_empty() { out.push([]); continue }
+        let .Some(group) = groups.remove(key) else { return .Err("Missing relation group") }
+        if group.copies == 1 {
+            out.push(move group.rows)
+        } else {
+            group.copies -= 1
+            out.push(group.rows.clone())
+            let _ = groups.put(move key, move group)
+        }
+    }
+    .Ok(move out)
+}

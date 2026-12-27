@@ -209,6 +209,54 @@ test "negotiation is limited to transformable non-range text" {
     }
 }
 
+test "custom MIME types use the same delivery policy on disk and after preload" {
+    provide { std.sys.MemFs, FileDemo } {
+        let data = std.text.repeat("body", 256)
+        std.sys.write_text("/data", data)?
+        let binary = "application/octet-stream"
+        let text = "application/vnd.demo+TEXT; charset=utf-8"
+        let identity = FileOptions { ranges: .Some(false), gzip: false }
+        let no_ranges = FileOptions { ranges: .Some(false) }
+        for snapshot in [false, true] {
+            let files = Router.new()
+            for (path, media, options) in [
+                ("/generic", binary.clone(), FileOptions {}),
+                ("/typed", text.clone(), FileOptions {}),
+                ("/forced", text.clone(), FileOptions { ranges: .Some(true) }),
+                ("/compress", binary.clone(), no_ranges.clone()),
+                ("/control", "application/vnd.demo+textx", no_ranges.clone()),
+                ("/original", "application/toml", identity.clone()),
+                ("/icon", "IMAGE/X-ICON", FileOptions { cache_control: "private, no-transform" }),
+            ] {
+                if snapshot { files.preload(path, "/data", media, options) }
+                else { files.asset(path, "/data", media, options) }
+            }
+            if snapshot { assert files.prepare_assets().is_ok() }
+            for path in ["/generic", "/typed", "/forced", "/compress", "/control", "/original", "/icon"] {
+                let req = Request.new("GET", path)
+                req.set_header("Range", "bytes=2-4")
+                req.set_header("Accept-Encoding", "gzip")
+                let res = files.fetch(req)
+                if path == "/typed" || path == "/compress" {
+                    assert res.status == 200 && res.header("Content-Encoding") == .Some("gzip")
+                    assert res.header("Vary") == .Some("Accept-Encoding")
+                    assert res.header("Content-Range").is_none()
+                    assert std.compress.gzip.decompress(res.body, 1024)? == std.bytes.of_str(data)
+                    req.set_header("Accept-Encoding", "gzip;q=0, identity;q=0")
+                    assert files.fetch(req).status == 406
+                } else {
+                    assert res.header("Vary").is_none() && res.header("Content-Encoding").is_none()
+                    if path == "/generic" || path == "/forced" {
+                        assert res.status == 206 && res.body_text() == "dyb"
+                    } else {
+                        assert res.status == 200 && res.body_text() == data
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn unopened() -> str { assert false; "" }
 
 test "embedded metadata answers HEAD, 304, 412 and 416 without touching the payload" {
@@ -230,6 +278,23 @@ test "embedded metadata answers HEAD, 304, 412 and 416 without touching the payl
     let packed = css.serve(head, "text/css")
     assert packed.status == 200 && packed.head_size == .Some(50)
     assert packed.header("Content-Encoding") == .Some("gzip")
+}
+
+test "an embedded generic download keeps byte ranges unless negotiation is requested" {
+    let file = EmbeddedFile { size: 2048, gzip_size: 88, fingerprint: 132, source: unopened }
+    let head = Request.new("HEAD", "/")
+    head.set_header("Accept-Encoding", "gzip")
+    let plain = file.serve(head, "application/octet-stream")
+    assert plain.status == 200 && plain.head_size == .Some(file.size)
+    assert plain.header("Accept-Ranges") == .Some("bytes")
+    assert plain.header("Content-Encoding").is_none() && plain.header("Vary").is_none()
+    let packed = file.serve(head, "application/octet-stream", FileOptions { ranges: .Some(false) })
+    assert packed.status == 200 && packed.head_size == .Some(file.gzip_size)
+    assert packed.header("Content-Encoding") == .Some("gzip")
+    let typed = file.serve(head, "application/vnd.demo+text")
+    assert typed.head_size == .Some(file.gzip_size) && typed.header("Content-Encoding") == .Some("gzip")
+    head.set_header("Accept-Encoding", "identity;q=0, gzip;q=0")
+    assert file.serve(head, "application/toml").status == 406
 }
 
 priv fn sample_asset() -> str { "YWJjZGVmZw==" }

@@ -30,6 +30,8 @@ test "a shared commit orders edits, skips cancellations and isolates conflicts" 
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
+        let reads = MixedReads.disabled()
+        defer reads.close()
         let batch = [
             queued(FIRST, 0, .Some("first")),
             queued(FIRST, 0, .Some("stale")),
@@ -41,7 +43,7 @@ test "a shared commit orders edits, skips cancellations and isolates conflicts" 
             queued(FIRST, 2, .Some("stale after delete")),
         ]
         let calls = std.sync.Atomic.new<u64>(0)
-        let saved = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool {
+        let saved = expect_archive(save_group(mut archive, reads, batch, |_job: plasma.Ticket| -> bool {
             calls.fetch_add(1, .Relaxed) == 2
         }, { => [] }))?
         assert saved.len() == batch.len()
@@ -66,20 +68,22 @@ test "a readback error rolls back every provisional result in a shared commit" {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
+        let reads = MixedReads.disabled()
+        defer reads.close()
         let _ = expect_archive(archive.db.execute("""
 CREATE TRIGGER unreadable AFTER INSERT ON notes WHEN NEW.body='last' BEGIN
     UPDATE notes SET body=X'FF' WHERE day=NEW.day;
 END;
 """, []))?
         let batch = [queued(FIRST, 0, .Some("first")), queued(LAST, 0, .Some("last"))]
-        let saved = save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false }, { => [] })
+        let saved = save_group(mut archive, reads, batch, |_job: plasma.Ticket| -> bool { false }, { => [] })
         assert saved.is_err()
         assert !archive.db.is_in_transaction()
         for day in [FIRST, LAST] {
             assert expect_archive(archive.read(day))?.get("version")?.as_i64() == .Some(0)
         }
         let _ = expect_archive(archive.db.execute("DROP TRIGGER unreadable", []))?
-        let retry = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false }, { => [] }))?
+        let retry = expect_archive(save_group(mut archive, reads, batch, |_job: plasma.Ticket| -> bool { false }, { => [] }))?
         assert retry.len() == 2 && retry[0] is .Changed && retry[1] is .Changed
     }
 }
@@ -89,10 +93,12 @@ test "edits arriving during a shared commit observe earlier revisions and check 
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
+        let reads = MixedReads.disabled()
+        defer reads.close()
         let initial = [queued(FIRST, 0, .Some("one"))]
         let calls = std.sync.Atomic.new<u64>(0)
         let waves = std.sync.Atomic.new<u64>(0)
-        let result = save_group(mut archive, initial, |_ticket: plasma.Ticket| -> bool {
+        let result = save_group(mut archive, reads, initial, |_ticket: plasma.Ticket| -> bool {
             calls.fetch_add(1, .Relaxed) == 2
         }) {
             match waves.fetch_add(1, .Relaxed) {
@@ -119,6 +125,8 @@ test "a failed late readback rolls back earlier edits in the same durable commit
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
+        let reads = MixedReads.disabled()
+        defer reads.close()
         let _ = expect_archive(archive.db.execute("""
 CREATE TRIGGER unreadable AFTER INSERT ON notes WHEN NEW.body='late' BEGIN
     UPDATE notes SET body=X'FF' WHERE day=NEW.day;
@@ -126,7 +134,7 @@ END;
 """, []))?
         let initial = [queued(FIRST, 0, .Some("early"))]
         let waves = std.sync.Atomic.new<u64>(0)
-        let failed = save_group(mut archive, initial, |_ticket: plasma.Ticket| -> bool { false }) {
+        let failed = save_group(mut archive, reads, initial, |_ticket: plasma.Ticket| -> bool { false }) {
             if waves.fetch_add(1, .Relaxed) == 0 { [queued(LAST, 0, .Some("late"))] } else { [] }
         }
         assert failed is .Err("Invalid weather data")
@@ -143,6 +151,8 @@ test "a rejected edit rolls back its trigger writes without losing neighbouring 
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
+        let reads = MixedReads.disabled()
+        defer reads.close()
         let _ = expect_archive(archive.db.execute("CREATE TABLE events(body TEXT)", []))?
         let _ = expect_archive(archive.db.execute("""
 CREATE TRIGGER announce BEFORE INSERT ON notes BEGIN
@@ -161,7 +171,7 @@ END;
             queued(FIRST, 1, .Some("skip")),
             queued(LAST, 0, .Some("last")),
         ]
-        let saved = expect_archive(save_group(mut archive, batch, |_job: plasma.Ticket| -> bool { false }, { => [] }))?
+        let saved = expect_archive(save_group(mut archive, reads, batch, |_job: plasma.Ticket| -> bool { false }, { => [] }))?
         assert saved.len() == 4 && saved[0] is .Changed && saved[3] is .Changed
         assert saved[1] is .Conflict && saved[2] is .Conflict
         assert !archive.db.is_in_transaction()
@@ -179,34 +189,158 @@ test "a stopped group never takes new work or waits for a competing writer" {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
+        let reads = MixedReads.for_archive("/test.sqlite", .None)
+        defer reads.close()
+        assert reads.spare.len_linear() == 1
         let batch = [queued(FIRST, 0, .Some("first")), queued(LAST, 0, .Some("last"))]
         let calls = std.sync.Atomic.new<u64>(0)
         let _ = expect_archive(archive.db.query("PRAGMA busy_timeout=0", []))?
         let writer = expect_archive(plasma.sqlite.Database.open("/test.sqlite"))?
         defer plasma.sqlite.Database.close(move writer)
         let checked: Result<(), str> = writer.transaction_immediate() { mut _tx =>
-            let cancelled = serve_group(mut archive, batch, |_ticket: plasma.Ticket| -> bool { true }) {
+            let cancelled = serve_group(mut archive, reads, batch, |_ticket: plasma.Ticket| -> bool { true }) {
                 let _ = calls.fetch_add(1, .Relaxed)
                 []
             }?
             if cancelled.len() != 2 || !(cancelled[0] is .Cancelled && cancelled[1] is .Cancelled) {
                 return .Err("Expected two cancelled replies")
             }
-            let live = serve_group(mut archive, batch, |_ticket: plasma.Ticket| -> bool { false }, { => [] })
+            let live = serve_group(mut archive, reads, batch, |_ticket: plasma.Ticket| -> bool { false }, { => [] })
             if live.is_ok() { return .Err("Expected a competing writer") }
+            assert reads.epoch.load(.Acquire) == 0
+            assert concurrent_note(reads, FIRST, || -> bool { false }).is_none()
+            assert cached_readers(reads) == 0
             .Ok(())
         }
         expect_archive(checked)?
         assert calls.load(.Relaxed) == 0
         // The first check admits the group. One caller disconnects before
         // the writer is acquired, the other must still get its result.
-        let saved = expect_archive(serve_group(mut archive, batch, |_ticket: plasma.Ticket| -> bool {
+        let saved = expect_archive(serve_group(mut archive, reads, batch, |_ticket: plasma.Ticket| -> bool {
             calls.fetch_add(1, .Relaxed) == 1
         }, { => [] }))?
         assert saved.len() == 2 && saved[0] is .Cancelled && saved[1] is .Changed
+        assert reads.epoch.load(.Acquire) == 2 && cached_readers(reads) == 0
         assert calls.load(.Relaxed) == 3
         assert expect_archive(archive.read(FIRST))?.get("version")?.as_i64() == .Some(0)
         assert expect_archive(archive.read(LAST))?.get("body")?.as_str() == .Some("last")
         assert !archive.db.is_in_transaction()
+    }
+}
+
+priv fn cached_readers(reads: MixedReads) -> u64 {
+    std.sync.Mutex.with<Vec<plasma.sqlite.Database>, u64>(reads.spare[0].cached) { mut handles =>
+        handles.len_linear()
+    }
+}
+
+test "mixed journal reads open lazily, preserve trigger results and see only committed rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let reads = MixedReads.for_archive("/test.sqlite", file_id("/test.sqlite"))
+        defer reads.close()
+        assert reads.spare.len_linear() == 1
+        let initial = expect_archive(archive.change(FIRST, .Some("committed"), 0))?
+        assert concurrent_note(reads, FIRST, || -> bool { false }).is_none()
+        assert cached_readers(reads) == 0
+        let _ = expect_archive(archive.db.execute("""
+CREATE TRIGGER decorate AFTER UPDATE ON notes WHEN NEW.body='edited' BEGIN
+    UPDATE notes SET body='trigger result',version=7 WHERE day=NEW.day;
+    UPDATE weather SET rain=4.5 WHERE day=NEW.day;
+END;
+""", []))?
+        let batch = [queued(FIRST, 1, .Some("edited"))]
+        let saved = save_group(mut archive, reads, batch, |_ticket: plasma.Ticket| -> bool { false }) {
+            assert reads.epoch.load(.Acquire) == 1
+            assert concurrent_note(reads, FIRST, || -> bool { true }).is_none()
+            assert cached_readers(reads) == 0
+            assert concurrent_note(reads, FIRST, || -> bool { false }) == .Some(initial.clone())
+            assert cached_readers(reads) == 1
+            []
+        }
+        let rows = expect_archive(saved)?
+        assert rows.len() == 1 && reads.epoch.load(.Acquire) == 2
+        let .Changed(changed) = rows[0] else { assert false; return }
+        assert changed.get("version")?.as_i64() == .Some(7)
+        assert changed.get("body")?.as_str() == .Some("trigger result")
+        assert changed.get("rain")?.as_f64() == .Some(4.5)
+        assert expect_archive(archive.read(FIRST))? == changed
+        assert concurrent_note(reads, FIRST, || -> bool { false }).is_none()
+
+        let _ = expect_archive(archive.db.execute("""
+CREATE TRIGGER refuse AFTER INSERT ON notes WHEN NEW.body='bad' BEGIN
+    UPDATE notes SET body=X'FF' WHERE day=NEW.day;
+END;
+""", []))?
+        let next = [queued(FIRST, 7, .Some("provisional"))]
+        let failed = save_group(mut archive, reads, next, |_ticket: plasma.Ticket| -> bool { false }) {
+            assert reads.epoch.load(.Acquire) == 3
+            assert concurrent_note(reads, FIRST, || -> bool { false }) == .Some(changed.clone())
+            [queued(LAST, 0, .Some("bad"))]
+        }
+        assert failed is .Err("Invalid weather data")
+        assert reads.epoch.load(.Acquire) == 4 && !archive.db.is_in_transaction()
+        assert expect_archive(archive.read(FIRST))? == changed
+        assert cached_readers(reads) == 1
+
+        // A bad read retires its connection. The next group can recover
+        // from an external repair without retaining a stale read transaction.
+        let peer = expect_archive(plasma.sqlite.Database.open("/test.sqlite"))?
+        defer plasma.sqlite.Database.close(move peer)
+        let _ = expect_archive(peer.execute("UPDATE notes SET body=X'FF' WHERE day=?", [.Text(FIRST)]))?
+        let other = [queued(LAST, 0, .Some("last"))]
+        let inserted = save_group(mut archive, reads, other, |_ticket: plasma.Ticket| -> bool { false }) {
+            assert concurrent_note(reads, FIRST, || -> bool { false }).is_none()
+            assert cached_readers(reads) == 0
+            []
+        }
+        assert inserted.is_ok() && reads.epoch.load(.Acquire) == 6
+        let _ = expect_archive(peer.execute("UPDATE notes SET body='fixed',version=12 WHERE day=?", [.Text(FIRST)]))?
+        let repaired = expect_archive(archive.read(FIRST))?
+        assert repaired.get("body")?.as_str() == .Some("fixed")
+        let retry = save_group(mut archive, reads, other, |_ticket: plasma.Ticket| -> bool { false }) {
+            assert concurrent_note(reads, FIRST, || -> bool { false }) == .Some(repaired.clone())
+            assert cached_readers(reads) == 1
+            []
+        }
+        let stale = expect_archive(retry)?
+        assert stale.len() == 1 && stale[0] is .Conflict
+        assert reads.epoch.load(.Acquire) == 8 && !archive.db.is_in_transaction()
+    }
+}
+
+test "mixed journal reads refuse a replacement file before a delayed open" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
+        defer Archive.close(move archive)
+        let id = file_id("/test.sqlite")
+        assert id.is_some()
+        let reads = MixedReads.for_archive("/test.sqlite", id)
+        defer reads.close()
+        let bytes = std.sys.Fs.read("/test.sqlite")?
+        std.sys.Fs.rename("/test.sqlite", "/held.sqlite")?
+        std.sys.Fs.write("/test.sqlite", bytes)?
+        assert file_id("/test.sqlite") != id
+        let rejected = MixedReads.for_archive("/test.sqlite", id)
+        defer rejected.close()
+        assert rejected.spare.is_empty()
+        // Simulate the already opened writer during the move. A byte-for-
+        // byte clone under the old pathname cannot become its spare.
+        reads.epoch.store(1, .Release)
+        assert concurrent_note(reads, FIRST, || -> bool { false }).is_none()
+        reads.epoch.store(2, .Release)
+        assert cached_readers(reads) == 0
+        std.sys.Fs.remove("/test.sqlite")?
+        std.sys.Fs.rename("/held.sqlite", "/test.sqlite")?
+        let batch = [queued(FIRST, 0, .Some("first"))]
+        let before = expect_archive(archive.read(FIRST))?
+        let result = save_group(mut archive, reads, batch, |_ticket: plasma.Ticket| -> bool { false }) {
+            assert concurrent_note(reads, FIRST, || -> bool { false }) == .Some(before.clone())
+            []
+        }
+        assert result.is_ok() && cached_readers(reads) == 1
     }
 }

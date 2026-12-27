@@ -13,6 +13,50 @@ struct Waiting {
 
 enum Saved { Changed(std.json.Value), Conflict, Cancelled, Failed }
 
+// One optional read-only connection. The slot stays empty until a note
+// read overlaps our own active write transaction. Never open it on startup,
+// for read-only traffic or while BEGIN IMMEDIATE is waiting on another app.
+struct MixedReads {
+    epoch: std.sync.Atomic<u64>,
+    spare: Vec<ReadSlot>,
+}
+
+struct ReadSlot {
+    path: str,
+    id: std.sys.FileId,
+    cached: std.sync.Mutex<Vec<plasma.sqlite.Database>>,
+}
+
+priv fn file_id(path: str) -> Option<std.sys.FileId> needs { std.sys.Fs } {
+    let .Ok(info) = (try std.sys.Fs.stat(path)) else { return .None }
+    if !(info.kind is .File) { return .None }
+    info.file_id()
+}
+
+fn MixedReads.disabled() -> MixedReads {
+    MixedReads { epoch: std.sync.Atomic.new<u64>(0), spare: Vec.new_linear<ReadSlot>() }
+}
+
+fn MixedReads.for_archive(path: str, original: Option<std.sys.FileId>) -> MixedReads needs { std.sys.Fs } {
+    let reads = MixedReads.disabled()
+    let .Some(id) = file_id(path) else { return move reads }
+    if original.is_some() && original != .Some(id) { return move reads }
+    reads.spare.push_linear(ReadSlot {
+        path: path.clone(), id,
+        cached: std.sync.Mutex.new<Vec<plasma.sqlite.Database>>(Vec.new_linear<plasma.sqlite.Database>()),
+    })
+    move reads
+}
+
+fn MixedReads.close(move reads: MixedReads) needs { std.sys.Fs } {
+    let MixedReads { spare, .. } = move reads
+    for slot in move spare {
+        let ReadSlot { cached, .. } = move slot
+        let handles = std.sync.Mutex.into_inner<Vec<plasma.sqlite.Database>>(move cached)
+        for db in move handles { plasma.sqlite.Database.close(move db) }
+    }
+}
+
 struct Weather {
     forecasts: Forecasts,
     templates: cirrus.cards.Templates,
@@ -20,6 +64,7 @@ struct Weather {
     full_history: std.json.Value,
     observations: std.sync.Shared<Observations>,
     archive: std.sync.Mutex<Archive>,
+    reads: MixedReads,
     journal: plasma.CommitQueue<Waiting, Saved>,
 }
 
@@ -30,6 +75,8 @@ fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.s
     let templates = cirrus.cards.Templates.load()?
     let forecasts = Forecasts.load(offline)?
     if !dev { templates.prepare(forecasts) }
+    let mixed = std.sys.Env.var("WEATHER_MIXED_READS") == .Some("1")
+    let original: Option<std.sys.FileId> = if mixed { file_id(path) } else { .None }
     let archive = match open_archive(path, "data/history.csv.gz") {
         .Ok(a) => move a,
         .Err(e) => {
@@ -52,14 +99,17 @@ fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.s
         full_history,
         observations: archive.observations.share(),
         archive: std.sync.Mutex.new<Archive>(move archive),
+        reads: if mixed { MixedReads.for_archive(path, original) } else { MixedReads.disabled() },
         journal: plasma.CommitQueue.new<Waiting, Saved>(),
     })
 }
 
 fn close(move state: Weather) needs { std.sys.Fs } {
-    let Weather { forecasts, observations, archive, journal, .. } = move state
+    let Weather { forecasts, observations, archive, journal, reads, .. } = move state
     observations.release()
     journal.close()
     Forecasts.close(move forecasts)
+    // Keep the last-close checkpoint with the writer.
+    reads.close()
     Archive.close(std.sync.Mutex.into_inner<Archive>(move archive))
 }

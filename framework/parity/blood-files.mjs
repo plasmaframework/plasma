@@ -1,11 +1,12 @@
 // Direct development comparison. The app and standalone CLI never load these modules.
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { gunzipSync } from 'node:zlib'
 import { createRouter } from 'remix/router'
 import { staticFiles } from 'remix/middleware/static'
 import { compression } from 'remix/middleware/compression'
+import { createFileResponse } from 'remix/response/file'
 
 for (const [name, version] of Object.entries({
   remix: '3.5.0', '@remix-run/fetch-router': '1.1.1', '@remix-run/headers': '1.1.2',
@@ -24,9 +25,9 @@ const router = createRouter({
   ],
 })
 const cases = []
-async function probe(path, specs) {
+async function probe(path, specs, send = request => router.fetch(request)) {
   const url = 'http://local.test/' + path
-  const initial = await router.fetch(new Request(url))
+  const initial = await send(new Request(url))
   assert.equal(initial.status, 200)
   const tag = initial.headers.get('etag')
   const date = initial.headers.get('last-modified')
@@ -36,7 +37,7 @@ async function probe(path, specs) {
     const { method = 'GET', ...input } = spec
     const headers = Object.fromEntries(Object.entries(input).map(([key, value]) =>
       [key, value.replaceAll('@date', date).replaceAll('@tag', tag).replaceAll('@opaque', tag.slice(2))]))
-    const response = await router.fetch(new Request(url, {method, headers}))
+    const response = await send(new Request(url, {method, headers}))
     const pick = key => response.headers.get(key) ?? ''
     const encoding = pick('content-encoding')
     let body = Buffer.from(await response.arrayBuffer())
@@ -93,4 +94,49 @@ await probe('large.css', [
     'gzip;q=0.000', 'gzip;q=0.001', 'gzip;q=0, identity;q=0, *;q=1',
   ].map(value => ({'Accept-Encoding':value})),
 ])
-process.stdout.write(JSON.stringify(cases))
+assert.equal(cases.length, 90)
+if (process.argv[3] === '--media') {
+  // Read only the names from the pinned development package. File responses
+  // and the middleware decide the actual headers, payloads and refusals.
+  const { compressibleMimeTypes } = await import('./node_modules/@remix-run/mime/dist/generated/compressible-mime-types.js')
+  const { mimeTypeToContentType } = await import('@remix-run/mime')
+  assert.equal(compressibleMimeTypes.size, 41)
+  const types = [
+    ...compressibleMimeTypes,
+    'text/x-demo', 'application/vnd.demo+json', 'application/vnd.demo+xml',
+    'application/vnd.demo+text', 'application/vnd.demo+text; charset=utf-8', 'application/toml; version=1',
+    'application/vnd.demo+textx', 'application/x-virtualbox-other', 'application/x-ndjson',
+    'application/gzip', 'font/woff2',
+  ]
+  const formats = {}
+  const source = resolve(root, 'large.css')
+  const data = readFileSync(source)
+  const lastModified = statSync(source).mtimeMs
+  const encode = compression({ encodings: ['gzip'] })
+  const gzip = { 'Accept-Encoding': 'gzip' }
+  const specs = [{}, gzip, { method: 'HEAD', ...gzip }, { Range: 'bytes=2-4', ...gzip },
+                 { 'Accept-Encoding': 'gzip;q=0, identity;q=0' }]
+  async function check(name, type, acceptRanges) {
+    formats[name] = mimeTypeToContentType(type)
+    const file = new File([data], name, { type, lastModified })
+    const options = { cacheControl: 'private, max-age=120', acceptRanges }
+    await probe(name, specs, request => encode({ request }, () => createFileResponse(file, request, options)))
+  }
+  for (const [index, type] of types.entries()) {
+    // Remix negotiates this type by default. Plasma requires ranges: false.
+    const name = type === 'application/octet-stream' ? 'octets-no-range' : 'media-' + index
+    await check(name, type)
+  }
+  // Exercise Plasma's binary default against Remix's explicit range option.
+  await check('octets', 'application/octet-stream', true)
+  const statuses = path => cases.filter(row => row.path === path).map(row => row.status)
+  assert.deepEqual(statuses('/octets-no-range'), [200, 200, 200, 200, 406])
+  assert.deepEqual(statuses('/octets'), [200, 200, 200, 206, 200])
+  const start = cases.length
+  const weights = ['q=0.123', 'q=0.000', 'q=1.000', 'q=0.', 'Q=0', 'q=1.01', 'q=.5', 'q=0.0001', 'q=1e-3', 'q=+1']
+  await probe('large.css', weights.map(weight => ({ 'Accept-Encoding': `gzip;${weight}, identity;q=0` })))
+  const weighted = cases.splice(start)
+  process.stdout.write(JSON.stringify({ cases, formats, weighted }))
+} else {
+  process.stdout.write(JSON.stringify(cases))
+}

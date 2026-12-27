@@ -21,7 +21,9 @@ fn run() -> Result<(), str>
     let options = plasma.ServerOptions.from_env()?
     let state = Weather.load()?
     provide { Application(move state) } {
-        plasma.serve_concurrent(routes(), "Cirrus", options.host, options.port, plasma.Workers.available())
+        let workers = plasma.Workers.for_blocking_io()
+        workers.dedicated_reads = true
+        plasma.serve_concurrent(routes(), "Cirrus", options.host, options.port, workers)
     }
 }
 

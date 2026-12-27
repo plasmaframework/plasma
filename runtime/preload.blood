@@ -30,12 +30,12 @@ priv fn read_asset(asset: Asset) -> Option<PreparedFile> needs { std.sys.Fs } {
     if after.len != stat.len || after.modified.ns != stat.modified.ns || after.changed.ns != stat.changed.ns {
         return .None
     }
-    let textual = compressible(asset.media)
-    let gzip = if negotiate_gzip(textual, asset.options.ranges ?? !textual, asset.options, stat.len) {
+    let delivery = file_delivery(asset.media, asset.options, stat.len)
+    let gzip = if delivery is .Negotiated {
         std.compress.gzip.compress(plain)
     } else { Vec.new<u8>() }
     let meta = FileMeta {
-        size: stat.len, tag: http.file_etag(stat.len, stat.modified),
+        delivery, size: stat.len, tag: http.file_etag(stat.len, stat.modified),
         modified: .Some(stat.modified), gzip_size: gzip.len(),
     }
     .Some(PreparedFile { meta, plain: move plain, gzip: move gzip })

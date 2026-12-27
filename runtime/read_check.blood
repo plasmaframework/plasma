@@ -48,10 +48,7 @@ priv fn eligible_read(targets: Map<str, CheckedPath>, raw: http.Request) -> Opti
     .Some(target)
 }
 
-priv fn early_rejection(target: CheckedPath, raw: http.Request) -> Option<http.Outcome> needs { WorkerApp } {
-    let req = from_wire(raw.wire(), raw.rx.view_of())
-    if req.invalid { return .None }
-    req.route = target.route.clone()
+priv fn early_rejection(req: Request) -> Option<http.Outcome> needs { WorkerApp } {
     let reject = WorkerApp.read_check(req.route)?
     let message = reject(req)?
     if message.is_empty() || message.len() > 256 { return .None }
@@ -60,15 +57,101 @@ priv fn early_rejection(target: CheckedPath, raw: http.Request) -> Option<http.O
     .Some(.Reply(reply(move res)))
 }
 
-priv fn release_read_queue(move queue: http.OffloadQueue<http.Outcome>) {
-    queue.release()
+// Checked validation already parsed this request. Pass it to a bounded
+// worker instead of sending the original wire bytes through a second pool.
+// Only direct dispatch without stream producers can choose this worker.
+priv linear struct CheckedRead {
+    job: http.OffloadJob<http.Outcome>,
+    meta: http.RequestMeta,
+    input: Request,
 }
 
-// Both supported Blood pollers drain worker completions on every turn,
-// immediately after ingress. Only the owning reactor adds these replies.
-// It shares admission with the real pool and needs no additional wake.
+priv fn cancel_checked(move item: CheckedRead) {
+    let CheckedRead { job, .. } = move item
+    job.cancel()
+}
+
+priv fn finish_checked(move jobs: std.sync.Channel<CheckedRead>) {
+    jobs.close_drain(|move item: CheckedRead| { cancel_checked(move item) })
+}
+
+// With streams and events disabled dispatch returns only Abort or Reply.
+// Wipe abandoned buffers, including replies drained after a client closes.
+priv fn drop_checked(move outcome: http.Outcome) {
+    match move outcome {
+        .Reply(res) => {
+            std.text.zeroize(mut res.content_type)
+            std.text.zeroize(mut res.headers)
+            let body = std.mem.replace<http.Body>(mut res.body, .Empty)
+            match move body {
+                .Text(text) => std.text.zeroize(mut text),
+                .Bytes(bytes) => std.crypto.Wipe.wipe_in_place(mut bytes),
+                .Empty | .SizedEmpty(_) => (),
+            }
+        },
+        _ => (),
+    }
+}
+
+priv fn release_read_queue(move queue: http.OffloadQueue<http.Outcome>) {
+    queue.close_drain(|move item: http.OffloadResult<http.Outcome>| {
+        let http.OffloadResult { value, .. } = move item
+        drop_checked(move value)
+    })
+}
+
+priv fn send_checked(jobs: std.sync.Channel<CheckedRead>, move work: CheckedRead) -> bool {
+    match jobs.try_send(move work) {
+        .Ok(_) => true,
+        .Err(e) => {
+            let back = match move e {
+                .Closed { item } => move item,
+                .Full { item } => move item,
+            }
+            cancel_checked(move back)
+            false
+        },
+    }
+}
+
+priv fn run_reads(router: Router, jobs: std.sync.Channel<CheckedRead>, signal: std.sync.Atomic<u64>, wake: http.ServerHandle)
+    needs { Pending, WorkerApp, Pipeline, Streams, std.sys.Fs } {
+    loop {
+        let next: Option<CheckedRead> = try jobs.recv()
+        let .Some(item) = move next else { break }
+        if jobs.is_closed() || std.tasks.scope_cancelled() {
+            cancel_checked(move item)
+            break
+        }
+        let CheckedRead { job, meta, input } = move item
+        let result: http.Outcome = if Pending.cancelled(meta) {
+            .Abort
+        } else {
+            run_request(router, false, false, meta, move input)
+        }
+        match job.complete(move result) {
+            .Ok(_) => {
+                // Publish before ringing. The reactor re-arms before it
+                // drains, so a concurrent publication either joins that
+                // batch or signals the next turn. One wake per burst.
+                let (_, first) = signal.compare_exchange(0, 1, .AcqRel, .Acquire)
+                if first { wake.wake() }
+            },
+            .Err(unused) => drop_checked(move unused),
+        }
+    }
+}
+
+priv fn read_overload(options: http.OffloadOptions, active: u64) -> http.Overloaded {
+    http.Overloaded { in_flight: active, max_in_flight: options.max_in_flight,
+                      retry_after_secs: options.retry_after_secs }
+}
+
+// The owning reactor produces early rejections and drains immediately
+// after ingress. Only a separate reader needs to wake that reactor.
 priv layer CheckedLane(pool: http.WorkerPool, targets: Map<str, CheckedPath>, options: http.OffloadOptions,
-                       move owner: std.sync.Atomic<u64>, move queue: http.OffloadQueue<http.Outcome>)
+                       move owner: std.sync.Atomic<u64>, move queue: http.OffloadQueue<http.Outcome>,
+                       split: bool, jobs: std.sync.Channel<CheckedRead>, signal: std.sync.Atomic<u64>)
     : http.WorkerLane needs { http.SseHub, Pending, WorkerApp } {
     defer release_read_queue(move queue)
     fn is_active() -> bool { true }
@@ -79,35 +162,63 @@ priv layer CheckedLane(pool: http.WorkerPool, targets: Map<str, CheckedPath>, op
         provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.max_response_bytes() }
     }
     fn claim_reactor(id: u64, move wake: http.OffloadWake) -> bool {
+        if queue.is_closed() { wake.release(); return false }
         let claimed = provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.claim_reactor(id, move wake) }
         if claimed { owner.store(id, .Release) }
         claimed
     }
     fn release_reactor(id: u64) {
-        if owner.load(.Acquire) == id { owner.store(0, .Release); queue.close() }
+        if owner.load(.Acquire) == id {
+            owner.store(0, .Release)
+            jobs.close()
+            queue.close()
+        }
         provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.release_reactor(id) }
     }
     fn try_submit(id: u64, conn: http.ConnId, meta: http.RequestMeta, move req: http.Request, move body: http.CompletedBody)
         -> Result<(), (http.Overloaded, http.Request)> {
+        if owner.load(.Acquire) != id || queue.is_closed() {
+            return .Err((read_overload(options, queue.in_flight() + pool.in_flight()), move req))
+        }
         let candidate = eligible_read(targets, req)
         let ready = queue.in_flight()
         if ready != 0 || candidate.is_some() {
             let active = ready + pool.in_flight()
             if active >= options.max_in_flight {
-                let full = http.Overloaded { in_flight: active, max_in_flight: options.max_in_flight,
-                                             retry_after_secs: options.retry_after_secs }
-                return .Err((full, move req))
+                return .Err((read_overload(options, active), move req))
             }
         }
-        if candidate is .Some(target) && !Pending.cancelled(meta) && owner.load(.Acquire) == id &&
-            early_rejection(target, req) is .Some(outcome) {
-            let job = queue.try_submit(conn) catch { e => return .Err((e, move req)) }
-            if job.complete(move outcome).is_ok() { return .Ok(()) }
+        if candidate is .Some(target) && !Pending.cancelled(meta) {
+            let input = from_wire(req.wire(), req.rx.view_of())
+            if !input.invalid {
+                input.route = target.route.clone()
+                if early_rejection(input) is .Some(outcome) {
+                    let job = queue.try_submit(conn) catch { e => return .Err((e, move req)) }
+                    match job.complete(move outcome) {
+                        .Ok(_) => {
+                            if req.rx.cap() > 0 { req.rx.zeroize() }
+                            return .Ok(())
+                        },
+                        .Err(unused) => drop_checked(move unused),
+                    }
+                    return .Err((read_overload(options, queue.in_flight() + pool.in_flight()), move req))
+                } else if split {
+                    let job = queue.try_submit(conn) catch { e => return .Err((e, move req)) }
+                    if send_checked(jobs, CheckedRead { job: move job, meta, input: move input }) {
+                        if req.rx.cap() > 0 { req.rx.zeroize() }
+                        return .Ok(())
+                    }
+                    return .Err((read_overload(options, queue.in_flight() + pool.in_flight()), move req))
+                }
+            }
         }
         provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.try_submit(id, conn, meta, move req, move body) }
     }
     fn drain_into(id: u64, mut out: Vec<http.OffloadResult<http.Outcome>>) -> u64 {
-        let own = if owner.load(.Acquire) == id { queue.drain_into(mut out) } else { 0u64 }
+        let own = if owner.load(.Acquire) == id {
+            if split { let _ = signal.compare_exchange(1, 0, .AcqRel, .Acquire) }
+            queue.drain_into(mut out)
+        } else { 0u64 }
         let rest = provide { http.WorkerLane.FromPool(pool) } { http.WorkerLane.drain_into(id, mut out) }
         own + rest
     }

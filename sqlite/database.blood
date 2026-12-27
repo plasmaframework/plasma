@@ -20,6 +20,17 @@ pub fn Database.open(path: str) -> Result<Database, str> needs { std.sys.Fs } {
     Database.open_with(path, Options {})
 }
 
+/// Open an existing file through the driver's read-only API. A zero busy
+/// timeout lets an optional reader fall back instead of waiting for a lock.
+pub fn Database.open_read_only(path: str, busy_timeout_ms: u32 = 5_000) -> Result<Database, str> needs { std.sys.Fs } {
+    if path.is_empty() || path == ":memory:" || path.starts_with("file:") || path.contains("\0") {
+        return .Err("Expected a SQLite file path")
+    }
+    let raw = bsqlite.Database.open(path) catch { e => return .Err(bsqlite.error_text(e)) }
+    raw.set_busy_timeout(std.time.millis(busy_timeout_ms.to_i64()))
+    .Ok(Database { raw: move raw })
+}
+
 /// Open a private file, or a fresh in-memory database for ":memory:".
 /// Set the connection options again on each open. A WAL switch, which
 /// changes the file itself, is explicitly requested after schema checks.

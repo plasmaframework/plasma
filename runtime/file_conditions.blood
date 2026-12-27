@@ -128,14 +128,29 @@ priv fn transformable(control: str) -> bool {
     true
 }
 
-// Plasma does not guess a type from bytes. These are the text and structured
-// formats used by the framework. Other types default to byte-range delivery.
-priv fn compressible(media: str) -> bool {
-    let mime = media[0..(media.find(";") ?? media.len())].trim().ascii_lower_str()
-    if mime.starts_with("text/") || mime.ends_with("+json") || mime.ends_with("+xml") { return true }
+// Compare the declared content type. Do not sniff file data or infer from
+// an extension. The development comparison covers the pinned MIME catalogue.
+priv fn compressible(mime: str) -> bool {
+    if mime.starts_with("text/") || mime.ends_with("+text") ||
+        mime.ends_with("+json") || mime.ends_with("+xml") { return true }
     match mime {
-        "application/json" | "application/javascript" | "application/xml" | "application/wasm" |
-        "application/manifest+json" | "font/otf" | "font/ttf" => true,
+        "application/json" | "application/javascript" | "application/xml" |
+        "application/wasm" | "application/xml-dtd" | "application/raml+yaml" |
+        "application/toml" | "application/x-www-form-urlencoded" |
+        "application/ecmascript" | "application/x-javascript" | "application/x-sh" |
+        "application/x-ns-proxy-autoconfig" | "application/x-httpd-php" |
+        "application/dart" | "application/vnd.dart" => true,
+        "application/octet-stream" | "application/postscript" | "application/rtf" |
+        "application/tar" | "application/x-tar" | "message/rfc822" |
+        "application/vnd.ms-fontobject" | "application/vnd.ms-opentype" |
+        "font/otf" | "font/ttf" => true,
+        "image/bmp" | "image/x-ms-bmp" | "image/x-icon" | "image/vnd.microsoft.icon" |
+        "image/vnd.adobe.photoshop" | "image/vnd.ms-dds" | "model/gltf-binary" |
+        "x-shader/x-fragment" | "x-shader/x-vertex" => true,
+        "application/x-virtualbox-hdd" | "application/x-virtualbox-ova" |
+        "application/x-virtualbox-ovf" | "application/x-virtualbox-vbox" |
+        "application/x-virtualbox-vdi" | "application/x-virtualbox-vhd" |
+        "application/x-virtualbox-vmdk" => true,
         _ => false,
     }
 }
