@@ -1,9 +1,11 @@
 """Replay a generated Folio starter. Use a new database for every browser case."""
 from contextlib import contextmanager
 import argparse
+import gzip
 import importlib
 import os
 from pathlib import Path
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -79,9 +81,91 @@ def assets(app):
     print('Folio shell, local files, tutorial and drafts module passed', flush=True)
 
 
+def prepared_assets(app):
+    """Exercise opt-in file snapshots using a disposable deployment."""
+    with TemporaryDirectory(prefix='folio-files-') as tmp:
+        root = Path(tmp)
+        for folder in ('public', 'data'):
+            shutil.copytree(app / folder, root / folder)
+        (root / 'bin').mkdir()
+        shutil.copy2(app / 'bin/app', root / 'bin/app')
+        source = root / 'public/editor-engine.js'
+        old = source.read_bytes()
+        edited = old + b'\n// saved during a review\n'
+        assert 1024 < len(old) < len(edited) < 256 * 1024
+
+        def read(origin, expected):
+            with urlopen(Request(origin + '/editor-engine.js', headers={'Accept-Encoding': 'gzip'}),
+                         timeout=10) as reply:
+                assert reply.status == 200 and reply.headers['Content-Encoding'] == 'gzip'
+                assert reply.headers['Cache-Control'] == 'no-cache'
+                assert reply.headers['Cross-Origin-Resource-Policy'] == 'same-origin'
+                assert reply.headers['Referrer-Policy'] == 'same-origin'
+                assert gzip.decompress(reply.read()) == expected
+                return reply.headers['ETag']
+
+        for mode in (None, '0', '1'):
+            source.write_bytes(old)
+            with patch.dict(os.environ):
+                os.environ.pop('FOLIO_PRELOAD', None)
+                if mode is not None:
+                    os.environ['FOLIO_PRELOAD'] = mode
+                with instance(root) as origin:
+                    tag = read(origin, old)
+                    source.write_bytes(edited)
+                    selected = old if mode == '1' else edited
+                    new_tag = read(origin, selected)
+                    assert (new_tag == tag) == (mode == '1')
+                    with urlopen(Request(origin + '/editor-engine.js', method='HEAD'), timeout=10) as reply:
+                        assert reply.status == 200 and int(reply.headers['Content-Length']) == len(selected)
+                        assert reply.read() == b''
+                    if mode == '1':
+                        book = root / 'public/tutorial.html'
+                        book.write_bytes(b'<main>Updated lesson</main>')
+                        with urlopen(origin + '/tutorial', timeout=10) as reply:
+                            assert reply.read() == book.read_bytes()
+                if mode == '1':
+                    with instance(root) as origin:
+                        assert read(origin, edited) != tag
+        # Only explicitly prepared files fail closed at startup.
+        for invalid in (b'x' * (256 * 1024 + 1), None):
+            if invalid is None:
+                source.unlink()
+            else:
+                source.write_bytes(invalid)
+            env = dict(FOLIO_DB=str(root / 'isolated.sqlite'), FOLIO_PRELOAD='1',
+                       HOST='127.0.0.1', PORT='0', PATH='')
+            failed = subprocess.run([root / 'bin/app'], cwd=root, env=env, capture_output=True, timeout=15)
+            assert failed.returncode == 1 and b'Cannot preload /editor-engine.js' in failed.stderr, failed
+            assert b'http://' not in failed.stdout
+            with patch.dict(os.environ, FOLIO_PRELOAD='0'), instance(root) as origin:
+                with urlopen(origin + '/style.css', timeout=10) as reply:
+                    assert reply.status == 200
+    print('Folio public files, opt-in snapshots, revalidation and restart passed', flush=True)
+
+
+def development_assets(app):
+    """The development build must show edits even if a deployment opts in."""
+    with TemporaryDirectory(prefix='folio-dev-') as tmp:
+        root = Path(tmp) / 'app'
+        shutil.copytree(app, root, ignore=shutil.ignore_patterns('.blood', 'bin', '*.sqlite*'))
+        script = root / 'public/editor-engine.js'
+        old = script.read_bytes()
+        subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=root, check=True)
+        with patch.dict(os.environ, FOLIO_DB=str(root / 'dev.sqlite'), FOLIO_PRELOAD='1'):
+            with serve(root, ROOT / 'bin/plasma', dev=True, name='Folio') as origin:
+                for change in (old, old + b'\n// dev refresh\n'):
+                    script.write_bytes(change)
+                    with urlopen(origin + '/editor-engine.js', timeout=10) as reply:
+                        assert reply.status == 200 and reply.read() == change
+    print('Folio development files remain live with preloading enabled', flush=True)
+
+
 def check(app, suites, engines):
     if 'native' in suites:
         assets(app)
+        prepared_assets(app)
+        development_assets(app)
         for name in ('store', 'import', 'extras'):
             importlib.import_module('workspace_' + name).check(app)
     flows = [name for name in FLOWS if name in suites]

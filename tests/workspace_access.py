@@ -152,6 +152,18 @@ def configuration_errors(space):
     space.publish()
 
 
+def prepared(space):
+    with space.running(FOLIO_PRELOAD='1'):
+        space.request('/api/pages', 401)
+        body, headers = space.request('/editor-engine.js', check_cache=False)
+        assert body == (space.app / 'public/editor-engine.js').read_bytes()
+        assert headers['Cache-Control'] == 'no-cache'
+        assert headers['Cross-Origin-Resource-Policy'] == 'same-origin'
+        session = space.login('viewer')
+        space.request('/api/pages', session=session)
+        space.request('/api/pages', 401)
+
+
 def wire(space):
     with space.running('https://notes.example'):
         call = space.request
@@ -357,6 +369,8 @@ def check(app, engines=BROWSERS):
         for name in list(os.environ):
             if name.startswith('FOLIO_'):
                 del os.environ[name]
+        with TemporaryDirectory(prefix='folio-prepared-') as tmp:
+            prepared(Workspace(app, Path(tmp)))
         with TemporaryDirectory(prefix='folio-private-') as tmp:
             space = Workspace(app, Path(tmp))
             configuration_errors(space)

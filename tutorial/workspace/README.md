@@ -31,6 +31,12 @@ plasma build
 
 You can also run `blood test` and `blood run app.main` without installing Plasma. Keep `public/` and `data/` beside the project’s `bin/` directory. The binary serves the current files on disk. Use `HOST` and `PORT` to set the address.
 
+### Prepare the editor files at startup
+
+If you deploy a fixed set of client files, start the native app with `FOLIO_PRELOAD=1 ./bin/app`. Folio reads the registered scripts, styles, fonts, images and notices at startup and prepares their compressed representations where useful. This spends extra memory and startup time to avoid reading and compressing the same files on every visit. Restart the process after updating them. Leave this option unset for live changes to the files on disk.
+
+Each source must fit 256 KiB. The complete set of plain and compressed bytes must fit 8 MiB. A missing or oversized file stops startup. The tutorial, workspace documents, uploads and generated draft module stay separate. The development server still reads from disk.
+
 ## Private workspace on the native server
 
 You can require a member account before serving any page, image, search result, discussion, history or change. One deployment serves one workspace. The browser-local Studio demo uses its own data and has no server accounts.

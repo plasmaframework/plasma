@@ -1,6 +1,9 @@
 namespace app
 
-fn router(protected: bool = false) -> plasma.Router {
+@derive(Copy)
+enum PublicFiles { Live, Prepared }
+
+fn router(protected: bool = false, files: PublicFiles = .Live) -> plasma.Router {
     let r = plasma.Router.new()
     // Image upload includes the MIME headers. Individual JSON handlers
     // choose smaller limits independent of this transport cap.
@@ -41,7 +44,8 @@ fn router(protected: bool = false) -> plasma.Router {
         else if name.ends_with(".svg") { "image/svg+xml" }
         else if name.ends_with(".woff2") { "font/woff2" }
         else { "text/plain; charset=utf-8" }
-        r.asset("/$name", "public/$name", mime, revalidate)
+        if files is .Prepared { r.preload("/$name", "public/$name", mime, revalidate) }
+        else { r.asset("/$name", "public/$name", mime, revalidate) }
     }
     r.watch_template("public/index.html")
     r
@@ -219,6 +223,7 @@ fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
     let options = plasma.ServerOptions.from_env()?
     let path = std.sys.Env.var("FOLIO_DB") ?? "folio.sqlite"
     let seed = if std.sys.Env.var("FOLIO_EMPTY") == .Some("1") { "" } else { "data/seed.json" }
+    let files: PublicFiles = if std.sys.Env.var("FOLIO_PRELOAD") == .Some("1") { .Prepared } else { .Live }
     let access = private_access(path)?
     let protected = access.is_some()
     let db = plasma.sqlite.Database.open(path)?
@@ -240,7 +245,7 @@ fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
         },
     }
     provide { Folio(std.sync.Mutex.new<plasma.sqlite.Database>(move db), move access, move space), Web(protected) } {
-        plasma.serve_live_pipeline(router(protected), "Folio", options.host, options.port,
+        plasma.serve_live_pipeline(router(protected, files), "Folio", options.host, options.port,
             plasma.Workers { count: 3, max_in_flight: 16 })
     }
 }
