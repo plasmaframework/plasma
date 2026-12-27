@@ -138,6 +138,8 @@ def trial(browser, origin, shots):
             title(phone, HARBOUR)
             phone.goto('/studio/')
             title(phone, 'Studio home')
+            expect(table(phone).get_by_role('link')).to_have_count(4)
+            expect(controls.status_button(phone, 'In progress')).to_be_visible()
             if shots:
                 phone.screenshot(path=shots / f'{browser.browser_type.name}-phone.png')
             for width in (320, 390, 720):

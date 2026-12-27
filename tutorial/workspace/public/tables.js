@@ -33,8 +33,9 @@ function display(property, value, placeholder = '') {
   return el('span', 'ellipsis', value)
 }
 
+const defaultView = Object.freeze({})
 function viewFor(app, id) {
-  return Object.hasOwn(app.prefs.views, id) ? app.prefs.views[id] : {}
+  return Object.hasOwn(app.prefs.views, id) ? app.prefs.views[id] : defaultView
 }
 function changeView(app, id, changes) {
   app.preferences({ views: { ...app.prefs.views, [id]: { ...viewFor(app, id), ...changes } } })
@@ -281,8 +282,20 @@ async function newRow(app, id, state, group, value) {
   input.focus()
 }
 
-function table(app, id, state, rows) {
-  const head = el('tr', '', el('th', { scope: 'col', class: 'primary-col' }, el('span', 'col-label', svg('type', 15), 'Name')))
+function nameTable(title, rows) {
+  const head = el('tr', '',
+    el('th', { scope: 'col', class: 'primary-col' }, el('span', 'col-label', svg('type', 15), 'Name')))
+  const body = el('tbody')
+  for (const row of rows) {
+    const name = pageLink(row, 'row-link')
+    name.setAttribute('aria-label', 'Open ' + nameOf(row))
+    body.append(el('tr', { 'data-row': row.id }, el('td', '', name)))
+  }
+  return el('table', { 'aria-label': title }, el('thead', '', head), body)
+}
+
+function fillColumns(app, id, state, rows, grid) {
+  const head = grid.tHead.rows[0]
   for (const property of state.fields) {
     const label = el('button', { type: 'button', class: 'col-label', 'aria-label': 'Edit property ' + property.label,
       onclick: guard(() => propertyEditor(app, id, state, property)) },
@@ -291,18 +304,21 @@ function table(app, id, state, rows) {
   }
   head.append(el('th', { scope: 'col', class: 'thin-col' },
     btn('plus', 'Add property', () => propertyEditor(app, id, state))))
-  const body = el('tbody')
-  for (const row of rows) {
-    const name = pageLink(row, 'row-link')
-    name.setAttribute('aria-label', 'Open ' + nameOf(row))
-    body.append(el('tr', { 'data-row': row.id }, el('td', '', name),
-      state.fields.map(property => el('td', '', valueButton(app, row, state, property))),
+  const body = grid.tBodies[0]
+  const lines = [...body.rows]
+  rows.forEach((row, i) => {
+    lines[i].append(...state.fields.map(property => el('td', '', valueButton(app, row, state, property))),
       el('td', 'thin-col', btn('ellipsis', 'Options for ' + nameOf(row),
-        event => app.tools.more(app, event.currentTarget, row.id), 'row-more'))))
-  }
-  if (!rows.length) body.append(el('tr', '', el('td', { colspan: state.fields.length + 2, class: 'empty-table' },
+        event => app.tools.more(app, event.currentTarget, row.id), 'row-more')))
+  })
+  if (!rows.length) body.replaceChildren(el('tr', '', el('td', { colspan: state.fields.length + 2, class: 'empty-table' },
     viewFor(app, id).filter ? 'No matching records' : 'Create your first record below')))
-  return el('div', 'table-scroll', el('table', { 'aria-label': nameOf(state) }, el('thead', '', head), body))
+}
+
+function table(app, id, state, rows) {
+  const grid = nameTable(nameOf(state), rows)
+  fillColumns(app, id, state, rows, grid)
+  return el('div', 'table-scroll', grid)
 }
 
 function board(app, id, state, rows, group) {
@@ -410,7 +426,7 @@ function redraw(host, body) {
   redrawAfterMenu(host, () => {
     if (!host.isConnected || pending.get(host) !== ticket) return
     const current = document.activeElement
-    const owner = host.contains(current) && current.matches('a,button') ? current : null
+    const owner = host.contains(current) && current.matches('a,button,[data-link-focus]') ? current : null
     const row = owner?.closest('[data-row]')?.dataset.row
     const fieldId = owner?.dataset.column
     const label = owner?.getAttribute('aria-label')
@@ -422,21 +438,89 @@ function redraw(host, body) {
     const scope = row ? $('[data-row="' + CSS.escape(row) + '"]', host) : host
     const selector = fieldId ? '[data-column="' + CSS.escape(fieldId) + '"]' :
       '[aria-label="' + CSS.escape(label) + '"]'
-    const target = scope?.querySelector(selector) || $('.view-tab[aria-pressed="true"]', host)
+    const target = scope?.matches(selector) ? scope : scope?.querySelector(selector) || $('.view-tab[aria-pressed="true"]', host)
     target?.focus()
   })
 }
 
+function linkedTitle(id, page) {
+  return el('h2', 'collection-title',
+    el('a', { href: pageUrl(id), 'aria-label': 'Open database ' + nameOf(page) },
+      nameOf(page), svg('arrow-up-right', 18)))
+}
+
+// Gecko skips anchors under contenteditable, even inside a read-only
+// object. Give their containers one keyboard stop and keep real hrefs for
+// pointer navigation, link copying and opening records in another tab.
+function linkedKeys(collection) {
+  const gecko = CSS.supports('-moz-appearance', 'none')
+  for (const link of collection.querySelectorAll('a[href]')) {
+    if (!gecko) { link.tabIndex = 0; continue }
+    const owner = link.parentElement
+    owner.tabIndex = 0
+    owner.dataset.linkFocus = ''
+    owner.setAttribute('aria-label', link.getAttribute('aria-label') || link.textContent)
+    link.tabIndex = -1
+    owner.onkeydown = event => {
+      if (event.target !== owner || event.key !== 'Enter' || event.isComposing || event.defaultPrevented) return
+      event.preventDefault()
+      if (event.metaKey || event.ctrlKey || event.shiftKey) window.open(link.href, '_blank', 'noopener')
+      else link.click()
+    }
+  }
+}
+
+// The index already has the names for a default linked table. Saved views
+// need the column types before they can filter, sort or group the records.
+function previewTable(app, id, page, settings) {
+  const tools = el('div', 'table-tools')
+  const root = el('div', 'collection', linkedTitle(id, page), tools)
+  let grid
+  if (settings.mode !== 'board' && !settings.filter && !settings.sort) {
+    const rows = app.index.children(id)
+    grid = nameTable(nameOf(page) + ' names', rows)
+    grid.tHead.rows[0].append(el('th', { scope: 'col' }, el('span', 'col-label', 'Properties')))
+    for (const row of [...grid.tBodies[0].rows]) row.append(el('td'))
+    if (!rows.length) grid.tBodies[0].append(el('tr', '', el('td', { colspan: 2, class: 'empty-table' }, 'No records')))
+    root.append(el('div', 'table-scroll', grid), el('div', 'add-record'))
+  }
+  linkedKeys(root)
+  return { root, grid, tools, page, index: app.index, settings }
+}
+
 export async function drawTable(app, host, id, inline = false) {
+  const previous = pending.get(host)?.preview
   const ticket = {}
   pending.set(host, ticket)
   const page = app.index.find(id)
   if (!page || !app.index.visible(id)) { redraw(host, el('div', 'missing', 'Database unavailable')); return }
+  if (inline && (!host.firstChild || previous)) {
+    const settings = viewFor(app, id)
+    let preview = previous
+    if (preview?.page !== page || preview.index !== app.index || preview.settings !== settings) {
+      preview = previewTable(app, id, page, settings)
+      host.replaceChildren(preview.root)
+    }
+    ticket.preview = preview
+    // Retry is about to leave the toolbar. Keep a keyboard user in this block.
+    if (preview.tools.contains(document.activeElement)) {
+      $('[data-link-focus],a', preview.root)?.focus({ preventScroll: true })
+    }
+    preview.root.setAttribute('aria-busy', 'true')
+    preview.tools.replaceChildren(el('span', { role: 'status', class: 'muted' }, 'Loading properties…'))
+  }
   let state
   try { state = await app.database(id) }
   catch (error) {
-    if (pending.get(host) === ticket && host.isConnected)
-      redraw(host, el('div', 'missing', error.message, action('Retry', () => drawTable(app, host, id, inline))))
+    if (pending.get(host) !== ticket || !host.isConnected) return
+    const retry = action('Retry', () => drawTable(app, host, id, inline))
+    if (ticket.preview && (!error.status || error.status >= 500)) {
+      ticket.preview.root.removeAttribute('aria-busy')
+      ticket.preview.tools.replaceChildren(el('span', { role: 'alert', class: 'muted' }, 'Properties unavailable.'), retry)
+    } else {
+      delete ticket.preview
+      redraw(host, el('div', 'missing', error.message, retry))
+    }
     return
   }
   if (!state || !host.isConnected || pending.get(host) !== ticket) return
@@ -444,13 +528,26 @@ export async function drawTable(app, host, id, inline = false) {
   const choices = state.fields.filter(c => isChoice(c.type))
   const group = choices.find(c => c.id === settings.group) || choices[0]
   const rows = rowsFor(app, id, state)
+  const toolbar = controls(app, id, state, inline, settings, group)
+  const add = btn('plus', 'New record below', () => newRow(app, id, state), 'add-record', 'New record')
+  const preview = ticket.preview
+  delete ticket.preview
+  // Keep each link in the document, even between pointerdown and click.
+  if (preview?.grid && preview.index === app.index && preview.settings === settings) {
+    const { grid, root, tools } = preview
+    grid.setAttribute('aria-label', nameOf(state))
+    for (const cell of grid.querySelectorAll('tr > :nth-child(2)')) cell.remove()
+    fillColumns(app, id, state, rows, grid)
+    tools.replaceWith(toolbar)
+    root.lastElementChild.replaceWith(add)
+    root.dataset.database = id
+    root.removeAttribute('aria-busy')
+    return
+  }
   const body = el('div', { class: 'collection', 'data-database': id })
-  if (inline) body.append(el('h2', 'collection-title',
-    el('a', { href: pageUrl(id), 'aria-label': 'Open database ' + nameOf(state) },
-      nameOf(state), svg('arrow-up-right', 18))))
-  body.append(controls(app, id, state, inline, settings, group),
-    settings.mode === 'board' ? board(app, id, state, rows, group) : table(app, id, state, rows),
-    btn('plus', 'New record below', () => newRow(app, id, state), 'add-record', 'New record'))
+  if (inline) body.append(linkedTitle(id, state))
+  body.append(toolbar, settings.mode === 'board' ? board(app, id, state, rows, group) : table(app, id, state, rows), add)
+  if (inline) linkedKeys(body)
   redraw(host, body)
 }
 

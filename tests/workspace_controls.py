@@ -19,6 +19,86 @@ def closed(trigger, kind):
     assert trigger.get_attribute('aria-controls') is None
 
 
+def linked_loading(page, origin):
+    """Hold the real property response while the user opens Studio home."""
+    url = '**/api/pages/projects'
+    held = []
+    page.route(url, held.append, times=2)
+    with page.expect_request(url):
+        page.goto(origin + '/p/home')
+    title(page, 'Studio home')
+    names = table(page, 'Projects names')
+    expect(names.get_by_role('link')).to_have_count(4)
+    expect(names.get_by_role('button')).to_have_count(0)
+    block = page.locator('.b-database')
+    desktop = page.viewport_size
+
+    def positions():
+        result = []
+        for viewport in [{'width': 320, 'height': 680}, {'width': 390, 'height': 844}, desktop]:
+            page.set_viewport_size(viewport)
+            result.append(block.evaluate("""async node => {
+              await document.fonts.ready
+              const top = node.nextElementSibling.getBoundingClientRect().top
+              return Math.round(top - node.getBoundingClientRect().top)
+            }"""))
+            assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        return result
+
+    before = positions()
+    held.pop().fulfill(status=503, json={'error': 'Try again later'})
+    expect(block.get_by_role('alert')).to_contain_text('Properties unavailable')
+    expect(names.get_by_role('link')).to_have_count(4)
+    assert positions() == before
+    with page.expect_request(url):
+        button(block, 'Retry').press('Enter')
+    expect(block.get_by_role('status')).to_have_text('Loading properties…')
+    # Follow the actual tab order, including non-editable objects in Firefox.
+    focused = block.locator(':focus')
+    expect(focused).to_have_attribute('aria-label', 'Open database Projects')
+    for key, label in [('Tab', HARBOUR), ('Tab', 'Cove packaging'), ('Shift+Tab', HARBOUR)]:
+        page.keyboard.press(key)
+        expect(focused).to_have_attribute('aria-label', 'Open ' + label)
+    held.pop().continue_()
+    expect(status_button(page, 'In progress')).to_be_visible()
+    expect(table(page).get_by_role('link')).to_have_count(4)
+    expect(block.get_by_role('status')).to_have_count(0)
+    assert positions() == before
+    expect(focused).to_have_attribute('aria-label', 'Open ' + HARBOUR)
+    page.keyboard.press('Enter')
+    title(page, HARBOUR)
+    # A press must still land if the response arrives between down and up.
+    page.route(url, held.append, times=1)
+    with page.expect_request(url):
+        page.goto(origin + '/p/home')
+    title(page, 'Studio home')
+    names.get_by_role('link', name='Open ' + HARBOUR).hover()
+    page.mouse.down()
+    try:
+        held.pop().continue_()
+        expect(status_button(page, 'In progress')).to_be_visible()
+    finally:
+        page.mouse.up()
+    title(page, HARBOUR)
+    page.goto(origin + '/p/home')
+    title(page, 'Studio home')
+    # A saved filter must never briefly reveal the other names on reload.
+    button(page, 'Filter').click()
+    page.get_by_label('Filter value', exact=True).fill('Cove')
+    button(page, 'Apply').click()
+    expect(table(page).get_by_role('link')).to_have_text(['Cove packaging'])
+    page.route(url, held.append, times=1)
+    with page.expect_request(url):
+        page.reload()
+    expect(block.get_by_role('status')).to_have_text('Loading properties…')
+    expect(block.get_by_role('link')).to_have_count(1)
+    expect(block.get_by_role('link', name='Open database Projects')).to_be_visible()
+    held.pop().continue_()
+    expect(table(page).get_by_role('link')).to_have_text(['Cove packaging'])
+    button(page, 'Remove filter').click()
+    expect(table(page).get_by_role('link')).to_have_count(4)
+
+
 def commands(page):
     trigger = button(page, 'Sort')
     trigger.focus()
@@ -366,9 +446,7 @@ def check(browser, origin):
         page = context.new_page()
         page.set_default_timeout(7500)
         page.on('pageerror', lambda exc: errors.append(str(exc)))
-        page.goto(origin + '/p/home')
-        title(page, 'Studio home')
-        expect(table(page).get_by_role('link')).to_have_count(4)
+        linked_loading(page, origin)
         commands(page)
         status(page)
         live_table(page, browser, origin, errors)

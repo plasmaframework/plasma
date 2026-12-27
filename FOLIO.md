@@ -41,6 +41,8 @@ In the generated project, `.blood.in` source templates become ordinary `.blood` 
 
 ### Shared controls
 
+The default linked table shows record names from the workspace index while it loads the properties. You can follow a name immediately. Editing waits for the property definitions. If the connection drops, choose **Retry**. A saved sort, filter or board waits for the definitions before showing any records.
+
 Open **Studio home** and focus **Sort**. Press ArrowDown to start at the first command or ArrowUp to start at the last. Type `o` to focus Owner. Enter applies the sort and Escape cancels. Both return focus to Sort. Tab moves to Database options and Shift+Tab returns to Sort. **Filter** opens a form where the text field keeps its normal editing keys.
 
 Focus a status and press either arrow to open the [select](CHOICES.md) at the current value. Move to another value and press Enter. Focus follows the same record and property when the table redraws, even if the sort order changes. Reload to check the saved value. Folio mounts each panel on demand. The trigger announces its popup type and expanded state between uses, and points to the panel with `aria-controls` while open.
