@@ -113,6 +113,10 @@ The request owns its staging paths through the handler and middleware unwind. Ne
 
 Metadata and payload share a private file. Encoded metadata is limited to 64 KiB. A later open rechecks metadata, but equal metadata does not identify a unique revision. Coordinate concurrent edits to the same key in the application. There is no multi-object transaction, crash-durability guarantee or snapshot across list calls. Listing scans directory entries.
 
+## Choose object storage
+
+Use [the optional S3 package](S3.md) for a trusted development bucket. `Store.put` accepts the same buffered or staged `plasma.Upload`, with a server-selected key and the request cancellation check. Choose the filesystem or object storage at the application boundary.
+
 ## Scope and verification
 
 The opt-in listener uses one HTTP/1 request per connection and buffered responses. It queues at most one additional socket per worker and attempts a 503 when full. Use the existing streaming response server for response producers and live event channels. Direct HTTP, cooperative cancellation and a trusted private filesystem are assumed. A peer that half-closes its socket can be treated as disconnected. TLS termination and proxy-origin configuration require separate integration.

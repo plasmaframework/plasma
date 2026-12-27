@@ -2,7 +2,8 @@ namespace plasmac
 
 const HELP: str = """
   plasma -v, --version                   Print the Plasma version
-  plasma new DIR [--client] [--sqlite]   Create an app with optional HTTP client and SQLite
+  plasma new DIR [--client] [--sqlite] [--s3]
+                                         Create an app with optional HTTP, SQLite and S3
   plasma new DIR --albums                Create a server-rendered SQLite album editor
   plasma new DIR --stream                Stream a ferry board and CSV download
   plasma new DIR --uploads               Inspect multipart file uploads
@@ -26,7 +27,7 @@ fn parse_lesson(text: str, limit: u64 = 7) -> Result<u64, str> {
 }
 
 fn new_starter(args: Vec<str>) -> Result<Starter, str> {
-    let usage = "Usage · plasma new DIR [--client] [--sqlite] or plasma new DIR --albums or --stream or --uploads or --workspace or --weather [--lesson N] or --airspace [--lesson N]"
+    let usage = "Usage · plasma new DIR [--client] [--sqlite] [--s3] or plasma new DIR --albums or --stream or --uploads or --workspace or --weather [--lesson N] or --airspace [--lesson N]"
     if args.len() == 3 && args[2] == "--workspace" {
         return .Ok(Starter { lesson: 0, client: false, sqlite: true, example: .Workspace })
     }
@@ -53,6 +54,7 @@ fn new_starter(args: Vec<str>) -> Result<Starter, str> {
     for i in 2..args.len() {
         if args[i] == "--client" && !plan.client { plan.client = true }
         else if args[i] == "--sqlite" && !plan.sqlite { plan.sqlite = true }
+        else if args[i] == "--s3" && !plan.s3 { plan.s3 = true }
         else { return .Err(usage) }
     }
     .Ok(plan)

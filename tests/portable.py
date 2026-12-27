@@ -20,6 +20,10 @@ def variants():
     yield 'client', ['--client']
     yield 'sqlite', ['--sqlite']
     yield 'both', ['--sqlite', '--client']
+    yield 's3', ['--s3']
+    yield 's3-client', ['--s3', '--client']
+    yield 's3-sqlite', ['--sqlite', '--s3']
+    yield 's3-all', ['--client', '--s3', '--sqlite']
     for example in ('albums', 'stream', 'uploads', 'workspace'):
         yield example, ['--' + example]
     for example, last in (('weather', 7), ('airspace', 8)):
@@ -54,7 +58,7 @@ def common(project, version, members):
         same(project, path, ROOT / path)
     for path in ('.agents/skills', 'licenses/blood', 'runtime'):
         assert inventory(project / path) == inventory(ROOT / path) != {}, path
-    for path in ('client', 'sqlite'):
+    for path in ('client', 'sqlite', 's3'):
         if path in members:
             assert inventory(project / path) == inventory(ROOT / path) != {}, path
         else:
@@ -63,10 +67,15 @@ def common(project, version, members):
     workspace = re.sub(r'members: \[.*?\]', 'members: ' + json.dumps(members), source_workspace)
     assert (project / 'workspace.blood').read_text() == workspace, project.name
     assert sorted(p.parent.name for p in project.glob('*/package.blood')) == sorted(members)
-    if 'sqlite' in members:
-        same(project, 'package.lock', ROOT / 'package.lock')
-    else:
-        assert 'name: "bsqlite"' not in (project / 'package.lock').read_text()
+    lock = (ROOT / 'package.lock').read_text()
+    for package, dependency in (('sqlite', 'bsqlite'), ('s3', 'xml')):
+        if package not in members:
+            pin = r'    LockedDep \{\n      name: "' + dependency + r'"\n.*?\n    \}\n'
+            lock, n = re.subn(pin, '', lock, flags=re.DOTALL)
+            assert n == 1
+    assert (project / 'package.lock').read_text() == lock
+    entry = (project / members[-1] / 'package.blood').read_text()
+    assert ('"plasma.s3"' in entry) == ('s3' in members)
 
 
 def sky(project, lesson, guides):
@@ -179,7 +188,7 @@ def check(cli, guides, root):
         assert json.loads((project / 'plasma.json').read_bytes()) == {
             'entry': module + '.main', 'binary': binary, 'lesson': lesson
         }
-        members = ['runtime'] + (['client'] if client else []) + (['sqlite'] if sqlite else []) + [module]
+        members = ['runtime'] + (['client'] if client else []) + (['sqlite'] if sqlite else []) + (['s3'] if '--s3' in args else []) + [module]
         common(project, version, members)
         files = inventory(project)
         combined.update({name + '/' + n: digest for n, digest in files.items()})
@@ -189,9 +198,10 @@ def check(cli, guides, root):
         assert inventory(default) == inventory(root / f'{example}{last}')
         for args in (['--lesson', '0'], ['--lesson', str(last + 1)], ['--client']):
             reject('--' + example, *args)
-    for flag in ('--client', '--sqlite', '--weather', '--airspace', '--albums', '--stream', '--uploads', '--workspace'):
+    for flag in ('--client', '--sqlite', '--s3', '--weather', '--airspace', '--albums', '--stream', '--uploads', '--workspace'):
         reject('--workspace', flag)
         reject(flag, '--workspace')
+    reject('--s3', '--s3')
     reject('--workspace', '--lesson', '1')
     print(len(list(variants())), 'variants,', len(combined), 'files')
     print('Generated inventory SHA-256', sha256(json.dumps(combined, sort_keys=True).encode()).hexdigest())

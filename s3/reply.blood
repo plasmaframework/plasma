@@ -1,0 +1,134 @@
+namespace plasma.s3
+
+// S3 can send an Error document after a successful HTTP status. Check the
+// whole envelope before returning keys, starting parts or acknowledging a write.
+struct Listed {
+    key: str = "",
+    size: Option<u64> = .None,
+    modified: Option<i64> = .None,
+}
+
+struct S3Reply {
+    upload_id: Option<str> = .None,
+    etag: Option<str> = .None,
+    cursor: Option<str> = .None,
+    truncated: Option<bool> = .None,
+    objects: Vec<Listed> = [],
+}
+
+priv struct Tag { qualified: str, local: str }
+
+priv fn s3_scalar(stack: [Tag]) -> bool {
+    if stack.len == 3 {
+        return stack[1].local == "Contents" &&
+            (stack[2].local == "Key" || stack[2].local == "Size" || stack[2].local == "LastModified")
+    }
+    if stack.len != 2 { return false }
+    match stack[1].local {
+        "UploadId" | "ETag" | "NextContinuationToken" | "IsTruncated" => true,
+        _ => false,
+    }
+}
+
+priv fn s3_field(mut result: S3Reply, tag: str, raw: str) -> Result<(), Error> {
+    if raw.is_empty() || raw.len() > 8192 { return .Err(.InvalidReply) }
+    match tag {
+        "UploadId" if result.upload_id.is_none() => result.upload_id = .Some(raw.clone()),
+        "ETag" if result.etag.is_none() => result.etag = .Some(raw.clone()),
+        "NextContinuationToken" if result.cursor.is_none() => result.cursor = .Some(raw.clone()),
+        "IsTruncated" if result.truncated.is_none() && (raw == "true" || raw == "false") =>
+            result.truncated = .Some(raw == "true"),
+        "Size" | "Key" | "LastModified" if !result.objects.is_empty() => {
+            let i = result.objects.len() - 1
+            if tag == "Size" {
+                if result.objects[i].size.is_some() { return .Err(.InvalidReply) }
+                let number: Option<u64> = try std.num.parse_u64(raw)
+                if number.is_none() { return .Err(.InvalidReply) }
+                result.objects[i].size = number
+                return .Ok(())
+            }
+            if tag == "LastModified" {
+                if result.objects[i].modified.is_some() { return .Err(.InvalidReply) }
+                let time = std.time.parse_rfc3339(raw) catch { _ => return .Err(.InvalidReply) }
+                result.objects[i].modified = .Some(time.ns / 1_000_000)
+                return .Ok(())
+            }
+            if !result.objects[i].key.is_empty() { return .Err(.InvalidReply) }
+            // MinIO uses '+' for spaces and %2B for a literal plus.
+            let key = ""
+            std.enc.push_percent_decode_form(mut key, raw) catch { _ => return .Err(.InvalidReply) }
+            if s3_key(key).is_err() { return .Err(.InvalidReply) }
+            result.objects[i].key = move key
+        },
+        _ => return .Err(.InvalidReply),
+    }
+    .Ok(())
+}
+
+fn s3_reply(bytes: [u8], root: str) -> Result<S3Reply, Error> {
+    let scan = xml.Scanner.with_options(xml.Options {
+        max_token_bytes: 65536, max_buffer_bytes: 4_194_304, max_attributes: 32,
+    })
+    scan.try_push(bytes) catch { _ => return .Err(.InvalidReply) }
+    scan.finish()
+    let stack: Vec<Tag> = []
+    let started = false
+    let result = S3Reply {}
+    let text = ""
+    loop {
+        let step = scan.next() catch { _ => return .Err(.InvalidReply) }
+        if step is .Eof { break }
+        let .Token { token } = step else { return .Err(.InvalidReply) }
+        let input = scan.buffer()
+        match token.kind {
+            .StartTag | .EmptyTag => {
+                let name = std.text.from_utf8_lossy(token.local(input))
+                let qualified = std.text.from_utf8_lossy(token.qualified(input))
+                if name == "Error" { return .Err(.Completion) }
+                if stack.len() >= 16 || qualified.len() > 128 || s3_scalar(stack.view_of()) { return .Err(.InvalidReply) }
+                if stack.is_empty() {
+                    if started || name != root || token.kind is .EmptyTag { return .Err(.InvalidReply) }
+                    started = true
+                }
+                if stack.len() == 1 && name == "Contents" {
+                    if token.kind is .EmptyTag { return .Err(.InvalidReply) }
+                    if result.objects.len() >= 1000 { return .Err(.InvalidReply) }
+                    result.objects.push(Listed {})
+                }
+                stack.push(Tag { qualified: move qualified, local: move name })
+                if token.kind is .EmptyTag {
+                    if s3_scalar(stack.view_of()) { return .Err(.InvalidReply) }
+                    stack.truncate(stack.len() - 1)
+                }
+            },
+            .EndTag => {
+                let scalar = s3_scalar(stack.view_of())
+                let .Ok(tag) = (try stack.pop()) else { return .Err(.InvalidReply) }
+                if tag.qualified != std.text.from_utf8_lossy(token.qualified(input)) { return .Err(.InvalidReply) }
+                let name = tag.local
+                if name == "Contents" && stack.len() == 1 && result.objects[result.objects.len() - 1].key.is_empty() {
+                    return .Err(.InvalidReply)
+                }
+                if scalar {
+                    s3_field(mut result, name, text)?
+                    text = ""
+                }
+            },
+            .Text | .Cdata => {
+                let part = token.content(input)
+                if s3_scalar(stack.view_of()) {
+                    if text.len() + part.len > 8192 { return .Err(.InvalidReply) }
+                    if token.kind is .Cdata { text.push(std.text.from_utf8_lossy(part)) }
+                    else { text.push(xml.decode(part)) }
+                } else if stack.len() <= 1 && !std.text.from_utf8_lossy(part).trim().is_empty() {
+                    return .Err(.InvalidReply)
+                }
+            },
+            .Comment => (),
+            .Pi if !started => (),
+            _ => return .Err(.InvalidReply),
+        }
+    }
+    if !started || !stack.is_empty() { return .Err(.InvalidReply) }
+    .Ok(move result)
+}

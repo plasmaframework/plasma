@@ -22,7 +22,7 @@ priv fn dev_sources(app: str) -> Vec<SourceStamp> needs { std.sys.Fs } fails { s
     for path in ["workspace.blood", "package.lock"] {
         if std.sys.Fs.exists(path)? { record_source(mut files, path)? }
     }
-    let dirs: Vec<str> = ["runtime", "client", "sqlite", app.clone()]
+    let dirs: Vec<str> = ["runtime", "client", "sqlite", "s3", app.clone()]
     while (try dirs.pop()) is .Ok(dir) {
         if !std.sys.Fs.exists(dir)? { continue }
         if !(std.sys.Fs.stat(dir)?.kind is .Dir) { continue }

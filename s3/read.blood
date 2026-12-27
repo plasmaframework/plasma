@@ -1,0 +1,181 @@
+namespace plasma.s3
+
+pub struct File {
+    pub metadata: plasma.StoredMetadata,
+    pub bytes: Vec<u8>,
+}
+
+pub struct Keys {
+    pub keys: Vec<str> = [],
+    pub cursor: Option<str> = .None,
+}
+
+priv fn s3_length(headers: http.ClientHeaders) -> Result<Option<u64>, Error> {
+    let .Some(length) = headers.get("content-length") else { return .Ok(.None) }
+    let size: Option<u64> = try std.num.parse_u64(length)
+    if size.is_none() { return .Err(.InvalidReply) }
+    .Ok(size)
+}
+
+priv fn s3_meta(key: str, headers: http.ClientHeaders, size: u64,
+                listed: Option<i64> = .None) -> plasma.StoredMetadata {
+    let raw = headers.get("x-amz-meta-file-name") ?? ""
+    let name = ""
+    if !raw.is_empty() {
+        std.enc.push_percent_decode(mut name, raw) catch { std.Malformed { .. } => name = raw.clone() }
+    }
+    if name.is_empty() {
+        let i = key.rfind("/") ?? key.len()
+        let start = if i + 1 < key.len() { i + 1 } else { 0 }
+        name = key[start..].clone()
+    }
+    let custom: Option<i64> = try std.num.parse_i64(headers.get("x-amz-meta-file-last-modified") ?? "")
+    let date = http.parse_date(headers.get("last-modified") ?? "")
+    let time = custom ?? listed ?? if date is .Some(t) { t.ns / 1_000_000 } else { 0 }
+    plasma.StoredMetadata {
+        key: key.clone(), name: move name, size, media_type: headers.get("content-type") ?? "", last_modified: time,
+    }
+}
+
+pub fn Store.head(store: Store, key: str) -> Result<Option<plasma.StoredMetadata>, Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    s3_key(key)?
+    let reply = s3_send(store, S3Call { method: .Head, key: key.clone() })?
+    if reply.status == 404 { return .Ok(.None) }
+    if reply.status != 200 { return .Err(.Status(reply.status)) }
+    let .Some(size) = s3_length(reply.headers)? else { return .Err(.InvalidReply) }
+    .Ok(.Some(s3_meta(key, reply.headers, size)))
+}
+
+pub fn Store.has(store: Store, key: str) -> Result<bool, Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    s3_key(key)?
+    let reply = s3_send(store, S3Call { method: .Head, key: key.clone() })?
+    if reply.status == 404 { return .Ok(false) }
+    if !reply.is_ok() { return .Err(.Status(reply.status)) }
+    .Ok(true)
+}
+
+/// Bounded convenience read. Use download for multi-part or unknown-size objects.
+pub fn Store.get(store: Store, key: str) -> Result<Option<File>, Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    s3_key(key)?
+    // Reserve a small independent error envelope, even for a one-byte read cap.
+    let cap = std.num.max<u64>(65536, store.options.max_get_bytes)
+    let reply = s3_send(store, S3Call { method: .Get, key: key.clone(), max_reply: cap })?
+    if reply.status == 404 { return .Ok(.None) }
+    if reply.status != 200 { return .Err(.Status(reply.status)) }
+    let size = reply.body.len()
+    if size > store.options.max_get_bytes { return .Err(.TooLarge) }
+    if s3_length(reply.headers)? is .Some(n) && n != size { return .Err(.InvalidReply) }
+    let metadata = s3_meta(key, reply.headers, size)
+    metadata.media_type = metadata.media_type.ascii_lower_str()
+    .Ok(.Some(File { metadata: move metadata, bytes: move reply.body }))
+}
+
+/// Deliver at most 64 KiB per callback. Returning false closes the body.
+/// A failed read can leave a prefix in the caller's sink. Publish only on success.
+pub fn Store.download(store: Store, key: str, limit: u64, consume: |[u8]| -> bool)
+    -> Result<Option<plasma.StoredMetadata>, Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    s3_key(key)?
+    let call = S3Call { method: .Get, key: key.clone(), max_reply: std.num.max<u64>(limit, 65536) }
+    let request = s3_request(store, move call, std.sys.Clock.wall())?
+    let policy = s3_transport(store)
+    let config = http.ClientReactorConfig {
+        allow_http: policy.allow_http, allow_private_ips: policy.allow_private_ips,
+        max_idle_per_host: 0, max_idle_total: 0,
+    }
+    provide { http.DnsLookup, http.Client.Reactor(config) } {
+        let opened = http.Client.open(request) catch {
+            http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => return .Err(.TooLarge),
+            _ => return .Err(.Transport),
+        }
+        let (status, headers, body) = http.OpenedResponse.into_parts(move opened)
+        defer http.Client.close_body_quiet(move body)
+        if status == 404 { return .Ok(.None) }
+        if status != 200 { return .Err(.Status(status)) }
+        let size = s3_length(headers)?
+        if size is .Some(n) && n > limit { return .Err(.TooLarge) }
+        let seen = 0u64
+        loop {
+            let chunk = http.Client.read_body(mut body, 65536) catch {
+                http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => return .Err(.TooLarge),
+                _ => return .Err(.Transport),
+            }
+            if chunk.data.len() > limit - seen { return .Err(.TooLarge) }
+            if size is .Some(n) && chunk.data.len() > n - seen { return .Err(.InvalidReply) }
+            seen += chunk.data.len()
+            if !chunk.data.is_empty() && !consume(chunk.data.view_of()) { return .Err(.Cancelled) }
+            if chunk.done { break }
+            if chunk.data.is_empty() { return .Err(.InvalidReply) }
+        }
+        if size is .Some(n) && seen != n { return .Err(.InvalidReply) }
+        let metadata = s3_meta(key, headers, seen)
+        metadata.media_type = metadata.media_type.ascii_lower_str()
+        .Ok(.Some(move metadata))
+    }
+}
+
+/// Delete is idempotent. Success does not indicate whether a key existed.
+pub fn Store.remove(store: Store, key: str) -> Result<(), Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    s3_key(key)?
+    let reply = s3_send(store, S3Call { method: .Delete, key: key.clone() })?
+    if !reply.is_ok() && reply.status != 404 { return .Err(.Status(reply.status)) }
+    .Ok(())
+}
+
+priv fn s3_page(store: Store, prefix: str, limit: u64, cursor: Option<str>)
+    -> Result<S3Reply, Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    if limit == 0 { return .Ok(S3Reply {}) }
+    if limit > 1000 || prefix.len() > 1024 { return .Err(.InvalidPage) }
+    let query = ""
+    if cursor is .Some(token) {
+        if token.is_empty() || token.len() > 8192 { return .Err(.InvalidPage) }
+        query.push("continuation-token=${s3_quote(token)}&")
+    }
+    query.push("encoding-type=url&list-type=2&max-keys=$limit")
+    if !prefix.is_empty() { query.push("&prefix=${s3_quote(prefix)}") }
+    let reply = s3_send(store, S3Call { method: .Get, query: move query, max_reply: 4_194_304 })?
+    if reply.status != 200 { return .Err(.Status(reply.status)) }
+    let page = s3_reply(reply.body.view_of(), "ListBucketResult")?
+    if page.objects.len() > limit || page.truncated != .Some(page.cursor.is_some()) ||
+        (page.cursor.is_some() && (page.cursor == cursor || page.objects.is_empty())) {
+        return .Err(.InvalidReply)
+    }
+    for obj in page.objects {
+        if !obj.key.starts_with(prefix) { return .Err(.InvalidReply) }
+    }
+    .Ok(move page)
+}
+
+/// One ListObjectsV2 request. Pass the opaque cursor back with the same prefix.
+pub fn Store.list_keys(store: Store, prefix: str = "", limit: u64 = 32, cursor: Option<str> = .None)
+    -> Result<Keys, Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let page = s3_page(store, prefix, limit, cursor)?
+    let keys: Vec<str> = []
+    for obj in page.objects { keys.push(obj.key.clone()) }
+    .Ok(Keys { keys: move keys, cursor: move page.cursor })
+}
+
+/// A metadata page requires one additional HEAD per object. Preserve LIST facts on a concurrent delete.
+pub fn Store.list(store: Store, prefix: str = "", limit: u64 = 32, cursor: Option<str> = .None)
+    -> Result<plasma.FilePage, Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let page = s3_page(store, prefix, limit, cursor)?
+    let files: Vec<plasma.StoredMetadata> = []
+    for item in page.objects {
+        let reply = s3_send(store, S3Call { method: .Head, key: item.key.clone() })?
+        if reply.status == 404 {
+            files.push(s3_meta(item.key, http.ClientHeaders.new(), item.size ?? 0, item.modified))
+        } else {
+            if reply.status != 200 { return .Err(.Status(reply.status)) }
+            let size = s3_length(reply.headers)? ?? item.size ?? 0
+            files.push(s3_meta(item.key, reply.headers, size, item.modified))
+        }
+    }
+    .Ok(plasma.FilePage { files: move files, cursor: move page.cursor })
+}

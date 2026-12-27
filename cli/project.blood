@@ -17,13 +17,14 @@ fn project(lesson: u64) -> Project {
 @derive(std.Eq, Copy)
 enum Example { Default, Albums, Stream, Uploads, Airspace, Workspace }
 
-/// The generic starter can opt into either package. Cirrus introduces each
+/// The generic starter can select independent packages. Cirrus introduces each
 /// dependency at the lesson that first needs it.
 @derive(std.Eq, Copy)
 struct Starter {
     lesson: u64,
     client: bool,
     sqlite: bool,
+    s3: bool = false,
     example: Example = .Default,
 }
 
@@ -108,6 +109,8 @@ fn inputs() -> Vec<str> {
         "runtime/multipart.blood", "runtime/uploads.blood", "runtime/uploads_tests.blood",
         "runtime/upload_stream.blood", "runtime/upload_stream_tests.blood", "runtime/upload_server.blood",
         "runtime/file_store.blood", "runtime/file_store_tests.blood",
+        "s3/package.blood", "s3/request.blood", "s3/reply.blood",
+        "s3/read.blood", "s3/write.blood", "s3/s3_tests.blood",
         "client/package.blood", "client/client.blood", "client/transport.blood",
         "client/fake.blood", "client/client_tests.blood",
         "sqlite/package.blood", "sqlite/database.blood", "sqlite/value.blood",
@@ -230,6 +233,7 @@ fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std
     workspace.push("members: [\"runtime\", ")
     if plan.client { workspace.push("\"client\", ") }
     if plan.sqlite { workspace.push("\"sqlite\", ") }
+    if plan.s3 { workspace.push("\"s3\", ") }
     workspace.push("\"$app\"")
     workspace.push(source_workspace[end..])
     add_text(mut files, "workspace.blood", workspace)
@@ -243,6 +247,10 @@ fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std
         if !plan.sqlite && line.contains("\"plasma.sqlite\"") { continue }
         manifest.push(line)
         manifest.push("\n")
+        if plan.s3 && line.contains("\"plasma\"") {
+            manifest.push(line.replace("\"plasma\"", "\"plasma.s3\""))
+            manifest.push("\n")
+        }
     }
     add_text(mut files, "$app/package.blood", manifest.replace("cirrus", app))
     .Ok(())
@@ -257,16 +265,18 @@ fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
     for path in inputs() {
         if path.starts_with("runtime/") || path.starts_with("licenses/") ||
             path == ".gitattributes" || path == ".gitignore" ||
-            (plan.client && path.starts_with("client/")) || (plan.sqlite && path.starts_with("sqlite/")) {
+            (plan.client && path.starts_with("client/")) || (plan.sqlite && path.starts_with("sqlite/")) ||
+            (plan.s3 && path.starts_with("s3/")) {
             include(mut files, path, path)?
         }
     }
     guidance(mut files, true)?
     manifests(mut files, plan)?
     let lock = text_input("package.lock")?
-    if !plan.sqlite {
-        // The HTTP server still needs the HTTP pin, even without a client.
-        let start = lock.find("    LockedDep {\n      name: \"bsqlite\"") ?? { return .Err("Missing bsqlite pin") }
+    // Only the optional packages pull in bsqlite and the XML scanner.
+    for (name, keep) in [("bsqlite", plan.sqlite), ("xml", plan.s3)] {
+        if keep { continue }
+        let start = lock.find("    LockedDep {\n      name: \"$name\"") ?? { return .Err("Missing $name pin") }
         let end = lock.find_from("\n    }\n", start) ?? { return .Err("Invalid package lock") }
         let before = lock[0..start].clone()
         before.push(lock[end + 7..])

@@ -1,0 +1,29 @@
+/// Inspect the first ten keys under one prefix without changing the bucket.
+namespace app
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let options = plasma.s3.Options {
+            endpoint: std.sys.Env.var("S3_ENDPOINT") ?? "",
+            bucket: std.sys.Env.var("S3_BUCKET") ?? "",
+            region_name: std.sys.Env.var("S3_REGION") ?? "",
+            access_key_id: std.sys.Env.var("S3_ACCESS_KEY_ID") ?? "",
+            secret_access_key: std.sys.Env.var("S3_SECRET_ACCESS_KEY") ?? "",
+            session_token: std.sys.Env.var("S3_SESSION_TOKEN") ?? "",
+            allow_loopback_http: (std.sys.Env.var("S3_LOCAL") ?? "") == "1",
+        }
+        let .Ok(bucket) = plasma.s3.Store.open(options) else {
+            std.sys.Stdio.eprintln("Check the endpoint, region, bucket and credentials")
+            return 2
+        }
+        let prefix = std.sys.Env.var("S3_PREFIX") ?? ""
+        let page = match bucket.list_keys(prefix, 10) {
+            .Ok(keys) => move keys,
+            .Err(e) => { std.sys.Stdio.eprintln("Could not read keys ($e)"); return 1 },
+        }
+        std.sys.Stdio.write_out("${std.json.encode(page.keys)}\n") catch {
+            _ => { std.sys.Stdio.eprintln("Could not write keys"); return 1 },
+        }
+        0
+    }
+}

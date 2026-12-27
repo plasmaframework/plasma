@@ -1,16 +1,17 @@
 ---
 name: plasma-data
-description: Use the optional Plasma HTTP client and SQLite packages in Blood apps, including deterministic tests, bound queries and transactional writes.
+description: Use the optional Plasma HTTP, SQLite and S3 packages in Blood apps, including deterministic tests, bound queries and transactional writes.
 license: MIT
 ---
 
 # Work with Plasma data packages
 
-Check the entry package’s `package.blood`, `workspace.blood` and `package.lock`. New projects can request `--client` and `--sqlite` separately. For an existing app missing a package, generate a disposable starter with the same CLI and compare its dependency, capability grants and lockfile. Preserve any existing Git pins and local changes.
+Check the entry package’s `package.blood`, `workspace.blood` and `package.lock`. New projects can combine `--client`, `--sqlite` and `--s3`. For an existing app missing a package, generate a disposable starter with the same CLI and compare its dependency, capability grants and lockfile. Preserve any existing Git pins and local changes.
 
 ## Pick the relevant boundary
 
 - For HTTP, provide `plasma.client.Live` at the app boundary. Build a `plasma.client.Request`, set reasonable `timeout_ms` and `max_response_bytes`, then call `plasma.client.fetch`. Handle transport errors separately from unsuccessful HTTP responses. Check `reply.ok()` before decoding.
+- For object storage, configure `plasma.s3.Store.open` with a fixed endpoint, signing region, bucket and development credentials. Allow plain HTTP only for an explicit loopback fixture. Pass a server-selected key, the `plasma.Upload` and the cancellation callback to `store.put`. Bound reads with `max_get_bytes` or `store.download`. Test a cancelled replacement and an empty object on a disposable bucket.
 - For SQLite, open a private path outside public assets. Bind values with `?` placeholders and `plasma.sqlite.Value` variants. Use `execute`, `one` or `query`. Close the linear connection exactly once. A transaction callback commits on `.Ok` and rolls back on `.Err`. Check the affected row count when matching a version for an edit.
 
 After migrating, inspect the table again with `db.inspect_table(name)`. For one row, use `db.create(table, values)`, `db.update_by_key(table, key, changes)` or `db.delete_by_key(table, key)`. Use the complete declared primary key. With a composite key, pass a `plasma.sqlite.Key.Named` containing each field once. Keep authorisation and version checks in the transaction. A key identifies a row and says nothing about the caller. Creation and update return the statement row before any `AFTER` triggers. A missing update is an error. A missing delete returns `.Ok(false)`.

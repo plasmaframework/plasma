@@ -330,7 +330,7 @@ def lesson_example(cli, app, stage):
 
 
 def package_check(files, stage):
-    """The first four lessons omit exactly the SQLite pin. Check every other byte."""
+    """No lesson uses S3. The first four also omit SQLite. Check every other byte."""
     assert 'LICENSE' not in files
     assert files['AGENTS.md'] == (BLOOD / 'tutorial/AGENTS.md.in').read_bytes()
     skills = {
@@ -344,7 +344,13 @@ def package_check(files, stage):
     assert files['licenses/Plasma.txt'] == (BLOOD / 'LICENSE').read_bytes()
     for path in (BLOOD / 'licenses/blood').iterdir():
         assert files[path.relative_to(BLOOD).as_posix()] == path.read_bytes()
-    full_lock = (BLOOD / 'package.lock').read_bytes()
+    full_lock, xml_pins = re.subn(
+        rb'    LockedDep \{\n      name: "xml"\n.*?\n    \}\n', b'', (BLOOD / 'package.lock').read_bytes(), flags=re.S
+    )
+    assert xml_pins == 1
+    assert b'"s3"' not in files['workspace.blood']
+    assert b'"plasma.s3"' not in files['cirrus/package.blood']
+    assert not any(path.startswith('s3/') for path in files)
     http_lock, count = re.subn(
         rb'    LockedDep \{\n      name: "bsqlite"\n.*?\n    \}\n', b'', full_lock, flags=re.DOTALL
     )

@@ -133,7 +133,7 @@ Enter the new directory, run `blood pkg fetch`, then `plasma dev`.
 
 [Sleeve](https://github.com/plasmaframework/album-editor) is a separate Plasma application. Its [tutorial](https://github.com/plasmaframework/album-editor/blob/main/TUTORIAL.md) takes you through named routes, form validation, conflicting edits and a new endpoint. The UI works with or without JavaScript.
 
-### Add HTTP or SQLite
+### Add HTTP, SQLite or S3
 
 Choose the packages when you create an app. They work independently of the weather example.
 
@@ -141,7 +141,8 @@ Choose the packages when you create an app. They work independently of the weath
 | --- | --- |
 | `plasma new feed --client` | Buffered HTTPS requests, JSON decoding and a fake client |
 | `plasma new journal --sqlite` | Bound queries, transactions and savepoints |
-| `plasma new inventory --client --sqlite` | Both packages and their tests |
+| `plasma new inventory --client --sqlite` | HTTP and SQLite with their tests |
+| `plasma new cloud --s3` | [Object storage](S3.md), including multipart writes, bounded reads and listing by prefix |
 
 Use [the PostgreSQL workspace](POSTGRES.md) to try prepared queries, savepoints, primary keys and migration journals on a disposable server. It has its own lockfile and a runnable notebook example.
 
@@ -149,7 +150,7 @@ The SQLite starter includes [migrations](MIGRATIONS.md) and [schema inspection](
 
 [Create one row](KEY-WRITES.md#create-a-row) and use its complete declared key to [update or delete it](KEY-WRITES.md#change-or-remove-a-row). For an import, [insert several rows together](CREATE-MANY.md). To change a group, [filter the rows or select an ordered page](FILTERED-WRITES.md). For a shared document with an expected revision, use [document revisions](REVISIONS.md).
 
-[Authentication and request policies](AUTH.md) covers ordered sign-in methods, required routes, credential checks, cross-origin access and per-request script nonces. The generic `--sqlite` project includes a session adapter you can opt into.
+The [authentication and policy guide](AUTH.md) covers ordered sign-in methods, required routes, credential checks, cross-origin access and per-request script nonces. The generic `--sqlite` project includes a session adapter you can opt into.
 
 For a protected application, see [signed sessions and CSRF](SESSIONS.md). The guide covers login, secret rotation, expiry and logout in a generated SQLite project.
 

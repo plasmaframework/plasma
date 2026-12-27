@@ -16,7 +16,7 @@ Run the smallest test that demonstrates the change. Include a failure case. For 
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
 blood check
-blood lint runtime/ client/ sqlite/ cirrus/ cli/ site/host/ site/effect/
+blood lint runtime/ client/ sqlite/ s3/ cirrus/ cli/ site/host/ site/effect/
 blood test
 (cd tutorial && blood check && blood lint reader/ && blood test)
 blood run plasmac.main -- bundle
@@ -49,7 +49,7 @@ python -B tests/docs.py
 python -B tests/weather.py
 ```
 
-These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches all three Plasma packages from a temporary local Git repository and builds Cirrus as an external consumer. This checks the capability grants that Blood enforces across package boundaries. The portable check generates 23 variants with an empty PATH, checks both default projects and compares copied sources, licences, guides and assets against the checkout. Compare its inventory digest between platforms on the same revision. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The docs check runs five Blood examples from the framework guide. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
+These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches the three Plasma packages used by Cirrus from a temporary local Git repository and builds Cirrus as an external consumer. It also builds the bucket reader with the external S3 package and its runtime dependency. This checks the capability grants that Blood enforces across package boundaries. The portable check generates 27 variants with an empty PATH, checks both default projects and compares copied sources, licences, guides and assets against the checkout. Compare its inventory digest between platforms on the same revision. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The docs check runs five Blood examples from the framework guide. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
 
 To test a separate build on mobile and desktop in all three engines, use the same terminal.
 
@@ -129,6 +129,10 @@ python -B tools/render-airspace.py "$flight/sky/bin/airspace" still.jpg --frame 
 ```
 
 Each silent MP4 spans one UTC day in 1,800 frames at 30 fps. The landscape cut is 1920 × 1080 and the portrait cut is 1080 × 1920. The camera visits twelve regions. Each frame advances 48 seconds of the recording, independent of the time taken to render. Include the [data credits and licence](tutorial/airspace/data/README.md) with any shared copy.
+
+## Check S3
+
+Run `python -B tests/s3.py` with [a local MinIO executable](S3.md#reproduce-the-checks), the CLI from this source and the pinned development dependencies below. It creates two temporary buckets. It also runs the [read-only key example](examples/bucket/main.blood) in an app with HTTP, SQLite and S3 together.
 
 ## Check PostgreSQL
 

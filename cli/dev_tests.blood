@@ -65,9 +65,9 @@ test "dev detects same-length edits, file creation and deletion across app and r
     }
 }
 
-test "dev watches client and SQLite packages when present" {
+test "dev watches optional packages when present" {
     provide { std.sys.MemFs } {
-        for dir in ["client", "sqlite"] {
+        for dir in ["client", "sqlite", "s3"] {
             std.sys.Fs.make_dir_all(dir)?
             let before = dev_sources("cirrus")?
             std.sys.write_text("$dir/package.blood", "one")?

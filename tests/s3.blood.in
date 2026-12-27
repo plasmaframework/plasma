@@ -1,0 +1,134 @@
+/// Generated only by tests/s3.py. Bind to loopback and a fresh local MinIO.
+namespace app
+
+@derive(std.Json)
+struct Digest {
+    file: plasma.StoredMetadata,
+    hash: str,
+    chunks: u64 = 0,
+}
+
+@derive(std.Json)
+struct List {
+    files: Vec<plasma.StoredMetadata>,
+    cursor: Option<str>,
+}
+
+const TIME: i64 = 1712345678901
+
+struct Config {
+    endpoint: str,
+    fault: str,
+    access: str,
+    secret: str,
+}
+
+fn storage(cfg: Config, req: plasma.Request) -> Result<plasma.s3.Store, plasma.s3.Error> {
+    let test_fault = req.query("fault").is_some()
+    let endpoint = if test_fault { cfg.fault.clone() } else { cfg.endpoint.clone() }
+    if !endpoint.starts_with("http://127.0.0.1:") { return .Err(.Configuration) }
+    let bucket = if req.query("read_reference").is_some() { "plasma-oracle" } else { "plasma-native" }
+    let options = plasma.s3.Options {
+        endpoint: move endpoint, bucket: bucket.clone(), region_name: "us-east-1",
+        access_key_id: cfg.access.clone(),
+        secret_access_key: cfg.secret.clone(),
+        session_token: if test_fault { "test+session=" } else { "" },
+        allow_loopback_http: true, part_size: 5_242_880,
+        max_get_bytes: if req.query("bounded").is_some() { 5 } else { 8_388_608 },
+    }
+    plasma.s3.Store.open(options)
+}
+
+fn serve(cfg: Config, req: plasma.Request, cancelled: || -> bool) -> Result<plasma.Response, plasma.s3.Error>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
+            std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    let store = storage(cfg, req)?
+    let key = req.query("key") ?? ""
+    let method = req.route
+    if method == "upload" {
+        let .Some(file) = req.form.file("doc") else { return .Ok(plasma.text("missing file", 400)) }
+        if file.staged_path().is_none() || !file.bytes.is_empty() { return .Ok(plasma.text("expected staging", 500)) }
+        let stop = std.num.parse_u64(req.query("stop") ?? "") ?? 0
+        let checks = 0u64
+        let result = store.put(key, file, || -> bool {
+            checks += 1
+            checks == stop || cancelled()
+        }, .Some(TIME))?
+        return .Ok(plasma.json(result))
+    }
+    if method == "create" {
+        let file = plasma.Upload.from_bytes("doc", "early.txt", "text/plain", b"draft".to_vec())
+        return .Ok(plasma.json(store.put(key, file, cancelled, .Some(TIME))?))
+    }
+    if method == "list" {
+        let prefix = req.query("prefix") ?? ""
+        let n = std.num.parse_u64(req.query("limit") ?? "") ?? 2
+        let page = store.list(prefix, n, req.query("cursor"))?
+        return .Ok(plasma.json(List { files: move page.files, cursor: move page.cursor }))
+    }
+    if method == "get" {
+        let .Some(file) = store.get(key)? else { return .Ok(plasma.text("missing", 404)) }
+        let hash = std.enc.hex_32(std.crypto.sha256(file.bytes.view_of()))
+        return .Ok(plasma.json(Digest { file: move file.metadata, hash }))
+    }
+    if method == "read" {
+        let limit = std.num.parse_u64(req.query("limit") ?? "") ?? 8_388_608
+        let calls = 0u64
+        let state = std.crypto.Sha256.new()
+        let stop = req.query("stop").is_some()
+        let result = store.download(key, limit) { bytes =>
+            if bytes.len == 0 || bytes.len > 65536 { return false }
+            calls += 1
+            state.update(bytes)
+            !stop && !cancelled()
+        }?
+        let .Some(file) = result else { return .Ok(plasma.text("missing", 404)) }
+        let hash = std.enc.hex_32(state.finish())
+        return .Ok(plasma.json(Digest { file, hash, chunks: calls }))
+    }
+    if method == "delete" {
+        store.remove(key)?
+        return .Ok(plasma.text("removed"))
+    }
+    .Ok(plasma.json(store.has(key)?))
+}
+
+layer Bucket(move cfg: Config): plasma.WorkerApp
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random,
+            std.sys.TlsRoots, std.sys.Dns, std.tasks.Tasks } {
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        match serve(cfg, req, cancelled) {
+            .Ok(reply) => reply,
+            .Err(reason) => plasma.text("$reason", 502),
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, plasma.Pipeline.Empty } {
+        let .Ok(options) = plasma.ServerOptions.from_env() else { return 1 }
+        let router = plasma.Router.new()
+        router.add("POST", "/upload", "upload")
+        router.add("POST", "/create", "create")
+        router.add("DELETE", "/delete", "delete")
+        for name in ["list", "has", "get", "read"] {
+            router.add("GET", "/$name", name)
+        }
+        let route = plasma.UploadRoute {
+            action: "upload", directory: "staging", max_body: 9_000_000,
+            limits: plasma.UploadLimits { max_files: 1, max_parts: 1, max_file_size: 8_388_608 },
+        }
+        let cfg = Config {
+            endpoint: std.sys.Env.var("PLASMA_TEST_S3") ?? "",
+            fault: std.sys.Env.var("PLASMA_FAULT_S3") ?? "",
+            access: std.sys.Env.var("PLASMA_TEST_ACCESS") ?? "",
+            secret: std.sys.Env.var("PLASMA_TEST_SECRET") ?? "",
+        }
+        provide { Bucket(move cfg) } {
+            match plasma.serve_uploads(router, "Bucket", "127.0.0.1", options.port, route) {
+                .Ok(_) => 0,
+                .Err(_) => 1,
+            }
+        }
+    }
+}

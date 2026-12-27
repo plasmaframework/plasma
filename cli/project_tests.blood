@@ -118,6 +118,16 @@ test "a symlink cannot redirect a lesson write to a different file or directory"
     }
 }
 
+test "S3 is optional with HTTP and SQLite and cannot change example lessons" {
+    let combined = Starter { lesson: 0, client: true, sqlite: true, s3: true }
+    assert new_starter(["new", "demo", "--s3", "--sqlite", "--client"]) == .Ok(combined)
+    assert new_starter(["new", "demo", "--client", "--sqlite", "--s3"]) == .Ok(combined)
+    for flag in ["--s3", "--albums", "--stream", "--uploads", "--workspace", "--weather", "--airspace"] {
+        assert new_starter(["new", "demo", "--s3", flag.clone()]) is .Err(_)
+        assert new_starter(["new", "demo", flag.clone(), "--s3"]) is .Err(_)
+    }
+}
+
 test "the starter list covers the Blood runtime and weather sources exactly once" {
     provide { std.sys.SystemFs } {
         let list = inputs()
@@ -125,7 +135,7 @@ test "the starter list covers the Blood runtime and weather sources exactly once
             assert !list[i].contains("..") && !list[i].starts_with("/")
             for j in 0..i { assert list[i] != list[j] }
         }
-        for dir in ["cirrus", "runtime", "client", "sqlite"] {
+        for dir in ["cirrus", "runtime", "client", "sqlite", "s3"] {
             for f in std.sys.Fs.list(dir)? {
                 if f.name.ends_with(".blood") { assert list.contains("$dir/${f.name}") }
             }

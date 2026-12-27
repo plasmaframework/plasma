@@ -1,0 +1,75 @@
+namespace plasma.s3
+
+priv fn test_bucket() -> Options {
+    Options {
+        endpoint: "https://storage.example", bucket: "test.space", region_name: "us-east-1",
+        access_key_id: "only-for-tests", secret_access_key: "secret-for-tests",
+    }
+}
+
+test "S3 restricts credentials to the configured authority" {
+    let cfg = test_bucket()
+    assert Store.open(cfg).is_ok()
+    cfg.allow_loopback_http = true
+    cfg.endpoint = "http://127.0.0.1:32105"
+    assert Store.open(cfg).is_ok()
+    for endpoint in ["http://storage.example", "http://localhost:9000", "https://storage.example:443",
+                     "https://u@storage.example", "https://storage.example/", "https://storage.example?q=x",
+                     "https://storage.example#x", "https://storage.example:0", "https://storage.example\r\nHost: x"] {
+        cfg.endpoint = endpoint.clone()
+        assert Store.open(cfg).is_err()
+    }
+    cfg.allow_loopback_http = false
+    cfg.endpoint = "http://127.0.0.1:32105"
+    assert Store.open(cfg).is_err()
+    cfg.endpoint = "https://s3.example"
+    for bucket in ["", "ab", "a..b", "-name", "name-", "Bad", "192.168.1.23", "a/b", "a?b"] {
+        cfg.bucket = bucket.clone()
+        assert Store.open(cfg).is_err()
+    }
+    cfg.bucket = "test.space"
+    cfg.part_size = 5_242_879
+    assert Store.open(cfg).is_err()
+    cfg.part_size = 5_242_880
+    cfg.session_token = "a\nb"
+    assert Store.open(cfg).is_err()
+}
+
+test "S3 signs the exact UTF-8 key and token without normalising separators" {
+    for key in ["", ".", "folder/../name", "./x", "a/."] { assert s3_key(key).is_err() }
+    let cfg = test_bucket()
+    cfg.session_token = "opaque+value="
+    let .Ok(store) = Store.open(cfg) else { assert false; return }
+    let call = S3Call { method: .Get, key: "one//A +?#β!*'()~/a%2Fb/" }
+    let .Ok(request) = s3_request(store, move call, std.time.Timestamp { ns: 0 }) else { assert false; return }
+    assert request.url == "https://storage.example/test.space/one//A%20%2B%3F%23%CE%B2%21%2A%27%28%29~/a%252Fb/"
+    assert request.headers.get("x-amz-date") == .Some("19700101T000000Z")
+    assert request.headers.get("x-amz-security-token") == .Some("opaque+value=")
+    let auth = request.headers.get("authorization") ?? ""
+    assert auth.contains("19700101/us-east-1/s3/aws4_request")
+    assert auth.contains("host;x-amz-content-sha256;x-amz-date;x-amz-security-token, Signature=")
+    assert !auth.contains(cfg.secret_access_key)
+    assert !auth.contains(cfg.session_token)
+}
+
+test "S3 rejects incomplete, duplicate and embedded error replies" {
+    let ok = r#"<?xml version="1.0"?>
+      <ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+        <Contents><Key>dir%2Fa+%2B%20b</Key><ETag>x</ETag></Contents>
+        <IsTruncated>true</IsTruncated><NextContinuationToken>a+b&amp;z</NextContinuationToken>
+      </ListBucketResult>"#
+    let .Ok(page) = s3_reply(ok, "ListBucketResult") else { assert false; return }
+    assert page.objects.len() == 1 && page.objects[0].key == "dir/a + b"
+    assert page.truncated == .Some(true) && page.cursor == .Some("a+b&z")
+    let namespaced = r#"<s3:Result xmlns:s3="urn:s3"><s3:UploadId>x&amp;y</s3:UploadId></s3:Result>"#
+    let .Ok(named) = s3_reply(namespaced, "Result") else { assert false; return }
+    assert named.upload_id == .Some("x&y")
+    for reply in ["", "<Result>", "<Error><Code>Oops</Code></Error>", "<Result><Error/></Result>",
+                  "<Result><UploadId>one</UploadId><UploadId>two</UploadId></Result>",
+                  "<Result><UploadId/><UploadId>x</UploadId></Result>", "<Result><ETag>abc</End></Result>",
+                  "<a:Result></b:Result>", "<Result></Result><Result></Result>", "<!DOCTYPE x><Result></Result>",
+                  "<Result><Contents/></Result>", "<Result><Contents><Key>x%</Key></Contents></Result>",
+                  "<Result><Contents><Key>../x</Key></Contents></Result>"] {
+        assert s3_reply(reply, "Result").is_err()
+    }
+}

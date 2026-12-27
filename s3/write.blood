@@ -1,0 +1,94 @@
+namespace plasma.s3
+
+priv fn s3_upload(key: str, upload: plasma.Upload, modified_ms: i64) -> Result<plasma.StoredMetadata, Error> {
+    s3_key(key)?
+    let name = ""
+    std.url.encode_component(mut name, upload.name)
+    if name.is_empty() || name.len() > 1800 { return .Err(.Metadata) }
+    let media = if upload.media_type.is_empty() { "application/octet-stream" } else { upload.media_type.clone() }
+    if media.len() > 255 || media.contains("  ") || media.trim() != media { return .Err(.Metadata) }
+    let bytes: [u8] = media
+    for c in bytes {
+        if c < 32 || c > 126 { return .Err(.Metadata) }
+    }
+    .Ok(plasma.StoredMetadata {
+        key: key.clone(), name: upload.name.clone(), media_type: move media,
+        size: upload.size(), last_modified: modified_ms,
+    })
+}
+
+priv fn upload_part_sequence(store: Store, meta: plasma.StoredMetadata, upload_id: str,
+                             reader: plasma.UploadReader, cancelled: || -> bool) -> Result<(), Error>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let summary = std.bytes.Bytes.new()
+    summary.push_str("<CompleteMultipartUpload>")
+    let part = 0u64
+    let offset = 0u64
+    while offset < reader.size {
+        if cancelled() { return .Err(.Cancelled) }
+        let count = std.num.min<u64>(store.options.part_size, reader.size - offset)
+        let .Ok(bytes) = reader.read_chunk(offset, count) else { return .Err(.LocalRead) }
+        if bytes.len() != count { return .Err(.LocalRead) }
+        if cancelled() { return .Err(.Cancelled) }
+        part += 1
+        let reply = s3_send(store, S3Call {
+            method: .Put, key: meta.key.clone(), query: "partNumber=$part&uploadId=$upload_id", body: move bytes,
+        })?
+        if reply.status != 200 { return .Err(.Status(reply.status)) }
+        let etag = reply.headers.get("etag") ?? ""
+        if etag.trim().is_empty() || etag.len() > 256 { return .Err(.InvalidReply) }
+        summary.push_str("<Part><PartNumber>$part</PartNumber><ETag>")
+        xml.escape_text(mut summary, etag)
+        summary.push_str("</ETag></Part>")
+        offset += count
+    }
+    if cancelled() { return .Err(.Cancelled) }
+    summary.push_str("</CompleteMultipartUpload>")
+    let reply = s3_send(store, S3Call {
+        method: .Post, key: meta.key.clone(), query: "uploadId=$upload_id", content_type: "application/xml",
+        body: std.bytes.Bytes.into_vec(move summary),
+    })?
+    if reply.status != 200 { return .Err(.Status(reply.status)) }
+    let result = s3_reply(reply.body.view_of(), "CompleteMultipartUploadResult")?
+    if result.etag.is_none() { return .Err(.InvalidReply) }
+    .Ok(())
+}
+
+/// Upload a buffered or staged request file. The single PUT and completion are
+/// commit points. Check for cancellation before each request, never after commit.
+pub fn Store.put(store: Store, key: str, upload: plasma.Upload, cancelled: || -> bool,
+                 modified_ms: Option<i64> = .None) -> Result<plasma.StoredMetadata, Error>
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let time = modified_ms ?? (std.sys.Clock.wall().ns / 1_000_000)
+    let meta = s3_upload(key, upload, time)?
+    if meta.size > 10_000 * store.options.part_size { return .Err(.TooLarge) }
+    if cancelled() { return .Err(.Cancelled) }
+    if meta.size <= store.options.part_size {
+        let .Ok(bytes) = upload.read_chunk(0, meta.size) else { return .Err(.LocalRead) }
+        if bytes.len() != meta.size { return .Err(.LocalRead) }
+        if cancelled() { return .Err(.Cancelled) }
+        let reply = s3_send(store, S3Call {
+            method: .Put, key: key.clone(), body: move bytes,
+            metadata: .Some(meta.clone()), content_type: meta.media_type.clone(),
+        })?
+        if !reply.is_ok() { return .Err(.Status(reply.status)) }
+        return .Ok(move meta)
+    }
+    let .Ok(reader) = upload.open_reader() else { return .Err(.LocalRead) }
+    defer reader.close()
+    let init = s3_send(store, S3Call {
+        method: .Post, key: key.clone(), query: "uploads=",
+        metadata: .Some(meta.clone()), content_type: meta.media_type.clone(),
+    })?
+    if init.status != 200 { return .Err(.Status(init.status)) }
+    let opened = s3_reply(init.body.view_of(), "InitiateMultipartUploadResult")?
+    let .Some(id) = opened.upload_id else { return .Err(.InvalidReply) }
+    let encoded = s3_quote(id)
+    if upload_part_sequence(store, meta, encoded, reader, cancelled) is .Err(reason) {
+        let aborted = s3_send(store, S3Call { method: .Delete, key: key.clone(), query: "uploadId=$encoded" })
+        let .Ok(reply) = aborted else { return .Err(.AbortFailed) }
+        if !reply.is_ok() && reply.status != 404 { return .Err(.AbortFailed) }
+        return .Err(reason)
+    }
+    .Ok(move meta)
+}

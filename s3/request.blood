@@ -1,0 +1,199 @@
+/// Single-hop S3 requests. The application supplies one trusted endpoint.
+/// Keys and continuation tokens can never supply the authority or a query.
+namespace plasma.s3
+
+pub struct Options {
+    pub endpoint: str,
+    pub bucket: str,
+    pub region_name: str,
+    pub access_key_id: str,
+    pub secret_access_key: str,
+    pub session_token: str = "",
+    pub part_size: u64 = 8_388_608,
+    pub max_get_bytes: u64 = 8_388_608,
+    pub timeout_ms: u64 = 60_000,
+    pub allow_private_ips: bool = false,
+    pub allow_loopback_http: bool = false,
+}
+
+@derive(Copy, std.Eq, std.Show)
+pub enum Error {
+    Configuration, InvalidKey, Metadata, InvalidPage, TooLarge, LocalRead, Cancelled,
+    Transport, Status(u16), InvalidReply, Completion, AbortFailed,
+}
+
+pub struct Store {
+    priv options: Options,
+    priv authority: str,
+    priv loopback: bool,
+}
+
+priv fn s3_ascii(text: str, max: u64) -> bool {
+    if text.is_empty() || text.len() > max { return false }
+    let bytes: [u8] = text
+    for c in bytes {
+        if c < 33 || c > 126 { return false }
+    }
+    true
+}
+
+priv fn s3_label(label: str) -> bool {
+    if label.len() > 63 || label.is_empty() || label.starts_with("-") || label.ends_with("-") { return false }
+    for c in label.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+    }
+    true
+}
+
+/// Use a canonical, lower-case origin and path-style bucket addressing.
+/// Cleartext requires both explicit consent and the literal IPv4 loopback.
+pub fn Store.open(options: Options) -> Result<Store, Error> {
+    let url = http.parse_url(options.endpoint) catch { _ => return .Err(.Configuration) }
+    let loopback = url.scheme == .Http && url.host == "127.0.0.1" && options.allow_loopback_http
+    if !loopback && url.scheme != .Https { return .Err(.Configuration) }
+    let scheme = if loopback { "http" } else { "https" }
+    let port = if url.port == http.default_port(url.scheme) { "" } else { ":${url.port}" }
+    let authority = "${url.host}$port"
+    if url.host.len() > 253 || url.port == 0 || options.endpoint != "$scheme://$authority" ||
+        options.bucket.len() < 3 || options.bucket.len() > 63 || http.parse_ip(options.bucket).is_some() ||
+        !s3_label(options.region_name) || !s3_ascii(options.access_key_id, 128) ||
+        !s3_ascii(options.secret_access_key, 512) ||
+        (!options.session_token.is_empty() && !s3_ascii(options.session_token, 4096)) ||
+        options.part_size < 5_242_880 || options.part_size > 67_108_864 ||
+        options.max_get_bytes == 0 || options.max_get_bytes > 67_108_864 ||
+        options.timeout_ms == 0 || options.timeout_ms > 600_000 { return .Err(.Configuration) }
+    for value in [url.host.clone(), options.bucket.clone()] {
+        for label in value.split_views(".") {
+            if !s3_label(label) { return .Err(.Configuration) }
+        }
+    }
+    for c in options.access_key_id.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+            return .Err(.Configuration)
+        }
+    }
+    .Ok(Store { options: options.clone(), authority: move authority, loopback })
+}
+
+fn s3_key(key: str) -> Result<(), Error> {
+    if key.is_empty() || key.len() > 1024 { return .Err(.InvalidKey) }
+    for segment in key.split_views("/") {
+        if segment == "." || segment == ".." { return .Err(.InvalidKey) }
+    }
+    .Ok(())
+}
+
+// Only the unreserved RFC 3986 characters survive. Structural slashes are
+// restored once, only in the key portion of the canonical request URI.
+fn s3_quote(text: str) -> str {
+    let encoded = ""
+    std.enc.push_percent(mut encoded, text, .Component)
+    encoded.replace("!", "%21").replace("'", "%27").replace("(", "%28").replace(")", "%29").replace("*", "%2A")
+}
+
+priv fn s3_signature(cfg: Options, date: str, message: str) -> str {
+    let key: Vec<u8> = []
+    key.push_bytes(b"AWS4")
+    key.push_bytes(cfg.secret_access_key)
+    defer std.crypto.Wipe.wipe_in_place(mut key)
+    let day = std.crypto.hmac_sha256(key.view_of(), date)
+    defer std.crypto.Wipe.wipe_in_place(mut day)
+    let area = std.crypto.hmac_sha256(day, cfg.region_name)
+    defer std.crypto.Wipe.wipe_in_place(mut area)
+    let service = std.crypto.hmac_sha256(area, b"s3")
+    defer std.crypto.Wipe.wipe_in_place(mut service)
+    let signing = std.crypto.hmac_sha256(service, b"aws4_request")
+    defer std.crypto.Wipe.wipe_in_place(mut signing)
+    std.enc.hex_32(std.crypto.hmac_sha256(signing, message))
+}
+
+struct S3Call {
+    method: http.Method,
+    key: str = "",
+    query: str = "",
+    body: Vec<u8> = [],
+    metadata: Option<plasma.StoredMetadata> = .None,
+    content_type: str = "",
+    max_reply: u64 = 1_048_576,
+}
+
+priv fn s3_header(mut headers: http.ClientHeaders, name: str, value: str) -> Result<(), Error> {
+    headers.set(name, value) catch { _ => return .Err(.Metadata) }
+    .Ok(())
+}
+
+// The few operations using a query build it in ascending encoded-name order.
+// Sign exactly the bytes handed to the HTTP client, including an empty payload.
+fn s3_request(store: Store, move call: S3Call, now: std.time.Timestamp)
+    -> Result<http.ClientRequest, Error> {
+    let cfg = store.options
+    let uri = "/${cfg.bucket}"
+    if !call.key.is_empty() {
+        s3_key(call.key)?
+        uri.push("/")
+        uri.push(s3_quote(call.key).replace("%2F", "/"))
+    }
+    let url = "${cfg.endpoint}$uri"
+    if !call.query.is_empty() { url.push("?"); url.push(call.query) }
+    let time = std.time.format_rfc3339(now).replace("-", "").replace(":", "")
+    if time.len() < 16 || time[8..9] != "T" { return .Err(.Configuration) }
+    let stamp = "${time[0..15]}Z"
+    let date = time[0..8]
+    let scope = "$date/${cfg.region_name}/s3/aws4_request"
+    let payload = std.enc.hex_32(std.crypto.sha256(call.body.view_of()))
+    let fields = http.ClientHeaders.new()
+    let canonical = ""
+    let names = ""
+    if !call.content_type.is_empty() {
+        s3_header(mut fields, "content-type", call.content_type)?
+        canonical.push("content-type:${call.content_type}\n")
+        names.push("content-type;")
+    }
+    canonical.push("host:${store.authority}\nx-amz-content-sha256:$payload\nx-amz-date:$stamp\n")
+    names.push("host;x-amz-content-sha256;x-amz-date")
+    s3_header(mut fields, "x-amz-content-sha256", payload)?
+    s3_header(mut fields, "x-amz-date", stamp)?
+    if call.metadata is .Some(meta) {
+        let filename = ""
+        std.url.encode_component(mut filename, meta.name)
+        let modified = "${meta.last_modified}"
+        s3_header(mut fields, "x-amz-meta-file-last-modified", modified)?
+        s3_header(mut fields, "x-amz-meta-file-name", filename)?
+        canonical.push("x-amz-meta-file-last-modified:$modified\nx-amz-meta-file-name:$filename\n")
+        names.push(";x-amz-meta-file-last-modified;x-amz-meta-file-name")
+    }
+    if !cfg.session_token.is_empty() {
+        s3_header(mut fields, "x-amz-security-token", cfg.session_token)?
+        canonical.push("x-amz-security-token:${cfg.session_token}\n")
+        names.push(";x-amz-security-token")
+    }
+    let text = "${http.method_name(call.method)}\n$uri\n${call.query}\n$canonical\n$names\n$payload"
+    let digest = std.enc.hex_32(std.crypto.sha256(text))
+    let message = "AWS4-HMAC-SHA256\n$stamp\n$scope\n$digest"
+    let signature = s3_signature(cfg, date, message)
+    let auth = "AWS4-HMAC-SHA256 Credential=${cfg.access_key_id}/$scope, SignedHeaders=$names, Signature=$signature"
+    s3_header(mut fields, "authorization", auth)?
+    let body: http.ClientBody = if call.method is .Post || call.method is .Put {
+        .Bytes { data: move call.body }
+    } else { .Empty }
+    .Ok(http.ClientRequest {
+        method: call.method, url: move url, headers: move fields, body: move body,
+        timeout: http.ClientTimeout { total_ms: cfg.timeout_ms }, max_response_bytes: call.max_reply,
+    })
+}
+
+fn s3_transport(store: Store) -> http.ClientFetchConfig {
+    http.ClientFetchConfig { allow_http: store.loopback, allow_private_ips: store.loopback || store.options.allow_private_ips }
+}
+
+fn s3_send(store: Store, move call: S3Call) -> Result<http.ClientResponse, Error>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let request = s3_request(store, move call, std.sys.Clock.wall())?
+    provide { http.DnsLookup, http.ClientFetch(s3_transport(store)) } {
+        let reply = http.Client.execute(request) catch {
+            http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => return .Err(.TooLarge),
+            _ => return .Err(.Transport),
+        }
+        .Ok(move reply)
+    }
+}

@@ -1,15 +1,17 @@
 # Fetch data and save it with Plasma
 
-The HTTP client and SQLite are independent Blood packages. Choose them when you create the app with the [Blood CLI](README.md#get-started).
+The HTTP client, SQLite and [S3 storage](S3.md) are independent options. Choose them when you create the app with the [Blood CLI](README.md#get-started).
 
 | Command | What the app can use |
 | --- | --- |
 | `plasma new hello` | Routing, HTTP serving, HTML and in-memory requests |
 | `plasma new feed --client` | The runtime plus `plasma.client` |
 | `plasma new journal --sqlite` | The runtime plus `plasma.sqlite` |
-| `plasma new inventory --client --sqlite` | All three |
+| `plasma new inventory --client --sqlite` | The runtime with HTTP and SQLite |
+| `plasma new archive --s3` | The runtime plus `plasma.s3` |
+| `plasma new cloud --s3 --client --sqlite` | All four packages |
 
-The CLI copies the selected packages, tests and lockfile into the project. Edit your application in `app/` and run `plasma test` from the project root. The development server also watches the package sources. You can use either package without Cirrus.
+The CLI copies the selected packages, tests and lockfile into the project. Edit your application in `app/` and run `plasma test` from the project root. The development server also watches the package sources. These packages work without Cirrus.
 
 > **Developer alpha.** Blood is pre-alpha. Blood’s ownership checker has known gaps. Cryptography and TLS are unaudited. Use disposable data and keep this out of production.
 
