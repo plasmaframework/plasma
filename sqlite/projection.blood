@@ -1,0 +1,46 @@
+/// Column selections shared by bounded lists and primary-key lookups.
+namespace plasma.sqlite
+
+/// Aliases are (output name, source column) pairs in result order.
+pub enum Projection { All, Columns(Vec<str>), Aliases(Vec<(str, str)>) }
+
+// Qualifying a visible catalogue column preserves literal dots and stops
+// SQLite treating a removed column as a double-quoted string value.
+priv fn table_column(table: TableInfo, source: str, field: str, kind: str) -> Result<str, str> {
+    for column in table.columns {
+        if field == column.name {
+            let name = schema_identifier(column.name)?
+            return .Ok("$source.$name")
+        }
+    }
+    .Err("Unknown $kind column")
+}
+
+priv fn append_projection(mut sql: str, mut seen: Map<str, bool>, table: TableInfo,
+    source: str, name: str, field: str) -> Result<(), str> {
+    if seen.len() >= 128 { return .Err("Projection exceeds 128 columns") }
+    if name.is_empty() { return .Err("Empty projection name") }
+    if seen.lookup(name).is_some() { return .Err("Duplicate projection name") }
+    let column = table_column(table, source, field, "projection")?
+    let alias = schema_identifier(name)?
+    let _ = seen.put(name.clone(), true)
+    if !sql.is_empty() { sql.push(", ") }
+    sql.push("$column AS $alias")
+    .Ok(())
+}
+
+priv fn projection_sql(table: TableInfo, source: str, select: Projection) -> Result<str, str> {
+    let sql = ""
+    let seen: Map<str, bool> = Map.new()
+    match select {
+        .All => return .Ok("*")
+        .Columns(fields) => {
+            for field in fields { append_projection(mut sql, mut seen, table, source, field, field)? }
+        }
+        .Aliases(pairs) => {
+            for pair in pairs { append_projection(mut sql, mut seen, table, source, pair.0, pair.1)? }
+        }
+    }
+    if sql.is_empty() { return .Err("Empty projection") }
+    .Ok(move sql)
+}

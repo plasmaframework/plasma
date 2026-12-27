@@ -14,6 +14,7 @@ This development checkout after 0.1.0-alpha.3 implements a subset of the Remix w
 | [Forms and actions](ACTIONS.md) | Named actions, validation, middleware order, redirects, conflicts, rejected writes, repeated controls and multipart forms. | Incoming bodies are buffered and the default limit is 8 KiB. The native HTTP parser can reject malformed targets before a handler runs. |
 | [Development updates](HOT.md) | The pinned watcher’s direct and transitive targets, error recovery and reload for an unclaimed script. Harbour checks live drafts, selection and listener cleanup in three engines. | Plasma polls registered assets, follows literal local module imports and updates participating components. It has no general JavaScript compiler or `import.meta.hot` API. |
 | [Sessions and CSRF](SESSIONS.md) | 36 outcomes, including 16 refusals, covering login, next-request notices, revocation and logout. | Plasma signs an opaque identifier tied to one configured origin and keeps a fixed session record in SQLite. Cookie formats and storage adapters differ. |
+| [Column selection](PROJECTION.md) | [23 cases](tests/projection.py) against Remix `query.select` with `find` and ordered `all`, including six refusals. | Up to 128 explicit fields. Four differences checked separately for duplicate names, case, empty aliases and sorting by an aliased name. |
 | [Ordered lists](FIND-MANY.md) | [32 cases](tests/find_many.py) against Remix `db.findMany` with equality and null filters, mixed sort directions, limits and offsets. Includes five empty lists and six refusals. | Explicit ordering and a 1,000-row cap. Single table, exact names, no relations, column conversions or hooks. |
 | [Primary-key lookups](LOOKUP.md) | [30 cases](tests/lookup.py) against Remix `db.find` and table declarations. Includes scalar and named keys, eight misses and seven refusals. | Requires a declared SQLite primary key. No relations, column conversions, result hooks or general query builder. |
 | [SQLite inspection](SCHEMA.md) | [128 calls](tests/schema.py) to `hasTable` and `hasColumn`, including 16 unknown-schema errors. | Main database only. Metadata snapshots are Plasma extensions checked against direct SQL. The native driver refuses the expression-index fixture. |
@@ -50,6 +51,7 @@ python -B tests/migrations.py
 python -B tests/schema.py
 python -B tests/lookup.py
 python -B tests/find_many.py
+python -B tests/projection.py
 python -B tests/drafts.py
 python -B tests/draft_store.py
 python -B tests/frames.py

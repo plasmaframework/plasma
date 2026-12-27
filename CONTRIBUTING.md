@@ -147,6 +147,7 @@ python -B tests/migrations.py
 python -B tests/schema.py
 python -B tests/lookup.py
 python -B tests/find_many.py
+python -B tests/projection.py
 python -B tests/weather.py --remix
 blood build cirrus.main --release -o bin/weather
 python -B tests/history_windows.py

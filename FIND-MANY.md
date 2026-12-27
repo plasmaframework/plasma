@@ -31,7 +31,7 @@ test "read two pages of unread mail" {
 
 ## Choose the filters and order
 
-Reuse the [inspected table](SCHEMA.md) for each read. Inspect it again after a schema change. `db.find_many(table, page)` returns `Result<Vec<Row>, str>`. A successful read returns every column in SQLite’s result order. No matches produce an empty list. Use [bound SQL](PACKAGES.md#statement-results) for a narrower projection, a join or a different predicate.
+Reuse the [inspected table](SCHEMA.md) for each read. Inspect it again after a schema change. `db.find_many(table, page)` returns `Result<Vec<Row>, str>`. By default, a successful read returns every column in SQLite’s result order. Use [`select`](PROJECTION.md) to choose or rename fields. No matches produce an empty list. Use [bound SQL](PACKAGES.md#statement-results) for a join or a different predicate.
 
 * `filter` defaults to empty. Each pair adds an equality condition. All conditions must hold. `.Null` matches SQL NULL, which differs from empty text. Repeat a field only in the sort order.
 * `order_by` requires at least one field. Use `.Asc` or `.Desc` for each. `plasma.sqlite.SortDirection.parse(value)` also accepts `asc` and `desc` in any ASCII case.

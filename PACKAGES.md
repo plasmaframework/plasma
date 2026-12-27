@@ -102,6 +102,8 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 [Read a bounded page](FIND-MANY.md) with `db.find_many(table, page)`. Supply equality filters, an explicit order and an optional limit and offset. End the order with a unique field to break ties.
 
+[Select columns](PROJECTION.md) with `FindMany.select` or `table.projected_lookup`. Filtering, sorting and key lookups can use fields that the result omits.
+
 ### Upgrade a schema
 
 [Inspect a SQLite schema](SCHEMA.md) with `has_table` and `has_column`. For a complete list of visible columns, indexes and foreign key references on one table, call `inspect_table` with the exact name from `table_names`.
@@ -115,6 +117,6 @@ The optional [Remix comparison](framework/parity/packages.mjs) runs inside the [
 | Area | Compared | Still open |
 | --- | --- | --- |
 | HTTP | JSON POST, repeated headers, response status, invalid headers, GET with a body and invalid JSON | Streaming bodies, caller cancellation and automatic redirect handling |
-| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [primary-key lookups](LOOKUP.md), [ordered lists](FIND-MANY.md), [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
+| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [primary-key lookups](LOOKUP.md), [ordered lists](FIND-MANY.md), [column selection](PROJECTION.md), [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
 
 The [loopback check](tests/wire.blood.in) exercises concurrent transfers, response order, timeouts and size limits. The [weather replay](tests/weather.py) covers all seven lessons, including upgrades and an independent deployment.

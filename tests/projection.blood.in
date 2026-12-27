@@ -1,0 +1,97 @@
+/// Read the pinned comparison fixture through a generated --sqlite project.
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, source: str }
+
+@derive(std.Json)
+struct Input {
+    mode: str, fields: Option<Vec<Field>>, aliases: bool,
+    id: i64, day: Option<str>, limit: u64, offset: u64,
+}
+
+@derive(std.Json)
+struct Cell {
+    name: str, text: Option<str> = .None, integer: Option<i64> = .None,
+    real: Option<f64> = .None, blob: Option<Vec<u8>> = .None,
+}
+
+@derive(std.Json)
+struct Answer { rows: Option<Vec<Vec<Cell>>>, error: Option<str> }
+
+fn projection(input: Input) -> plasma.sqlite.Projection {
+    let .Some(fields) = input.fields else { return .All }
+    if input.aliases {
+        let aliases: Vec<(str, str)> = []
+        for field in fields { aliases.push((field.name.clone(), field.source.clone())) }
+        return .Aliases(move aliases)
+    }
+    let columns: Vec<str> = []
+    for field in fields { columns.push(field.source.clone()) }
+    .Columns(move columns)
+}
+
+fn cells(row: plasma.sqlite.Row) -> Vec<Cell> {
+    let out: Vec<Cell> = []
+    for i in 0..row.columns.len() {
+        let cell = Cell { name: row.columns[i].clone() }
+        match row.values[i] {
+            .Text(text) => { cell.text = .Some(text.clone()) }
+            .Int(n) => { cell.integer = .Some(n) }
+            .Real(n) => { cell.real = .Some(n) }
+            .Blob(bytes) => { cell.blob = .Some(bytes.clone()) }
+            .Null => {}
+        }
+        out.push(move cell)
+    }
+    out
+}
+
+fn read(mut db: plasma.sqlite.Database, table: plasma.sqlite.TableInfo, input: Input)
+    -> Result<Vec<Vec<Cell>>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let out: Vec<Vec<Cell>> = []
+    if input.mode == "page" {
+        let page = plasma.sqlite.FindMany {
+            select: projection(input), filter: [("opened", .Null)],
+            order_by: [("rank\"by", .Desc), ("id", .Asc)],
+            limit: input.limit, offset: input.offset,
+        }
+        for row in db.find_many(table, page)? { out.push(cells(row)) }
+    } else {
+        let lookup = table.projected_lookup(projection(input))?
+        let key: plasma.sqlite.Key = if input.mode == "pair" {
+            let day: plasma.sqlite.Value = match input.day {
+                .Some(day) => .Text(day.clone())
+                .None => .Null
+            }
+            .Named([("day", move day), ("team", .Int(input.id))])
+        } else { .Scalar(.Int(input.id)) }
+        if db.find(lookup, key)? is .Some(row) { out.push(cells(row)) }
+    }
+    .Ok(move out)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".projection-test") ?? false) ||
+            !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
+        let inputs = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let .Ok(db) = plasma.sqlite.Database.open("fixture.sqlite") else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let .Ok(.Some(inbox)) = db.inspect_table("in\"box") else { return 5 }
+        let .Ok(.Some(shared)) = db.inspect_table("shared") else { return 6 }
+        let answers: Vec<Answer> = []
+        for input in inputs {
+            let result = if input.mode == "pair" { read(mut db, shared, input) }
+                else { read(mut db, inbox, input) }
+            match result {
+                .Ok(rows) => answers.push(Answer { rows: .Some(move rows), error: .None }),
+                .Err(reason) => answers.push(Answer { rows: .None, error: .Some(reason.clone()) }),
+            }
+        }
+        if db.is_in_transaction() { return 7 }
+        std.sys.Stdio.write_out(std.json.encode(answers)) catch { _ => return 8 }
+        0
+    }
+}

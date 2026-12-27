@@ -7,20 +7,18 @@ pub enum Key { Scalar(Value), Named(Vec<(str, Value)>) }
 
 /// A reusable query, independent of any connection, values or row contents.
 pub struct Lookup {
-    priv table: str,
+    priv source: str,
+    priv selection: str,
     priv columns: Vec<str>,
     priv sql: str,
 }
 
-// Qualifying a column also prevents SQLite from treating a removed column
-// as a double-quoted string literal. Only names from the catalogue enter SQL.
-priv fn lookup_sql(table: str, columns: [str], values: [Value]) -> Result<str, str> {
-    let name = schema_identifier(table)?
-    let sql = "SELECT * FROM main.$name WHERE "
+priv fn lookup_sql(source: str, selection: str, columns: [str], values: [Value]) -> Result<str, str> {
+    let sql = "SELECT $selection FROM main.$source WHERE "
     for i in 0..columns.len {
         if i > 0 { sql.push(" AND ") }
         let column = schema_identifier(columns[i])?
-        sql.push("$name.$column")
+        sql.push("$source.$column")
         if values.len > 0 && values[i] is .Null { sql.push(" IS NULL") }
         else { sql.push(" = ?") }
     }
@@ -31,6 +29,12 @@ priv fn lookup_sql(table: str, columns: [str], values: [Value]) -> Result<str, s
 /// Use the declared key order, which can differ from column order. An
 /// ordinary column called id does not establish a unique key.
 pub fn TableInfo.lookup(table: TableInfo) -> Result<Lookup, str> {
+    table.projected_lookup(.All)
+}
+
+/// Select only the requested columns. A primary key can identify a row
+/// without appearing in the result.
+pub fn TableInfo.projected_lookup(table: TableInfo, select: Projection) -> Result<Lookup, str> {
     let fields: Vec<str> = []
     for column in table.columns {
         if column.primary_key > 0 { fields.push("") }
@@ -46,8 +50,10 @@ pub fn TableInfo.lookup(table: TableInfo) -> Result<Lookup, str> {
         if !fields[i].is_empty() { return .Err("Duplicate primary key position") }
         fields[i] = column.name.clone()
     }
-    let sql = lookup_sql(table.name, fields, [])?
-    .Ok(Lookup { table: table.name.clone(), columns: move fields, sql })
+    let source = schema_identifier(table.name)?
+    let selection = projection_sql(table, source, select)?
+    let sql = lookup_sql(source, selection, fields, [])?
+    .Ok(Lookup { source, selection, columns: move fields, sql })
 }
 
 /// Find one row by its declared primary key. A top-level null or absent row
@@ -77,7 +83,7 @@ pub fn Database.find(mut db: Database, lookup: Lookup, key: Key)
             if !nullable { return db.one(lookup.sql, values) }
             // A nullable SQLite primary key can contain SQL NULL. Keep the
             // common query reusable without building all 2^n combinations.
-            let sql = lookup_sql(lookup.table, lookup.columns, values)?
+            let sql = lookup_sql(lookup.source, lookup.selection, lookup.columns, values)?
             let params: Vec<Value> = []
             for value in values { if !(value is .Null) { params.push(value.clone()) } }
             db.one(sql, params)

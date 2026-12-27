@@ -30,7 +30,7 @@ For a single key column, use `db.find(lookup, .Scalar(.Int(42)))` or `db.find(lo
 
 For a composite key use `.Named`. Names must match exactly. Each required field must appear once. Field order is flexible. Additional fields are ignored, so **never use an extra field as an access check**. Verify the caller’s access before reading a workspace.
 
-A match returns `.Ok(.Some(row))`. Use `row.get(name)` or read `row.columns` and `row.values` in order. A missing row returns `.Ok(.None)`. Declaration, binding and database errors return `.Err`. A lookup reads the caller’s current transaction. It retains the query and key names without storing row data or a database handle. Rebuild it after changing the table or primary key.
+Use [`table.projected_lookup`](PROJECTION.md) to choose or rename result fields while keeping the same key. A match returns `.Ok(.Some(row))`. Use `row.get(name)` or read `row.columns` and `row.values` in order. A missing row returns `.Ok(.None)`. Declaration, binding and database errors return `.Err`. A lookup reads the caller’s current transaction. It retains the query and key names without storing row data or a database handle. Rebuild it after changing the table or primary key.
 
 ## Comparison scope
 

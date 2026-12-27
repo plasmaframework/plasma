@@ -1,0 +1,147 @@
+"""Project known SQLite columns through both pinned Remix query terminals."""
+from contextlib import closing
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import sqlite3
+import subprocess
+from tempfile import TemporaryDirectory
+
+ROOT = Path(__file__).resolve().parents[1]
+CLI = ROOT / 'bin/plasma'
+ORACLE = ROOT / 'framework/parity/blood-projection.mjs'
+TITLE, RANK = 'mail title', 'rank"by'
+CREATE = """
+CREATE TABLE "in""box" (
+    id INTEGER PRIMARY KEY, "rank""by" INTEGER, opened TEXT,
+    "mail title" TEXT, score REAL, badge BLOB
+);
+INSERT INTO "in""box" VALUES
+    (1,3,NULL,'O''Neil',2.25,x'00ff'),
+    (2,9,'Mon','Opened',0.25,x'11'),
+    (3,5,NULL,'雪',-0.5,x'010203'),
+    (4,5,NULL,'',NULL,x''),
+    (5,NULL,NULL,'Later',1.5,NULL);
+CREATE TABLE shared(day TEXT, team INTEGER, entry TEXT, PRIMARY KEY(team, day));
+INSERT INTO shared VALUES('Sun',1,'East'),('Sun',2,'West'),(NULL,1,'Pending');
+"""
+
+
+def probe(select, expected, mode='page', *, id=1, day='Sun', limit=2, offset=0):
+    aliases = isinstance(select, dict)
+    pairs = select.items() if aliases else [(s, s) for s in select or []]
+    fields = None if select is None else [dict(name=k, source=v) for k, v in pairs]
+    return dict(mode=mode, fields=fields, aliases=aliases, id=id, day=day, limit=limit, offset=offset), expected
+
+
+CASES = [
+    probe(None, [3, 4]),
+    probe([TITLE], [3, 4]),
+    probe([TITLE, 'id'], [4, 1], offset=1),
+    probe(['badge', 'score', RANK, 'opened', TITLE], [3, 4, 1, 5], limit=10),
+    probe({'label': TITLE, 'copy': TITLE}, [3, 4]),
+    probe({'top "rank"': RANK, 'key.id': 'id'}, [1, 5], offset=2),
+    probe({'select': 'score', 'data': 'badge'}, [3, 4]),
+    probe([TITLE], [], offset=4),
+    probe({'heading': TITLE}, [], limit=0),
+    probe(None, [2], 'key', id=2),
+    probe([TITLE, 'opened'], [2], 'key', id=2),
+    probe({'heading': TITLE, 'mark': 'badge'}, [1], 'key'),
+    probe(['score', RANK, 'badge'], [5], 'key', id=5),
+    probe([TITLE], [], 'key', id=99),
+    probe(['entry'], [2], 'pair', id=2),
+    probe({'label': 'entry'}, [3], 'pair', day=None),
+    probe(['entry'], [], 'pair', id=3),
+    probe([], 'empty'),
+    probe({}, 'empty', 'key'),
+    probe(['missing'], 'column'),
+    probe([TITLE, 'missing'], 'column', 'key', id=99),
+    probe({'title': 'missing'}, 'column', 'pair'),
+    probe({'name': 'other.id'}, 'column', limit=0),
+]
+
+
+# Each pair holds the native request and expectation, then the column
+# mapping and row order the locked driver actually returns for that request.
+DIFFERENCES = [
+    (probe(['id', 'id'], 'duplicate'), probe(['id'], [3, 4])),
+    (probe(['ID'], 'column'), probe({'ID': 'id'}, [3, 4])),
+    (probe({'': 'id'}, 'name'), probe({'': 'id'}, [3, 4])),
+    (probe({'id': TITLE}, [3, 4]), probe({'id': TITLE}, [4, 3])),
+]
+
+
+def cell(name, value):
+    return dict(name=name, text=value if isinstance(value, str) else None,
+                integer=value if isinstance(value, int) else None,
+                real=value if isinstance(value, float) else None,
+                blob=list(value) if isinstance(value, bytes) else None)
+
+
+def check(answers, tables, reference):
+    errors = ({'column': 'no such column', 'empty': 'syntax error'} if reference else
+              {'column': 'Unknown projection column', 'empty': 'Empty projection',
+               'duplicate': 'Duplicate projection name', 'name': 'Empty projection name'})
+    corpus = CASES + [locked if reference else native for native, locked in DIFFERENCES]
+    for answer, (request, expected) in zip(answers, corpus, strict=True):
+        if isinstance(expected, str):
+            assert answer['rows'] is None and errors[expected] in answer['error'], (request, answer)
+            continue
+        source = tables[request['mode'] == 'pair']
+        rows = []
+        for index in expected:
+            row = source[index - 1]
+            fields = request['fields']
+            if fields is None:
+                fields = [dict(name=k, source=k) for k in row.keys()]
+            rows.append([cell(f['name'], row[f['source']]) for f in fields])
+        assert answer == dict(rows=rows, error=None), (request, answer, rows)
+
+
+def compare(root, binary):
+    (root / '.projection-test').touch()
+    path = root / 'fixture.sqlite'
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(CREATE)
+        db.row_factory = sqlite3.Row
+        tables = [db.execute('SELECT * FROM "in""box" ORDER BY id').fetchall(),
+                  db.execute('SELECT * FROM shared ORDER BY rowid').fetchall()]
+    before = path.read_bytes()
+    corpus = CASES + [native for native, _ in DIFFERENCES]
+    data = json.dumps([request for request, _ in corpus])
+    for command, env in [(['node', ORACLE], None), ([binary], dict(os.environ, PATH=''))]:
+        raw = subprocess.check_output([*command, data], cwd=root, timeout=30, env=env)
+        assert path.read_bytes() == before
+        check(json.loads(raw), tables, env is None)
+    outcomes = [v for _, v in CASES]
+    assert len(outcomes) == 23 and outcomes.count([]) == 4
+    assert outcomes.count('empty') == 2 and outcomes.count('column') == 4
+    assert len(DIFFERENCES) == 4
+    print('23 projections matched Remix 3.5.0, including four misses or empty pages and six refusals.')
+    print('Four differences checked separately for source names, aliases and sort order.')
+
+
+def build(root):
+    subprocess.run([CLI, 'new', 'summary', '--sqlite'], cwd=root, check=True)
+    app = root / 'summary'
+    for file in ['sqlite/projection.blood', 'sqlite/projection_tests.blood']:
+        assert (app / file).read_bytes() == (ROOT / file).read_bytes()
+    lock = (app / 'package.lock').read_bytes()
+    examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'PROJECTION.md').read_text(), re.DOTALL)
+    assert len(examples) == 1
+    (app / 'app/guide_tests.blood').write_text(examples[0] + '\n')
+    shutil.copyfile(ROOT / 'tests/projection.blood.in', app / 'app/main.blood')
+    for action in ['test', 'build']:
+        subprocess.run([CLI, action], cwd=app, check=True, timeout=600)
+    assert lock == (app / 'package.lock').read_bytes()
+    return app / 'bin/app'
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise SystemExit('Run without -O')
+    with TemporaryDirectory(prefix='plasma-projection-') as tmp:
+        root = Path(tmp).resolve()
+        compare(root, build(root))

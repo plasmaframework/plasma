@@ -12,22 +12,11 @@ pub fn SortDirection.parse(value: str) -> Result<SortDirection, str> {
 }
 
 pub struct FindMany {
+    pub select: Projection = .All,
     pub filter: Vec<(str, Value)> = [],
     pub order_by: Vec<(str, SortDirection)>,
     pub limit: u64 = 200,
     pub offset: u64 = 0,
-}
-
-// Match exact visible catalogue names, including literal dots. Qualifying
-// each field also keeps missing columns from becoming quoted string values.
-priv fn list_column(table: TableInfo, source: str, field: str) -> Result<str, str> {
-    for column in table.columns {
-        if field == column.name {
-            let name = schema_identifier(column.name)?
-            return .Ok("$source.$name")
-        }
-    }
-    .Err("Unknown list column")
 }
 
 /// Apply equality predicates together. SQL NULL uses IS NULL. Include a
@@ -38,12 +27,13 @@ pub fn Database.find_many(mut db: Database, table: TableInfo, options: FindMany)
     if options.limit > 1000 { return .Err("List limit exceeds 1000 rows") }
     if options.offset > std.i64.MAX.to_u64() { return .Err("List offset exceeds SQLite integer range") }
     let source = schema_identifier(table.name)?
-    let sql = "SELECT * FROM main.$source"
+    let selection = projection_sql(table, source, options.select)?
+    let sql = "SELECT $selection FROM main.$source"
     let params: Vec<Value> = []
     let seen: Map<str, u64> = Map.new()
     for i in 0..options.filter.len() {
         let pair = options.filter[i]
-        let field = list_column(table, source, pair.0)?
+        let field = table_column(table, source, pair.0, "list")?
         if seen.lookup(pair.0).is_some() { return .Err("Duplicate list filter") }
         let _ = seen.put(pair.0.clone(), i)
         sql.push(if i == 0 { " WHERE " } else { " AND " })
@@ -55,7 +45,7 @@ pub fn Database.find_many(mut db: Database, table: TableInfo, options: FindMany)
     for i in 0..options.order_by.len() {
         let pair = options.order_by[i]
         if i > 0 { sql.push(", ") }
-        sql.push(list_column(table, source, pair.0)?)
+        sql.push(table_column(table, source, pair.0, "list")?)
         sql.push(if pair.1 == .Desc { " DESC" } else { " ASC" })
     }
     sql.push(" LIMIT ? OFFSET ?")
