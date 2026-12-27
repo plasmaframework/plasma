@@ -115,3 +115,45 @@ pub fn fetch(request: Request) -> Result<Response, Error> needs { Client } {
     let replies = fetch_all([request.clone()], 1)
     replies.pop() ?? .Err(.Transport)
 }
+
+/// Like fetch_all, but tie this batch to a worker's cancellation check.
+/// A pre-cancelled caller sends nothing. Once started, the client keeps
+/// completed replies and reports cancellation for interrupted requests.
+/// Custom clients must cooperate with task cancellation, as Live does.
+pub fn fetch_all_cancellable(requests: [Request], cancelled: || -> bool, max_in_flight: u64 = 16)
+    -> Vec<Result<Response, Error>> needs { Client, std.tasks.Tasks } {
+    if requests.len() == 0 { return [] }
+    if std.tasks.scope_cancelled() || cancelled() {
+        return Vec.filled(requests.len(), .Err(.Cancelled))
+    }
+    send_cancellable(requests, cancelled, max_in_flight)
+}
+
+priv fn send_cancellable(requests: [Request], cancelled: || -> bool, max_in_flight: u64)
+    -> Vec<Result<Response, Error>> needs { Client, std.tasks.Tasks } {
+    // Only the submitting task calls the predicate. Cancelling this child
+    // scope interrupts its own batch, never the client's other requests.
+    let ready = std.sync.WaitFlag.new()
+    defer ready.close()
+    scope {
+        let work = fork {
+            defer ready.notify_all()
+            fetch_all(requests, max_in_flight)
+        }
+        while !ready.wait_cancel(.Some(5_000_000)) {
+            if std.tasks.scope_cancelled() || cancelled() {
+                std.tasks.scope_token().cancel()
+                break
+            }
+        }
+        std.tasks.Task.join_ok<Vec<Result<Response, Error>>>(move work)
+    }
+}
+
+/// Fetch a single response under the same cancellation policy as a batch.
+pub fn fetch_cancellable(request: Request, cancelled: || -> bool)
+    -> Result<Response, Error> needs { Client, std.tasks.Tasks } {
+    if std.tasks.scope_cancelled() || cancelled() { return .Err(.Cancelled) }
+    let replies = send_cancellable([request.clone()], cancelled, 1)
+    replies.pop() ?? .Err(.Transport)
+}

@@ -1,0 +1,48 @@
+/// Only the disposable fixture provides a loopback transport.
+namespace app
+
+layer Proxy(base: str): plasma.WorkerApp needs { plasma.client.Client, std.tasks.Tasks, std.sys.Fs } {
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "pass" || req.route == "again" {
+            let name = req.route
+            let input = plasma.client.Request.get("$base/$name")
+            let .Ok(res) = plasma.client.fetch_cancellable(input, cancelled) else { return plasma.text("Failed", 502) }
+            return plasma.text(res.text(), res.status)
+        }
+        let id = req.param("id") ?? ""
+        if id != "head" && id != "body" && id != "end" { return plasma.text("Unknown", 404) }
+        let held = plasma.client.Request.get("$base/$id")
+        held.timeout_ms = 30_000
+        let pending = plasma.client.Request.get("$base/queued")
+        let completed = plasma.client.Request.get("$base/done")
+        let batch = [move completed, move held, move pending]
+        let results = plasma.client.fetch_all_cancellable(batch, cancelled, 1)
+        if results.len() == 3 && results[0] is .Ok(ok) && ok.status == 200 && ok.text() == "complete"
+            && results[1] is .Err(.Cancelled) && results[2] is .Err(.Cancelled) && cancelled() {
+            if (try std.sys.write_text("stopped-$id", "")) is .Err(_) { return plasma.text("Marker error", 500) }
+            return plasma.text("Stopped", 503)
+        }
+        plasma.text("Unexpected results", 500)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, http.LiteralLookup } {
+        let args = std.os.args()
+        if args.len() != 1 { return 1 }
+        let port = std.num.parse_u64(args[0]) ?? 0
+        if port == 0 || port > 65535 { return 2 }
+        let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
+        provide { http.Client.Reactor(config), plasma.client.TestAdapter, Proxy("http://127.0.0.1:$port") } {
+            let router = plasma.Router.new()
+            router.add("GET", "/pass", "pass")
+            router.add("GET", "/again", "again")
+            router.add("GET", "/hold/:id", "hold")
+            let workers = plasma.Workers { count: 3, max_in_flight: 4 }
+            match plasma.serve_concurrent(router, "Outbound", "127.0.0.1", 0, workers) {
+                .Ok(_) => if http.ClientReactorCtrl.active_count() == 0 && http.ClientReactorCtrl.open_body_count() == 0 { 0 } else { 3 },
+                .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+            }
+        }
+    }
+}

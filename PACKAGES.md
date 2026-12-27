@@ -56,6 +56,16 @@ Declare `needs { plasma.client.Client }` on the function that fetches data. At t
 
 For tests provide `plasma.client.Fake`. Register a method and exact URL with `Stub.on`, `Stub.reply` or `Stub.timeout`. Inspect `Stub.requests()` after the call. Unmatched requests fail locally. [Lesson two](tutorial/weather.md#fetch-forecasts) compares a 503 response with a timeout.
 
+### Cancel a request when its caller leaves
+
+A `WorkerApp` handler can pass its `cancelled` callback to `plasma.client.fetch_cancellable(request, cancelled)` or `plasma.client.fetch_all_cancellable(requests, cancelled, 4)`. Both need `plasma.client.Client` and `std.tasks.Tasks`. The batch has the same default limit of 16 as `fetch_all`.
+
+If the callback or the enclosing task already reports cancellation, each input returns `.Err(.Cancelled)` without validation or transmission. Otherwise, the calling task waits for completion, checking the callback at intervals of about 5 ms. A cancellation tells Blood to stop this batch and join its work. `Live` keeps completed results in their original slots and cancels unfinished transfers, including requests still in the queue. Unrelated batches can keep using the same client.
+
+Keep the callback short and set timeouts. The check is cooperative. A custom client can ignore cancellation, and a scheduler running the operation inline cannot check the callback again until it returns. A peer may close without the server noticing immediately. Cancellation cannot undo a request that the upstream service has already processed.
+
+The [loopback check](tests/outbound.py) disconnects a caller before headers and after a partial reply, then checks shutdown during a transfer. Run `python -B tests/outbound.py --remix` to compare the two disconnects with [Remix and Fetch](framework/parity/blood-outbound.mjs) forwarding `request.signal`. Both runs check which requests arrived at the upstream server, a separate live request and a later 418 response. Shutdown and the ordered batch results are Plasma checks.
+
 ## Work with SQLite
 
 Open a file or `:memory:` with `plasma.sqlite.Database.open`. The connection has a single owner. Arrange to close it with `defer plasma.sqlite.Database.close(move db)` immediately after opening it. The database needs `std.sys.Fs` and statements use `std.sys.Clock` for SQL time, including `CURRENT_TIMESTAMP`.
@@ -138,7 +148,7 @@ The optional [Remix comparison](framework/parity/packages.mjs) runs inside the [
 
 | Area | Compared | Still open |
 | --- | --- | --- |
-| HTTP | JSON POST, repeated headers, response status, invalid headers, GET with a body and invalid JSON | Streaming bodies, caller cancellation and automatic redirect handling |
+| HTTP | JSON POST, repeated headers, response status, invalid headers, GET with a body, invalid JSON and cooperative cancellation in workers | Streaming bodies and automatic redirect handling |
 | SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [primary-key lookups](LOOKUP.md), [ordered lists](FIND-MANY.md), [counts and existence](COUNTS.md), [column selection](PROJECTION.md), [direct relations](RELATIONS.md), [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
 
 The [loopback check](tests/wire.blood.in) exercises concurrent transfers, response order, timeouts and size limits. The [weather replay](tests/weather.py) covers all seven lessons, including upgrades and an independent deployment.

@@ -151,3 +151,27 @@ test "concurrency bounds live dials and queued time counts towards the batch dea
         }
     }
 }
+
+test "cancellable fetch skips an abandoned batch and preserves normal replies" {
+    provide { std.tasks.PoolTasks, Fake } {
+        let url = "https://example.test/changes"
+        Stub.on(.Get, url, 307, "moved")
+        let req = Request.get(url)
+        assert fetch_all_cancellable([], || -> bool { false }).is_empty()
+        assert fetch_cancellable(req, || -> bool { true }) is .Err(.Cancelled)
+        let batch = [req.clone(), Request.get("not a URL"), req.clone()]
+        let skipped = fetch_all_cancellable(batch, || -> bool { true })
+        assert skipped.len() == 3
+        for result in skipped { assert result is .Err(.Cancelled) }
+        assert Stub.request_count() == 0
+        let limited = req.clone()
+        limited.max_response_bytes = 3
+        let sent = fetch_all_cancellable([req.clone(), batch[1].clone(), move limited], || -> bool { false }, 0)
+        assert sent.len() == 3
+        assert sent[0] is .Ok(first) && first.status == 307 && first.text() == "moved"
+        assert sent[1] is .Err(.InvalidUrl)
+        assert sent[2] is .Err(.TooLarge { max: 3 })
+        assert fetch_cancellable(req, || -> bool { false }) is .Ok(last) && last.status == 307
+        assert Stub.request_count() == 3 && Stub.open_body_count() == 0
+    }
+}

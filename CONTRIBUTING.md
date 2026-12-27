@@ -36,6 +36,7 @@ python3 -m venv .venv
 python -m pip install 'playwright==1.66.0'
 python -m playwright install chromium firefox webkit
 python -B tests/dev.py
+python -B tests/outbound.py
 python -B tests/packages.py
 python -B tests/installed.py
 python -B tests/portable.py
@@ -144,6 +145,7 @@ python -B tests/streams.py
 python -B tests/frames.py
 python -B tests/hot.py
 python -B tests/sessions.py
+python -B tests/outbound.py --remix
 python -B tests/packages.py --remix
 python -B tests/migrations.py
 python -B tests/schema.py
