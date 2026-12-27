@@ -181,7 +181,7 @@ Keep `data/`, `shared/` and `public/` alongside the executable’s working direc
 
 ## Agent-ready projects
 
-Every `plasma new` project includes a short [AGENTS.md](tutorial/AGENTS.md.in) and three project-local Agent Skills. Read [plasma-start](.agents/skills/plasma-start/SKILL.md) to get going, [plasma-routes](.agents/skills/plasma-routes/SKILL.md) for handlers and forms, or [plasma-data](.agents/skills/plasma-data/SKILL.md) for HTTP and SQLite.
+Every `plasma new` project includes a short [AGENTS.md](tutorial/AGENTS.md.in) and three project-local Agent Skills. Read [plasma-start](.agents/skills/plasma-start/SKILL.md) to get going, [plasma-routes](.agents/skills/plasma-routes/SKILL.md) for handlers and forms, or [plasma-data](.agents/skills/plasma-data/SKILL.md) for HTTP, SQLite and S3.
 
 Run `plasma skills list` or `plasma skills show plasma-start` anywhere. Inside an older project, `plasma skills install` adds missing guidance. It keeps an existing `AGENTS.md` and stops on a conflicting skill. These commands work from the bundled CLI without a package download or a global agent configuration change.
 

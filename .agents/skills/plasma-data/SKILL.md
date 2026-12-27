@@ -28,9 +28,9 @@ For versioned documents, call `db.install_revisions()` during setup. Save with `
 
 For browser editing, serve `req.drafts_script()` and accept `req.json_action<T>()` in a direct POST. Set both the router and the action limit if the document can exceed 8 KiB. A same-origin check alone does not establish identity. The optional local draft journal stores unencrypted copies on the current device. Exercise stale writes from two tabs and reopen the database in tests.
 
-## Exercise both packages locally
+## Exercise HTTP and SQLite locally
 
-In a starter with both flags, save this as `app/import_tests.blood` and run `plasma test`. The tests use a fake service and in-memory databases.
+In a starter created with `--client --sqlite`, save this as `app/import_tests.blood` and run `plasma test`. The tests use a fake service and in-memory databases.
 
 ```blood
 namespace app
