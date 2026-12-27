@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 40 fixtures import **44 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 42 fixtures import **44 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -16,10 +16,12 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-conditions.mjs](framework/parity/blood-conditions.mjs) | [conditions.py](tests/conditions.py) | `remix/headers/if-match`, `remix/headers/if-none-match` | 0 |
 | [blood-controls.mjs](framework/parity/blood-controls.mjs) | [controls.py](tests/controls.py) | `@remix-run/ui/accordion`, `@remix-run/ui/button`, `@remix-run/ui/tabs`, `@remix-run/ui/toggle` | 0 |
 | [blood-counts.mjs](framework/parity/blood-counts.mjs) | [counts.py](tests/counts.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-create-many.mjs](framework/parity/blood-create-many.mjs) | [create_many.py](tests/create_many.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-dialogs.mjs](framework/parity/blood-dialogs.mjs) | [dialogs.py](tests/dialogs.py) | `@remix-run/ui/dialog` | 0 |
 | [blood-draft-journal.mjs](framework/parity/blood-draft-journal.mjs) | [draft_store.py](tests/draft_store.py) | — | 1 |
 | [blood-drafts.mjs](framework/parity/blood-drafts.mjs) | [drafts.py](tests/drafts.py) | — | 1 |
 | [blood-files.mjs](framework/parity/blood-files.mjs) | [files.py](tests/files.py) | `remix/middleware/compression`, `remix/middleware/static`, `remix/response/file`, `remix/router` | 0 |
+| [blood-filtered-writes.mjs](framework/parity/blood-filtered-writes.mjs) | [filtered_writes.py](tests/filtered_writes.py) | `remix/data-table`, `remix/data-table/operators`, `remix/data-table/sqlite` | 0 |
 | [blood-find-many.mjs](framework/parity/blood-find-many.mjs) | [find_many.py](tests/find_many.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-frame-components.mjs](framework/parity/blood-frame-components.mjs) | [frames.py](tests/frames.py) | — | 0 |
 | [blood-frames.mjs](framework/parity/blood-frames.mjs) | [frames.py](tests/frames.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |

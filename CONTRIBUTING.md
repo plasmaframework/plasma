@@ -160,6 +160,8 @@ python -B tests/migrations.py
 python -B tests/schema.py
 python -B tests/lookup.py
 python -B tests/key_writes.py
+python -B tests/create_many.py
+python -B tests/filtered_writes.py
 python -B tests/find_many.py
 python -B tests/counts.py
 python -B tests/predicates.py

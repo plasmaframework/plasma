@@ -139,12 +139,36 @@ priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, param
     .Ok(())
 }
 
+priv fn reset_relation(mut raw: bsqlite.Database, mut plan: bsqlite.Statement)
+    -> Result<(), str> needs { std.sys.Fs } {
+    plan.reset(mut raw) catch { e => return .Err(bsqlite.error_text(e)) }
+    plan.clear_bindings() catch { e => return .Err(bsqlite.error_text(e)) }
+    .Ok(())
+}
+
+// Keep the connection's single read slot bounded. Replace it only for a
+// parameterised page that fits the same limits as a single-row lookup.
+// Rebind every key and consume all rows again on every execution.
+priv fn prepared_links(mut raw: bsqlite.Database, mut slot: Option<Prepared>, sql: str, params: [Value],
+    names: Vec<str>, mut groups: Map<str, LinkGroup>, mut allowance: LinkBudget) -> Result<(), str> needs { std.sys.Fs } {
+    let cached = match acquire(mut raw, move slot, sql) {
+        .Ok(plan) => move plan,
+        .Err(message) => { slot = .None; return .Err(message) },
+    }
+    let result = read_links(mut raw, mut cached.plan, params, names, mut groups, mut allowance)
+    if result.is_ok() { result = reset_relation(mut raw, mut cached.plan) }
+    if result.is_ok() { slot = .Some(move cached) }
+    else { slot = .None; let _ = release_cached(mut raw, .Some(move cached)) }
+    move result
+}
+
 priv fn collect_links(mut db: Database, sql: str, params: [Value], names: Vec<str>,
     mut groups: Map<str, LinkGroup>, mut allowance: LinkBudget) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
     let _ = statement(mut db, sql)?
-    // A one-use SELECT. Finalise even on an early size or decoding error.
-    // Leave the connection's cached statements alone and withhold all groups
-    // until the final step and close have both succeeded.
+    if reusable(sql, params) {
+        return prepared_links(mut db.raw, mut db.read, sql, params, names, mut groups, mut allowance)
+    }
+    // A larger one-use SELECT still has to finish before returning any rows.
     let query = acquire(mut db.raw, .None, sql)?
     let result = read_links(mut db.raw, mut query.plan, params, names, mut groups, mut allowance)
     let closed = release_cached(mut db.raw, .Some(move query))

@@ -115,7 +115,15 @@ pub fn Database.related_through(mut db: Database, source: TableInfo, rows: [Row]
     let texts: Vec<Value> = []
     let members = through_members(links, inner.target_key, mut params, mut texts)?
     let sql = "SELECT $selection$column AS k, ($primary IS NULL) AS absent FROM main.$table WHERE ("
-    if !params.is_empty() { add_key_set(mut sql, column, "integer", params.len()) }
+    // A short table of bound integers lets the driver index membership
+    // once for all targets. Keep the storage class and bytewise checks.
+    if texts.is_empty() && params.len() >= 2 && params.len() <= 64 {
+        sql.push("(typeof($column) = 'integer' AND $column COLLATE BINARY IN (VALUES (?)")
+        for _ in 1..params.len() { sql.push(", (?)") }
+        sql.push("))")
+    } else if !params.is_empty() {
+        add_key_set(mut sql, column, "integer", params.len())
+    }
     if !texts.is_empty() {
         if !params.is_empty() { sql.push(" OR ") }
         add_key_set(mut sql, column, "text", texts.len())

@@ -1,0 +1,245 @@
+namespace plasma.sqlite
+
+test "batch insert resolves each column once and binds missing fields as null" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let ddl = "CREATE TABLE items(id INTEGER PRIMARY KEY, title TEXT DEFAULT 'title', due TEXT DEFAULT 'due', mark BLOB DEFAULT x'FF')"
+        let _ = expect(db.execute(ddl, []))?
+        let info = expect(db.inspect_table("items"))?.get()?
+        let rows: Vec<Vec<(str, Value)>> = [
+            [("due", .Text("O'Neil ?")), ("title", .Text("一"))],
+            [("title", .Text("二")), ("due", .Text(""))],
+            [("title", .Null)],
+            [],
+        ]
+        let sql = ""
+        let params = expect(batch_values(info, rows, mut sql))?
+        assert sql == " (\"due\", \"title\") VALUES (?, ?), (?, ?), (?, ?), (?, ?)"
+        assert params.len() == 8 && params[2].as_str() == .Some("") && params[3].as_str() == .Some("二")
+        let saved = expect(db.create_many(info, rows))?
+        assert saved.len() == 4 && !db.is_in_transaction()
+        for i in 0..saved.len() {
+            assert saved[i].values[0].as_i64() == .Some(i.to_i64() + 1)
+            let .Blob(mark) = saved[i].values[3] else { assert false; return }
+            assert mark.len() == 1 && mark[0] == 255
+        }
+        assert saved[0].values[1].as_str() == .Some("一") && saved[0].values[2].as_str() == .Some("O'Neil ?")
+        assert saved[1].values[1].as_str() == .Some("二") && saved[1].values[2].as_str() == .Some("")
+        assert saved[2].values[1] is .Null && saved[2].values[2] is .Null
+        assert saved[3].values[1] is .Null && saved[3].values[2] is .Null
+        let _ = expect(db.execute("UPDATE items SET title='other'", []))?
+        assert saved[0].values[1].as_str() == .Some("一")
+    }
+}
+
+test "batch insert rejects malformed rows and stale or forged table descriptions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT)", []))?
+        let info = expect(db.inspect_table("items"))?.get()?
+        assert expect(db.create_many(info, []))?.is_empty()
+        assert db.create_many(info, [[], []]) is .Err("Batch insert requires at least one explicit field")
+        assert db.create_many(info, [[], [("label", .Null), ("label", .Text("x"))]]) is .Err("Duplicate insert column")
+        assert db.create_many(info, [[("id", .Int(1))], [("ID", .Int(2))]]) is .Err("Unknown insert column")
+        assert db.create_many(info, [[("label\0", .Text("x"))]]) is .Err("Unknown insert column")
+        let _ = expect(db.execute("DROP TABLE items", []))?
+        let rows: Vec<Vec<(str, Value)>> = [[("label", .Text("x"))]]
+        assert db.create_many(info, rows) is .Err("Missing SQLite table")
+        let _ = expect(db.execute("CREATE TABLE items(id INTEGER, label TEXT)", []))?
+        assert db.create_many(info, rows) is .Err("SQLite table metadata changed")
+        let current = expect(db.inspect_table("items"))?.get()?
+        assert db.create_many(current, rows) is .Err("Table has no declared primary key")
+        current.columns[0].primary_key = 1
+        assert db.create_many(current, rows) is .Err("SQLite table metadata changed")
+        assert expect(db.query("SELECT * FROM items", []))?.is_empty() && !db.is_in_transaction()
+    }
+}
+
+test "batch insert checks every key after defaults and rolls back a late null" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let ddl = "CREATE TABLE item(code TEXT, locale TEXT DEFAULT 'en', PRIMARY KEY(locale, code))"
+        let _ = expect(db.execute(ddl, []))?
+        let info = expect(db.inspect_table("item"))?.get()?
+        let incomplete: Vec<Vec<(str, Value)>> = [
+            [("code", .Text("a")), ("locale", .Text("de"))],
+            [("code", .Text("b"))],
+        ]
+        assert db.create_many(info, incomplete) is .Err("Inserted key contains null")
+        assert expect(db.query("SELECT * FROM item", []))?.is_empty()
+        let saved = expect(db.create_many(info, [[("code", .Text("a"))], [("code", .Text("b"))]]))?
+        assert saved.len() == 2 && saved[1].values[1].as_str() == .Some("en")
+    }
+}
+
+test "batch insert refuses conflicts without replacing a neighbour or retaining a prefix" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE item(id INTEGER PRIMARY KEY, tag TEXT UNIQUE)", []))?
+        let _ = expect(db.execute("INSERT INTO item VALUES(7, 'keep')", []))?
+        let info = expect(db.inspect_table("item"))?.get()?
+        let rows: Vec<Vec<(str, Value)>> = [[("tag", .Text("first"))], [("tag", .Text("keep"))]]
+        assert db.create_many(info, rows).is_err()
+        assert db.create_many(info, [[("id", .Int(4))], [("id", .Int(4))]]).is_err()
+        let old = expect(db.one("SELECT * FROM item", []))?.get()?
+        assert old.values[0].as_i64() == .Some(7) && old.values[1].as_str() == .Some("keep")
+        assert !db.is_in_transaction()
+    }
+}
+
+test "batch insert undoes a shortened statement and its trigger inside an outer transaction" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, state TEXT)", []))?
+        let _ = expect(db.execute("CREATE TABLE log(state TEXT)", []))?
+        let trigger = "CREATE TRIGGER skip BEFORE INSERT ON items WHEN NEW.state='skip' BEGIN INSERT INTO log VALUES('lost'); SELECT RAISE(IGNORE); END"
+        let _ = expect(db.execute(trigger, []))?
+        let info = expect(db.inspect_table("items"))?.get()?
+        let rows: Vec<Vec<(str, Value)>> = [
+            [("state", .Text("before"))], [("state", .Text("skip"))], [("state", .Text("after"))],
+        ]
+        let result: Result<(), str> = db.transaction_immediate() { mut tx =>
+            let _ = tx.execute("INSERT INTO log VALUES('outer')", [])?
+            assert tx.create_many(info, rows) is .Err("Expected one returned row per insert")
+            assert tx.is_in_transaction() && tx.query("SELECT * FROM items", [])?.is_empty()
+            let _ = tx.create_many(info, [[("state", .Text("saved"))]])?
+            .Ok(())
+        }
+        assert result.is_ok()
+        let undone: Result<(), str> = db.transaction() { mut tx =>
+            let _ = tx.create_many(info, [[("state", .Text("new"))], [("state", .Text("more"))]])?
+            .Err("cancel")
+        }
+        assert undone is .Err("cancel") && !db.is_in_transaction()
+        assert expect(db.one("SELECT state FROM items", []))?.get()?.values[0].as_str() == .Some("saved")
+        assert expect(db.one("SELECT state FROM log", []))?.get()?.values[0].as_str() == .Some("outer")
+    }
+}
+
+test "batch insert discards a deferred constraint failure and retries the same keys" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open_with(":memory:", Options { foreign_keys: true }))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE rooms(id INTEGER PRIMARY KEY)", []))?
+        let _ = expect(db.execute("INSERT INTO rooms VALUES(1)", []))?
+        let ddl = "CREATE TABLE jobs(id INTEGER PRIMARY KEY, room INTEGER REFERENCES rooms(id) DEFERRABLE INITIALLY DEFERRED)"
+        let _ = expect(db.execute(ddl, []))?
+        let info = expect(db.inspect_table("jobs"))?.get()?
+        let rows: Vec<Vec<(str, Value)>> = [[("room", .Int(1))], [("room", .Int(2))]]
+        assert db.create_many(info, rows).is_err() && !db.is_in_transaction()
+        assert expect(db.query("SELECT * FROM jobs", []))?.is_empty()
+        let _ = expect(db.execute("INSERT INTO rooms VALUES(2)", []))?
+        let saved = expect(db.create_many(info, rows))?
+        assert saved.len() == 2 && saved[0].values[0].as_i64() == .Some(1)
+        assert saved[1].values[1].as_i64() == .Some(2)
+    }
+}
+
+test "batch insert rolls back undecodable defaults before returning any rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let ddl = "CREATE TABLE data(id INTEGER PRIMARY KEY, legacy TEXT DEFAULT (CAST(x'FF' AS TEXT)))"
+        let _ = expect(db.execute(ddl, []))?
+        let info = expect(db.inspect_table("data"))?.get()?
+        assert db.create_many(info, [[("id", .Int(1))], [("id", .Int(2))]]) is .Err("Invalid SQLite text")
+        assert !db.is_in_transaction() && expect(db.query("SELECT * FROM data", []))?.is_empty()
+        let good = expect(db.create_many(info, [[("legacy", .Null)], [("legacy", .Text("ok"))]]))?
+        assert good.len() == 2 && good[0].values[0].as_i64() == .Some(1)
+    }
+}
+
+test "batch insert caps all rows including empty rows and checks the union width" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT)", []))?
+        let info = expect(db.inspect_table("items"))?.get()?
+        let rows: Vec<Vec<(str, Value)>> = [[("label", .Text("first"))]]
+        for _ in 0..999u64 { rows.push([]) }
+        let saved = expect(db.create_many(info, rows))?
+        assert saved.len() == 1000 && saved[999].values[0].as_i64() == .Some(1000)
+        rows.push([])
+        assert db.create_many(info, rows) is .Err("Batch insert exceeds 1000 rows")
+        assert expect(db.one("SELECT COUNT(*) FROM items", []))?.get()?.values[0].as_i64() == .Some(1000)
+
+        let ddl = "CREATE TABLE wide(id INTEGER PRIMARY KEY"
+        let fields: Vec<(str, Value)> = []
+        for i in 0..128u64 {
+            ddl.push(", field$i INTEGER")
+            fields.push(("field$i", .Int(i.to_i64())))
+        }
+        ddl.push(", extra INTEGER DEFAULT 99)")
+        let _ = expect(db.execute(ddl, []))?
+        let wide = expect(db.inspect_table("wide"))?.get()?
+        let batch: Vec<Vec<(str, Value)>> = [move fields, []]
+        let full = expect(db.create_many(wide, batch))?
+        assert full.len() == 2 && full[0].values[128].as_i64() == .Some(127)
+        assert full[1].values[128] is .Null && full[1].values[129].as_i64() == .Some(99)
+        batch[1].push(("extra", .Int(4)))
+        assert db.create_many(wide, batch) is .Err("Batch insert exceeds 128 fields")
+        batch[0].push(("extra", .Int(5)))
+        assert db.create_many(wide, batch) is .Err("Batch insert exceeds 128 fields")
+        assert expect(db.one("SELECT COUNT(*) FROM wide", []))?.get()?.values[0].as_i64() == .Some(2)
+    }
+}
+
+test "batch insert counts bound nulls at the 32766 parameter boundary" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let ddl = "CREATE TABLE wide(id INTEGER PRIMARY KEY"
+        let fields: Vec<(str, Value)> = []
+        for i in 0..127u64 {
+            ddl.push(", c$i INT")
+            fields.push(("c$i", .Int(i.to_i64())))
+        }
+        ddl.push(")")
+        let _ = expect(db.execute(ddl, []))?
+        let info = expect(db.inspect_table("wide"))?.get()?
+        let batch: Vec<Vec<(str, Value)>> = [move fields]
+        for _ in 0..257u64 { batch.push([]) }
+        let sql = ""
+        let params = expect(batch_values(info, batch, mut sql))?
+        assert params.len() == 32766 && params[126].as_i64() == .Some(126) && params[32765] is .Null
+        batch.push([])
+        assert db.create_many(info, batch) is .Err("Batch insert exceeds 32766 parameters")
+        assert expect(db.query("SELECT * FROM wide", []))?.is_empty() && !db.is_in_transaction()
+    }
+}
+
+test "batch insert bounds repeated labels before copying names into each row" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let label = std.text.repeat("a", 16800)
+        let ddl = "CREATE TABLE items(id INTEGER PRIMARY KEY, \"$label\" INT)"
+        let _ = expect(db.execute(ddl, []))?
+        let info = expect(db.inspect_table("items"))?.get()?
+        let rows: Vec<Vec<(str, Value)>> = [[("id", .Null)]]
+        for _ in 0..999u64 { rows.push([]) }
+        assert db.create_many(info, rows) is .Err("Batch insert result exceeds 16 MiB")
+        assert expect(db.query("SELECT id FROM items", []))?.is_empty() && !db.is_in_transaction()
+    }
+}
+
+test "batch insert limits the decoded width even for sparse input" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let ddl = "CREATE TABLE items(id INTEGER PRIMARY KEY"
+        for i in 0..128u64 { ddl.push(", f$i INT") }
+        ddl.push(")")
+        let _ = expect(db.execute(ddl, []))?
+        let info = expect(db.inspect_table("items"))?.get()?
+        let rows: Vec<Vec<(str, Value)>> = [[("id", .Null)]]
+        for _ in 0..999u64 { rows.push([]) }
+        assert db.create_many(info, rows) is .Err("Batch insert exceeds 128000 result fields")
+        assert expect(db.query("SELECT id FROM items", []))?.is_empty() && !db.is_in_transaction()
+    }
+}

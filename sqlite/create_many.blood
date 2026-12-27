@@ -1,0 +1,113 @@
+/// Insert one bounded batch with a common set of columns.
+namespace plasma.sqlite
+
+priv const BATCH_BYTES: u64 = 16 * 1024 * 1024
+priv const BATCH_FIELDS: u64 = 128
+
+// Table metadata has already been checked inside the write transaction.
+// The first mention of a field fixes its position in every tuple. Index
+// the catalogue once, reserving BATCH_FIELDS for a column not yet used.
+priv fn batch_values(table: TableInfo, rows: [Vec<(str, Value)>], mut sql: str)
+    -> Result<Vec<Value>, str> {
+    let slots: Map<str, u64> = Map.new()
+    for column in table.columns { let _ = slots.put(column.name.clone(), BATCH_FIELDS) }
+    let last: Vec<u64> = []
+    let pattern = ""
+    let remaining = BATCH_BYTES
+    sql.push(" (")
+    for i in 0..rows.len {
+        if rows[i].len() > BATCH_FIELDS { return .Err("Batch insert exceeds 128 fields") }
+        for pair in rows[i] {
+            let .Some(slot) = slots.lookup(pair.0) else { return .Err("Unknown insert column") }
+            let index = if slot == BATCH_FIELDS {
+                let next = last.len()
+                if next == BATCH_FIELDS { return .Err("Batch insert exceeds 128 fields") }
+                if rows.len > 32_766u64 / (next + 1) { return .Err("Batch insert exceeds 32766 parameters") }
+                let name = schema_identifier(pair.0)?
+                if next != 0 { sql.push(", "); pattern.push(", ") }
+                sql.push(name)
+                pattern.push("?")
+                let _ = slots.put(pair.0.clone(), next)
+                last.push(rows.len)
+                next
+            } else { slot }
+            // A duplicate is invalid even after an explicit NULL.
+            if last[index] == i { return .Err("Duplicate insert column") }
+            last[index] = i
+            let bytes = match pair.1 { .Text(s) => s.len(), .Blob(b) => b.len(), _ => 0u64 }
+            if bytes > remaining { return .Err("Batch insert values exceed 16 MiB") }
+            remaining -= bytes
+        }
+    }
+    let width = last.len()
+    if width == 0 { return .Err("Batch insert requires at least one explicit field") }
+    let params: Vec<Value> = Vec.with_capacity(rows.len * width)
+    sql.push(") VALUES ")
+    for row in rows {
+        let base = params.len()
+        if base != 0 { sql.push(", ") }
+        sql.push("($pattern)")
+        for _ in 0..width { params.push(.Null) }
+        for pair in row {
+            let .Some(index) = slots.lookup(pair.0) else { return .Err("Unknown insert column") }
+            params[base + index] = pair.1.clone()
+        }
+    }
+    .Ok(move params)
+}
+
+// Use the same complete statement drain as Database.query. Check the
+// expanded column labels before copying them into each returned row.
+// Resolve key positions once, even for a wide composite key.
+priv fn batch_result(mut db: Database, lookup: Lookup, sql: str, params: [Value], count: u64)
+    -> Result<Vec<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let _ = statement(mut db, sql)?
+    let result = db.raw.returning_params(sql, bindings(params)) catch { e => return .Err(bsqlite.error_text(e)) }
+    if result.len() != count { return .Err("Expected one returned row per insert") }
+    let remaining = BATCH_BYTES
+    let wanted: Map<str, bool> = Map.new()
+    for name in lookup.columns { let _ = wanted.put(name.clone(), true) }
+    let keys: Vec<u64> = []
+    let names: Vec<str> = []
+    for column in result.columns {
+        if column.name.len() > remaining / count { return .Err("Batch insert result exceeds 16 MiB") }
+        remaining -= column.name.len() * count
+        if wanted.remove(column.name).is_some() { keys.push(names.len()) }
+        names.push(column.name.clone())
+    }
+    if keys.len() != lookup.columns.len() { return .Err("Missing inserted key column") }
+    let saved: Vec<Row> = Vec.with_capacity(count)
+    for row in result.rows {
+        if row.vals.len() != names.len() { return .Err("Unexpected insert result width") }
+        for i in keys {
+            if row.vals[i] is .Null { return .Err("Inserted key contains null") }
+        }
+        let values: Vec<Value> = Vec.with_capacity(names.len())
+        for cell in row.vals {
+            let bytes = match cell { .Text(b) | .Blob(b) => b.len(), _ => 0u64 }
+            if bytes > remaining { return .Err("Batch insert result exceeds 16 MiB") }
+            remaining -= bytes
+            values.push(decode(cell)?)
+        }
+        saved.push(Row { columns: names.clone(), values: move values })
+    }
+    .Ok(move saved)
+}
+
+/// Insert all rows with one statement. An empty batch does nothing.
+/// Missing fields in a column used elsewhere bind NULL. A skipped row,
+/// an invalid key or a failed readback aborts the entire batch.
+pub fn Database.create_many(mut db: Database, table: TableInfo, rows: [Vec<(str, Value)>])
+    -> Result<Vec<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    ready(db)?
+    if rows.len == 0 { return .Ok([]) }
+    if rows.len > 1000 { return .Err("Batch insert exceeds 1000 rows") }
+    db.transaction_immediate() { mut tx =>
+        let lookup = write_lookup(mut tx, table)?
+        if table.columns.len() > 128_000u64 / rows.len { return .Err("Batch insert exceeds 128000 result fields") }
+        let sql = "INSERT OR ABORT INTO main.${lookup.source}"
+        let params = batch_values(table, rows, mut sql)?
+        sql.push(" RETURNING *")
+        batch_result(mut tx, lookup, sql, params, rows.len)
+    }
+}

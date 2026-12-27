@@ -291,3 +291,96 @@ test "through targets still observe a statement error after the last destination
         assert db.execute("DELETE FROM faults", []).is_ok()
     }
 }
+
+test "an integer membership set retains signed extremes, duplicate links and the final filter" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE edges(id INTEGER PRIMARY KEY, parent INTEGER, tag)", []))?
+        let _ = expect(db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, tag, score INTEGER, enabled INTEGER, body TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO edges VALUES(1,1,?),(2,1,?),(3,1,?),(4,2,?)",
+            [.Int(std.i64.MAX), .Int(std.i64.MIN), .Int(std.i64.MIN), .Int(std.i64.MAX)]))?
+        let _ = expect(db.execute("INSERT INTO items VALUES(1,?,7,1,'one'),(2,?,7,1,'two'),(3,?,7,1,'three'),(4,?,8,0,'closed')",
+            [.Int(std.i64.MAX), .Int(std.i64.MIN), .Int(std.i64.MAX), .Int(std.i64.MIN)]))?
+        let _ = expect(db.execute("INSERT INTO items VALUES(5,'9223372036854775807',9,1,'text'),(6,?,9,1,'blob'),(7,NULL,9,1,'null')",
+            [.Blob([1])]))?
+        let edges = expect(db.inspect_table("edges"))?.get()?
+        let items = expect(db.inspect_table("items"))?.get()?
+        let roots = expect(db.query("SELECT id FROM edges WHERE id <= 2 ORDER BY id", []))?
+        let outer = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)], select: .Columns(["tag"]) },
+        }
+        let inner = Relation {
+            kind: .HasMany, foreign_key: "tag", target_key: "tag",
+            page: FindMany { order_by: [("score", .Desc), ("id", .Desc)], filter: [("enabled", .Int(1))],
+                select: .Columns(["body"]), offset: 1, limit: 1 },
+        }
+        let groups = expect(db.related_through(edges, roots, edges, outer, items, inner))?
+        assert groups.len() == 2 && groups[0].len() == 1 && groups[1].len() == 1
+        assert groups[0][0].values[0].as_str() == .Some("two")
+        assert groups[1][0].values[0].as_str() == .Some("one")
+        let _ = expect(db.execute("INSERT INTO edges VALUES(5,1,'9223372036854775807')", []))?
+        let mixed = expect(db.related_through(edges, roots, edges, outer, items, inner))?
+        assert mixed[0][0].values[0].as_str() == .Some("three")
+        assert mixed[1][0].values[0].as_str() == .Some("one")
+        assert !db.is_in_transaction()
+    }
+}
+
+test "integer membership preserves all link positions across the set size boundary" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE edges(id INTEGER PRIMARY KEY, parent INT, tag INTEGER)", []))?
+        let _ = expect(db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, tag INTEGER, score INTEGER)", []))?
+        let _ = expect(db.execute("CREATE INDEX by_tag ON items(tag, score DESC, id DESC)", []))?
+        for i in 1..66u64 {
+            let value = i.to_i64()
+            let _ = expect(db.execute("INSERT INTO edges VALUES(?,1,?)", [.Int(value), .Int(value)]))?
+            let _ = expect(db.execute("INSERT INTO items VALUES(?,?,8)", [.Int(value), .Int(value)]))?
+        }
+        let edges = expect(db.inspect_table("edges"))?.get()?
+        let items = expect(db.inspect_table("items"))?.get()?
+        let roots = expect(db.query("SELECT id FROM edges WHERE id=1", []))?
+        let outer = Relation {
+            kind: .HasMany, foreign_key: "parent", target_key: "id",
+            page: FindMany { order_by: [("id", .Asc)] },
+        }
+        let inner = Relation {
+            kind: .HasMany, foreign_key: "tag", target_key: "tag",
+            page: FindMany { order_by: [("score", .Desc), ("id", .Desc)], select: .Columns(["id"]) },
+        }
+        for count in [1u64, 2u64, 64u64, 65u64] {
+            outer.page.limit = count
+            let groups = expect(db.related_through(edges, roots, edges, outer, items, inner))?
+            assert groups.len() == 1 && groups[0].len() == count
+            for i in 0..count {
+                assert groups[0][i].values[0].as_i64() == .Some((count - i).to_i64())
+            }
+        }
+    }
+}
+
+test "stepping an integer set still observes a late SQL error after both pages fill" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE faults(n INTEGER, tag INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO faults VALUES(7,1),(8,2),(9,2),(-9223372036854775808,1)", []))?
+        let sql = "SELECT abs(n), tag, 0 FROM faults WHERE (typeof(tag) = 'integer' AND tag COLLATE BINARY IN (VALUES (?), (?)))"
+        let query = expect(acquire(mut db.raw, .None, sql))?
+        let members = ThroughMembers {}
+        let _ = members.by_key.put("i:1", 0)
+        let _ = members.by_key.put("i:2", 1)
+        members.positions.push([0])
+        members.positions.push([1])
+        let pages: Vec<ThroughPage> = [ThroughPage { skip: 0 }, ThroughPage { skip: 0 }]
+        let allowance = LinkBudget {}
+        let result = through_targets(mut db.raw, mut query.plan, [.Int(1), .Int(2)], ["n"],
+                                     mut members, 1, mut pages, mut allowance)
+        let _ = release_cached(mut db.raw, .Some(move query))
+        assert result is .Err("integer overflow")
+        assert db.execute("DELETE FROM faults", []).is_ok()
+    }
+}

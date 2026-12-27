@@ -140,9 +140,17 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 [Create a row](KEY-WRITES.md#create-a-row) with `db.create(table, values)`. Pass an empty list for SQLite defaults. The returned row contains the generated key and the statement’s values before any `AFTER` triggers. A missing or null key rolls back the operation.
 
+### Create several rows
+
+[Insert a batch](CREATE-MANY.md) with `db.create_many(table, rows)`. A field supplied by any row becomes a column in the whole statement. Missing values in that column bind SQL null. To use a default for every row, omit the column everywhere.
+
 ### Update or delete a row
 
 [Write by primary key](KEY-WRITES.md) with `db.update_by_key(table, key, changes)` or `db.delete_by_key(table, key)`. Supply the complete declared key and choose the fields the caller may change. An update returns the statement’s row or reports an error. Deleting a missing row returns false.
+
+### Update or delete a group
+
+[Change matching rows](FILTERED-WRITES.md) using `db.update_many(table, changes, scope)` or `db.delete_many(table, scope)`. A `WriteScope` requires a filter or predicate. Provide both a limit and a stable order to take a page. Use `max_rows` to reject a change larger than expected. The returned count excludes trigger and cascade work.
 
 ### List matching rows
 

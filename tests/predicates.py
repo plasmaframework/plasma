@@ -308,6 +308,7 @@ def build(root):
     examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'PREDICATES.md').read_text(), re.DOTALL)
     assert len(examples) == 1
     (app / 'app/guide_tests.blood').write_text(examples[0] + '\n')
+    shutil.copyfile(ROOT / 'tests/terms.blood.in', app / 'app/terms.blood')
     shutil.copyfile(ROOT / 'tests/predicates.blood.in', app / 'app/main.blood')
     for action in ('test', 'build'):
         subprocess.run([CLI, action], cwd=app, check=True, timeout=600)

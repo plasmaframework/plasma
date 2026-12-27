@@ -67,6 +67,8 @@ Keep the source key unchanged in the supplied rows. A [projection](PROJECTION.md
 
 Plasma uses at most two additional SELECTs. Use a [transaction](PACKAGES.md#statement-results) around all three reads for one snapshot. A small target page still allows SQLite to scan and sort all matching targets. Index the link columns, narrow the filters and keep the first page small. These budgets bound the returned data and middle page. They do not cap SQLite’s work or temporary storage.
 
+With two to 64 distinct integer keys on the middle page, Plasma supplies the keys to SQLite as a table of bound values. The driver can check membership against this set for each target row. Text, mixed and larger sets keep the ordinary parameter list. Both forms check the stored type, order the combined matches and read the statement to completion. An error on a later row can still fail the read after a page fills.
+
 ## Compare with Remix
 
 After [preparing the CLI and comparison packages](CONTRIBUTING.md), run `python3 -B tests/through.py`. The [development driver](framework/parity/blood-through.mjs) calls Remix 3.5.0’s `hasManyThrough`. The [generated consumer](tests/through.blood.in) uses Plasma’s public SQLite API. A third implementation computes the expected groups one source at a time. The [native checks](sqlite/through_tests.blood) exercise omitted columns, field and row limits, invalid text and transaction rollback.

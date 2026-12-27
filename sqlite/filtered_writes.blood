@@ -1,0 +1,106 @@
+/// Apply a filtered update or deletion in one write transaction.
+namespace plasma.sqlite
+
+/// Supply at least one condition. To change an ordered page provide both
+/// order_by and limit. max_rows checks the final direct change count.
+/// It never silently truncates a write or bounds the work of triggers.
+pub struct WriteScope {
+    pub filter: Vec<(str, Value)> = [],
+    pub predicates: Vec<(str, Predicate)> = [],
+    pub order_by: Vec<(str, SortDirection)> = [],
+    pub limit: Option<u64> = .None,
+    pub offset: u64 = 0,
+    pub max_rows: u64 = 1000,
+}
+
+priv fn check_scope(scope: WriteScope) -> Result<(), str> {
+    if scope.filter.len() > 128 { return .Err("Write exceeds 128 filters") }
+    if scope.predicates.len() > 128 { return .Err("List exceeds 128 predicates") }
+    if scope.max_rows == 0 || scope.max_rows > 10000 { return .Err("Expected a write limit from 1 to 10000") }
+    if scope.order_by.len() > 128 { return .Err("Write exceeds 128 order columns") }
+    if scope.limit.is_none() != scope.order_by.is_empty() || (scope.limit.is_none() && scope.offset != 0) {
+        return .Err("Paged writes require a limit and explicit order")
+    }
+    // NOT IN an empty set is true even when the field is null. Never
+    // allow it to stand in for an actual restriction on this table.
+    if !scope.filter.is_empty() { return .Ok(()) }
+    for term in scope.predicates {
+        if term.1 is .NotInList(values) && values.is_empty() { continue }
+        return .Ok(())
+    }
+    .Err("Expected a restrictive write condition")
+}
+
+// The key list is a snapshot within BEGIN IMMEDIATE or a nested savepoint.
+// Match its stored spelling, including when a text column has a broader
+// collation than its primary key. Quote the inspected columns and bind every key value.
+priv fn append_page_keys(lookup: Lookup, rows: [Row], mut sql: str, mut params: Vec<Value>) -> Result<(), str> {
+    let width = lookup.columns.len()
+    if width * rows.len > 1000 { return .Err("Write page exceeds 1000 key values") }
+    sql.push(" WHERE (")
+    let slots = ""
+    for i in 0..width {
+        if i > 0 { sql.push(", "); slots.push(", ") }
+        let name = schema_identifier(lookup.columns[i])?
+        sql.push("${lookup.source}.$name COLLATE BINARY")
+        slots.push("?")
+    }
+    sql.push(") IN (VALUES ")
+    for i in 0..rows.len {
+        if i != 0 { sql.push(", ") }
+        sql.push("($slots)")
+        if rows[i].columns != lookup.columns || rows[i].values.len() != width { return .Err("Missing write key") }
+        for value in rows[i].values {
+            if value is .Null { return .Err("Cannot write with a null key") }
+            params.push(value.clone())
+        }
+    }
+    sql.push(")")
+    .Ok(())
+}
+
+priv fn change_many(mut db: Database, table: TableInfo, changes: [(str, Value)], remove: bool, scope: WriteScope)
+    -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_scope(scope)?
+    db.transaction_immediate() { mut tx =>
+        let lookup = write_lookup(mut tx, table)?
+        let params: Vec<Value> = []
+        let sql = if remove {
+            "DELETE FROM main.${lookup.source}"
+        } else {
+            update_sql(table, lookup, changes, mut params)?
+        }
+        let bound = scope.max_rows
+        if scope.limit is .Some(limit) {
+            let page = FindMany {
+                select: .Columns(lookup.columns.clone()), filter: scope.filter.clone(),
+                predicates: scope.predicates.clone(), order_by: scope.order_by.clone(), limit, offset: scope.offset,
+            }
+            let keys = tx.find_many(table, page)?
+            if keys.is_empty() { return .Ok(0i64) }
+            if keys.len() > bound { return .Err("Write exceeds the affected row limit") }
+            bound = keys.len()
+            append_page_keys(lookup, keys, mut sql, mut params)?
+        } else {
+            list_filters(table, lookup.source, scope.filter, scope.predicates, mut sql, mut params, true)?
+        }
+        let count = tx.execute(sql, params)?
+        if count < 0 || count.to_u64() > bound { return .Err("Write exceeds the affected row limit") }
+        .Ok(count)
+    }
+}
+
+/// Change fields on matching rows and return the number directly updated.
+pub fn Database.update_many(mut db: Database, table: TableInfo, changes: [(str, Value)], scope: WriteScope)
+    -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_changes(changes)?
+    change_many(mut db, table, changes, false, scope)
+}
+
+/// Delete matching rows. Cascades and trigger effects share the transaction
+/// but do not count towards the number of direct changes.
+pub fn Database.delete_many(mut db: Database, table: TableInfo, scope: WriteScope)
+    -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
+    let empty: Vec<(str, Value)> = []
+    change_many(mut db, table, empty, true, scope)
+}

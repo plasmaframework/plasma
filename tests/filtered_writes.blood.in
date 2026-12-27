@@ -1,0 +1,60 @@
+/// Compare one transaction after opening a fresh test file.
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, value: Scalar }
+
+@derive(std.Json)
+struct Change {
+    name: str,
+    remove: bool,
+    changes: Vec<Field>,
+    terms: Vec<Term>,
+    order: Vec<Vec<str>>,
+    limit: Option<u64>,
+    offset: u64,
+    maximum: u64,
+}
+
+@derive(std.Json)
+struct Answer { count: Option<i64> = .None, error: Option<str> = .None }
+
+fn apply(mut db: plasma.sqlite.Database, input: Change) -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(info) = db.inspect_table(input.name)? else { return .Err("Missing fixture") }
+    let scope = plasma.sqlite.WriteScope { limit: input.limit, offset: input.offset, max_rows: input.maximum }
+    for term in input.terms {
+        if term.op == "filter" && term.values.len() == 1 {
+            scope.filter.push((term.column.clone(), scalar(term.values[0])))
+        } else {
+            scope.predicates.push((term.column.clone(), predicate(term)?))
+        }
+    }
+    for order in input.order {
+        if order.len() != 2 { return .Err("Unexpected fixture order") }
+        scope.order_by.push((order[0].clone(), plasma.sqlite.SortDirection.parse(order[1])?))
+    }
+    if input.remove { return db.delete_many(info, scope) }
+    let edits: Vec<(str, plasma.sqlite.Value)> = []
+    for edit in input.changes { edits.push((edit.name.clone(), scalar(edit.value))) }
+    db.update_many(info, edits, scope)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".filtered-write-test") ?? false) ||
+            !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
+        let parsed: Option<Change> = try std.json.decode<Change>(args[0])
+        let .Some(input) = move parsed else { return 3 }
+        let options = plasma.sqlite.Options { foreign_keys: true }
+        let .Ok(db) = plasma.sqlite.Database.open_with("fixture.sqlite", options) else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let answer = match apply(mut db, input) {
+            .Ok(n) => Answer { count: .Some(n) },
+            .Err(reason) => Answer { error: .Some(reason.clone()) },
+        }
+        if db.is_in_transaction() { return 5 }
+        if (try std.sys.Stdio.write_out(std.json.encode(answer))) is .Err(_) { return 6 }
+        0
+    }
+}

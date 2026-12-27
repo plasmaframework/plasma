@@ -1,0 +1,46 @@
+/// Operand types shared by the two generated query comparisons.
+namespace app
+
+@derive(std.Json)
+struct Scalar {
+    text: Option<str>,
+    number: Option<i64>,
+    real: Option<f64>,
+    blob: Option<Vec<u8>>,
+}
+
+@derive(std.Json)
+struct Term { op: str, column: str, values: Vec<Scalar> }
+
+fn scalar(field: Scalar) -> plasma.sqlite.Value {
+    if field.text is .Some(s) { return .Text(s.clone()) }
+    if field.number is .Some(n) { return .Int(n) }
+    if field.real is .Some(n) { return .Real(n) }
+    if field.blob is .Some(b) { return .Blob(b.clone()) }
+    .Null
+}
+
+fn predicate(term: Term) -> Result<plasma.sqlite.Predicate, str> {
+    let args: Vec<plasma.sqlite.Value> = []
+    for v in term.values { args.push(scalar(v)) }
+    if term.op == "inList" { return .Ok(.InList(move args)) }
+    if term.op == "notInList" { return .Ok(.NotInList(move args)) }
+    if args.is_empty() && term.op == "isNull" { return .Ok(.IsNull) }
+    if args.is_empty() && term.op == "notNull" { return .Ok(.NotNull) }
+    if args.len() == 2 && term.op == "between" {
+        return .Ok(.Between(args[0].clone(), args[1].clone()))
+    }
+    if args.len() != 1 { return .Err("Invalid fixture operand count") }
+    let v = args[0].clone()
+    match term.op {
+        "eq" => .Ok(.Eq(move v)),
+        "ne" => .Ok(.Ne(move v)),
+        "gt" => .Ok(.Gt(move v)),
+        "gte" => .Ok(.Gte(move v)),
+        "lt" => .Ok(.Lt(move v)),
+        "lte" => .Ok(.Lte(move v)),
+        "like" => .Ok(.Like(v.as_str() ?? { return .Err("Expected text pattern") })),
+        "ilike" => .Ok(.ILike(v.as_str() ?? { return .Err("Expected text pattern") })),
+        _ => .Err("Unknown fixture comparison"),
+    }
+}

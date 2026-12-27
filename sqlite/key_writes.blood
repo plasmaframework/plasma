@@ -96,24 +96,35 @@ pub fn Database.create(mut db: Database, table: TableInfo, values: [(str, Value)
     }
 }
 
+priv fn check_changes(changes: [(str, Value)]) -> Result<(), str> {
+    if changes.len == 0 { return .Err("Update requires at least one change") }
+    if changes.len > 128 { return .Err("Update exceeds 128 changes") }
+    .Ok(())
+}
+
+priv fn update_sql(table: TableInfo, lookup: Lookup, changes: [(str, Value)], mut params: Vec<Value>)
+    -> Result<str, str> {
+    let sql = "UPDATE OR ABORT main.${lookup.source} SET "
+    let seen: Map<str, bool> = Map.new()
+    for pair in changes {
+        let name = write_column(table, pair.0, mut seen, false)?
+        if !params.is_empty() { sql.push(", ") }
+        sql.push("$name = ?")
+        params.push(pair.1.clone())
+    }
+    .Ok(move sql)
+}
+
 /// Return the statement's row before AFTER triggers. A missing row, an
 /// ambiguous match or an unreadable result fails the entire operation.
 pub fn Database.update_by_key(mut db: Database, table: TableInfo, key: Key, changes: [(str, Value)])
     -> Result<Row, str> needs { std.sys.Fs, std.sys.Clock } {
-    if changes.len == 0 { return .Err("Update requires at least one change") }
-    if changes.len > 128 { return .Err("Update exceeds 128 changes") }
+    check_changes(changes)?
     db.transaction_immediate() { mut tx =>
         let lookup = write_lookup(mut tx, table)?
         // Do not replace a neighbouring row on a uniqueness conflict.
-        let sql = "UPDATE OR ABORT main.${lookup.source} SET "
         let params: Vec<Value> = []
-        let seen: Map<str, bool> = Map.new()
-        for pair in changes {
-            let name = write_column(table, pair.0, mut seen, false)?
-            if !params.is_empty() { sql.push(", ") }
-            sql.push("$name = ?")
-            params.push(pair.1.clone())
-        }
+        let sql = update_sql(table, lookup, changes, mut params)?
         append_write_key(lookup, key, mut sql, mut params)?
         sql.push(" RETURNING *")
         let .Some(row) = tx.one(sql, params)? else { return .Err("No row updated for primary key") }

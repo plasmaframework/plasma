@@ -1,0 +1,63 @@
+/// Exercise one batch in a generated --sqlite project, with a fresh connection.
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, text: Option<str>, number: Option<i64>, real: Option<f64>, blob: Option<Vec<u8>> }
+
+@derive(std.Json)
+struct Batch { name: str, rows: Vec<Vec<Field>> }
+
+@derive(std.Json)
+struct Answer { rows: Option<Vec<Vec<Field>>> = .None, error: Option<str> = .None }
+
+fn input(field: Field) -> plasma.sqlite.Value {
+    if field.text is .Some(text) { return .Text(text.clone()) }
+    if field.number is .Some(n) { return .Int(n) }
+    if field.real is .Some(real) { return .Real(real) }
+    if field.blob is .Some(bytes) { return .Blob(bytes.clone()) }
+    .Null
+}
+
+fn cells(row: plasma.sqlite.Row) -> Vec<Field> {
+    let out: Vec<Field> = []
+    for i in 0..row.columns.len() {
+        let value = row.values[i]
+        let blob: Option<Vec<u8>> = if value is .Blob(bytes) { .Some(bytes.clone()) } else { .None }
+        out.push(Field { name: row.columns[i].clone(), text: value.as_str(),
+                         number: value.as_i64(), real: value.as_f64(), blob: move blob })
+    }
+    move out
+}
+
+fn exercise(mut db: plasma.sqlite.Database, batch: Batch) -> Result<Answer, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(info) = db.inspect_table(batch.name)? else { return .Err("Fixture missing") }
+    let rows: Vec<Vec<(str, plasma.sqlite.Value)>> = []
+    for row in batch.rows {
+        let fields: Vec<(str, plasma.sqlite.Value)> = []
+        for field in row { fields.push((field.name.clone(), input(field))) }
+        rows.push(move fields)
+    }
+    let saved: Vec<Vec<Field>> = []
+    for row in db.create_many(info, rows)? { saved.push(cells(row)) }
+    .Ok(Answer { rows: .Some(move saved) })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".create-many-test") ?? false) ||
+            !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
+        let parsed: Option<Batch> = try std.json.decode<Batch>(args[0])
+        let .Some(batch) = move parsed else { return 3 }
+        let options = plasma.sqlite.Options { foreign_keys: true }
+        let .Ok(db) = plasma.sqlite.Database.open_with("fixture.sqlite", options) else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let answer = match exercise(mut db, batch) {
+            .Ok(value) => move value,
+            .Err(reason) => Answer { error: .Some(reason.clone()) },
+        }
+        if db.is_in_transaction() { return 5 }
+        if (try std.sys.Stdio.write_out(std.json.encode(answer))) is .Err(_) { return 6 }
+        0
+    }
+}

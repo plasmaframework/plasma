@@ -15,7 +15,11 @@ Check the entry package’s `package.blood`, `workspace.blood` and `package.lock
 
 After migrating, inspect the table again with `db.inspect_table(name)`. For one row, use `db.create(table, values)`, `db.update_by_key(table, key, changes)` or `db.delete_by_key(table, key)`. Use the complete declared primary key. With a composite key, pass a `plasma.sqlite.Key.Named` containing each field once. Keep authorisation and version checks in the transaction. A key identifies a row and says nothing about the caller. Creation and update return the statement row before any `AFTER` triggers. A missing update is an error. A missing delete returns `.Ok(false)`.
 
+Use `db.create_many(table, rows)` for an atomic import. Any field supplied in one row becomes a column in every row. Missing values in that column bind SQL null. Omit a field throughout the batch to use its SQLite default.
+
 For lists, specify a stable order and end it with a unique column or key. Use `db.related` or `db.related_nested` to load one or two levels. Keep pages small. Each parent gets its own page and repeated parents count towards the result budget.
+
+Use `db.update_many` or `db.delete_many` for a group. Include the ownership or version condition in `WriteScope`. Set `limit` and `order_by` together for a page. Set `max_rows` to roll back a wider change. The count excludes cascades and triggers.
 
 For a join table, use `db.related_through` with two explicit `.HasMany` relations. Page the links first. Repeated links to the same target use one place on the target page. Keep the source and link keys available. Read the source rows and both relations inside the same transaction for a consistent snapshot.
 

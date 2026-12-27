@@ -1,0 +1,162 @@
+namespace plasma.sqlite
+
+test "filtered writes refuse empty conditions, tautologies, missing columns and empty edits" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE tasks(id INTEGER PRIMARY KEY, state TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO tasks VALUES(1,'new'),(2,'new'),(3,NULL)", []))?
+        let t = expect(db.inspect_table("tasks"))?.get()?
+        let bad: Vec<WriteScope> = [
+            WriteScope {},
+            WriteScope { predicates: [("id", .NotInList([])), ("state", .NotInList([]))] },
+            WriteScope { filter: [("id", .Int(1)), ("id", .Int(1))] },
+            WriteScope { filter: [("ID", .Int(1))] },
+            WriteScope { filter: [("id", .Int(1))], predicates: [("bad", .NotNull)] },
+            WriteScope { filter: [("id", .Int(1))], max_rows: 0 },
+            WriteScope { filter: [("id", .Int(1))], max_rows: 10001 },
+            WriteScope { filter: [("id", .Int(1))], limit: .Some(1) },
+            WriteScope { filter: [("id", .Int(1))], offset: 1 },
+            WriteScope { filter: [("id", .Int(1))], order_by: [("id", .Asc)] },
+            WriteScope { filter: [("id", .Int(1))], order_by: [("id", .Asc)], limit: .Some(1001) },
+            WriteScope { filter: [("id", .Int(1))], order_by: [("id", .Asc)], limit: .Some(1), offset: std.u64.MAX },
+            WriteScope { filter: [("state", .Null)], order_by: [("bad", .Asc)], limit: .Some(0) },
+        ]
+        for scope in bad {
+            assert db.update_many(t, [("state", .Null)], scope).is_err()
+            assert db.delete_many(t, scope).is_err()
+            assert !db.is_in_transaction()
+        }
+        let scope = WriteScope { filter: [("state", .Text("new"))] }
+        assert db.update_many(t, [], scope).is_err()
+        assert db.update_many(t, [("state", .Null), ("state", .Null)], scope).is_err()
+        assert db.update_many(t, [("id", .Int(6))], scope).is_err()
+        assert db.update_many(t, [("bad", .Null)], scope).is_err()
+        assert expect(db.count(t))? == 3 && expect(db.count(t, scope.filter))? == 2
+        let guarded = WriteScope { filter: [("state", .Null)], predicates: [("id", .NotInList([]))] }
+        assert expect(db.delete_many(t, guarded))? == 1 && expect(db.delete_many(t, guarded))? == 0
+    }
+}
+
+test "filtered writes keep earlier work on a refused count and restore the outer transaction on cancellation" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE posts(id INTEGER PRIMARY KEY, state TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO posts VALUES(1,'new'),(2,'new'),(3,'new')", []))?
+        let _ = expect(db.execute("CREATE TABLE log(id INTEGER PRIMARY KEY)", []))?
+        let trigger = "CREATE TRIGGER track AFTER UPDATE ON posts BEGIN INSERT INTO log VALUES(NEW.id); END"
+        let _ = expect(db.execute(trigger, []))?
+        let t = expect(db.inspect_table("posts"))?.get()?
+        let log = expect(db.inspect_table("log"))?.get()?
+        let scope = WriteScope { filter: [("state", .Text("new"))], max_rows: 2 }
+        let job: Result<(), str> = db.transaction_immediate() { mut tx =>
+            let _ = tx.execute("INSERT INTO log VALUES(10)", [])?
+            assert tx.update_many(t, [("state", .Null)], scope) is .Err("Write exceeds the affected row limit")
+            assert tx.delete_many(t, scope) is .Err("Write exceeds the affected row limit")
+            assert tx.count(log)? == 1 && tx.count(t, scope.filter)? == 3
+            assert tx.is_in_transaction()
+            .Ok(())
+        }
+        assert job.is_ok() && !db.is_in_transaction()
+        scope.max_rows = 3
+        let undo: Result<(), str> = db.transaction() { mut tx =>
+            assert tx.update_many(t, [("state", .Null)], scope)? == 3
+            assert tx.count(log)? == 4 && tx.count(t, scope.filter)? == 0
+            .Err("cancel")
+        }
+        assert undo is .Err("cancel") && !db.is_in_transaction()
+        assert expect(db.count(t, scope.filter))? == 3 && expect(db.count(log))? == 1
+    }
+}
+
+test "filtered writes recheck the main table and never follow a stale primary key" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE task(id INTEGER PRIMARY KEY, label)", []))?
+        let _ = expect(db.execute("INSERT INTO task VALUES(1,'main')", []))?
+        let t = expect(db.inspect_table("task"))?.get()?
+        let scope = WriteScope { predicates: [("id", .NotNull)] }
+        // The locked driver rejects the temporary schema. A dot in a
+        // quoted main-schema name still has to denote a different table.
+        assert db.execute("CREATE TEMP TABLE task(id INTEGER PRIMARY KEY, label)", []) is .Err("unsupported SQLite feature")
+        let _ = expect(db.execute("CREATE TABLE \"temp.task\"(id INTEGER PRIMARY KEY, label)", []))?
+        let _ = expect(db.execute("INSERT INTO \"temp.task\" VALUES(1,'temp')", []))?
+        assert expect(db.update_many(t, [("label", .Text("saved"))], scope))? == 1
+        assert expect(db.one("SELECT label FROM \"temp.task\"", []))?.get()?.values[0].as_str() == .Some("temp")
+        let _ = expect(db.execute("ALTER TABLE main.task ADD COLUMN rank", []))?
+        assert db.delete_many(t, scope) is .Err("SQLite table metadata changed")
+        assert db.update_many(t, [("label", .Null)], scope) is .Err("SQLite table metadata changed")
+        assert expect(db.one("SELECT label FROM main.task", []))?.get()?.values[0].as_str() == .Some("saved")
+        let _ = expect(db.execute("CREATE TABLE loose(id, label)", []))?
+        let loose = expect(db.inspect_table("loose"))?.get()?
+        assert db.delete_many(loose, scope) is .Err("Table has no declared primary key")
+    }
+}
+
+test "paged writes retain distinct key spellings and never match a null key" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let sql = "CREATE TABLE cards(code TEXT COLLATE NOCASE, rank INT, PRIMARY KEY(code COLLATE BINARY))"
+        let _ = expect(db.execute(sql, []))?
+        let _ = expect(db.execute("INSERT INTO cards VALUES('A',1),('a',2),(NULL,3)", []))?
+        let t = expect(db.inspect_table("cards"))?.get()?
+        let page = WriteScope { predicates: [("rank", .Gt(.Int(0)))], order_by: [("rank", .Asc)], limit: .Some(1) }
+        assert expect(db.update_many(t, [("rank", .Int(4))], page))? == 1
+        assert expect(db.delete_many(t, page))? == 1
+        assert db.delete_many(t, page) is .Err("Cannot write with a null key")
+        let rows = expect(db.query("SELECT code, rank FROM cards ORDER BY rank", []))?
+        assert rows.len() == 2 && rows[0].values[0] is .Null && rows[0].values[1].as_i64() == .Some(3)
+        assert rows[1].values[0].as_str() == .Some("A") && rows[1].values[1].as_i64() == .Some(4)
+    }
+}
+
+test "the entire selected key fits or the paged write fails without changing any rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE pairs(x INT, y INT, flag INT, PRIMARY KEY(y,x)) WITHOUT ROWID", []))?
+        let sql = "INSERT INTO pairs VALUES"
+        for n in 0..501 {
+            if n > 0 { sql.push(",") }
+            sql.push("($n,42,0)")
+        }
+        let _ = expect(db.execute(sql, []))?
+        let t = expect(db.inspect_table("pairs"))?.get()?
+        let page = WriteScope { filter: [("flag", .Int(0))], order_by: [("x", .Desc)], limit: .Some(501) }
+        assert db.delete_many(t, page) is .Err("Write page exceeds 1000 key values")
+        page.limit = .Some(500)
+        page.max_rows = 499
+        assert db.update_many(t, [("flag", .Int(1))], page) is .Err("Write exceeds the affected row limit")
+        page.max_rows = 500
+        assert expect(db.update_many(t, [("flag", .Int(1))], page))? == 500
+        assert expect(db.count(t, [("flag", .Int(0)), ("x", .Int(0))]))? == 1
+        assert expect(db.count(t, [("flag", .Int(1))]))? == 500
+        assert expect(db.delete_many(t, page))? == 1
+        assert expect(db.delete_many(t, page))? == 0
+    }
+}
+
+test "write predicates retain the read operand budget and reject invalid fields even for zero rows" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE labels(id INTEGER PRIMARY KEY, title TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO labels VALUES(1,'do not edit')", []))?
+        let t = expect(db.inspect_table("labels"))?.get()?
+        let values: Vec<Value> = []
+        for i in 0..1000 { values.push(.Int(i.to_i64())) }
+        let scope = WriteScope { predicates: [("id", .InList(move values)), ("id", .Gt(.Int(0)))] }
+        assert db.delete_many(t, scope) is .Err("List exceeds 1000 predicate values")
+        scope.predicates = []
+        for _ in 0..129 { scope.predicates.push(("id", .NotNull)) }
+        assert db.update_many(t, [("title", .Null)], scope) is .Err("List exceeds 128 predicates")
+        scope.predicates = [("id", .Eq(.Int(0)))]
+        scope.limit = .Some(0)
+        scope.order_by = [("id", .Asc)]
+        assert db.update_many(t, [("title", .Text("ok")), ("bad", .Int(1))], scope).is_err()
+        assert expect(db.count(t, [("title", .Text("do not edit"))]))? == 1
+    }
+}
