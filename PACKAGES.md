@@ -84,6 +84,8 @@ Without this setting, or if the archive identity cannot be established, all read
 
 `WorkerApp.respond_tracked` supplies a ticket and a check that works for other requests in the same server. Implement `respond` for local calls. Applications that only implement `respond` keep their usual cancellation callback. `Workers.available()` limits the pool to the available parallelism, Blood’s worker limit and the default admission bound.
 
+The [worker check](tests/workers.py) disconnects the second request in a pipeline and abandons a queued request. A worker skips the queued handler once it observes the closed ticket. The request still counts towards admission until a worker can take it. Blood can pause socket reads while further pipelined bytes are buffered. A disconnect can then go unnoticed until the pending reply. Check cancellation at work boundaries and use revision checks when retrying a lost response.
+
 ### Keep short reads separate from waiting writers
 
 `Workers.for_blocking_io()` gives each admitted request a worker up to Blood’s limit. It retains the default 32-request admission bound. Use it when independent requests can wait together for one resource such as a shared commit. A larger pool may increase memory use and contention. Compare reads with writes and each separately before choosing it. The default for `serve_concurrent` stays `Workers {}`.

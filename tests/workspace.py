@@ -166,7 +166,7 @@ def check(app, suites, engines):
         assets(app)
         prepared_assets(app)
         development_assets(app)
-        for name in ('store', 'import', 'extras'):
+        for name in ('store', 'import', 'extras', 'cancellation'):
             importlib.import_module('workspace_' + name).check(app)
     flows = [name for name in FLOWS if name in suites]
     if not flows:

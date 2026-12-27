@@ -77,6 +77,8 @@ python -B tests/folio_tutorial.py
 
 Use `--suite native` for the HTTP and storage checks. Use `--engine chromium --suite editor` for focused editing. The other browser groups are `gestures`, `pages`, `blank`, `tables` and `sync`. The `blank` group starts without example data and checks two windows as the last page moves to Trash and back. The full run generates a project, checks and builds it, then verifies each flow on Chromium, Firefox and WebKit. Use `--app PATH` for an existing disposable build of that same source.
 
+The [disconnect check](tests/workspace_cancellation.py) is part of the native suite. It holds an external SQLite writer while five pipelined edits lose their clients, then checks the stored data and the next event. A connected save must still succeed after the lock is released. For a direct run use `python -B tests/workspace_cancellation.py PATH` with the same disposable Folio build.
+
 The [index replay check](tests/workspace_changes.py) covers concurrent writes, reconnects, server restarts and a change while a page opens. It measures decoded JSON from the index endpoints in a 750-page workspace. Use `--app PATH` to reuse a disposable build or `--pages 8 --engine chromium` for a small run.
 
 The [first document checks](tests/workspace_opening.py) exercise HTML and HEAD responses, escaping, visibility, page size, membership and three browser engines. They count page requests and change a document while its editor starts.

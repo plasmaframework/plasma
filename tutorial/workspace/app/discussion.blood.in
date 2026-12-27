@@ -101,7 +101,7 @@ priv fn discussion_read(mut db: plasma.sqlite.Database, page: str, id: i64)
 
 // Page membership and open status are checked under the same write lock
 // as the insert. A comment belongs to a root thread or starts one.
-priv fn discussion_add(mut db: plasma.sqlite.Database, page: str, req: plasma.Request)
+priv fn discussion_add(mut db: plasma.sqlite.Database, page: str, req: plasma.Request, cancelled: || -> bool)
     -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
     let input = match req.json_action<DiscussionPost>(32_768) {
         .Ok(value) => value
@@ -122,7 +122,7 @@ priv fn discussion_add(mut db: plasma.sqlite.Database, page: str, req: plasma.Re
     if msg.quote.len() > 1024 || msg.quote.contains("\0") || (!msg.block.is_empty() && !page_key(msg.block)) {
         return .Ok(plasma.error(422, "Choose a block and a shorter excerpt."))
     }
-    db.transaction_immediate() { mut tx =>
+    write_if_active(mut db, cancelled) { mut tx, _stopped =>
         if !msg.parent.is_empty() {
             let .Some(parent) = discussion_number(msg.parent) else { return .Ok(plasma.error(422, "Invalid thread.")) }
             let .Some(root) = discussion_read(mut tx, page, parent)? else {
@@ -147,7 +147,7 @@ priv fn discussion_add(mut db: plasma.sqlite.Database, page: str, req: plasma.Re
     }
 }
 
-priv fn discussion_resolve(mut db: plasma.sqlite.Database, page: str, req: plasma.Request)
+priv fn discussion_resolve(mut db: plasma.sqlite.Database, page: str, req: plasma.Request, cancelled: || -> bool)
     -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
     let input = match req.json_action<DiscussionDecision>(512) {
         .Ok(value) => value
@@ -156,7 +156,7 @@ priv fn discussion_resolve(mut db: plasma.sqlite.Database, page: str, req: plasm
     let .Some(id) = discussion_number(req.param("comment") ?? "") else {
         return .Ok(plasma.error(404, "Comment not found."))
     }
-    db.transaction_immediate() { mut tx =>
+    write_if_active(mut db, cancelled) { mut tx, _stopped =>
         let .Some(current) = discussion_read(mut tx, page, id)? else {
             return .Ok(plasma.error(404, "Comment not found."))
         }
@@ -173,16 +173,16 @@ priv fn discussion_resolve(mut db: plasma.sqlite.Database, page: str, req: plasm
 
 /// The app checks the request origin, write header and page access before
 /// dispatch. Only successful comment commits should trigger a notification.
-fn extras(mut db: plasma.sqlite.Database, req: plasma.Request)
+fn handle_extra(mut db: plasma.sqlite.Database, req: plasma.Request, cancelled: || -> bool)
     -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
-    if req.route == "mediaAdd" { return media_add(mut db, req) }
+    if req.route == "mediaAdd" { return media_add(mut db, req, cancelled) }
     let id = req.param("id") ?? ""
     if req.route == "mediaGet" { return media_get(mut db, id) }
     if !page_key(id) { return .Ok(plasma.error(404, "Page not found.")) }
     match req.route {
         "comments" => discussion_list(mut db, id),
-        "commentAdd" => discussion_add(mut db, id, req),
-        "commentResolve" => discussion_resolve(mut db, id, req),
+        "commentAdd" => discussion_add(mut db, id, req, cancelled),
+        "commentResolve" => discussion_resolve(mut db, id, req, cancelled),
         _ => .Ok(plasma.error(404, "Unknown endpoint.")),
     }
 }

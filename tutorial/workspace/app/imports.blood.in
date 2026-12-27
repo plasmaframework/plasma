@@ -16,7 +16,7 @@ priv const IMPORT_REJECTED: str = "A page in the import was rejected."
 // Parent-first order lets each ordinary save validate its ancestors against
 // the pages already written in this transaction. Turn HTTP refusals into an
 // Err so a late failure rolls back earlier pages, their index and history.
-fn import_pages(mut db: plasma.sqlite.Database, req: plasma.Request)
+fn import_pages(mut db: plasma.sqlite.Database, req: plasma.Request, cancelled: || -> bool)
     -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
     let input = match req.json_action<ImportBatch>(2_097_152) {
         .Ok(value) => value,
@@ -37,9 +37,9 @@ fn import_pages(mut db: plasma.sqlite.Database, req: plasma.Request)
     }
     let author = author_name(req)
     let refusal: Option<plasma.Response> = .None
-    let saved: Result<(), str> = db.transaction_immediate() { mut tx =>
+    let saved: Result<(), str> = write_if_active(mut db, cancelled) { mut tx, stopped =>
         for item in pages {
-            let reply = save_page(mut tx, item.id, 0, item.state, author)?
+            let reply = save_page(mut tx, item.id, 0, item.state, author, stopped)?
             if reply.status != 200 {
                 refusal = .Some(match reply.status {
                     409 => plasma.error(409, "A page with id ${item.id} already exists."),

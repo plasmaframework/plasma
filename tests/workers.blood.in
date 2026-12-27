@@ -9,15 +9,16 @@ layer Example: plasma.WorkerApp needs { std.sys.Fs } {
         if req.route == "fast" { return plasma.text("fast") }
         if req.route == "name" { return plasma.text(req.param("name") ?? "") }
         let id = req.param("id") ?? ""
-        if id != "one" && id != "two" && id != "stop" && id != "queued" {
+        if id != "one" && id != "two" && id != "stop" && id != "queued" &&
+           id != "head" && id != "tail" && id != "front" && id != "back" && id != "discard" {
             return plasma.text("Unknown", 400)
         }
-        let _ = try std.sys.write_text("started-$id", "")
+        if (try std.sys.write_text("started-$id", "")) is .Err(_) { return plasma.text("Marker error", 500) }
         let wait = std.sync.WaitFlag.new()
         defer wait.close()
         for _ in 0..2000 {
             if cancelled() {
-                let _ = try std.sys.write_text("cancelled-$id", "")
+                if (try std.sys.write_text("cancelled-$id", "")) is .Err(_) { return plasma.text("Marker error", 500) }
                 return plasma.text("Cancelled", 503)
             }
             if std.sys.Fs.exists("release-$id") ?? false { return plasma.text(id) }

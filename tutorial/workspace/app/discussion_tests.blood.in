@@ -10,6 +10,11 @@ priv fn discussion_ok<T: ?Discard>(move result: Result<T, str>) -> T fails { Dis
     }
 }
 
+priv fn extras(mut db: plasma.sqlite.Database, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    handle_extra(mut db, req, || -> bool { false })
+}
+
 priv fn discussion_req(page: str, body: str = "", id: str = "") -> plasma.Request {
     let req = plasma.Request.new(if body.is_empty() { "GET" } else { "POST" }, "/")
     req.route = if body.is_empty() { "comments" } else if id.is_empty() { "commentAdd" } else { "commentResolve" }
@@ -133,5 +138,33 @@ test "discussion respects the page bound and an outer rollback, then reopens" {
         assert std.json.decode<DiscussionList>(list.body_text())?.comments.len() == DISCUSSION_LIMIT
         let other = discussion_ok(extras(mut db, discussion_req("two")))?
         assert std.json.decode<DiscussionList>(other.body_text())?.comments[0].body == "B"
+    }
+}
+
+test "Folio cancellation checks apply before the writer, after the lock and before commit" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
+        defer plasma.sqlite.Database.close(move db)
+        let _ = discussion_ok(db.execute("CREATE TABLE visible(n INTEGER)", []))?
+        for stop in 0u64..4 {
+            let checks = std.sync.Atomic.new<u64>(0)
+            let writes = std.sync.Atomic.new<u64>(0)
+            let attempt = write_if_active(mut db, || -> bool { checks.fetch_add(1, .Relaxed) >= stop }) { mut tx, _stopped =>
+                let _ = writes.fetch_add(1, .Relaxed)
+                tx.execute("INSERT INTO visible VALUES(?)", [.Int(stop.to_i64())])
+            }
+            assert !db.is_in_transaction()
+            if stop < 3 {
+                assert attempt is .Err("Request cancelled")
+                assert checks.load(.Relaxed) == stop + 1
+                assert discussion_ok(db.query("SELECT n FROM visible", []))?.is_empty()
+            } else {
+                assert attempt == .Ok(1)
+                assert checks.load(.Relaxed) == 3
+                assert discussion_ok(db.query("SELECT n FROM visible", []))?.len() == 1
+            }
+            if stop < 2 { assert writes.load(.Relaxed) == 0 }
+            else { assert writes.load(.Relaxed) == 1 }
+        }
     }
 }

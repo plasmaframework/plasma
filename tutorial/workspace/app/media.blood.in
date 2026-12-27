@@ -201,7 +201,7 @@ priv fn media_room(count: i64, used: i64, size: i64) -> bool {
         size > 0 && size <= MEDIA_TOTAL_LIMIT - used
 }
 
-priv fn media_add(mut db: plasma.sqlite.Database, req: plasma.Request)
+priv fn media_add(mut db: plasma.sqlite.Database, req: plasma.Request, cancelled: || -> bool)
     -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
     if req.method != "POST" || req.original_method() != "POST" || req.media_type() != "multipart/form-data" {
         return .Ok(plasma.error(415, "Use a multipart upload."))
@@ -219,7 +219,7 @@ priv fn media_add(mut db: plasma.sqlite.Database, req: plasma.Request)
         return .Ok(plasma.error(415, "The image type does not match its contents."))
     }
     let id = std.enc.hex_32(std.hash.blake3(bytes))
-    db.transaction_immediate() { mut tx =>
+    write_if_active(mut db, cancelled) { mut tx, _stopped =>
         if tx.one("SELECT id FROM folio_media WHERE id=?", [.Text(id.clone())])?.is_some() {
             return .Ok(plasma.json(MediaId { id: id.clone() }))
         }

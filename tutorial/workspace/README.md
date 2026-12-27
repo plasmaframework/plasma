@@ -107,6 +107,8 @@ FOLIO_DB=blank.sqlite FOLIO_EMPTY=1 ./bin/app
 
 Folio enables SQLite write-ahead logging (WAL) with full synchronisation after initialisation. Use a private directory on a local drive. For a backup, stop the server cleanly and keep the database together with any `-wal` and `-shm` companions. Copying just the main file while the app is running can omit saved edits. Use one server process per workspace. The live notification channel is in memory. Page revisions and the search index are persisted together in SQLite.
 
+Page edits, imports, comments and uploads check the connection before and after acquiring the SQLite writer and just before committing. An observed disconnect at any of these points rolls the change back. A lock wait already in progress can still take up to the configured busy timeout. The server may learn of a disconnect after a write has committed. If a save loses its reply, read the current version before retrying.
+
 - Each workspace holds up to 750 pages including the trash. Each page has up to 2,000 blocks and 16,000 text runs. A normal save includes the revision and page in a JSON request of up to 1 MiB. The server retains the latest 30 versions of each page.
 - A database defines up to 16 properties and each record has its own history. Deleted properties, comments and linked records are outside the scope of restoring a page’s text. A duplicated branch gets new page IDs and links between its copies. Existing discussions and versions stay with the original pages.
 - A page can have up to 250 comments including replies and resolved discussions. Comments allow one reply level. Attach a comment to a passage to keep its quote even after the words change.

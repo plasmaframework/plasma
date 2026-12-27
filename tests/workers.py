@@ -1,6 +1,6 @@
 """Bounded worker dispatch, pipelining, cooperative disconnect and shutdown."""
 from contextlib import ExitStack, closing
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPResponse
 from pathlib import Path
 from select import select
 import shutil
@@ -62,10 +62,60 @@ def overload(port, app, first):
         assert queued.getresponse().read() == b'queued'
 
 
+def pipeline(port, app):
+    # The worker running the first request must finish before its successor
+    # can see the same connection slot. Then disconnect the *second* request.
+    with socket.create_connection(('127.0.0.1', port), timeout=5) as client:
+        client.sendall(b'GET /wait/head HTTP/1.1\r\nHost: local\r\n\r\n'
+                       b'GET /wait/tail HTTP/1.1\r\nHost: local\r\n\r\n')
+        wait_for(app / 'started-head')
+        assert not (app / 'started-tail').exists()
+        (app / 'release-head').touch()
+        with HTTPResponse(client) as reply:
+            reply.begin()
+            assert reply.status == 200 and not reply.will_close and reply.read() == b'head'
+        wait_for(app / 'started-tail')
+    wait_for(app / 'cancelled-tail')
+    assert not (app / 'cancelled-head').exists()
+
+
+def discard_queued(port, app, origin):
+    # Both workers are busy. The first /wait/discard accepted cannot
+    # start until one worker returns. Close that request while it waits.
+    with ExitStack() as stack:
+        front = stack.enter_context(closing(hold(port, app, 'front')))
+        back = stack.enter_context(closing(hold(port, app, 'back')))
+        clients = {}
+        for _ in range(2):
+            conn = stack.enter_context(closing(HTTPConnection('127.0.0.1', port, timeout=5)))
+            conn.request('GET', '/wait/discard')
+            clients[conn.sock] = conn
+        ready, _, _ = select(list(clients), [], [], 3)
+        assert len(ready) == 1
+        with clients.pop(ready[0]).getresponse() as refused:
+            assert refused.status == 503 and refused.getheader('Retry-After') == '1'
+            refused.read()
+        pending, = clients.values()
+        pending.close()
+        # Fresh connections turn the reactor. The abandoned job occupies
+        # its admission until a worker can check the original ticket.
+        for _ in range(3):
+            request(origin, '/fast', status=503)
+        (app / 'release-front').touch()
+        assert front.getresponse().read() == b'front'
+        assert request(origin, '/fast') == b'fast'
+        assert not (app / 'started-discard').exists()
+        assert not (app / 'cancelled-back').exists()
+        (app / 'release-back').touch()
+        assert back.getresponse().read() == b'back'
+
+
 def check(app, binary):
     with serve(app, binary, name='Workers', clean_path=True, check_exit=True) as origin:
         port = urlsplit(origin).port
         wire(port)
+        pipeline(port, app)
+        discard_queued(port, app, origin)
         assert request(origin, '/wait/a%2Fb', body={}) == b'a/b'
         assert request(origin, '/wait/a%252Fb', body={}) == b'a%2Fb'
         request(origin, '/wait/%ZZ', status=400, body={})
@@ -80,7 +130,7 @@ def check(app, binary):
         stop = hold(port, app, 'stop')
     stop.close()
     wait_for(app / 'cancelled-stop')
-    print('Worker pipeline, refusals, concurrent handlers, 503, recovery, disconnect and shutdown passed')
+    print('Worker pipeline, active and queued disconnects, refusals, concurrent handlers, 503, recovery and shutdown passed')
 
 
 if __name__ == '__main__':

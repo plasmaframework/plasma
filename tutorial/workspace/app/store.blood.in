@@ -75,7 +75,20 @@ priv fn index_page(mut db: plasma.sqlite.Database, id: str, page: Page)
     .Ok(())
 }
 
-fn save_page(mut db: plasma.sqlite.Database, id: str, expected: u64, page: Page, author: str)
+// A request can stop while another process holds the SQLite writer.
+// Roll back if the caller leaves before the final commit decision.
+fn write_if_active<T>(mut db: plasma.sqlite.Database, cancelled: || -> bool,
+    work: |mut plasma.sqlite.Database, () -> bool| -> Result<T, str>) -> Result<T, str> needs { std.sys.Fs } {
+    if cancelled() { return .Err("Request cancelled") }
+    db.transaction_immediate() { mut tx =>
+        if cancelled() { return .Err("Request cancelled") }
+        let value = work(mut tx, cancelled)?
+        if cancelled() { return .Err("Request cancelled") }
+        .Ok(move value)
+    }
+}
+
+fn save_page(mut db: plasma.sqlite.Database, id: str, expected: u64, page: Page, author: str, cancelled: || -> bool)
     -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
     if !page_key(id) { return .Ok(plasma.error(400, "Invalid page id.")) }
     if page_error(page) is .Some(message) { return .Ok(plasma.error(422, message)) }
@@ -84,7 +97,7 @@ fn save_page(mut db: plasma.sqlite.Database, id: str, expected: u64, page: Page,
     if body.len() > PAGE_BYTES || meta.len() > 4096 {
         return .Ok(plasma.error(413, "Reduce the page or its properties before saving."))
     }
-    db.transaction_immediate() { mut tx =>
+    write_if_active(mut db, cancelled) { mut tx, _stopped =>
         if expected == 0 && !page_exists(mut tx, id)? {
             let .Some(count) = tx.one("SELECT count(*) FROM folio_index", [])? else { return .Err("Page count failed") }
             if (count.values[0].as_i64() ?? -1) >= PAGE_LIMIT.to_i64() {
@@ -140,7 +153,7 @@ priv fn initialise(mut db: plasma.sqlite.Database, seed_path: str)
         _ => return .Err("Could not read the example pages")
     }
     for item in pages {
-        let res = save_page(mut db, item.id, 0, item.state, "Tide Studio")?
+        let res = save_page(mut db, item.id, 0, item.state, "Tide Studio", || -> bool { false })?
         if res.status != 200 { return .Err("Cannot create ${item.id} (${res.status})") }
     }
     .Ok(())
