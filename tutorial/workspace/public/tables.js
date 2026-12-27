@@ -33,9 +33,8 @@ function display(property, value, placeholder = '') {
   return el('span', 'ellipsis', value)
 }
 
-const defaultView = Object.freeze({})
 function viewFor(app, id) {
-  return Object.hasOwn(app.prefs.views, id) ? app.prefs.views[id] : defaultView
+  return Object.hasOwn(app.prefs.views, id) ? app.prefs.views[id] : {}
 }
 function changeView(app, id, changes) {
   app.preferences({ views: { ...app.prefs.views, [id]: { ...viewFor(app, id), ...changes } } })
@@ -434,9 +433,11 @@ function redraw(host, body) {
     host.replaceChildren(body)
     const scroll = $('.table-scroll,.board', host)
     if (scroll && previous) scroll.scrollLeft = previous
-    if (!fieldId && !label) return
+    const link = row && owner.matches('a,[data-link-focus]')
+    if (!fieldId && !label && !link) return
     const scope = row ? $('[data-row="' + CSS.escape(row) + '"]', host) : host
-    const selector = fieldId ? '[data-column="' + CSS.escape(fieldId) + '"]' :
+    const selector = link ? '[data-link-focus],a[href]' :
+      fieldId ? '[data-column="' + CSS.escape(fieldId) + '"]' :
       '[aria-label="' + CSS.escape(label) + '"]'
     const target = scope?.matches(selector) ? scope : scope?.querySelector(selector) || $('.view-tab[aria-pressed="true"]', host)
     target?.focus()
@@ -470,14 +471,24 @@ function linkedKeys(collection) {
   }
 }
 
+const previews = new WeakMap()
+const showNames = view => view.mode !== 'board' && !view.filter && !view.sort
+
+// An unrelated edit can replace the whole workspace index. Only compare the
+// visible names, icons and order that the user can already interact with.
+function sameNames(before, rows) {
+  if (!before || !rows) return before === rows
+  return before.length === rows.length && before.every((row, i) =>
+    row.id === rows[i].id && row.title === rows[i].title && row.icon === rows[i].icon && row.kind === rows[i].kind)
+}
+
 // The index already has the names for a default linked table. Saved views
 // need the column types before they can filter, sort or group the records.
-function previewTable(app, id, page, settings) {
+function previewTable(id, page, rows) {
   const tools = el('div', 'table-tools')
   const root = el('div', 'collection', linkedTitle(id, page), tools)
   let grid
-  if (settings.mode !== 'board' && !settings.filter && !settings.sort) {
-    const rows = app.index.children(id)
+  if (rows) {
     grid = nameTable(nameOf(page) + ' names', rows)
     grid.tHead.rows[0].append(el('th', { scope: 'col' }, el('span', 'col-label', 'Properties')))
     for (const row of [...grid.tBodies[0].rows]) row.append(el('td'))
@@ -485,23 +496,27 @@ function previewTable(app, id, page, settings) {
     root.append(el('div', 'table-scroll', grid), el('div', 'add-record'))
   }
   linkedKeys(root)
-  return { root, grid, tools, page, index: app.index, settings }
+  const preview = { root, grid, tools, id, title: nameOf(page), rows }
+  previews.set(root, preview)
+  return preview
 }
 
 export async function drawTable(app, host, id, inline = false) {
-  const previous = pending.get(host)?.preview
+  const previous = previews.get(host.firstElementChild)
   const ticket = {}
   pending.set(host, ticket)
   const page = app.index.find(id)
   if (!page || !app.index.visible(id)) { redraw(host, el('div', 'missing', 'Database unavailable')); return }
+  let preview
   if (inline && (!host.firstChild || previous)) {
-    const settings = viewFor(app, id)
-    let preview = previous
-    if (preview?.page !== page || preview.index !== app.index || preview.settings !== settings) {
-      preview = previewTable(app, id, page, settings)
-      host.replaceChildren(preview.root)
+    const rows = showNames(viewFor(app, id)) ? app.index.children(id) : null
+    if (previous?.id === id && previous.title === nameOf(page) && sameNames(previous.rows, rows)) {
+      preview = previous
+    } else {
+      preview = previewTable(id, page, rows)
+      if (previous) redraw(host, preview.root)
+      else host.append(preview.root)
     }
-    ticket.preview = preview
     // Retry is about to leave the toolbar. Keep a keyboard user in this block.
     if (preview.tools.contains(document.activeElement)) {
       $('[data-link-focus],a', preview.root)?.focus({ preventScroll: true })
@@ -509,31 +524,32 @@ export async function drawTable(app, host, id, inline = false) {
     preview.root.setAttribute('aria-busy', 'true')
     preview.tools.replaceChildren(el('span', { role: 'status', class: 'muted' }, 'Loading properties…'))
   }
+  // The editor keeps the block connected when a peer trashes its target.
+  // A late success or error must leave the replacement in place.
+  const current = () => pending.get(host) === ticket && host.isConnected &&
+    app.index.visible(id) && app.index.find(id)?.kind === 'database' &&
+    (!inline || host.dataset.target === id)
   let state
   try { state = await app.database(id) }
   catch (error) {
-    if (pending.get(host) !== ticket || !host.isConnected) return
+    if (!current()) return
     const retry = action('Retry', () => drawTable(app, host, id, inline))
-    if (ticket.preview && (!error.status || error.status >= 500)) {
-      ticket.preview.root.removeAttribute('aria-busy')
-      ticket.preview.tools.replaceChildren(el('span', { role: 'alert', class: 'muted' }, 'Properties unavailable.'), retry)
-    } else {
-      delete ticket.preview
-      redraw(host, el('div', 'missing', error.message, retry))
-    }
+    if (preview && (!error.status || error.status >= 500)) {
+      preview.root.removeAttribute('aria-busy')
+      preview.tools.replaceChildren(el('span', { role: 'alert', class: 'muted' }, 'Properties unavailable.'), retry)
+    } else redraw(host, el('div', 'missing', error.message, retry))
     return
   }
-  if (!state || !host.isConnected || pending.get(host) !== ticket) return
+  if (!state || !current()) return
   const settings = viewFor(app, id)
   const choices = state.fields.filter(c => isChoice(c.type))
   const group = choices.find(c => c.id === settings.group) || choices[0]
   const rows = rowsFor(app, id, state)
   const toolbar = controls(app, id, state, inline, settings, group)
   const add = btn('plus', 'New record below', () => newRow(app, id, state), 'add-record', 'New record')
-  const preview = ticket.preview
-  delete ticket.preview
   // Keep each link in the document, even between pointerdown and click.
-  if (preview?.grid && preview.index === app.index && preview.settings === settings) {
+  if (preview?.grid && showNames(settings) && preview.title === nameOf(state) && sameNames(preview.rows, rows)) {
+    previews.delete(preview.root)
     const { grid, root, tools } = preview
     grid.setAttribute('aria-label', nameOf(state))
     for (const cell of grid.querySelectorAll('tr > :nth-child(2)')) cell.remove()

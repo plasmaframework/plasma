@@ -41,7 +41,7 @@ In the generated project, `.blood.in` source templates become ordinary `.blood` 
 
 ### Shared controls
 
-The default linked table shows record names from the workspace index while it loads the properties. You can follow a name immediately. Editing waits for the property definitions. If the connection drops, choose **Retry**. A saved sort, filter or board waits for the definitions before showing any records.
+The default linked table shows record names from the workspace index while it loads the properties. You can follow a name immediately. Editing waits for the property definitions. If the connection drops, choose **Retry**. A saved sort, filter or board waits for the definitions before showing any records. If a collaborator trashes the database during loading, even a successful late reply leaves **Page unavailable** in place.
 
 Open **Studio home** and focus **Sort**. Press ArrowDown to start at the first command or ArrowUp to start at the last. Type `o` to focus Owner. Enter applies the sort and Escape cancels. Both return focus to Sort. Tab moves to Database options and Shift+Tab returns to Sort. **Filter** opens a form where the text field keeps its normal editing keys.
 

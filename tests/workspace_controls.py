@@ -3,6 +3,7 @@ import re
 
 from playwright.sync_api import expect
 
+from workspace_store import read, save
 from workspace_tables import HARBOUR, button, table, title
 
 
@@ -17,6 +18,39 @@ def closed(trigger, kind):
     expect(trigger).to_have_attribute('aria-haspopup', kind)
     expect(trigger).to_have_attribute('aria-expanded', 'false')
     assert trigger.get_attribute('aria-controls') is None
+
+
+def peer_edit(origin, key, **changes):
+    record = read(origin, key)
+    save(origin, key, record['revision'], record['state'] | changes)
+
+
+def removed_target(page, origin):
+    """A reply sent before removal cannot restore a trashed table or offer Retry."""
+    endpoint = origin + '/api/pages/projects'
+    block = page.locator('.b-database')
+    for success in (True, False):
+        held = []
+        page.route(endpoint, held.append, times=1)
+        with page.expect_request(endpoint):
+            page.goto(origin + '/p/home')
+        expect(table(page, 'Projects names').get_by_role('link')).to_have_count(4)
+        route, = held
+        snapshot = route.fetch()
+        assert snapshot.status == 200
+        peer_edit(origin, 'projects', trashed=True)
+        expect(block).to_have_text('Page unavailable')
+        with page.expect_response(endpoint) as reply:
+            if success:
+                route.fulfill(response=snapshot)
+            else:
+                route.fulfill(status=404, json={'error': 'Removed'})
+        reply.value.finished()
+        page.evaluate('() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))')
+        assert block.text_content() == 'Page unavailable'
+        expect(block.locator('a,button')).to_have_count(0)
+        peer_edit(origin, 'projects', trashed=False)
+        expect(status_button(page, 'In progress')).to_be_visible()
 
 
 def linked_loading(page, origin):
@@ -59,6 +93,10 @@ def linked_loading(page, origin):
     for key, label in [('Tab', HARBOUR), ('Tab', 'Cove packaging'), ('Shift+Tab', HARBOUR)]:
         page.keyboard.press(key)
         expect(focused).to_have_attribute('aria-label', 'Open ' + label)
+    # Another writer renames a sibling while the first row has focus.
+    peer_edit(origin, 'cove', title='Updated packaging')
+    expect(names.get_by_role('link', name='Open Updated packaging')).to_be_visible()
+    expect(focused).to_have_attribute('aria-label', 'Open ' + HARBOUR)
     held.pop().continue_()
     expect(status_button(page, 'In progress')).to_be_visible()
     expect(table(page).get_by_role('link')).to_have_count(4)
@@ -67,11 +105,16 @@ def linked_loading(page, origin):
     expect(focused).to_have_attribute('aria-label', 'Open ' + HARBOUR)
     page.keyboard.press('Enter')
     title(page, HARBOUR)
+    peer_edit(origin, 'cove', title='Cove packaging')
     # A press must still land if the response arrives between down and up.
     page.route(url, held.append, times=1)
     with page.expect_request(url):
         page.goto(origin + '/p/home')
     title(page, 'Studio home')
+    # A change elsewhere replaces the index, but leaves Projects intact.
+    peer_edit(origin, 'notes', title='Monday update')
+    tree = page.get_by_role('navigation', name='Pages')
+    expect(tree.get_by_role('link', name='Monday update', exact=True)).to_be_visible()
     names.get_by_role('link', name='Open ' + HARBOUR).hover()
     page.mouse.down()
     try:
@@ -80,6 +123,7 @@ def linked_loading(page, origin):
     finally:
         page.mouse.up()
     title(page, HARBOUR)
+    peer_edit(origin, 'notes', title='Weekly notes')
     page.goto(origin + '/p/home')
     title(page, 'Studio home')
     # A saved filter must never briefly reveal the other names on reload.
@@ -446,6 +490,7 @@ def check(browser, origin):
         page = context.new_page()
         page.set_default_timeout(7500)
         page.on('pageerror', lambda exc: errors.append(str(exc)))
+        removed_target(page, origin)
         linked_loading(page, origin)
         commands(page)
         status(page)
