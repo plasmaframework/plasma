@@ -231,3 +231,63 @@ test "HEAD measures the escaped JSON error without sending it before the next GE
         assert out.contains("\r\n\r\nHTTP/1.1 409 ") && out.ends_with("\r\n\r\n$body")
     }
 }
+
+priv fn signal_poll_cases(watched: std.sync.Atomic<u64>, status: std.sync.Atomic<u64>)
+    needs { std.sys.Poll, std.sys.Signals, std.sys.Signals.TestControl } fails { std.sys.IoError } {
+    provide { SignalPoll(8, watched, status), SignalReads(8, status) } {
+        let events: Vec<std.sys.PollEvent> = []
+        let poller = std.sys.Poll.open()?
+        let readable = std.sys.Interest.of(.Readable)
+        std.sys.Poll.register(mut poller, 4, std.sys.Token { raw: 11 }, readable)?
+        std.sys.test_poll_ready(mut poller, 4, std.sys.ReadySet.of(.Readable))?
+        assert std.sys.Poll.wait(mut poller, mut events, .Some(0))? == 1
+        assert events[0].token.raw == 11 && status.load(.Acquire) == SIGNAL_UNTRACKED
+
+        std.sys.Poll.register(mut poller, 8, std.sys.Token { raw: 22 }, readable)?
+        assert status.load(.Acquire) == CHECK_SIGNAL
+        std.sys.test_poll_ready(mut poller, 4, std.sys.ReadySet.of(.Readable))?
+        assert std.sys.Poll.wait(mut poller, mut events, .Some(0))? == 1
+        assert status.load(.Acquire) == NO_SIGNAL_EVENT
+        // The descriptor-less test watcher must still receive its event.
+        let other = std.sys.Signals.open([.Term])?
+        defer other.close()?
+        std.sys.Signals.Test.inject(.Term)
+        assert std.sys.Signals.try_recv(other)? is .Some(.Term)
+
+        std.sys.test_poll_ready(mut poller, 4, std.sys.ReadySet.of(.Readable))?
+        std.sys.test_poll_ready(mut poller, 8, std.sys.ReadySet.of(.Readable))?
+        assert std.sys.Poll.wait(mut poller, mut events, .Some(0))? == 2
+        assert status.load(.Acquire) == CHECK_SIGNAL
+        std.sys.Poll.modify(mut poller, 8, std.sys.Token { raw: 44 }, readable)?
+        assert watched.load(.Acquire) == 44
+        std.sys.test_poll_ready(mut poller, 8, std.sys.ReadySet.of(.Failed))?
+        assert std.sys.Poll.wait(mut poller, mut events, .Some(0))? == 1
+        assert events[0].token.raw == 44 && status.load(.Acquire) == CHECK_SIGNAL
+        std.sys.test_poll_ready(mut poller, 4, std.sys.ReadySet.of(.Readable))?
+        assert std.sys.Poll.wait(mut poller, mut events, .Some(0))? == 1
+        assert status.load(.Acquire) == NO_SIGNAL_EVENT
+        assert std.sys.Poll.wait(mut poller, mut events, .Some(1))? == 0
+        assert status.load(.Acquire) == CHECK_SIGNAL
+        assert std.sys.test_poll_last_timeout(poller) == .Some(1)
+
+        let cap = std.sys.Poll.batch_capacity()
+        for i in 0..cap {
+            let fd = 20 + i.to_i32()
+            std.sys.Poll.register(mut poller, fd, std.sys.Token { raw: 100 + i }, readable)?
+            std.sys.test_poll_ready(mut poller, fd, std.sys.ReadySet.of(.Readable))?
+        }
+        assert std.sys.Poll.wait(mut poller, mut events, .Some(0))? == cap
+        assert status.load(.Acquire) == CHECK_SIGNAL
+        std.sys.Poll.deregister(mut poller, 8)?
+        assert status.load(.Acquire) == SIGNAL_UNTRACKED && !std.sys.test_poll_registered(poller, 8)
+        assert (try std.sys.Poll.modify(mut poller, 8, std.sys.Token { raw: 55 }, readable)) is .Err(_)
+        assert watched.load(.Acquire) == 44 && status.load(.Acquire) == SIGNAL_UNTRACKED
+        std.sys.Poll.close(mut poller)?
+    }
+}
+
+test "worker signal readiness follows registration, replacement, full and empty waits" {
+    provide { std.sys.Poll.Test, std.sys.Signals.Test } {
+        signal_poll_cases(std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(SIGNAL_UNTRACKED))?
+    }
+}

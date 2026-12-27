@@ -336,10 +336,82 @@ priv fn listen_checked(move server: http.BoundServer, signals: std.sys.SignalWat
     }
 }
 
+// The Darwin signal watcher has its own kernel queue. The HTTP poller
+// already watches it. Skip the second read only when the returned events
+// exclude it. Capture the token at registration so the HTTP implementation
+// can freely choose a different one or leave the watcher unregistered.
+priv const SIGNAL_UNTRACKED: u64 = 0
+priv const CHECK_SIGNAL: u64 = 1
+priv const NO_SIGNAL_EVENT: u64 = 2
+
+priv layer SignalPoll(descriptor: i32, watched: std.sync.Atomic<u64>, status: std.sync.Atomic<u64>)
+    : std.sys.Poll needs { std.sys.Poll } {
+    fn register(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        std.sys.Poll.register(mut p, fd, token, interest)?
+        if fd == descriptor {
+            watched.store(token.raw, .Release)
+            status.store(CHECK_SIGNAL, .Release)
+        }
+    }
+    fn modify(mut p: std.sys.Poller, fd: i32, token: std.sys.Token, interest: std.sys.Interest) fails { std.sys.IoError } {
+        std.sys.Poll.modify(mut p, fd, token, interest)?
+        if fd == descriptor {
+            watched.store(token.raw, .Release)
+            status.store(CHECK_SIGNAL, .Release)
+        }
+    }
+    fn deregister(mut p: std.sys.Poller, fd: i32) fails { std.sys.IoError } {
+        if fd == descriptor { status.store(SIGNAL_UNTRACKED, .Release) }
+        std.sys.Poll.deregister(mut p, fd)?
+    }
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        let n = std.sys.Poll.wait(mut p, mut out, timeout_ns)?
+        if status.load(.Acquire) != SIGNAL_UNTRACKED {
+            let key = watched.load(.Acquire)
+            // Preserve direct reads after an interrupt or timeout and when
+            // the poller may have left other ready events in its queue.
+            let ready = n == 0 || n >= std.sys.Poll.batch_capacity()
+            if !ready {
+                for event in out {
+                    if event.token.raw == key { ready = true; break }
+                }
+            }
+            status.store(if ready { CHECK_SIGNAL } else { NO_SIGNAL_EVENT }, .Release)
+        }
+        n
+    }
+    ..
+}
+
+// Filter only the server's own watcher. Keep reading until the first
+// empty result to handle more than one signal in the same poll.
+priv layer SignalReads(descriptor: i32, status: std.sync.Atomic<u64>): std.sys.Signals needs { std.sys.Signals } {
+    fn try_recv(w: std.sys.SignalWatcher) -> Option<std.sys.Signal> fails { std.sys.IoError } {
+        if status.load(.Acquire) == NO_SIGNAL_EVENT {
+            if std.sys.Signals.poll_fd(w) is .Some(fd) && fd.raw_fd() == descriptor { return .None }
+        }
+        std.sys.Signals.try_recv(w)?
+    }
+    ..
+}
+
+priv fn listen_ready(move server: http.BoundServer, signals: std.sys.SignalWatcher, descriptor: i32,
+                     watched: std.sync.Atomic<u64>, status: std.sync.Atomic<u64>)
+    needs { http.Exchange, http.Ticker, http.WorkerLane, http.PipeLane, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    fails { std.sys.IoError, http.RouteConflict } {
+    provide { SignalPoll(descriptor, watched, status), SignalReads(descriptor, status) } {
+        server.run_on_signals(signals)?
+    }
+}
+
 priv fn listen_workers(move server: http.BoundServer, signals: std.sys.SignalWatcher) -> Result<(), str>
     needs { http.Exchange, http.Ticker, http.WorkerLane, http.PipeLane, http.SseHub, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals } {
     try {
-        server.run_on_signals(signals)?
+        if std.os.macos() && std.sys.Signals.poll_fd(signals) is .Some(fd) {
+            listen_ready(move server, signals, fd.raw_fd(), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(SIGNAL_UNTRACKED))?
+        } else {
+            server.run_on_signals(signals)?
+        }
         .Ok(())
     } catch {
         std.sys.IoError { .. } => .Err("HTTP server error"),

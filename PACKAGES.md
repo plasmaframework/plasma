@@ -96,6 +96,12 @@ Without this setting, or if the archive identity cannot be established, all read
 
 The [worker check](tests/workers.py) disconnects the second request in a pipeline and abandons a queued request. A worker skips the queued handler once it observes the closed ticket. The request still counts towards admission until a worker can take it. Blood can pause socket reads while further pipelined bytes are buffered. A disconnect can then go unnoticed until the pending reply. Check cancellation at work boundaries and use revision checks when retrying a lost response.
 
+### Stop a worker server
+
+Send SIGINT or SIGTERM to ask the concurrent server to stop accepting connections and drain its workers. Keep checking each request’s cancellation callback during work that can run past a disconnect.
+
+On macOS the HTTP loop already watches the signal descriptor. Plasma records the event token assigned by the poller. A batch containing only other ready sockets can skip a separate signal read. The initial check, a matching event, a full or empty batch and an unregistered watcher still check for pending signals. This uses the existing signal watcher and preserves the normal shutdown path. The serial server and the other platforms keep their original handling.
+
 ### Keep short reads separate from waiting writers
 
 `Workers.for_blocking_io()` gives each admitted request a worker up to Blood’s limit. It retains the default 32-request admission bound. Use it when independent requests can wait together for one resource such as a shared commit. A larger pool may increase memory use and contention. Compare reads with writes and each separately before choosing it. The default for `serve_concurrent` stays `Workers {}`.
