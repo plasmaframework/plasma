@@ -15,7 +15,7 @@ plasma dev
 
 Open the printed URL. In **Studio home**, click **Board**, move a project to a different column and open its title. You’re editing a page. Its status, owner and due date also appear in the linked view on the home page.
 
-The first launch reads [the seed data](tutorial/workspace/data/seed.json) in parent-first order. Initialisation writes the full set in one transaction. For a blank workspace, start the server with `FOLIO_EMPTY=1` and a fresh `FOLIO_DB` path. Keep this database outside the public directory.
+The first launch reads [the seed data](tutorial/workspace/data/seed.json) in parent-first order. Initialisation writes the full set in one transaction. File-backed workspaces then switch to SQLite write-ahead logging with full synchronisation. Use a local drive and stop the server before backing up the file and any `-wal` and `-shm` companions. For a blank workspace, start the server with `FOLIO_EMPTY=1` and a fresh `FOLIO_DB` path. Keep this database outside the public directory.
 
 ## 2. Add content
 

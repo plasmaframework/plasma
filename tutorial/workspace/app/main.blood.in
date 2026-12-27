@@ -179,7 +179,7 @@ fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
     let path = std.sys.Env.var("FOLIO_DB") ?? "folio.sqlite"
     let seed = if std.sys.Env.var("FOLIO_EMPTY") == .Some("1") { "" } else { "data/seed.json" }
     let db = plasma.sqlite.Database.open(path)?
-    if prepare_store(mut db, seed) is .Err(reason) {
+    if prepare_store(mut db, seed, path != ":memory:") is .Err(reason) {
         plasma.sqlite.Database.close(move db)
         return .Err(reason.clone())
     }

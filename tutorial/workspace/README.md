@@ -60,7 +60,7 @@ The server uses `folio.sqlite` in the current directory by default. Set `FOLIO_D
 FOLIO_DB=blank.sqlite FOLIO_EMPTY=1 ./bin/app
 ```
 
-Stop the server cleanly before copying its SQLite file and any companion files for a backup. Use one server process per workspace. The live notification channel is in memory. Page revisions and the search index are persisted together in SQLite.
+Folio enables SQLite write-ahead logging (WAL) with full synchronisation after initialisation. Use a private directory on a local drive. For a backup, stop the server cleanly and keep the database together with any `-wal` and `-shm` companions. Copying just the main file while the app is running can omit saved edits. Use one server process per workspace. The live notification channel is in memory. Page revisions and the search index are persisted together in SQLite.
 
 - Each workspace holds up to 750 pages including the trash. Each page has up to 2,000 blocks and 16,000 text runs. A normal save includes the revision and page in a JSON request of up to 1 MiB. The server retains the latest 30 versions of each page.
 - A database defines up to 16 properties and each record has its own history. Deleted properties, comments and linked records are outside the scope of restoring a page’s text. A duplicated branch gets new page IDs and links between its copies. Existing discussions and versions stay with the original pages.

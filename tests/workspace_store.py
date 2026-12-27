@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from http.client import HTTPConnection
 import json
 import os
+import sqlite3
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -283,6 +284,11 @@ def check(app):
             branch_visibility(origin)
             index = read(origin)
             assert index['space'] == first['space'] and len(index['pages']) == 6
+        # Reopen a journal made by a previous version of the starter. The
+        # conversion must preserve page history as well as the search index.
+        with closing(sqlite3.connect(blank)) as check:
+            assert check.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            assert check.execute("PRAGMA journal_mode=DELETE").fetchone() == ("delete",)
         with run(blank) as origin:
             assert read(origin) == index
             assert read(origin, 'log') == log == read(origin, 'log/history/32')
@@ -291,6 +297,10 @@ def check(app):
             assert [hit['id'] for hit in search(origin, 'SUNRISE')] == ['note']
             assert [hit['id'] for hit in search(origin, 'οδός')] == ['spot']
             assert [hit['id'] for hit in search(origin, '🌊')] == ['trip']
+
+        with closing(sqlite3.connect(blank)) as check:
+            assert check.execute("PRAGMA journal_mode").fetchone() == ("wal",)
+            assert check.execute("PRAGMA quick_check").fetchall() == [("ok",)]
 
         seeded = Path(folder) / 'seeded.sqlite'
         examples = json.loads((app / 'data/seed.json').read_bytes())

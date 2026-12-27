@@ -146,9 +146,13 @@ priv fn initialise(mut db: plasma.sqlite.Database, seed_path: str)
     .Ok(())
 }
 
-fn prepare_store(mut db: plasma.sqlite.Database, seed: str)
+fn prepare_store(mut db: plasma.sqlite.Database, seed: str, persistent: bool)
     -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
-    db.transaction_immediate() { mut tx => initialise(mut tx, seed) }
+    db.transaction_immediate() { mut tx => initialise(mut tx, seed) }?
+    // Change the file only after schema checks, migration and any seed
+    // writes have committed. In-memory stores cannot enter WAL mode.
+    if persistent { db.enable_wal()? }
+    .Ok(())
 }
 
 fn library(mut db: plasma.sqlite.Database) -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
