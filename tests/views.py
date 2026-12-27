@@ -18,6 +18,44 @@ DIST = (PARITY / 'node_modules/@remix-run/component/dist').resolve()
 ORACLE = 'https://reference.invalid'
 SAMPLE = ROOT / 'examples/shelf'
 PROBE = PARITY / 'blood-views.mjs'
+REVISIONS = (
+    ('A draft 🌿', dict(title='First refresh', bay='New & <fresh> 🌿', coast='Fresh coast')),
+    (None, dict(title='Clean refresh', bay='Short', coast='Clean coast')),
+    ('Later draft', dict(title='After editing', bay='', coast='Last coast')),
+)
+
+
+def refreshes(page, field, local):
+    """Compare drafts, the reset target and the submitted controls in a retained form."""
+    states = []
+    field.focus()
+    for index, (draft, values) in enumerate(REVISIONS):
+        if draft is not None:
+            if index:  # The first draft was typed before hydration.
+                field.fill(draft)
+            field.evaluate("el => el.setSelectionRange(1,4,'backward')")
+        page.evaluate('src => probe.refresh(src)', '/?' + urlencode(values))
+        state = page.evaluate('probe.capture()')
+        assert state['active'] and state['originalField'] and state['originalItem'] and state['originalList']
+        assert state['title'] == values['title']
+        live = draft if draft is not None else values['bay']
+        assert next(row[6:] for row in state['rows'] if row[0] == 'bay') == [live, values['bay']]
+        assert dict(state['form']) == dict(bay=live, coast=values['coast'], sun='')
+        if draft is None:
+            # A clean, shorter value may move the reference caret to zero. Plasma
+            # restores the previous position, clamped to the new value's length.
+            caret = state.pop('selection')
+            if local:
+                previous = states[-1]['selection'][:2]
+                assert caret[:2] == [min(pos, len(live)) for pos in previous]
+            states.append(state)
+        else:
+            assert state['selection'] == [1, 4, 'backward']
+            field.evaluate('el => el.form.reset()')
+            reset = page.evaluate('probe.capture()')
+            assert dict(reset['form'])['bay'] == values['bay']
+            states.extend([state, reset])
+    return states, caret
 
 
 def drive(browser, reference, origin, order):
@@ -36,7 +74,8 @@ def drive(browser, reference, origin, order):
                 return call.fulfill(content_type='text/javascript', path=PROBE)
             if origin == ORACLE:
                 if path == '/':
-                    return call.fulfill(content_type='text/html; charset=utf-8', body=reference[order])
+                    key = order if call.request.is_navigation_request() else url.query
+                    return call.fulfill(content_type='text/html; charset=utf-8', body=reference[key])
                 if path.startswith('/reference/'):
                     file = (DIST / path.removeprefix('/reference/')).resolve()
                     if file.is_relative_to(DIST) and file.suffix == '.js' and file.is_file():
@@ -88,22 +127,28 @@ def drive(browser, reference, origin, order):
         page.get_by_role('button', name='Clear marks').click()
         expect(check).not_to_be_checked()
         capture()
+        visits = refreshes(page, field, origin != ORACLE)
         life = page.evaluate('local => probe.lifecycle(local)', origin != ORACLE)
         focus = 'note' if order == 'first' else 'title'
         fields = page.evaluate('args => probe.fields(...args)', [origin != ORACLE, focus])
         assert not errors, errors
-        return rows, life, fields
+        return rows, life, fields, visits
 
 
 def reference_docs():
-    return json.loads(subprocess.check_output(['node', PROBE], cwd=PARITY, timeout=20))
+    command = ['node', PROBE, *(urlencode(values) for _, values in REVISIONS)]
+    return json.loads(subprocess.check_output(command, cwd=PARITY, timeout=20))
 
 
 def compare(engine, docs, origin):
     with engine.launch() as browser:
         for order in ('first', 'last'):
-            expected, lifecycle, reference_forms = drive(browser, docs, ORACLE, order)
-            active, local, forms = drive(browser, docs, origin, order)
+            expected, lifecycle, reference_forms, (visits, ref_caret) = drive(browser, docs, ORACLE, order)
+            active, local, forms, (refreshed, caret) = drive(browser, docs, origin, order)
+            assert len(visits) == len(refreshed) == 5
+            for step, (a, b) in enumerate(zip(visits, refreshed)):
+                assert a == b, (order, 'refresh', step, {k: (v, b[k]) for k, v in a.items() if v != b[k]})
+                assert [r[0] for r in b['rows']] == [r[0] for r in active[-1]['rows']]
             assert len(active) == len(expected) == 8
             for step, (a, b) in enumerate(zip(expected, active)):
                 assert a == b, (order, step, {k: (v, b[k]) for k, v in a.items() if v != b[k]})
@@ -143,7 +188,8 @@ def compare(engine, docs, origin):
             page.goto(origin + '/')
             expect(page.locator('article')).to_have_attribute('data-ready', 'yes')
             assert page.evaluate("async () => (await import('/probe.mjs')).boundaries()") == 14
-        print(engine.name, browser.version, '16 paired Shelf states, 12 field states, lifecycle, native form and failure recovery')
+        print(engine.name, browser.version, '16 Shelf, 10 refresh/reset and 12 field states, lifecycle,',
+              'native form and failure recovery. Clean caret (Remix, Plasma)', ref_caret, caret)
 
 
 def check(app):

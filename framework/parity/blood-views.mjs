@@ -51,6 +51,15 @@ export async function start() {
   }})
   await app.ready()
   app.flush()
+  window.referenceApp = app
+}
+
+export async function refresh(src) {
+  const frame = (window.referenceApp?.frames ?? window.plasmaFrames).top
+  const form = window.early.form, href = location.href
+  const signal = await frame.reload({src})
+  if (signal.aborted || location.href !== href || window.early.form !== form)
+    throw Error('Shelf refresh changed the address or replaced the form')
 }
 
 // No framework-specific DOM selectors in the comparison.
@@ -137,12 +146,13 @@ if (typeof window === 'undefined') {
   const {renderToStream} = await import('remix/component/server')
   const Shelf = definition(api,jsx)
   const docs = {}
-  for (const reverse of [false,true]) {
+  for (const key of ['first','last',...process.argv.slice(2)]) {
+    const query = new URLSearchParams(key)
     const props = {
-      title:'<Reading> & "notes" ☁', reverse,
+      title:query.get('title') ?? '<Reading> & "notes" ☁', reverse:key==='last',
       books:[
-        {id:'bay',title:'Low tide & fog',note:'The "Bay"'},
-        {id:'coast',title:'海岸',note:'<img src=x>'},
+        {id:'bay',title:'Low tide & fog',note:query.get('bay') ?? 'The "Bay"'},
+        {id:'coast',title:'海岸',note:query.get('coast') ?? '<img src=x>'},
         {id:'sun',title:"Solstice's end",note:''}
       ],
     }
@@ -150,7 +160,7 @@ if (typeof window === 'undefined') {
       jsx('head',{children:jsx('title',{children:'Shelf'})}),
       jsx('body',{children:jsx('main',{children:jsx(Shelf,props,'desk')})})
     ]})
-    docs[reverse?'last':'first'] = await new Response(renderToStream(page)).text()
+    docs[key] = await new Response(renderToStream(page)).text()
   }
   console.log(JSON.stringify(docs))
 }
