@@ -181,7 +181,8 @@ priv fn transaction_policy(script: str) -> Result<(), str> {
                 seen = true
             }
             "none" => return .Err("Migration transactions cannot be disabled")
-            _ => return .Err("Unknown migration transaction directive")
+            // Descriptive comments and other spellings have no effect.
+            _ => {}
         }
     }
     .Ok(())

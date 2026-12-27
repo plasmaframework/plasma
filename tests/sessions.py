@@ -169,6 +169,31 @@ def compare(app, env):
     print('Remix 3.5.0 sessions • 28 lifecycle observations matched. Verified persistence, scope and revocation.')
 
 
+def request_notices(app, env):
+    oracle = ORACLE.with_name('blood-session-notices.mjs')
+    expected = json.loads(subprocess.check_output(['node', oracle], cwd=ROOT, timeout=30))
+    assert len(expected) == 8 and sum(status == 403 for _, status, _ in expected) == 1
+    actual = []
+    with portal(app, env) as origin:
+        for route in ['direct', 'write', 'refused']:
+            client = {}
+            for path in ['/start', '/login']:
+                status, value, lines = send(origin, path, client, name='ada', code=env['PORTAL_FIRST_CODE'])
+                assert status == 200 and len(lines) == 1
+                client.update(cookie=lines[0].split(';')[0], token=value['csrf'])
+            if route != 'direct':
+                token = '' if route == 'refused' else client['token']
+                status, value, _ = send(origin, '/write', client, token=token)
+                actual.append([route, status, value])
+            for _ in range(2):
+                status, value, _ = send(origin, '/who', client)
+                actual.append([route, status, value])
+    with closing(sqlite3.connect(env['PORTAL_DB'])) as db:
+        assert db.execute('SELECT user,workspace FROM portal_writes').fetchall() == [('ada', 'atlas')]
+    assert actual == expected, (actual, expected)
+    print('Remix 3.5.0 flash • 8 observations matched after direct, successful and refused requests.')
+
+
 def strict_cases(origin, client):
     def denied(status, **options):
         actual = send(origin, '/write', client, **options)[0]
@@ -268,6 +293,7 @@ def check(app, folder):
     env = configuration(folder / 'portal.sqlite')
     invalid_configuration(app, env)
     compare(app, env)
+    request_notices(app, configuration(folder / "notices.sqlite"))
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
         port = sock.getsockname()[1]

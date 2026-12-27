@@ -85,13 +85,16 @@ fn dispatch(mut db: plasma.sqlite.Database, config: PortalConfig, mut req: plasm
     -> Result<plasma.Response, str> needs { std.sys.Random, std.sys.Clock, std.sys.Fs } {
     let policy = config.policy
     if !policy.accepts_host(req) { return .Ok(plasma.error(400, "Unexpected Host")) }
+    let live: Option<plasma.sqlite.RequestSession> = if policy.session_id(req) is .Some(id) {
+        db.request_session(id)?
+    } else { .None }
     if req.route == "home" { return .Ok(plasma.text("Portal")) }
-    let live: Option<plasma.sqlite.Session> = if policy.session_id(req) is .Some(id) { db.session(id)? } else { .None }
     if req.route == "start" {
-        if live is .Some(record) { return .Ok(plasma.json(Challenge { csrf: record.csrf.clone() })) }
+        if live is .Some(current) { return .Ok(plasma.json(Challenge { csrf: current.record.csrf.clone() })) }
         return issue(mut db, policy, "", "", "")
     }
-    let .Some(record) = live else { return .Ok(plasma.error(401, "Session required")) }
+    let .Some(current) = live else { return .Ok(plasma.error(401, "Session required")) }
+    let record = current.record
     if policy.guard(mut req, record.id, record.csrf) is .Some(denied) { return .Ok(move denied) }
     if req.route == "login" {
         let form = req.form_data()
@@ -105,8 +108,7 @@ fn dispatch(mut db: plasma.sqlite.Database, config: PortalConfig, mut req: plasm
     let .Some(member) = resolve(config, record.user) else { return .Ok(plasma.error(401, "Login required")) }
     if !record.member(member.workspace) { return .Ok(plasma.error(403, "Membership changed")) }
     if req.route == "who" {
-        let notice = db.take_session_flash(record.id)?
-        return .Ok(plasma.json(Identity { user: record.user.clone(), notice }))
+        return .Ok(plasma.json(Identity { user: record.user.clone(), notice: current.notice.clone() }))
     }
     if req.route == "write" {
         let sql = "INSERT INTO portal_writes(user,workspace) VALUES(?,?)"

@@ -83,6 +83,20 @@ def cases(call):
     call('up', [migration('001', 'two', '-- data-table/transaction: required\n-- data-table/transaction: auto\n')], fail='transaction directive')
 
     # A custom journal is independent of the existing empty default.
+    # Only a whole-line directive is significant. A comment may describe
+    # a policy or quote an old spelling without activating it.
+    annotated = [CREATE | {'up': '-- data-table/transaction: required (schema changes)\r\n'
+                                 '-- dAta-taBle/Transaction : AUTO \r\n' + CREATE['up']}]
+    call('up', annotated)
+    assert call('status', annotated)[0]['status'] == 'applied'
+    call('down', annotated)
+    quoted = [CREATE | {'up': '-- data-table/transaction: none would be unsafe\n'
+                             '-- data-table/transaction: unrecognised\n' + CREATE['up']}]
+    call('up', quoted)
+    call('down', quoted)
+    call('up', [CREATE | {'up': '--data-table/transaction:auto\r\n'
+                                '-- DATA-TABLE/TRANSACTION: REQUIRED\n' + CREATE['up']}], fail='transaction directive')
+
     call('status', journal=CUSTOM)
     call('up', journal=CUSTOM, to='002', dry=True)
     call('up', journal=CUSTOM, to='002')
@@ -166,7 +180,7 @@ def compare(root, binary):
         return results[0][0]
 
     cases(call)
-    assert (count, failures) == (44, 11), (count, failures)
+    assert (count, failures) == (50, 12), (count, failures)
     print(f'{count} migration calls with {failures} refusals, including shared-file handovers')
 
 

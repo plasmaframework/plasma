@@ -46,7 +46,7 @@ HTTPS uses `__Host-plasma` with `Secure`, `HttpOnly`, `SameSite=Lax`, `Path=/` a
 
 Run the following checks in the worker before dispatching an operation. Keep the request mutable to bind the configured origin for [JSON actions](JSON-ACTIONS.md) and [form actions](ACTIONS.md).
 
-1. Read `policy.session_id(req)`. Reject an absent or invalid cookie with 401. Look up `db.session(id)?` for every request and return 401 if the record is absent. A signed cookie alone cannot establish that the user is still signed in.
+1. Read `policy.session_id(req)`. Reject an absent or invalid cookie with 401. Call `db.request_session(id)?` once for the request. Return 401 for `.None` and use `current.record` from `.Some(current)` below. A signed cookie alone cannot establish that the user is still signed in.
 2. Call `policy.guard(mut req, record.id, record.csrf)`. Return its response immediately when present. The guard checks the selected cookie and calls `policy.check_csrf`. It binds the configured origin for downstream action readers. Calling `policy.bind(mut req)` alone changes the origin check without authenticating the request.
 3. Allow a guest only on routes such as the login POST. For protected work, resolve `record.user` against the current account directory. Check `record.member(workspace)` and the current permission for the resource and action. Reject a missing or revoked grant. For a protected write, recheck the live session and membership in the same transaction as the change.
 4. Keep personalised responses out of shared caches. The standard router defaults to `no-store` when no cache policy was set.
@@ -64,7 +64,12 @@ const response = await fetch('/write', {
 })
 ```
 
-Use `db.flash_session(id, text)?` to store a single notice of up to 4,096 bytes. Read it once at the destination with `db.take_session_flash(id)?`. This atomically consumes the notice and returns an empty string on a later read. Rotation discards notices from the previous record.
+Use `db.flash_session(id, text)?` to store a single notice of up to 4,096 bytes. Choose how to deliver it.
+
+* For the next request, use `db.request_session(id)?` before dispatch. The loader returns the live record and its notice together. Keep `current.notice` for the whole request. The loader consumes the notice even when the route ignores it or returns a refusal. With no pending notice it performs one read without acquiring a write lock.
+* For a specific destination, use `db.session(id)?` to load just the record on each request. At the destination call `db.take_session_flash(id)?` to read and clear the notice.
+
+Both forms consume a notice atomically. A later request receives an empty string. Rolling back an enclosing transaction restores the notice. Rotation discards the old session’s notice.
 
 For logout, guard a POST, prepare a response with `policy.clear_cookie(mut reply)`, then call `db.delete_session(record.id)?` before returning it. Check the boolean result when setting or clearing a cookie. A failed operation must never report a successful logout. Clearing uses an empty value and `Max-Age=0`. Deleting the row prevents replay of a saved cookie.
 
@@ -79,8 +84,8 @@ blood test runtime sqlite -k session
 python3 tests/sessions.py
 ```
 
-The [Remix 3.5.0 oracle](framework/parity/blood-sessions.mjs) uses the pinned cookie, memory session storage, router, form, authentication and CSRF middleware. It compares 28 observable outcomes, including 15 refusals. The cases cover guest access, login by form and header, invalid credentials, wrong origin and token, rotation, one-shot notice, isolation, tampering, key changes, logout and expiry. They compare statuses and visible state across independent credentials and formats.
+The [Remix 3.5.0 oracle](framework/parity/blood-sessions.mjs) uses the pinned cookie, memory session storage, router, form, authentication and CSRF middleware. It compares 28 observable outcomes, including 15 refusals. The cases cover guest access, login by form and header, invalid credentials, wrong origin and token, rotation, one-shot notice, isolation, tampering, key changes, logout and expiry. The [notice comparison](framework/parity/blood-session-notices.mjs) adds eight observations, including one refusal. It checks immediate delivery, one-shot consumption and an intervening successful or refused write.
 
-Plasma uses a fixed identity and scope record, a single explicit notice and SQLite persistence. The pinned logout empties the cookie while retaining its configured lifetime. Plasma also expires it immediately. The comparison does not establish compatible cookie bytes, general-purpose session data, interchangeable stores, other authentication schemes or complete middleware parity.
+Plasma uses a fixed identity and scope record, a single text notice and SQLite persistence. The pinned logout empties the cookie while retaining its configured lifetime. Plasma also expires it immediately. The comparison does not establish compatible cookie bytes, general-purpose session data, interchangeable stores, other authentication schemes or complete middleware parity.
 
 Additional Plasma checks exercise startup errors, conflicting headers, concurrent sign-ins, a changed workspace grant, account revocation and the persisted write. The wire test sends a configured HTTPS origin and public Host to a private HTTP listener. Chromium, Firefox and WebKit exercise the HTTP-only loopback cookie, rotation, a protected write, client isolation and logout. These checks do not exercise a deployed TLS proxy.

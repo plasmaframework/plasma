@@ -129,3 +129,55 @@ test "session logout reports failed revocation instead of leaving a replayable I
         assert expect(db.session(TEST_A))?.is_some()
     }
 }
+
+test "request sessions deliver a pending notice once, including rollback and expiry" {
+    provide { std.sys.MemFs, std.sys.Clock.Test } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        assert db.request_session(TEST_A).is_err()
+        expect(db.install_sessions())?
+        assert expect(db.request_session(TEST_A))?.is_none()
+        assert expect(db.request_session("invalid"))?.is_none()
+        expect(db.replace_session(SessionChange { id: TEST_A, csrf: TEST_B, user: "Ada", workspace: "one", ttl_seconds: 1 }))?
+        expect(db.flash_session(TEST_A, "Ready"))?
+        let undo: Result<(), str> = db.transaction_immediate() { mut tx =>
+            let .Some(incoming) = tx.request_session(TEST_A)? else { return .Err("missing") }
+            if incoming.notice != "Ready" || !incoming.record.member("one") { return .Err("wrong") }
+            .Err("undo")
+        }
+        assert undo is .Err("undo")
+        let current = expect(db.request_session(TEST_A))?.get()?
+        assert current.notice == "Ready" && current.record.user == "Ada"
+        expect(db.flash_session(TEST_A, "Next"))?
+        assert current.notice == "Ready"
+        assert expect(db.request_session(TEST_A))?.get()?.notice == "Next"
+        assert expect(db.request_session(TEST_A))?.get()?.notice.is_empty()
+        expect(db.flash_session(TEST_A, "Too late"))?
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        assert expect(db.request_session(TEST_A))?.is_none()
+        assert !db.is_in_transaction()
+    }
+}
+
+test "request sessions do not acquire a write lock when the incoming notice is empty" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open("/requests"))?
+        defer Database.close(move db)
+        expect(db.install_sessions())?
+        expect(db.enable_wal())?
+        expect(db.replace_session(SessionChange { id: TEST_A, csrf: TEST_B, ttl_seconds: 30 }))?
+        expect(db.replace_session(SessionChange { id: TEST_C, csrf: TEST_D, ttl_seconds: 30 }))?
+        expect(db.flash_session(TEST_C, "Hold"))?
+        let locked: Result<(), str> = db.transaction_immediate() { mut _tx =>
+            let reader = Database.open_with("/requests", Options { busy_timeout_ms: 0 })?
+            defer Database.close(move reader)
+            let .Some(plain) = reader.request_session(TEST_A)? else { return .Err("missing") }
+            if !plain.notice.is_empty() { return .Err("unexpected notice") }
+            if reader.request_session(TEST_C).is_ok() { return .Err("notice delivered before clearing") }
+            .Ok(())
+        }
+        expect(locked)?
+        assert expect(db.request_session(TEST_C))?.get()?.notice == "Hold"
+        assert expect(db.take_session_flash(TEST_C))?.is_empty()
+    }
+}

@@ -37,6 +37,23 @@ test "migration status and dry run do not create the journal or run SQL" {
     }
 }
 
+test "migration directives require a complete keyword and preserve the transaction boundary" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        for prefix in ["-- data-table/transaction: NoNe\r\n",
+                       "--data-table/transaction:auto\n-- DATA-TABLE/TRANSACTION: REQUIRED\n"] {
+            let entry = first_migration()
+            entry.up = "$prefix${entry.up}"
+            assert db.migrate([move entry]).is_err()
+            assert db.query("SELECT * FROM notes", []).is_err() && !db.is_in_transaction()
+        }
+        let ok = first_migration()
+        ok.up = "-- data-table/transaction: none is disabled\n-- data-table/transaction: Required\r\n${ok.up}"
+        assert expect(db.migrate([move ok]))?.applied.len() == 1
+    }
+}
+
 test "migration batches survive a WAL reopen with drift and missing scripts visible" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed } {
         let list = [second_migration(), first_migration()]

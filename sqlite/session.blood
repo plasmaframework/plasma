@@ -90,6 +90,10 @@ pub fn Database.session(mut db: Database, id: str) -> Result<Option<Session>, st
     if !valid_session_token(id) { return .Ok(.None) }
     let sql = "SELECT user,workspace,csrf,created_ms,expires_ms FROM plasma_sessions WHERE id=?"
     let .Some(row) = db.one(sql, [.Text(id.clone())])? else { return .Ok(.None) }
+    session_snapshot(id, row)
+}
+
+priv fn session_snapshot(id: str, row: Row) -> Result<Option<Session>, str> needs { std.sys.Clock } {
     let user = row.values[0].as_str() ?? { return .Err("Invalid session identity") }
     let workspace = row.values[1].as_str() ?? { return .Err("Invalid session scope") }
     let csrf = row.values[2].as_str() ?? { return .Err("Invalid session token") }
@@ -102,6 +106,36 @@ pub fn Database.session(mut db: Database, id: str) -> Result<Option<Session>, st
     let now = std.sys.Clock.wall().ns / 1_000_000
     if now < created_ms || now >= expires_ms { return .Ok(.None) }
     .Ok(.Some(Session { id: id.clone(), user, workspace, csrf, expires: expires_ms / 1000, created_ms, expires_ms }))
+}
+
+/// One live session and its incoming notice. Keep this snapshot for the request.
+pub struct RequestSession {
+    pub record: Session,
+    pub notice: str,
+}
+
+priv fn pending_session(mut db: Database, id: str)
+    -> Result<Option<RequestSession>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let sql = "SELECT user,workspace,csrf,created_ms,expires_ms,notice FROM plasma_sessions WHERE id=?"
+    let .Some(row) = db.one(sql, [.Text(id.clone())])? else { return .Ok(.None) }
+    let .Some(record) = session_snapshot(id, row)? else { return .Ok(.None) }
+    let notice = row.values[5].as_str() ?? { return .Err("Invalid session notice") }
+    .Ok(.Some(RequestSession { record, notice }))
+}
+
+/// Call once before dispatch. No notice means a single read and no write lock.
+/// For a pending notice, re-read the live row under the lock before clearing
+/// it. A competing request may already have consumed it or rotated the ID.
+pub fn Database.request_session(mut db: Database, id: str)
+    -> Result<Option<RequestSession>, str> needs { std.sys.Fs, std.sys.Clock } {
+    if !valid_session_token(id) { return .Ok(.None) }
+    let .Some(initial) = pending_session(mut db, id)? else { return .Ok(.None) }
+    if initial.notice.is_empty() { return .Ok(.Some(move initial)) }
+    db.transaction_immediate() { mut tx =>
+        let .Some(current) = pending_session(mut tx, id)? else { return .Ok(.None) }
+        if !current.notice.is_empty() { tx.flash_session(id, "")? }
+        .Ok(.Some(move current))
+    }
 }
 
 /// Create with an empty old ID. A rotation consumes one live ID and its token
