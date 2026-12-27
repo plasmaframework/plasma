@@ -1,12 +1,18 @@
 namespace app
 
-fn router() -> plasma.Router {
+fn router(protected: bool = false) -> plasma.Router {
     let r = plasma.Router.new()
     // Image upload includes the MIME headers. Individual JSON handlers
     // choose smaller limits independent of this transport cap.
     r.max_body = 4_300_000
     r.add("GET", "/", "shell")
     r.add("GET", "/p/:id", "shell")
+    r.add("GET", "/read", "viewer")
+    r.add("GET", "/read/:id", "viewer")
+    if protected {
+        r.add("POST", "/login", "login")
+        r.add("POST", "/logout", "logout")
+    }
     r.add("GET", "/drafts.js", "drafts")
     r.add("GET", "/api/changes", "changes")
     r.add("GET", "/api/pages", "index")
@@ -41,7 +47,7 @@ fn router() -> plasma.Router {
     r
 }
 
-priv fn check_write(mut req: plasma.Request) -> Option<plasma.Response> {
+fn check_write(mut req: plasma.Request) -> Option<plasma.Response> {
     if req.method != "POST" { return .None }
     if req.original_method() != "POST" || req.cross_site() ||
         (req.header("Sec-Fetch-Site") ?? "same-origin") != "same-origin" ||
@@ -61,6 +67,7 @@ priv fn policy(mut req: plasma.Request, mut res: plasma.Response) {
     if req.path.starts_with("/api/") && !req.path.starts_with("/api/media/") && !res.is_streaming() {
         let _ = res.set_header("Cache-Control", "no-store")
     }
+    if res.header("Content-Security-Policy").is_some() { return }
     if req.path == "/" || req.path.starts_with("/p/") {
         let _ = res.set_header("Content-Security-Policy",
             "default-src 'self'; img-src 'self' blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; object-src 'none'; form-action 'self'")
@@ -72,17 +79,18 @@ priv fn policy(mut req: plasma.Request, mut res: plasma.Response) {
     }
 }
 
-layer Web: plasma.Pipeline {
+layer Web(protected: bool): plasma.Pipeline {
     fn middleware() -> plasma.Chain {
         let chain = plasma.Chain.new()
         chain.add(.After(policy))
-        chain.add(.Before(check_write))
+        if !protected { chain.add(.Before(check_write)) }
         media_uploads(mut chain)
         chain
     }
 }
 
 fn author_name(req: plasma.Request) -> str {
+    if access_profile(req) is .Some(profile) { return profile.name.clone() }
     let value = req.header("X-Folio-Name") ?? ""
     if value.is_empty() || value.len() > 360 { return "Guest" }
     let name = ""
@@ -136,6 +144,7 @@ fn database_request(mut db: plasma.sqlite.Database, req: plasma.Request)
     }
     match req.route {
         "index" | "changes" => page_index(mut db, req),
+        "viewer" => viewer(mut db, req),
         "import" => import_pages(mut db, req),
         "search" => find_pages(mut db, (req.query("q") ?? "").trim()),
         "mediaGet" | "mediaAdd" => extras(mut db, req),
@@ -154,20 +163,26 @@ priv fn close_library(move store: std.sync.Mutex<plasma.sqlite.Database>) needs 
     plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store))
 }
 
-layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>): plasma.WorkerApp
-    needs { std.sys.Fs, std.sys.Clock, plasma.Events } {
+layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Option<PrivateAccess>): plasma.WorkerApp
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.Events } {
     defer close_library(move store)
 
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
         if req.route == "drafts" { return req.drafts_script() }
-        if req.route == "events" { return plasma.event_stream(req, "folio") }
-        if req.route == "shell" {
+        if access.is_none() && req.route == "events" { return plasma.event_stream(req, "folio") }
+        if access.is_none() && req.route == "shell" {
             return plasma.file_response(req, "public/index.html", "text/html; charset=utf-8",
                 plasma.FileOptions { cache_control: "no-cache" })
         }
         let output = std.sync.Mutex.with<plasma.sqlite.Database, Result<plasma.Response, str>>(store) {
             mut conn =>
             if cancelled() { return .Ok(plasma.error(408, "Request cancelled.")) }
+            if access is .Some(settings) {
+                let request = req.clone()
+                let reply = private_request(mut conn, settings, mut request)?
+                let _ = reply.set_header("Cache-Control", "no-store")
+                return .Ok(move reply)
+            }
             database_request(mut conn, req)
         }
         let .Ok(res) = output else { return plasma.error(503, "Could not reach the workspace. Try again.") }
@@ -182,17 +197,23 @@ layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>): plasma.WorkerAp
 }
 
 fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
-    std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, plasma.Events } {
+    std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, plasma.Events } {
     let options = plasma.ServerOptions.from_env()?
     let path = std.sys.Env.var("FOLIO_DB") ?? "folio.sqlite"
     let seed = if std.sys.Env.var("FOLIO_EMPTY") == .Some("1") { "" } else { "data/seed.json" }
+    let access = private_access(path)?
+    let protected = access.is_some()
     let db = plasma.sqlite.Database.open(path)?
+    if bind_workspace(mut db, access) is .Err(reason) {
+        plasma.sqlite.Database.close(move db)
+        return .Err(reason.clone())
+    }
     if prepare_store(mut db, seed, path != ":memory:") is .Err(reason) {
         plasma.sqlite.Database.close(move db)
         return .Err(reason.clone())
     }
-    provide { Folio(std.sync.Mutex.new<plasma.sqlite.Database>(move db)), Web } {
-        plasma.serve_live_pipeline(router(), "Folio", options.host, options.port,
+    provide { Folio(std.sync.Mutex.new<plasma.sqlite.Database>(move db), move access), Web(protected) } {
+        plasma.serve_live_pipeline(router(protected), "Folio", options.host, options.port,
             plasma.Workers { count: 3, max_in_flight: 16 })
     }
 }

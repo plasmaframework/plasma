@@ -1,6 +1,6 @@
 # Comparing Plasma with Remix 3.5
 
-Plasma 0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.24. The development fixtures use `remix@3.5.0` and `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
+This development checkout after 0.1.0-alpha.3 implements a subset of the Remix workflow in Blood 0.0.24. The development fixtures use `remix@3.5.0` and `@remix-run/ui@0.16.0`. The compiled CLI, generated apps and production servers run independently of those packages. The checks below cover selected behaviour. They do not establish compatibility across the Remix packages or UI controls.
 
 ## What to check before moving an app
 
@@ -20,6 +20,8 @@ The route compiler indexes literal paths and eligible prefixes. It holds capture
 ## Checks specific to Plasma
 
 - [Folio](FOLIO.md) uses the editor, revision and event APIs in a generated application. [The browser and HTTP checks](tests/workspace.py) include simultaneous edits, selections during remote edits, local recovery, late history responses, restoring the last page, live discussions, table and board views, multiline transfers, uploads and restart persistence. These application results are separate from the Remix reference counts.
+
+- The [index replay](tests/workspace_changes.py) covers late replies, bounded change history, reconnects and switching databases. The [membership checks](tests/workspace_access.py) and [native reader](tests/viewer.py) cover restricted access, expiry, revocation and read-only navigation in Chromium, Firefox and WebKit. The browser-only Studio keeps its own local data.
 
 - [Editing](EDITING.md) combines a typed conditional write, bounded SQLite history, browser drafts and server-sent events. The integration test races two writes and covers explicit conflict choices in all three browsers, reload recovery and a restart. These features have their own contracts.
 - **Harbour** exercises a fare update during a pending timetable, Back and Forward across two boards, a preserved trip note, a failed GET with no second attempt, and the full board without JavaScript. Frame lifecycle tests cover replacement, cancellation and restoration of an interrupted lazy read.

@@ -45,7 +45,7 @@ fn load_project() -> Result<Project, str> needs { std.sys.Fs } {
 pub fn workspace_assets() -> Vec<str> {
     [
         "index.html", "app.js", "editor.js", "blocks.js", "tables.js", "ui.js", "transfers.js", "transport.js",
-        "merge.js", "model.js", "dialogs.js", "style.css", "blocks.css", "editor-engine.js", "markdown-engine.js",
+        "merge.js", "model.js", "dialogs.js", "style.css", "blocks.css", "reader.css", "editor-engine.js", "markdown-engine.js",
         "engine.css", "inter.woff2", "symbols.svg", "folio.svg", "coast.svg", "dusk.svg", "ridge.svg", "grove.svg",
         "third-party.txt",
     ]
@@ -59,7 +59,7 @@ fn workspace_files() -> Vec<(str, str)> {
         ("data/seed.json", "tutorial/workspace/data/seed.json"),
         ("public/tutorial.html", "bin/folio.html"),
     ]
-    for name in ["assets", "changes", "discussion", "discussion_tests", "imports", "main", "media", "media_tests", "model", "store"] {
+    for name in ["access", "access_tests", "assets", "changes", "discussion", "discussion_tests", "imports", "main", "media", "media_tests", "model", "store", "viewer"] {
         files.push(("app/$name.blood", "tutorial/workspace/app/$name.blood.in"))
     }
     for name in workspace_assets() {

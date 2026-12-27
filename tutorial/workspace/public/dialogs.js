@@ -207,13 +207,19 @@ export function coverMenu(app, anchor) {
 export function settings(app) {
   const { body, close } = dialog('Settings', { cls: 'compact' })
   const name = el('input', { value: app.prefs.name, required: true, autocomplete: 'name' })
+  if (app.member) name.readOnly = true
   const workspace = el('input', { value: app.prefs.spaceName, required: true })
   const theme = kvSelect('Appearance', { light: 'Light', dark: 'Dark', system: 'Follow device' }, app.prefs.theme)
-  const form = el('form', '', field('Display name', name, 'Shown beside your comments and edits. Anyone here can choose a name.'),
-    field('Workspace label', workspace, 'Saved in this browser, along with favourites and view settings.'),
+  const form = el('form', '', field('Display name', name, app.member
+    ? 'Your workspace owner sets this name. Access level · ' + app.member.role
+    : 'Shown beside your comments and edits. Anyone here can choose a name.'),
+    field('Workspace label', workspace, app.member
+      ? 'Preferences last until you close or reload this tab.'
+      : 'Saved in this browser, along with favourites and view settings.'),
     field('Appearance', theme), separator(),
     item('keyboard', 'Keyboard shortcuts', () => shortcuts()),
-    item('history', 'Recover local drafts', () => recovery(app)),
+    app.member ? item('lock', 'Sign out', () => { close(); return app.signOut() })
+      : item('history', 'Recover local drafts', () => recovery(app)),
     el('div', 'buttons', action('Cancel', () => close()), el('button', { type: 'submit', class: 'btn primary' }, 'Save settings')))
   form.onsubmit = guard(async event => {
     event.preventDefault()

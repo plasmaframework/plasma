@@ -70,7 +70,9 @@ plasma dev
 
 Open the [workspace](http://127.0.0.1:8055/) and [tutorial](http://127.0.0.1:8055/tutorial). Read the book offline at `public/tutorial.html`. The [editor walkthrough](FOLIO.md) follows a change from keystroke to committed revision.
 
-Folio keeps the studio’s pages, images and version history in `folio.sqlite`. Use `FOLIO_EMPTY=1` with a new `FOLIO_DB` path for a blank workspace. Anyone who can reach the server can read and edit the whole workspace. Use only disposable data on a trusted network. See [the starter guide](tutorial/workspace/README.md).
+Folio keeps the studio’s pages, images and version history in `folio.sqlite`. Use `FOLIO_EMPTY=1` with a new `FOLIO_DB` path for a blank workspace. In the default configuration anyone who can reach the server can read and edit the whole workspace. Use only disposable data on a trusted network. See [the starter guide](tutorial/workspace/README.md).
+
+The CLI built from this checkout adds a [read-only view](FOLIO.md#1-create-the-app) at `/read` and [optional membership](tutorial/workspace/README.md#private-workspace-on-the-native-server) for the native server. The browser demo keeps its local storage model.
 
 ### Fly around Earth in a minute
 

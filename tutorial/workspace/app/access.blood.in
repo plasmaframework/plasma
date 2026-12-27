@@ -1,0 +1,296 @@
+namespace app
+
+// Only AccessProfile enters request context. Accounts, signing keys and
+// grants stay on the server, bound to a single deployment and SQLite file.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Account { id: str, name: str, role: str, key: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Grants { workspace: str, members: Vec<Account> }
+
+struct PrivateAccess { policy: plasma.SessionPolicy, file: str, workspace: str }
+
+@derive(std.Json)
+struct AccessProfile { id: str, name: str, role: str, workspace: str, csrf: str, expires: i64 }
+
+fn access_profile(req: plasma.Request) -> Option<AccessProfile> {
+    req.get(plasma.ContextKey<AccessProfile> { name: "folio.account" })
+}
+
+priv fn access_path(path: str) -> Result<str, str> needs { std.sys.Fs } {
+    if path.is_empty() || path.contains("\0") || path == ":memory:" { return .Err("Expected a private file path.") }
+    let resolved = std.sys.Fs.resolve(path) ?? { return .Err("Cannot resolve the private path.") }
+    let public_dir = std.sys.Fs.resolve("public") ?? { return .Err("Cannot locate the public directory.") }
+    let root = public_dir.replace("\\", "/").ascii_lower_str()
+    let normal = resolved.replace("\\", "/").ascii_lower_str()
+    if normal == root || normal.starts_with("$root/") { return .Err("Keep private files outside public.") }
+    if std.sys.Fs.exists(path) ?? true {
+        let info = std.sys.Fs.stat(path) ?? { return .Err("Cannot inspect private file.") }
+        if info.kind != .File || info.nlink > 1 { return .Err("Expected a regular file without links.") }
+    }
+    .Ok(move resolved)
+}
+
+priv fn display_name(name: str) -> bool {
+    if name.len() > 120 || name.is_empty() || name.trim() != name { return false }
+    for c in name.chars() { if c < 32 || c == 127 { return false } }
+    true
+}
+
+priv fn parse_grants(source: str) -> Result<Grants, str> {
+    let grants = std.json.decode<Grants>(source) catch { _ => return .Err("Invalid access file.") }
+    if !page_key(grants.workspace) || grants.members.is_empty() || grants.members.len() > 128 {
+        return .Err("Expected one workspace and 1 to 128 members.")
+    }
+    let ids: Set<str> = Set.new()
+    let keys: Set<str> = Set.new()
+    let names: Set<str> = Set.new()
+    for member in grants.members {
+        if !page_key(member.id) || !display_name(member.name) || member.key.len() != 64 ||
+            !std.enc.is_lower_hex(member.key) || ids.contains(member.id) ||
+            keys.contains(member.key) || names.contains(member.name) ||
+            (member.role != "admin" && member.role != "editor" && member.role != "viewer") {
+            return .Err("Expected distinct accounts, names and keys with valid roles.")
+        }
+        ids.insert(member.id.clone())
+        keys.insert(member.key.clone())
+        names.insert(member.name.clone())
+    }
+    .Ok(move grants)
+}
+
+priv fn read_grants(path: str) -> Result<Grants, str> needs { std.sys.Fs } {
+    if access_path(path)? != path { return .Err("Access file moved.") }
+    // Inspect the same descriptor we read. Atomic replacements are safe.
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? { return .Err("Cannot open the access file.") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? { return .Err("Cannot inspect the access file.") }
+    if info.kind != .File || info.nlink > 1 || info.len == 0 || info.len > 65_536 || (info.mode & 0o077) != 0 {
+        return .Err("Use an owner-only access file of up to 64 KiB.")
+    }
+    let bytes = std.bytes.Bytes.with_capacity(info.len)
+    let offset = 0u64
+    while offset < info.len {
+        let n = std.sys.Fs.read_at(fd, offset, info.len - offset, mut bytes) ?? { return .Err("Cannot read access file.") }
+        if n == 0 { return .Err("Incomplete access file.") }
+        offset += n
+    }
+    let source = bytes.to_str() ?? { return .Err("Expected UTF-8 access data.") }
+    parse_grants(source)
+}
+
+// Bind each session to the exact account, including its role and random
+// access key. Rotating one member's grant does not invalidate others.
+priv fn grant_scope(access: PrivateAccess, member: Account) -> str {
+    let encoded = std.json.encode(member)
+    let digest = std.enc.hex_32(std.hash.blake3(encoded))
+    "${access.workspace}-$digest"
+}
+
+fn private_access(db_path: str) -> Result<Option<PrivateAccess>, str> needs { std.sys.Env, std.sys.Fs } {
+    let enabled = std.sys.Env.var("FOLIO_PRIVATE")
+    let path = std.sys.Env.var("FOLIO_ACCESS_FILE")
+    let origin = std.sys.Env.var("FOLIO_ORIGIN")
+    let secret = std.sys.Env.var("FOLIO_SESSION_KEY")
+    let previous = std.sys.Env.var("FOLIO_PREVIOUS_SESSION_KEY")
+    let ttl = std.sys.Env.var("FOLIO_SESSION_TTL")
+    if enabled.is_none() && path.is_none() && origin.is_none() && secret.is_none() && previous.is_none() && ttl.is_none() {
+        return .Ok(.None)
+    }
+    if (enabled ?? "1") != "1" || path.is_none() || origin.is_none() || secret.is_none() {
+        return .Err("Set FOLIO_ACCESS_FILE, FOLIO_ORIGIN and FOLIO_SESSION_KEY together.")
+    }
+    let file = access_path(path ?? "")?
+    let database = access_path(db_path)?
+    if file == database { return .Err("Keep the access file separate from the database.") }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        if file == access_path("$db_path$suffix")? { return .Err("Keep the access file separate from SQLite.") }
+    }
+    let listener = std.sys.Env.var("HOST") ?? "127.0.0.1"
+    if (origin ?? "").ascii_lower_str().starts_with("http://") &&
+        listener != "127.0.0.1" && listener != "::1" && listener != "[::1]" && listener != "localhost" {
+        return .Err("An HTTP sign-in server must listen on loopback.")
+    }
+    let key = secret ?? ""
+    let age = std.num.parse_u64(ttl ?? "3600") ?? { return .Err("Invalid session lifetime.") }
+    let policy = plasma.SessionPolicy.new(origin ?? "", key, age)?
+    if previous is .Some(old) { policy.accept_previous(old)? }
+    let grants = read_grants(file)?
+    for member in grants.members {
+        if std.crypto.ct_eq(member.key, key) || std.crypto.ct_eq(member.key, previous ?? "") {
+            return .Err("Use separate keys for sessions and accounts.")
+        }
+    }
+    .Ok(.Some(PrivateAccess { policy, file, workspace: grants.workspace.clone() }))
+}
+
+// Removing the environment must never reopen a private database as a demo.
+fn bind_workspace(mut db: plasma.sqlite.Database, private: Option<PrivateAccess>) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let installed = db.one("SELECT name FROM sqlite_schema WHERE name='folio_access'", [])?.is_some()
+    let .Some(access) = private else {
+        if installed { return .Err("Private workspace requires its access configuration.") }
+        return .Ok(())
+    }
+    db.transaction_immediate() { mut tx =>
+        if installed {
+            let .Some(row) = tx.one("SELECT workspace FROM folio_access WHERE id=1", [])? else {
+                return .Err("Missing workspace binding.")
+            }
+            if row.values[0].as_str() != .Some(access.workspace.clone()) {
+                return .Err("The access file belongs to another workspace.")
+            }
+        } else {
+            let _ = tx.execute("CREATE TABLE folio_access(id INTEGER PRIMARY KEY,workspace TEXT NOT NULL)", [])?
+            let _ = tx.execute("INSERT INTO folio_access(id,workspace) VALUES(1,?)", [.Text(access.workspace.clone())])?
+        }
+        tx.install_sessions()
+    }
+}
+
+priv fn return_path(path: str) -> str {
+    if path == "/read" || (path.starts_with("/read/") && page_key(path[6..])) ||
+        (path.starts_with("/p/") && page_key(path[3..])) { path.clone() } else { "/" }
+}
+
+priv fn sign_in(csrf: str, path: str, status: u16 = 200) -> plasma.Response {
+    let next = return_path(path)
+    let message = if status == 200 { "" } else { "<p class=\"login-error\" role=\"alert\">Check your account and access key.</p>" }
+    let html = """
+    <!doctype html>
+    <html lang="en-AU"><head>
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width, initial-scale=1">
+      <meta name="theme-color" content="#142f50">
+      <title>Sign in · Folio</title>
+      <link rel="icon" href="/folio.svg" type="image/svg+xml">
+      <link rel="stylesheet" href="/style.css">
+    </head><body class="login-screen">
+      <main class="login-panel">
+        <div class="login-brand"><img src="/folio.svg" width="30" height="30" alt="">Folio</div>
+        <h1>Sign in to your workspace</h1>
+        <p>Use the account and access key your workspace owner gave you.</p>
+        <form action="/login" method="post">
+          <input type="hidden" name="_csrf" value="$csrf">
+          <input type="hidden" name="next" value="$next">
+          <label>Account<input name="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
+          <label>Access key<input name="key" type="password" autocomplete="current-password" maxlength="64" required></label>
+          $message
+          <button type="submit">Sign in</button>
+        </form>
+      </main>
+    </body></html>
+    """
+    let response = plasma.html(html, status)
+    let _ = response.set_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    response
+}
+
+priv fn challenge(mut db: plasma.sqlite.Database, access: PrivateAccess, path: str)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let id = plasma.session_token()?
+    let csrf = plasma.session_token()?
+    let reply = sign_in(csrf, path)
+    if !access.policy.set_cookie(mut reply, id) { return .Err("Cannot set a session cookie.") }
+    db.replace_session(plasma.sqlite.SessionChange { id, csrf, ttl_seconds: access.policy.ttl_seconds() })?
+    .Ok(move reply)
+}
+
+priv fn login(mut db: plasma.sqlite.Database, access: PrivateAccess, grants: Grants,
+              record: plasma.sqlite.Session, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !record.user.is_empty() { return .Ok(plasma.error(403, "Sign out before switching accounts.")) }
+    let form = req.form_data()
+    let next = return_path(form.get("next") ?? "")
+    let users = form.get_all("user")
+    let keys = form.get_all("key")
+    if users.len() == 1 && keys.len() == 1 && form.get_all("next").len() <= 1 {
+        for account in grants.members {
+            if users[0] != account.id || !std.crypto.ct_eq(keys[0], account.key) { continue }
+            let id = plasma.session_token()?
+            let reply = plasma.redirect(next, 303)
+            if !access.policy.set_cookie(mut reply, id) { return .Err("Cannot set a session cookie.") }
+            db.replace_session(plasma.sqlite.SessionChange {
+                old_id: record.id.clone(), id, user: account.id.clone(), workspace: grant_scope(access, account),
+                csrf: plasma.session_token()?, ttl_seconds: access.policy.ttl_seconds(),
+            })?
+            return .Ok(move reply)
+        }
+    }
+    .Ok(sign_in(record.csrf, next, 401))
+}
+
+priv fn editor(req: plasma.Request, profile: AccessProfile) -> Result<plasma.Response, str> needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow("public/index.html", 65_536) ?? { return .Err("Cannot open Folio.") }
+    let page = raw.to_str() ?? { return .Err("Cannot read Folio.") }
+    if !page.contains("<body>") { return .Err("Expected Folio shell.") }
+    let name = plasma.escape_html(profile.name)
+    let workspace = profile.workspace
+    let role = profile.role
+    let csrf = profile.csrf
+    let attributes = "<body data-folio-private=\"true\" data-workspace=\"$workspace\" data-name=\"$name\" data-role=\"$role\" data-csrf=\"$csrf\">"
+    let id = req.param("id") ?? ""
+    let reader = if page_key(id) { "/read/$id" } else { "/read" }
+    let document = page.replace("<body>", attributes).replace("Enable JavaScript to edit this workspace.",
+        "<a href=\"$reader\">Read this page without JavaScript</a>")
+    .Ok(plasma.html(document))
+}
+
+priv fn live_profile(access: PrivateAccess, grants: Grants, record: plasma.sqlite.Session)
+    -> Option<AccessProfile> needs { std.sys.Clock } {
+    for member in grants.members {
+        if record.user == member.id && record.member(grant_scope(access, member)) {
+            return .Some(AccessProfile {
+                id: member.id.clone(), name: member.name.clone(), role: member.role.clone(),
+                csrf: record.csrf.clone(), workspace: access.workspace.clone(), expires: record.expires,
+            })
+        }
+    }
+    .None
+}
+
+// All data routes, including media and the incremental index, pass through
+// this gate. Check account grants before each operation and never leave an
+// event stream subscribed after a membership change.
+fn private_request(mut db: plasma.sqlite.Database, access: PrivateAccess, mut req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.Events } {
+    if !access.policy.accepts_host(req) { return .Ok(plasma.error(400, "Unexpected Host.")) }
+    if req.route == "login" && (req.body.len() > 2048 || !req.has_media_type("application/x-www-form-urlencoded")) {
+        return .Ok(plasma.error(400, "Expected a sign-in form."))
+    }
+    let grants = read_grants(access.file)?
+    if grants.workspace != access.workspace { return .Err("Workspace binding changed.") }
+    let html = req.route == "shell" || req.route == "viewer"
+    let session: Option<plasma.sqlite.Session> = if access.policy.session_id(req) is .Some(id) { db.session(id)? } else { .None }
+    let .Some(record) = session else {
+        if html { return challenge(mut db, access, req.path) }
+        return .Ok(plasma.error(401, "Sign in to Folio."))
+    }
+    if access.policy.guard(mut req, record.id, record.csrf) is .Some(denied) { return .Ok(move denied) }
+    if req.route == "login" { return login(mut db, access, grants, record, req) }
+    if req.route == "logout" {
+        let reply = plasma.redirect("/", 303)
+        if !access.policy.clear_cookie(mut reply) { return .Err("Cannot expire the session cookie.") }
+        db.delete_session(record.id)?
+        return .Ok(move reply)
+    }
+    if record.user.is_empty() && html { return .Ok(sign_in(record.csrf, req.path)) }
+    let .Some(profile) = live_profile(access, grants, record) else {
+        if !record.user.is_empty() { db.delete_session(record.id)? }
+        if html { return challenge(mut db, access, req.path) }
+        return .Ok(plasma.error(401, "Sign in to Folio."))
+    }
+    if req.method != "GET" && req.method != "HEAD" {
+        if profile.role == "viewer" { return .Ok(plasma.error(403, "You have read-only access.")) }
+        if check_write(mut req) is .Some(denied) { return .Ok(move denied) }
+    } else if req.header("X-CSRF-Token") is .Some(token) && !std.crypto.ct_eq(token, profile.csrf) {
+        return .Ok(plasma.error(401, "Account changed."))
+    }
+    req.put(plasma.ContextKey<AccessProfile> { name: "folio.account" }, profile)
+    if req.route == "events" { return .Ok(plasma.text("", 204)) }
+    if req.route == "viewer" || (html && profile.role == "viewer") { return viewer(mut db, req) }
+    if html { return editor(req, profile) }
+    database_request(mut db, req)
+}

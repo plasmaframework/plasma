@@ -1,0 +1,65 @@
+namespace app
+
+test "private Folio rejects incomplete settings and duplicate grants" {
+    let empty = std.sys.EnvMap.from([])?
+    provide { std.sys.MemFs, std.sys.Env.Fixed(move empty) } {
+        assert private_access("workspace.sqlite") is .Ok(.None)
+    }
+    for key in ["FOLIO_PRIVATE", "FOLIO_SESSION_KEY", "FOLIO_PREVIOUS_SESSION_KEY", "FOLIO_ORIGIN",
+                "FOLIO_SESSION_TTL", "FOLIO_ACCESS_FILE"] {
+        let env = std.sys.EnvMap.from([(key.clone(), "1")])?
+        provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+            assert private_access("workspace.sqlite").is_err()
+        }
+    }
+    let key = std.text.repeat("a", 64)
+    let one = "{\"id\":\"ada\",\"name\":\"Ada\",\"role\":\"admin\",\"key\":\"$key\"}"
+    let valid = "{\"workspace\":\"atlas\",\"members\":[$one]}"
+    assert parse_grants(valid).is_ok()
+    for invalid in [
+        valid.replace("atlas", "../public"), valid.replace("admin", "root"), valid.replace(key, "guess"),
+        valid.replace("Ada", " "), valid.replace("Ada", "A\\nB"), valid.replace(one, ""),
+        valid.replace(one, "$one,$one"), valid.replace("\"role\":", "\"role\":\"editor\",\"role\":"),
+    ] {
+        assert parse_grants(invalid).is_err()
+    }
+}
+
+test "private Folio pins the workspace and blocks accidental anonymous reopening" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
+        defer plasma.sqlite.Database.close(move db)
+        assert bind_workspace(mut db, .None).is_ok()
+        let policy = discussion_ok(plasma.SessionPolicy.new("https://notes.example", std.text.repeat("b", 64)))?
+        let access = PrivateAccess { policy, workspace: "atlas", file: "/private/accounts.json" }
+        assert bind_workspace(mut db, .Some(access.clone())).is_ok()
+        assert bind_workspace(mut db, .Some(access.clone())).is_ok()
+        assert bind_workspace(mut db, .None).is_err()
+        access.workspace = "other"
+        assert bind_workspace(mut db, .Some(move access)).is_err()
+    }
+}
+
+test "private Folio derives grant scope and attribution on the server" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let policy = discussion_ok(plasma.SessionPolicy.new("https://notes.example", std.text.repeat("b", 64)))?
+        let access = PrivateAccess { policy, workspace: "atlas", file: "/private/accounts.json" }
+        let member = Account { id: "ada", name: "Ada", role: "editor", key: std.text.repeat("a", 64) }
+        let old = grant_scope(access, member)
+        member.role = "viewer"
+        assert grant_scope(access, member) != old
+        member.role = "editor"
+        member.key = std.text.repeat("c", 64)
+        assert grant_scope(access, member) != old
+        let req = plasma.Request.new("POST", "/api/pages/home")
+        req.set_header("X-Folio-Name", "Forged")
+        assert author_name(req) == "Forged"
+        let profile = AccessProfile { id: "ada", name: "Ada", role: "editor", workspace: "atlas", csrf: "test", expires: 60 }
+        req.put(plasma.ContextKey<AccessProfile> { name: "folio.account" }, profile)
+        assert author_name(req) == "Ada"
+        assert return_path("/p/home") == "/p/home" && return_path("/read/home") == "/read/home"
+        for path in ["//outside.example", "https://outside.example", "/p/../admin", "/read/?a=1"] {
+            assert return_path(path) == "/"
+        }
+    }
+}

@@ -83,6 +83,7 @@ const notice = $('#save-alert')
 
 class Workspace {
   tools = tools
+  member = document.body.dataset.folioPrivate ? document.body.dataset : null
   index = library([])
   databases = new Map()
   prefs = { ...defaults }
@@ -103,12 +104,18 @@ class Workspace {
     bindWorkspace(space)
     this.index = index
     this.cursor = cursor
-    this.storageKey = 'folio:settings:' + space
-    this.journal = createDraftJournal({ namespace: space, onError: () => this.noStorage() })
-    try {
-      const stored = JSON.parse(localStorage.getItem(this.storageKey) || '{}')
-      this.prefs = { ...defaults, ...stored }
-    } catch { this.noStorage() }
+    if (this.member) {
+      // Unsaved text and reading preferences must not outlive this login.
+      this.journal = { entries: () => [], remember() {}, forget() {} }
+      this.prefs = { ...defaults, name: this.member.name, spaceName: this.member.workspace }
+    } else {
+      this.storageKey = 'folio:settings:' + space
+      this.journal = createDraftJournal({ namespace: space, onError: () => this.noStorage() })
+      try {
+        const stored = JSON.parse(localStorage.getItem(this.storageKey) || '{}')
+        this.prefs = { ...defaults, ...stored }
+      } catch { this.noStorage() }
+    }
     this.preferences({})
     // go() renders both the selected page and its tree, including empty workspaces.
     await this.go(pageId(pathOf(location)) || this.index.home?.id || '', { replace: true })
@@ -128,8 +135,11 @@ class Workspace {
   }
   preferences(patch) {
     this.prefs = { ...this.prefs, ...patch }
-    try { localStorage.setItem(this.storageKey, JSON.stringify(this.prefs)) }
-    catch { this.noStorage() }
+    if (this.member) this.prefs.name = this.member.name
+    else {
+      try { localStorage.setItem(this.storageKey, JSON.stringify(this.prefs)) }
+      catch { this.noStorage() }
+    }
     this.applyTheme()
     shell.classList.toggle('collapsed', this.prefs.collapsed)
     this.syncSidebar()
@@ -137,6 +147,22 @@ class Workspace {
   applyTheme() {
     document.documentElement.dataset.theme = this.prefs.theme === 'system' ?
       (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light') : this.prefs.theme
+  }
+  async signOut() {
+    if (!this.member) return
+    if (!await this.flush() && !window.confirm('Discard unsaved changes and sign out?')) return
+    const form = el('form', { action: '/logout', method: 'post' },
+      el('input', { type: 'hidden', name: '_csrf', value: this.member.csrf }))
+    document.body.append(form)
+    this.endSession()
+    form.submit()
+  }
+  endSession() {
+    this.switched = true
+    clearTimeout(this.timer)
+    this.events?.close()
+    this.session?.draft.dispose()
+    this.session = null
   }
   async profile(changes) {
     if (!await this.flush()) return false
@@ -227,7 +253,10 @@ class Workspace {
     this.revision = snapshot.revision
     session.draft = createDraft({
       url: endpoint(this.id), snapshot, delay: 480,
-      headers: { 'X-Folio': '1', 'X-Folio-Name': encodeURIComponent(this.prefs.name), 'X-Folio-Space': this.space },
+      headers: {
+        'X-Folio': '1', 'X-Folio-Space': this.space,
+        ...(this.member ? { 'X-CSRF-Token': this.member.csrf } : { 'X-Folio-Name': encodeURIComponent(this.prefs.name) }),
+      },
       onChange: value => this.changed(session, value),
     })
   }
@@ -814,7 +843,8 @@ class Workspace {
       item('layout-template', 'Templates', () => tools.chooseTemplate(this)),
       item('arrow-down-to-line', 'Import', () => tools.importData(this)),
       item('trash', 'Trash', () => tools.trash(this), index.trash.length || ''),
-      item('settings', 'Settings', () => tools.settings(this)))
+      item('settings', 'Settings', () => tools.settings(this)),
+      this.member && item('lock', 'Sign out', () => this.signOut()))
     const profile = el('button', { type: 'button', class: 'profile', 'aria-label': 'Edit profile',
       onclick: () => tools.settings(this) }, avatar(prefs.name, 26), el('span', 'ellipsis', prefs.name), svg('chevron-up', 15))
     const sections = [top, shortcuts, nav, foot, profile]
@@ -843,6 +873,7 @@ class Workspace {
     this.measureTitle()
   }
   bind() {
+    if (this.member) window.addEventListener('folio:locked', () => this.endSession())
     matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => this.applyTheme())
     $('#scrim').onclick = () => this.toggleSidebar(false)
     document.addEventListener('click', guard(async event => {

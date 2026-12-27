@@ -2,7 +2,7 @@
 
 [Folio](tutorial/workspace/README.md) is a local workspace for notes, linked pages and databases. Open the sample studio in two windows to try collaboration. This guide follows one edit from a browser to SQLite and back.
 
-Use the [Plasma v0.1.0-alpha.3 CLI](README.md#get-started). To add your own template and a progress report, follow the [eight-lesson tutorial](tutorial/folio.md). You can also [try Folio](https://plasmaweb.dev/studio/) with a sample that stays in this browser. Blood 0.0.24 and Plasma are experimental. Anyone with access to the shared server can read and change the workspace. Keep it on a trusted network with disposable data.
+[Build the CLI from this checkout](README.md#get-started) for the changes since v0.1.0-alpha.3. To add your own template and a progress report, follow the [eight-lesson tutorial](tutorial/folio.md). You can also [try Folio](https://plasmaweb.dev/studio/) with a sample that stays in this browser. Blood 0.0.24 and Plasma are experimental. The default server lets anyone who can reach it read and edit the workspace. Keep it on a trusted network with disposable data.
 
 ## 1. Create the app
 
@@ -16,6 +16,10 @@ plasma dev
 Open the printed URL. In **Studio home**, click **Board**, move a project to a different column and open its title. You’re editing a page. Its status, owner and due date also appear in the linked view on the home page.
 
 The first launch reads [the seed data](tutorial/workspace/data/seed.json) in parent-first order. Initialisation writes the full set in one transaction. File-backed workspaces then switch to SQLite write-ahead logging with full synchronisation. Use a local drive and stop the server before backing up the file and any `-wal` and `-shm` companions. For a blank workspace, start the server with `FOLIO_EMPTY=1` and a fresh `FOLIO_DB` path. Keep this database outside the public directory.
+
+For a read-only copy, open `/read` or follow a page at `/read/home`. The [native reader](tutorial/workspace/app/viewer.blood.in) renders the document, linked records and navigation without JavaScript. A missing page or a child of a trashed page returns 404. The read-only URL leaves the editor available to anyone who already has permission.
+
+To restrict access, follow [Private workspace on the native server](tutorial/workspace/README.md#private-workspace-on-the-native-server). Use a separate SQLite file and access file for each workspace. Viewers always receive a read-only document. Editors and admins can save and comment. Private tabs check for changes every five seconds while visible and keep drafts in memory. Wait for **Saved** before leaving. The examples below use the default open workspace.
 
 ## 2. Add content
 
@@ -57,7 +61,7 @@ The server keeps 64 events. An expired cursor or a restart returns the complete 
 
 Try changing two different paragraphs before either copy saves. [The merge function](tutorial/workspace/public/merge.js) compares the common base, the local page and the server page. It can combine edits to distinct blocks or record properties. The result goes through the same conditional save. If both editors change one block, Folio lets you compare, use the server copy, keep your edits or save a separate page.
 
-This is block-level collaboration. There is no shared cursor, automatic merging within a paragraph or identity system. Local recovery needs browser storage. The journal is unencrypted and scoped to one workspace and browser origin.
+Folio merges edits at block level. Two changes to the same paragraph need review. In the open workspace, local recovery uses an unencrypted journal scoped to one workspace and browser origin. The display names in this mode are self-reported.
 
 ## 5. Make a database
 

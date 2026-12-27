@@ -747,3 +747,61 @@ kbd {
 @media (prefers-reduced-motion:reduce) {
   *, *::before, *::after { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
 }
+
+/* Native private workspace entry. Keep the sign-in form usable without JS. */
+body.login-screen {
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow: auto;
+  display: grid;
+  place-items: center;
+  padding: clamp(14px, 5vw, 52px);
+  background: #eef3f8;
+  color: #183451;
+  scrollbar-width: thin;
+  scrollbar-color: #9eafbd transparent;
+}
+.login-panel {
+  width: min(100%, 456px);
+  padding: 0 clamp(22px, 5vw, 40px) 38px;
+  background: white;
+  border-radius: 18px;
+  overflow: hidden;
+  box-shadow: 0 18px 50px -22px rgb(20 47 80 / 26%), 0 0 0 1px rgb(31 72 108 / 8%);
+}
+.login-panel::before {
+  content: "";
+  display: block;
+  height: 104px;
+  margin: 0 max(-40px, min(-22px, -5vw)) 28px;
+  background: #cae0ef url("coast.svg") center / cover no-repeat;
+}
+.login-brand { display: flex; align-items: center; gap: 8px; font-size: 19px; font-weight: 720; letter-spacing: -.5px; }
+.login-panel h1 { margin: 24px 0 8px; font-size: clamp(22px, 5vw, 27px); line-height: 1.2; letter-spacing: -.85px; }
+.login-panel p { color: #54697e; font-size: 14px; line-height: 1.55; }
+.login-panel form { margin-top: 24px; display: grid; gap: 18px; }
+.login-panel label { display: grid; gap: 6px; font-weight: 600; }
+.login-panel input {
+  width: 100%;
+  min-width: 0;
+  height: 46px;
+  padding: 0 12px;
+  border: 1px solid #bccbd9;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 16px;
+  font-weight: 440;
+}
+.login-panel input:focus { outline: 3px solid #daebff; border-color: #3376c3; }
+.login-panel button {
+  display: block;
+  padding: 13px;
+  border-radius: 8px;
+  font-size: 15px;
+  font-weight: 630;
+  color: #fff;
+  background: #194676;
+}
+.login-panel button:hover { background: #10355d; }
+.login-panel button:focus-visible { outline: 3px solid #ffad59; outline-offset: 3px; }
+.login-panel .login-error { font-weight: 550; color: #a03325; }

@@ -108,6 +108,7 @@ priv fn discussion_add(mut db: plasma.sqlite.Database, page: str, req: plasma.Re
         .Err(error) => return .Ok(error)
     }
     let msg = input.state
+    if access_profile(req) is .Some(profile) { msg.author = profile.name.clone() }
     if input.revision != 0 {
         return .Ok(plasma.error(422, "Start a new comment at revision zero."))
     }

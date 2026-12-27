@@ -30,6 +30,7 @@ def serve(
     args=(),
     default_port=False,
     check_exit=False,
+    port=0,
 ):
     """Launch a local build, CLI or reference server against a private test DB."""
     with TemporaryDirectory(prefix='plasma-cirrus-') as tmp:
@@ -37,7 +38,6 @@ def serve(
         db = Path(database).resolve() if database is not None else Path(tmp) / 'weather.sqlite'
         # The executable reports the OS-assigned port. The CLI needs an explicit
         # port so its development server can restart on the same address.
-        port = 0
         command = [Path(binary).resolve(strict=True), *args]
         if dev:
             command.append('dev')

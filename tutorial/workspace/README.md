@@ -2,7 +2,7 @@
 
 Folio is a shared notebook, wiki and project tracker built with Plasma. Each page, including each database record, has a link you can open in another browser. The first visit shows a small design studio with a project board and a few pages to edit.
 
-**Use disposable data on a trusted network.** Anyone who can reach this server can read and edit every page, including history, comments and images. Display names are labels. This starter has no accounts or access controls. Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps and its cryptography and TLS are unaudited. Keep it out of production.
+**Use disposable data on a trusted network.** The default starter lets anyone who can reach the server read and edit every page, including history, comments and images. Display names are labels. To require a login, configure a [private workspace](#private-workspace-on-the-native-server). Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps and its cryptography and TLS are unaudited. Keep it out of production.
 
 ## Start a new workspace
 
@@ -28,6 +28,43 @@ plasma build
 ```
 
 You can also run `blood test` and `blood run app.main` without installing Plasma. Keep `public/` and `data/` beside the project’s `bin/` directory. The binary serves the current files on disk. Use `HOST` and `PORT` to set the address.
+
+## Private workspace on the native server
+
+You can require a member account before serving any page, image, search result, discussion, history or change. One deployment serves one workspace. The browser-local Studio demo uses its own data and has no server accounts.
+
+After `plasma build`, use a fresh private directory outside the project. This example uses Python once to generate independent random keys. Run it from the project directory in a POSIX shell. The file creation fails if a grant file already exists.
+
+```sh
+umask 077
+export FOLIO_ACCESS_FILE="$HOME/.config/folio-example/members.json"
+export FOLIO_DB="$HOME/.config/folio-example/notes.sqlite"
+export FOLIO_ORIGIN="http://127.0.0.1:8055"
+export HOST=127.0.0.1 PORT=8055
+export FOLIO_SESSION_KEY="$(python3 -c 'import secrets; print(secrets.token_hex(32))')"
+python3 - <<'PY'
+import json, os, pathlib, secrets
+path = pathlib.Path(os.environ["FOLIO_ACCESS_FILE"])
+path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+accounts = [("isla", "Isla", "admin"), ("jo", "Jo", "editor"), ("lee", "Lee", "viewer")]
+members = [dict(id=user, name=name, role=role, key=secrets.token_hex(32))
+           for user, name, role in accounts]
+with path.open("x", encoding="utf-8") as file:
+    json.dump(dict(workspace="atlas", members=members), file, indent=2)
+PY
+./bin/app
+```
+
+Open the configured origin. Look up a member’s `id` and `key` in the owner-only JSON file and use them to sign in. The example supplies account labels and generates a new key for each one. Keep keys out of source control, browser code and logs. Give members only their own credentials. Admins and editors can change pages and discussions. Viewers get a read-only document, including on deep links. Any signed-in member can use `/read` or `/read/home` without JavaScript. Only the server operator can change grants.
+
+* Supply `FOLIO_ACCESS_FILE`, `FOLIO_ORIGIN` and `FOLIO_SESSION_KEY` together. Any partial configuration stops startup. Set `FOLIO_PRIVATE=1` to require configuration even with a new database. A database opened in private mode is bound to its workspace and refuses to reopen anonymously.
+* For HTTP, use a loopback origin and listener with a matching port. For HTTPS, set the exact public origin without a trailing slash and preserve the public Host at a trusted TLS proxy. Keep the native listener private. Forwarding headers cannot override the configured origin.
+* The file supports 1 to 128 accounts in at most 64 KiB. Use distinct IDs and display names. IDs and workspace names accept 1 to 64 ASCII letters, digits, underscores or hyphens. Each access key needs 64 lower-case hex digits from a secure random source. Use a regular file with owner-only permissions. Keep this file, SQLite database, backups and all SQLite companion files outside `public/`.
+* Replace the file atomically to revoke or update a grant. The next request checks the current membership, role and key. A changed account must sign in again. Each edit and comment uses the server’s display name. Missing or invalid grant data blocks access.
+* Sessions last one hour by default. Set `FOLIO_SESSION_TTL` in seconds. Keep the signing key stable across restarts in a private secret store to retain sessions. The example key lasts for the current shell. During planned rotation, set `FOLIO_PREVIOUS_SESSION_KEY` to the earlier signing key temporarily.
+* Private editors poll for authorised changes every five seconds while visible. The server disables long-lived event subscriptions in this mode. Drafts and preferences stay in memory. Wait for **Saved** before leaving or reloading. Sign out from the sidebar or **Settings**.
+
+This is a developer preview. Use disposable data. The native server has no password recovery, sign-in throttling or hosted identity provider.
 
 ## Take a tour
 
@@ -68,7 +105,7 @@ Folio enables SQLite write-ahead logging (WAL) with full synchronisation after i
 - Upload still PNG, JPEG and WebP files up to 4 MiB, 8,192 pixels per side and 24 megapixels. The browser decodes the image. The server checks the file structure and keeps its original bytes for old revisions. Duplicate uploads reuse storage. The workspace limit is 1,024 distinct files or 128 MiB.
 - **Import** accepts UTF-8 Markdown, plain text or CSV up to 500 KiB. CSV uses the first column for names and supports 200 records and 16 properties. Importing a collection or duplicating a branch saves at most 201 pages together within 2 MiB. Failed batches leave no partial rows.
 - Markdown preserves ordinary formatting and page links. Images reference this workspace, remote images become captions and styles such as highlights and folded state are lost. CSV exports matching rows in view order. Text that looks like a spreadsheet formula gets a leading apostrophe, which remains on reimport. These exports are for transfer. Use SQLite for a complete backup.
-- The display name, theme, favourites, view settings and unsent draft copies live in the current browser. Local drafts are unencrypted. Review them in **Settings → Recover local drafts**. Avoid confidential material and shared devices. Keep the page open until it shows **Saved**.
+- In the default open workspace, the display name, theme, favourites, view settings and unsent draft copies live in the current browser. Local drafts are unencrypted. Review them in **Settings → Recover local drafts**. Avoid confidential material and shared devices. Keep the page open until it shows **Saved**.
 
 ## Where to make changes
 

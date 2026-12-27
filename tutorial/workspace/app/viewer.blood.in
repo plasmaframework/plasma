@@ -1,0 +1,400 @@
+namespace app
+
+// Take one read snapshot. Resolve visibility once for the document, navigation,
+// inline page links and table rows. Never render a child of a trashed parent.
+priv struct Reader {
+    items: Vec<Overview> = [],
+    positions: Map<str, u64> = Map.new(),
+    children: Map<str, Vec<u64>> = Map.new(),
+    schemas: Map<str, Vec<Column>> = Map.new(),
+    media: Set<str> = [],
+    selected: str = "",
+    heading: u64 = 3,
+    base: str = "/read",
+    home: str = "/read",
+}
+
+priv fn reader_page(mut db: plasma.sqlite.Database, id: str)
+    -> Result<Page, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(record) = db.document(COLLECTION, id)? else { return .Err("Page disappeared") }
+    let page = std.json.decode<Page>(record.body) catch { _ => return .Err("Invalid saved page") }
+    if page.trashed || page_error(page).is_some() { return .Err("Unavailable page") }
+    .Ok(move page)
+}
+
+priv fn reader_load(mut db: plasma.sqlite.Database, req: plasma.Request)
+    -> Result<(Reader, Option<Page>), str> needs { std.sys.Fs, std.sys.Clock } {
+    let book = Reader {}
+    if req.path == "/" || req.path.starts_with("/p/") {
+        book.base = "/p"
+        book.home = "/"
+    }
+    let visible = visible_pages(mut db)?
+    for info in db.documents(COLLECTION, "", PAGE_LIMIT)? {
+        if !visible.contains(info.id) || !page_key(info.id) { continue }
+        let item = overview(info)?
+        if !item.trashed { book.items.push(move item) }
+    }
+    book.items.sort_by(|a: Overview, b: Overview| -> std.Ordering {
+        if a.rank < b.rank { return .Less }
+        if a.rank > b.rank { return .Greater }
+        a.id.cmp(b.id)
+    })
+    for i in 0..book.items.len() {
+        let item = book.items[i]
+        let _ = book.positions.put(item.id.clone(), i)
+        book.children.push_entry(item.parent.clone(), i)
+        if item.id == "home" || (item.parent.is_empty() && book.selected.is_empty()) {
+            book.selected = item.id.clone()
+        }
+    }
+    if req.param("id") is .Some(id) { book.selected = id.clone() }
+    if book.positions.lookup(book.selected).is_none() { return .Ok((move book, .None)) }
+    let page = reader_page(mut db, book.selected)?
+    let related: Set<str> = []
+    if !page.parent.is_empty() { related.insert(page.parent.clone()) }
+    let images = !page.cover.is_empty() && page.cover.len() == 64
+    for block in page.blocks {
+        // The document title owns h1. Start at h2 even when an author
+        // only uses subheadings in the editor.
+        if block.type == "h1" { book.heading = 1 }
+        if block.type == "h2" && book.heading > 2 { book.heading = 2 }
+        if block.type == "image" { images = true }
+        if block.type == "database" && block.target != book.selected {
+            related.insert(block.target.clone())
+        }
+    }
+    // Never follow the contents of a linked database recursively. The page
+    // index already carries the values of its visible rows.
+    for id in related.items_view() {
+        let .Some(i) = book.positions.lookup(id) else { continue }
+        if book.items[i].kind != "database" { continue }
+        let table = reader_page(mut db, id)?
+        let _ = book.schemas.put(id.clone(), table.fields.clone())
+    }
+    if images {
+        for row in db.query("SELECT id FROM folio_media", [])? {
+            let id = row.values[0].as_str() ?? { continue }
+            if id.len() == 64 && std.enc.is_lower_hex(id) { book.media.insert(move id) }
+        }
+    }
+    .Ok((move book, .Some(move page)))
+}
+
+priv fn reader_title(value: str) -> str {
+    if value.trim().is_empty() { "Untitled" } else { plasma.escape_html(value) }
+}
+
+priv fn reader_icon(icon: str) -> str {
+    let name = if page_key(icon) { icon.clone() } else { "file-text" }
+    "<svg class=\"glyph\" aria-hidden=\"true\" focusable=\"false\"><use href=\"/symbols.svg#$name\"></use></svg>"
+}
+
+priv fn reader_link(book: Reader, item: Overview) -> str {
+    let title = reader_title(item.title)
+    let icon = reader_icon(item.icon)
+    let current = if item.id == book.selected { " aria-current=\"page\"" } else { "" }
+    "<a class=\"page-link\" href=\"${book.base}/${item.id}\"$current>$icon<span>$title</span></a>"
+}
+
+priv fn reader_href(book: Reader, href: str) -> str {
+    if href.is_empty() || !link_ok(href) { return "" }
+    if href.starts_with("/p/") {
+        let id = href[3..]
+        if book.positions.lookup(id).is_none() { return "" }
+        return "${book.base}/$id"
+    }
+    plasma.escape_html(href)
+}
+
+priv fn reader_runs(mut out: str, book: Reader, runs: [Run]) {
+    for part in runs {
+        let href = reader_href(book, part.href)
+        if !href.is_empty() { out.push("<a href=\"$href\" rel=\"noreferrer\">") }
+        if part.bold { out.push("<strong>") }
+        if part.italic { out.push("<em>") }
+        if part.underline { out.push("<u>") }
+        if part.strike { out.push("<s>") }
+        if part.code { out.push("<code>") }
+        if part.highlight { out.push("<mark>") }
+        out.push(plasma.escape_html(part.text))
+        if part.highlight { out.push("</mark>") }
+        if part.code { out.push("</code>") }
+        if part.strike { out.push("</s>") }
+        if part.underline { out.push("</u>") }
+        if part.italic { out.push("</em>") }
+        if part.bold { out.push("</strong>") }
+        if !href.is_empty() { out.push("</a>") }
+    }
+}
+
+priv fn reader_value(book: Reader, field: Column, values: [Cell]) -> str {
+    let value = ""
+    for cell in values {
+        if cell.id == field.id { value = cell.value.clone(); break }
+    }
+    if field.type == "checkbox" { return if value == "true" { "Yes" } else { "No" } }
+    if value.is_empty() { return "<span class=\"empty\">—</span>" }
+    let text = plasma.escape_html(value)
+    if field.type == "url" {
+        let href = reader_href(book, value)
+        if !href.is_empty() { return "<a href=\"$href\" rel=\"noreferrer\">$text</a>" }
+    }
+    if field.type == "status" || field.type == "select" {
+        let tone = match value.ascii_lower_str() {
+            "done" | "finished" | "complete" | "completed" | "published" | "ready" | "approved" => "green",
+            "review" | "in review" | "pending" | "waiting" => "orange",
+            "blocked" | "cancelled" | "urgent" => "rose",
+            "not started" | "backlog" | "to do" | "saved" | "planned" => "grey",
+            _ => "blue",
+        }
+        return "<span class=\"choice tone-$tone\">$text</span>"
+    }
+    move text
+}
+
+priv fn reader_table(mut out: str, book: Reader, item: Overview, fields: [Column]) {
+    let title = reader_title(item.title)
+    let link = reader_link(book, item)
+    out.push("<section class=\"collection\">")
+    if item.id != book.selected { out.push("<h2>$link</h2>") }
+    out.push("<div class=\"sheet\" role=\"region\" aria-label=\"$title\" tabindex=\"0\">")
+    out.push("<table role=\"table\"><caption class=\"visually-hidden\">$title</caption><thead role=\"rowgroup\"><tr role=\"row\"><th role=\"columnheader\" scope=\"col\">Name</th>")
+    for field in fields { out.push("<th role=\"columnheader\" scope=\"col\">${plasma.escape_html(field.label)}</th>") }
+    out.push("</tr></thead><tbody role=\"rowgroup\">")
+    if book.children.lookup(item.id) is .Some(rows) {
+        for i in rows {
+            let row = book.items[i]
+            out.push("<tr role=\"row\"><th role=\"rowheader\" scope=\"row\">${reader_link(book, row)}</th>")
+            for field in fields {
+                out.push("<td role=\"cell\"><span class=\"field-label\" aria-hidden=\"true\">${plasma.escape_html(field.label)}</span>")
+                out.push("<span>${reader_value(book, field, row.values)}</span></td>")
+            }
+            out.push("</tr>")
+        }
+    }
+    out.push("</tbody></table></div></section>")
+}
+
+// Nested blocks are bounded to six levels by page_error. Group adjacent
+// list items and keep a toggle's children inside its native details element.
+priv fn reader_blocks(mut out: str, book: Reader, blocks: [Block], start: u64, level: u64,
+                      mut embedded: Set<str>) -> u64 {
+    let i = start
+    while i < blocks.len() && blocks[i].depth >= level {
+        let block = blocks[i]
+        let kind = block.type
+        let tone = block.tone
+        if block.depth > level {
+            out.push("<div class=\"indent\">")
+            i = reader_blocks(mut out, book, blocks, i, block.depth, mut embedded)
+            out.push("</div>")
+            continue
+        }
+        if kind == "bullet" || kind == "number" || kind == "todo" {
+            let tag = if kind == "number" { "ol" } else { "ul" }
+            out.push("<$tag class=\"$kind\">")
+            while i < blocks.len() && blocks[i].depth == level && blocks[i].type == kind {
+                let item = blocks[i]
+                out.push("<li class=\"tone-${item.tone}\">")
+                if kind == "todo" {
+                    let status = if item.checked { "Done" } else { "To do" }
+                    let icon = if item.checked { "square-check" } else { "square" }
+                    out.push("<span class=\"task $icon\">${reader_icon(icon)}<span class=\"visually-hidden\">$status </span></span>")
+                }
+                reader_runs(mut out, book, item.runs)
+                i += 1
+                if i < blocks.len() && blocks[i].depth > level {
+                    i = reader_blocks(mut out, book, blocks, i, level + 1, mut embedded)
+                }
+                out.push("</li>")
+            }
+            out.push("</$tag>")
+            continue
+        }
+        i += 1
+        if kind == "toggle" {
+            let open = if block.checked { "" } else { " open" }
+            out.push("<details class=\"tone-$tone\"$open><summary>")
+            if block.runs.is_empty() { out.push("Details") }
+            else { reader_runs(mut out, book, block.runs) }
+            out.push("</summary>")
+            i = reader_blocks(mut out, book, blocks, i, level + 1, mut embedded)
+            out.push("</details>")
+            continue
+        }
+        if kind == "divider" { out.push("<hr>"); continue }
+        if kind == "page" || kind == "database" {
+            let id = block.target
+            let .Some(at) = book.positions.lookup(id) else {
+                out.push("<p class=\"empty\">Page unavailable</p>")
+                continue
+            }
+            if kind == "database" && !embedded.contains(id) {
+                if book.schemas.lookup(id) is .Some(fields) {
+                    embedded.insert(id.clone())
+                    reader_table(mut out, book, book.items[at], fields)
+                    continue
+                }
+            }
+            out.push("<p class=\"reference\">${reader_link(book, book.items[at])}</p>")
+            continue
+        }
+        if kind == "image" {
+            let id = block.target
+            if book.media.contains(id) {
+                let caption = ""
+                for part in block.runs { caption.push(part.text) }
+                let alt = if caption.trim().is_empty() { "Page image" } else { plasma.escape_html(caption) }
+                out.push("<figure><img src=\"/api/media/$id\" loading=\"lazy\" alt=\"$alt\">")
+                if !caption.is_empty() {
+                    out.push("<figcaption>")
+                    reader_runs(mut out, book, block.runs)
+                    out.push("</figcaption>")
+                }
+                out.push("</figure>")
+            } else { out.push("<p class=\"empty\">Image unavailable</p>") }
+            continue
+        }
+        if kind == "code" {
+            out.push("<pre tabindex=\"0\"><code>")
+            for part in block.runs { out.push(plasma.escape_html(part.text)) }
+            out.push("</code></pre>")
+            continue
+        }
+        if kind == "paragraph" && block.runs.is_empty() { continue }
+        let tag = match kind {
+            "h1" => "h2",
+            "h2" => if book.heading == 1 { "h3" } else { "h2" },
+            "h3" => match book.heading { 1 => "h4", 2 => "h3", _ => "h2" },
+            "quote" => "blockquote",
+            "callout" => "aside", _ => "p",
+        }
+        out.push("<$tag class=\"$kind tone-$tone\">")
+        reader_runs(mut out, book, block.runs)
+        out.push("</$tag>")
+    }
+    i
+}
+
+priv fn reader_article(mut out: str, book: Reader, page: Page) {
+    let .Some(index) = book.positions.lookup(book.selected) else { return }
+    let current = book.items[index]
+    let wide = if page.wide || page.kind == "database" { " wide" } else { "" }
+    out.push("<article class=\"${page.font}$wide\">")
+    let cover = page.cover
+    let source = match cover {
+        "coast" | "dusk" | "ridge" | "grove" => "/$cover.svg",
+        _ => if book.media.contains(cover) { "/api/media/$cover" } else { "" },
+    }
+    if !source.is_empty() { out.push("<img class=\"cover\" src=\"$source\" alt=\"\">") }
+    out.push("<div class=\"paper\"><header><h1>${reader_title(page.title)}</h1>")
+    if !current.author.trim().is_empty() {
+        out.push("<p class=\"byline\">Last edited by ${plasma.escape_html(current.author)}</p>")
+    }
+    out.push("</header>")
+    if book.schemas.lookup(current.parent) is .Some(fields) {
+        if !fields.is_empty() {
+            out.push("<dl>")
+            for field in fields {
+                out.push("<dt>${plasma.escape_html(field.label)}</dt><dd>${reader_value(book, field, page.values)}</dd>")
+            }
+            out.push("</dl>")
+        }
+    }
+    if page.kind == "database" { reader_table(mut out, book, current, page.fields) }
+    let embedded: Set<str> = []
+    let _ = reader_blocks(mut out, book, page.blocks, 0, 0, mut embedded)
+    if page.kind != "database" && book.children.lookup(current.id) is .Some(children) {
+        let linked: Set<str> = []
+        for block in page.blocks {
+            if block.type == "page" || block.type == "database" { linked.insert(block.target.clone()) }
+        }
+        let links = ""
+        for child in children {
+            if linked.contains(book.items[child].id) { continue }
+            links.push("<li>${reader_link(book, book.items[child])}</li>")
+        }
+        if !links.is_empty() {
+            out.push("<nav aria-label=\"Subpages\" class=\"subpages\"><h2>Subpages</h2><ul>$links</ul></nav>")
+        }
+    }
+    out.push("</div></article>")
+}
+
+priv fn reader_mast(mut out: str, book: Reader, req: plasma.Request) {
+    out.push("<a href=\"#page\" class=\"skip\">Skip to page</a><header class=\"mast\">")
+    out.push("<a href=\"${book.home}\" class=\"brand\"><img src=\"/folio.svg\" width=\"32\" height=\"32\" alt=\"\">Folio</a>")
+    out.push("<a href=\"#pages\" class=\"browse\">Pages</a>")
+    let editable = true
+    if access_profile(req) is .Some(profile) {
+        editable = profile.role != "viewer"
+        let name = plasma.escape_html(profile.name)
+        let space = plasma.escape_html(profile.workspace)
+        let token = plasma.escape_html(profile.csrf)
+        out.push("<span class=\"member\">$name <span>· $space</span></span>")
+        out.push("<form method=\"post\" action=\"/logout\"><input type=\"hidden\" name=\"_csrf\" value=\"$token\">")
+        out.push("<button type=\"submit\">Sign out</button></form>")
+    }
+    if editable {
+        let href = if book.positions.lookup(book.selected).is_some() { "/p/${book.selected}" } else { "/" }
+        out.push("<a class=\"edit\" href=\"$href\">Open editor ${reader_icon("arrow-up-right")}</a>")
+    }
+    out.push("</header>")
+}
+
+priv fn reader_document(book: Reader, req: plasma.Request, page: Option<Page>) -> plasma.Response {
+    let empty = page.is_none() && req.param("id").is_none()
+    let title = if page is .Some(item) { reader_title(item.title) }
+        else if empty { "No pages yet" } else { "Page not found" }
+    let out = "<!doctype html><html lang=\"en-AU\"><head><meta charset=\"utf-8\">"
+    out.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">")
+    out.push("<title>$title · Folio</title><link rel=\"icon\" href=\"/folio.svg\">")
+    out.push("<link rel=\"stylesheet\" href=\"/reader.css\"></head><body>")
+    reader_mast(mut out, book, req)
+    out.push("<div class=\"layout\"><main id=\"page\" tabindex=\"-1\">")
+    if page is .Some(current) {
+        let ancestors: Vec<u64> = []
+        let parent = current.parent.clone()
+        while !parent.is_empty() && ancestors.len() < PAGE_LIMIT {
+            let .Some(at) = book.positions.lookup(parent) else { break }
+            ancestors.push(at)
+            parent = book.items[at].parent.clone()
+        }
+        if !ancestors.is_empty() {
+            out.push("<nav aria-label=\"Breadcrumb\" class=\"trail\"><ol>")
+            while (try ancestors.pop()) is .Ok(at) {
+                out.push("<li>${reader_link(book, book.items[at])}</li>")
+            }
+            out.push("<li aria-current=\"page\">$title</li></ol></nav>")
+        }
+        reader_article(mut out, book, current)
+    } else {
+        out.push("<article><div class=\"paper\"><h1>$title</h1>")
+        if empty { out.push("<p>Pages will appear here when someone adds them to the workspace.</p>") }
+        else { out.push("<p>This page is unavailable. <a href=\"${book.home}\">Return to the workspace</a></p>") }
+        out.push("</div></article>")
+    }
+    out.push("</main><nav id=\"pages\" tabindex=\"-1\" aria-label=\"Workspace pages\"><h2>Pages</h2>")
+    if book.children.lookup("") is .Some(roots) {
+        out.push("<ul>")
+        for index in roots {
+            let item = book.items[index]
+            out.push("<li>${reader_link(book, item)}</li>")
+        }
+        out.push("</ul>")
+    }
+    out.push("<a class=\"back\" href=\"#page\">Back to page</a></nav></div></body></html>")
+    let reply = plasma.html(plasma.render_document(move out))
+    if page.is_none() && !empty { reply.status = 404 }
+    let _ = reply.set_header("Cache-Control", "no-store")
+    let _ = reply.set_header("Content-Security-Policy",
+        "default-src 'none'; script-src 'none'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+    move reply
+}
+
+fn viewer(mut db: plasma.sqlite.Database, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Clock, std.sys.Fs } {
+    let (book, page) = db.transaction() { mut tx => reader_load(mut tx, req) }?
+    .Ok(reader_document(book, req, page))
+}
