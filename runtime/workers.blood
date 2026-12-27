@@ -321,33 +321,8 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
             }
             let result: Result<(), str> = provide { Accept(prepared, direct), http.Ticker.None, http.PipeLane.None } {
                 if !targets.is_empty() {
-                    let ready = http.OffloadQueue.new<http.Outcome>(settings.offload)
-                    let owner = std.sync.Atomic.new<u64>(0)
-                    let reads = std.sync.Channel.new<CheckedRead>(if split { workers.max_in_flight } else { 1u64 })
-                    defer finish_checked(move reads)
-                    let edits = std.sync.Channel.new<RevisionJob>(if revising { workers.max_in_flight } else { 1u64 })
-                    defer finish_revisions(move edits)
-                    let signal = std.sync.Atomic.new<u64>(0)
-                    scope {
-                        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-                        if split {
-                            let reader = fork { run_reads(prepared, reads, signal, handle) }
-                            tasks.push_linear(move reader)
-                        }
-                        if revising {
-                            let writer = fork { run_revisions(edits, workers.max_in_flight, signal, handle) }
-                            tasks.push_linear(move writer)
-                        }
-                        let output = listen_checked(move server, signals, pool, targets, settings.offload,
-                                                    move owner, move ready, split, reads, signal, edits, revision_limit)
-                        if split {
-                            Pending.stop()
-                            reads.close()
-                            edits.close()
-                        }
-                        for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
-                        output
-                    }
+                    serve_checked(move server, signals, pool, targets, settings.offload, prepared,
+                                  handle, workers.max_in_flight, split, revising, revision_limit)
                 } else {
                     provide { http.WorkerLane.FromPool(pool) } { listen_workers(move server, signals) }
                 }
@@ -359,6 +334,43 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
             for producer in move producers { std.tasks.Task.join_ok<()>(move producer) }
             result
         }
+    }
+}
+
+// Keep the checked channels and their task scope together. Their borrowed
+// inputs stay live until both optional workers have joined, before the outer
+// scope stops the pool and releases the server handle.
+priv fn serve_checked(move server: http.BoundServer, signals: std.sys.SignalWatcher, pool: http.WorkerPool,
+                      targets: Map<str, CheckedPath>, options: http.OffloadOptions, prepared: Router,
+                      handle: http.ServerHandle, capacity: u64, split: bool, revising: bool, revision_limit: u64)
+    -> Result<(), str> needs { Pending, Streams, WorkerApp, Pipeline, http.Exchange, http.Ticker, http.PipeLane,
+                              http.SseHub, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.tasks.Tasks } {
+    let ready = http.OffloadQueue.new<http.Outcome>(options)
+    let owner = std.sync.Atomic.new<u64>(0)
+    let reads = std.sync.Channel.new<CheckedRead>(if split { capacity } else { 1u64 })
+    defer finish_checked(move reads)
+    let edits = std.sync.Channel.new<RevisionJob>(if revising { capacity } else { 1u64 })
+    defer finish_revisions(move edits)
+    let signal = std.sync.Atomic.new<u64>(0)
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        if split {
+            let reader = fork { run_reads(prepared, reads, signal, handle) }
+            tasks.push_linear(move reader)
+        }
+        if revising {
+            let writer = fork { run_revisions(edits, capacity, signal, handle) }
+            tasks.push_linear(move writer)
+        }
+        let output = listen_checked(move server, signals, pool, targets, options,
+                                    move owner, move ready, split, reads, signal, edits, revision_limit)
+        if split {
+            Pending.stop()
+            reads.close()
+            edits.close()
+        }
+        for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
+        output
     }
 }
 

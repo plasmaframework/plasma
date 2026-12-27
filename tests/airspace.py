@@ -187,6 +187,11 @@ def build_lesson(app, n, browser=None):
         run(app,CLI,'test')
     if n==8:
         guide_code(app)
+        # The disk-backed release and embedded build instantiate different
+        # server layers. A test binary alone misses ownership lowering failures.
+        run(app, 'blood', 'build', 'airspace.main', '--release', '-o', 'bin/disk')
+        with launch(app, app/'bin/disk') as origin:
+            resources(origin, app, n)
         before = files(app)
         run(app,CLI,'build')
         assert files(app)==before
