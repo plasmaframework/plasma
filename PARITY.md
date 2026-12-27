@@ -14,6 +14,7 @@ This development checkout after 0.1.0-alpha.3 implements a subset of the Remix w
 | [Forms and actions](ACTIONS.md) | Named actions, validation, middleware order, redirects, conflicts, rejected writes, repeated controls and multipart forms. | Incoming bodies are buffered and the default limit is 8 KiB. The native HTTP parser can reject malformed targets before a handler runs. |
 | [Development updates](HOT.md) | The pinned watcher’s direct and transitive targets, error recovery and reload for an unclaimed script. Harbour checks live drafts, selection and listener cleanup in three engines. | Plasma polls registered assets, follows literal local module imports and updates participating components. It has no general JavaScript compiler or `import.meta.hot` API. |
 | [Sessions and CSRF](SESSIONS.md) | 36 outcomes, including 16 refusals, covering login, next-request notices, revocation and logout. | Plasma signs an opaque identifier tied to one configured origin and keeps a fixed session record in SQLite. Cookie formats and storage adapters differ. |
+| [Primary-key lookups](LOOKUP.md) | [30 cases](tests/lookup.py) against Remix `db.find` and table declarations. Includes scalar and named keys, eight misses and seven refusals. | Requires a declared SQLite primary key. No relations, column conversions, result hooks or general query builder. |
 | [SQLite inspection](SCHEMA.md) | [128 calls](tests/schema.py) to `hasTable` and `hasColumn`, including 16 unknown-schema errors. | Main database only. Metadata snapshots are Plasma extensions checked against direct SQL. The native driver refuses the expression-index fixture. |
 | [SQLite migrations](MIGRATIONS.md) | [50 calls](tests/migrations.py), including 12 refusals. Both drivers reopen independent journal files and alternate on a shared third file. Checks cover planning, targets, drift, recovery, down scripts, timestamps and batch IDs. | Explicit decimal IDs and transactional SQL. No directory discovery, migration registry, reset command or network dialect. |
 | [Packages](PACKAGES.md) | Selected Fetch and SQLite workflows and the seven-lesson Cirrus app, including invalid inputs, [date ranges across archive restarts](tests/history_windows.py) and journal writes. | The database layer exposes bound SQLite statements. A complete table API, schema generation and network database adapters remain separate work. |
@@ -46,6 +47,7 @@ python -B tests/hot.py
 python -B tests/sessions.py
 python -B tests/migrations.py
 python -B tests/schema.py
+python -B tests/lookup.py
 python -B tests/drafts.py
 python -B tests/draft_store.py
 python -B tests/frames.py

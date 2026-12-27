@@ -90,6 +90,10 @@ Each call takes one statement and positional values. Use `[]` for no parameters.
 
 A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to roll back. A nested callback uses a savepoint so the parent can recover from a failed change. Use the callbacks for transaction control. Direct `BEGIN`, `COMMIT` and related commands are refused. The [database tests](sqlite/database_tests.blood) cover failed commits and subsequent writes.
 
+### Find a row
+
+[Read by primary key](LOOKUP.md) with `db.find(lookup, key)`. Prepare the lookup once with `table.lookup()` on an inspected table. Supply a scalar for one key column or named fields for a composite key. The lookup reuses the bound statement path and returns an optional row.
+
 ### Upgrade a schema
 
 [Inspect a SQLite schema](SCHEMA.md) with `has_table` and `has_column`. For a complete list of visible columns, indexes and foreign key references on one table, call `inspect_table` with the exact name from `table_names`.
@@ -103,6 +107,6 @@ The optional [Remix comparison](framework/parity/packages.mjs) runs inside the [
 | Area | Compared | Still open |
 | --- | --- | --- |
 | HTTP | JSON POST, repeated headers, response status, invalid headers, GET with a body and invalid JSON | Streaming bodies, caller cancellation and automatic redirect handling |
-| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
+| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [primary-key lookups](LOOKUP.md), [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
 
 The [loopback check](tests/wire.blood.in) exercises concurrent transfers, response order, timeouts and size limits. The [weather replay](tests/weather.py) covers all seven lessons, including upgrades and an independent deployment.

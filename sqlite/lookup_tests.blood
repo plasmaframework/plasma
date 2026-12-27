@@ -1,0 +1,75 @@
+namespace plasma.sqlite
+
+test "find distinguishes absent rows, stored nulls and all SQLite key value classes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE journal(entry PRIMARY KEY, body)", []))?
+        let table = expect(db.inspect_table("journal"))?.get()?
+        let key = expect(table.lookup())?
+        let insert = "INSERT INTO journal VALUES(?,?)"
+        let _ = expect(db.execute(insert, [.Text("morning"), .Null]))?
+        let _ = expect(db.execute(insert, [.Real(1.5), .Text("decimal")]))?
+        let _ = expect(db.execute(insert, [.Blob([0,255]), .Text("bytes")]))?
+        let _ = expect(db.execute(insert, [.Int(std.i64.MAX), .Text("large")]))?
+        let _ = expect(db.execute(insert, [.Null, .Text("unknown")]))?
+        assert expect(db.find(key, .Scalar(.Text("absent"))))?.is_none()
+        assert expect(db.find(key, .Scalar(.Text("morning"))))?.get()?.values[1] is .Null
+        assert expect(db.find(key, .Scalar(.Real(1.5))))?.get()?.values[1].as_str() == .Some("decimal")
+        assert expect(db.find(key, .Scalar(.Blob([0,255]))))?.get()?.values[1].as_str() == .Some("bytes")
+        assert expect(db.find(key, .Scalar(.Int(std.i64.MAX))))?.get()?.values[1].as_str() == .Some("large")
+        assert expect(db.find(key, .Scalar(.Null)))?.is_none()
+        assert expect(db.find(key, .Named([("entry", .Null)])))?.get()?.values[1].as_str() == .Some("unknown")
+        assert db.find(key, .Named([("entry", .Int(1)), ("entry", .Int(2))])).is_err()
+    }
+}
+
+test "find honours primary key order and reuses the query across rollback and writes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE events(day TEXT, space TEXT, note TEXT, PRIMARY KEY(space, day)) WITHOUT ROWID", []))?
+        let _ = expect(db.execute("INSERT INTO events VALUES('Sat','A','one'),('Sat','B','two')", []))?
+        let table = expect(db.inspect_table("events"))?.get()?
+        let key = expect(table.lookup())?
+        let sat = Key.Named([("day", .Text("Sat")), ("space", .Text("B"))])
+        let before = expect(db.find(key, sat))?.get()?
+        assert before.values[2].as_str() == .Some("two")
+        assert db.find(key, .Scalar(.Text("Sat"))).is_err()
+        assert db.find(key, .Named([("space", .Text("B"))])).is_err()
+        let undo: Result<(), str> = db.transaction_immediate() { mut tx =>
+            let _ = tx.execute("UPDATE events SET note='pending' WHERE space='B'", [])?
+            let .Some(changed) = tx.find(key, sat)? else { return .Err("missing") }
+            assert changed.values[2].as_str() == .Some("pending")
+            .Err("undo")
+        }
+        assert undo is .Err("undo")
+        assert expect(db.find(key, sat))?.get()?.values[2].as_str() == .Some("two")
+        let _ = expect(db.execute("DELETE FROM events WHERE space='B'", []))?
+        assert expect(db.find(key, sat))?.is_none()
+        assert before.values[2].as_str() == .Some("two")
+        assert !db.is_in_transaction()
+    }
+}
+
+test "find requires a declared key and quotes table and column names separately" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE unkeyed(id INTEGER, data TEXT)", []))?
+        let unkeyed = expect(db.inspect_table("unkeyed"))?.get()?
+        assert unkeyed.lookup().is_err()
+        let _ = expect(db.execute("CREATE TABLE odd(id INTEGER PRIMARY KEY, title TEXT)", []))?
+        let _ = expect(db.execute("CREATE TABLE \"odd.name\"(\"key \"\"part\" TEXT PRIMARY KEY, title TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO \"odd.name\" VALUES('O''Neil','day')", []))?
+        let table = expect(db.inspect_table("odd.name"))?.get()?
+        let lookup = expect(table.lookup())?
+        assert expect(db.find(lookup, .Scalar(.Text("O'Neil"))))?.get()?.values[1].as_str() == .Some("day")
+        let _ = expect(db.execute("DROP TABLE \"odd.name\"", []))?
+        assert db.find(lookup, .Scalar(.Text("O'Neil"))).is_err()
+        let _ = expect(db.execute("CREATE TABLE \"odd.name\"(other TEXT PRIMARY KEY, title TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO \"odd.name\" VALUES('first','changed')", []))?
+        assert db.find(lookup, .Scalar(.Text("key \"part"))).is_err()
+        assert !db.is_in_transaction()
+    }
+}

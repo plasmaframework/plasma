@@ -1,0 +1,86 @@
+/// Primary-key reads from an inspected table. Keep the lookup for repeated
+/// requests and rebuild it after a schema migration.
+namespace plasma.sqlite
+
+/// A value for one key column, or named fields for any primary key.
+pub enum Key { Scalar(Value), Named(Vec<(str, Value)>) }
+
+/// A reusable query, independent of any connection, values or row contents.
+pub struct Lookup {
+    priv table: str,
+    priv columns: Vec<str>,
+    priv sql: str,
+}
+
+// Qualifying a column also prevents SQLite from treating a removed column
+// as a double-quoted string literal. Only names from the catalogue enter SQL.
+priv fn lookup_sql(table: str, columns: [str], values: [Value]) -> Result<str, str> {
+    let name = schema_identifier(table)?
+    let sql = "SELECT * FROM main.$name WHERE "
+    for i in 0..columns.len {
+        if i > 0 { sql.push(" AND ") }
+        let column = schema_identifier(columns[i])?
+        sql.push("$name.$column")
+        if values.len > 0 && values[i] is .Null { sql.push(" IS NULL") }
+        else { sql.push(" = ?") }
+    }
+    sql.push(" LIMIT 1")
+    .Ok(move sql)
+}
+
+/// Use the declared key order, which can differ from column order. An
+/// ordinary column called id does not establish a unique key.
+pub fn TableInfo.lookup(table: TableInfo) -> Result<Lookup, str> {
+    let fields: Vec<str> = []
+    for column in table.columns {
+        if column.primary_key > 0 { fields.push("") }
+    }
+    if fields.is_empty() { return .Err("Table has no declared primary key") }
+    for column in table.columns {
+        let position = column.primary_key
+        if position == 0 { continue }
+        if position < 0 || position.to_u64() > fields.len() || column.name.is_empty() {
+            return .Err("Invalid primary key column")
+        }
+        let i = position.to_u64() - 1
+        if !fields[i].is_empty() { return .Err("Duplicate primary key position") }
+        fields[i] = column.name.clone()
+    }
+    let sql = lookup_sql(table.name, fields, [])?
+    .Ok(Lookup { table: table.name.clone(), columns: move fields, sql })
+}
+
+/// Find one row by its declared primary key. A top-level null or absent row
+/// yields None. Named fields may arrive in any order. Only key fields count.
+pub fn Database.find(mut db: Database, lookup: Lookup, key: Key)
+    -> Result<Option<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    match key {
+        .Scalar(.Null) => .Ok(.None),
+        .Scalar(value) => {
+            if lookup.columns.len() != 1 { return .Err("Composite primary keys require named values") }
+            db.one(lookup.sql, [value.clone()])
+        }
+        .Named(fields) => {
+            let values: Vec<Value> = Vec.with_capacity(lookup.columns.len())
+            let nullable = false
+            for column in lookup.columns {
+                let found = false
+                for pair in fields {
+                    if pair.0 != column { continue }
+                    if found { return .Err("Duplicate key field $column") }
+                    found = true
+                    if pair.1 is .Null { nullable = true }
+                    values.push(pair.1.clone())
+                }
+                if !found { return .Err("Missing key field $column") }
+            }
+            if !nullable { return db.one(lookup.sql, values) }
+            // A nullable SQLite primary key can contain SQL NULL. Keep the
+            // common query reusable without building all 2^n combinations.
+            let sql = lookup_sql(lookup.table, lookup.columns, values)?
+            let params: Vec<Value> = []
+            for value in values { if !(value is .Null) { params.push(value.clone()) } }
+            db.one(sql, params)
+        }
+    }
+}
