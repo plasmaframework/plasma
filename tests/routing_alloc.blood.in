@@ -7,9 +7,29 @@ layer Lookup: plasma.App {
     }
 }
 
+// Keep query construction identical for the idle and active profiles.
+// The measured lookups return short strings or an absent value.
+priv fn query_lookup(count: u64, iterations: u64) -> u8 {
+    if count > 1024 || iterations > 1000 { return 3 }
+    let input = "/?a=1&"
+    for i in 0..count { input.push("ignore$i=test%20data+and+text&") }
+    input.push("last=first%20value&last=second")
+    let req = plasma.Request.new("GET", input)
+    for _ in 0..iterations {
+        if req.query("last") != .Some("first value") { return 9 }
+        if req.query("missing").is_some() { return 10 }
+    }
+    0
+}
+
 pub fn main() -> u8 {
     provide { std.sys.Host, Lookup } {
         let args = std.os.args()
+        if args.len() == 3 && args[0] == "query" {
+            let fields = std.num.parse_u64(args[1]) ?? { return 2 }
+            let n = std.num.parse_u64(args[2]) ?? { return 2 }
+            return query_lookup(fields, n)
+        }
         if args.len() != 2 { return 2 }
         let count = std.num.parse_u64(args[0]) ?? 0
         let iterations = std.num.parse_u64(args[1]) ?? 0

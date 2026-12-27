@@ -77,11 +77,27 @@ pub fn Request.param(req: Request, name: str) -> Option<str> {
 /// As in URLSearchParams.get, keep the first occurrence, decode '+' as
 /// space and preserve stray '%' characters in query fields.
 pub fn Request.query(req: Request, key: str) -> Option<str> {
-    if req.query_string.len() == 0 { return .None }
-    for field in req.query_string.split_views("&") {
-        if field.len() == 0 { continue }
-        let decoded = decode_field(field)
-        if decoded.name == key { return .Some(decoded.value) }
+    // Scan borrowed fields until the first match. Leave unrelated values
+    // encoded, particularly long data or filters ahead of the chosen key.
+    let query: view str = req.query_string
+    let at = 0u64
+    while at < query.len() {
+        let end = std.text.find_byte_in(query, at, query.len(), '&')
+        if end > at {
+            let eq = std.text.find_byte_in(query, at, end, '=')
+            let raw: view str = query[at..eq]
+            let matches = if raw.contains("+") || raw.contains("%") {
+                let name = ""
+                std.enc.push_percent_decode_form_lossy(mut name, raw)
+                name == key
+            } else { raw == key }
+            if matches {
+                let value = ""
+                if eq < end { std.enc.push_percent_decode_form_lossy(mut value, query[eq + 1..end]) }
+                return .Some(move value)
+            }
+        }
+        at = end + 1
     }
     .None
 }

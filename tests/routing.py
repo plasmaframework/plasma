@@ -58,6 +58,14 @@ def check(app, binary):
             [binary, routes, command, json.dumps(values, ensure_ascii=False)], cwd=app, timeout=30
         ))
 
+    query = json.loads(subprocess.check_output(['node', ORACLE.with_name('blood-query.mjs')], cwd=ROOT, timeout=30))
+    assert (len(query['keys']), len(query['cases'])) == (15, 30)
+    lookups = dict(keys=query['keys'], targets=[r['target'] for r in query['cases']])
+    for row, results in zip(query['cases'], observe('query', lookups), strict=True):
+        for key, expected, actual in zip(query['keys'], row['expected'], results, strict=True):
+            assert expected == actual, (row['target'], key, expected, actual)
+    print('450 first query values matched the Remix request context')
+
     for pattern, rejected in zip(invalid, observe('reject', invalid), strict=True):
         assert rejected, pattern
     values = [{k: row[k] for k in ('name', 'params', 'search')} for row in links]
@@ -76,17 +84,28 @@ def check(app, binary):
           f'{len(links)} links and {len(invalid)} invalid declarations')
 
 
+def profile_allocations(app, *args):
+    profile = json.loads(subprocess.check_output([
+        'blood', 'profile', 'app.main', '--release', '--alloc', '--warmup', '0',
+        '--runs', '1', '--limit', '128', '--json', '--', *map(str, args),
+    ], cwd=app, timeout=600))
+    assert profile['ok'] and profile['exit_code'] == 0
+    counters = profile['alloc']
+    assert not counters['incomplete'] and not counters['overflow_count'], counters
+    return counters
+
+
 def allocations(app):
-    """Count allocations at the binding site separately from registration and response work."""
+    """Compare identical setup with and without lookups, then profile route binding."""
     iterations = 40
+    for size in (0, 16, 256):
+        idle = profile_allocations(app, 'query', size, 0)
+        busy = profile_allocations(app, 'query', size, iterations)
+        for k in ('heap_allocs', 'heap_bytes'):
+            assert idle[k] == busy[k], (size, k, idle[k], busy[k])
+        print(f'{size:4d} extra fields, {iterations} query hits and misses, no additional heap allocations')
     for size in (1, 32, 256, 1024):
-        profile = json.loads(subprocess.check_output([
-            'blood', 'profile', 'app.main', '--release', '--alloc', '--warmup', '0',
-            '--runs', '1', '--limit', '128', '--json', '--', str(size), str(iterations),
-        ], cwd=app, timeout=600))
-        assert profile['ok'] and profile['exit_code'] == 0
-        counters = profile['alloc']
-        assert not counters['incomplete'] and not counters['overflow_count'], counters
+        counters = profile_allocations(app, size, iterations)
         bindings = sum(site['count'] for site in counters['runtime_sites']
                        if site['fn_name'].endswith('.bind_winner'))
         assert bindings == iterations, (size, bindings, counters['runtime_sites'])

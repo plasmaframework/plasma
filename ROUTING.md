@@ -58,6 +58,12 @@ The compiler allows 65,536 UTF-8 bytes per declaration and 16 MiB across a route
 
 The concurrent Blood worker validates path segments before dispatch. Malformed percent escapes and segments ending in a dot or space can return 400 even where an in-memory lookup misses. Encoded slashes need an explicit variable segment. Blood rejects empty or dot-terminated subsegments and encoded slashes in wildcard tails. The worker registers up to 256 branch choices per declaration for encoded slashes, with up to 16 capture slots including a trailing wildcard. Other paths still use the regular worker. The path matcher itself does not expand optional groups when registering routes.
 
+## Look up the first value
+
+`req.query("tag")` returns the first matching value. For `?tag=&tag=second` the result is `.Some("")`. A missing name gives `.None`. Both names and values follow form decoding, so `+` means a space and `%2B` means a literal plus. A lookup scans the input in order and skips unrelated values without decoding them.
+
+The [request comparison](framework/parity/blood-query.mjs) exercises 450 lookups, including repeated names, empty fields, UTF-8 and malformed escapes. It compares the in-memory request with the pinned Remix request context. HTTP framing can refuse a malformed request before a handler sees it.
+
 ## Reject invalid public reads early
 
 For an inexpensive check on a public endpoint, implement `WorkerApp.read_check(route)`. Return `.None` for each action that uses ordinary dispatch. For an eligible action, return a pure function taking a `plasma.Request`. It can return `.Some(message)` to send a non-cacheable JSON error with status 400, or `.None` to continue on a worker. Keep both functions deterministic and free of I/O, locks, authorisation checks and side effects. Keep the same validation inside the normal handler. [Cirrus](cirrus/notes.blood) shares the date check between both paths.
@@ -80,4 +86,4 @@ python -B tests/read_check.py
 
 The first Python command generates an app, compares links and in-memory responses with the locked Remix 3.5.0 implementation, then replays requests against a concurrent loopback server. It checks Blood's stricter HTTP path rules separately. The allocation check uses the release profiler on 1, 32, 256 and 1,024 routes. Each table receives 40 successful requests alternating between the first and last routes, 40 misses and 40 method mismatches.
 
-The dispatcher indexes exact paths and common literal prefixes. It tracks candidate captures as byte ranges and only creates request parameters for the winning action. The allocation check counts allocations at that binding step. It excludes registration, request cloning, response construction and 405 headers. It measures neither total request allocations nor latency.
+The dispatcher indexes exact paths and common literal prefixes. It tracks candidate captures as byte ranges and only creates request parameters for the winning action. The query check compares the same input setup with zero and 40 pairs of lookups. It checks that a short result and a missing key add no heap allocations with 0, 16 or 256 extra fields. A larger returned value or a decoded name may need an allocation. The route check counts allocations at the binding step. It excludes registration, request cloning, response construction and 405 headers. It measures neither total request allocations nor latency.

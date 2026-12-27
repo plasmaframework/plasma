@@ -112,8 +112,9 @@ fn save_group(mut archive: Archive, batch: [Waiting], stopped: |plasma.Ticket| -
                 continue
             }
             let edit = batch[i].edit
-            match apply_note(mut db, edit.day, edit.body, edit.version)? {
-                .Some(row) => rows.push(.Changed(row.clone())),
+            let selected = apply_note(mut db, edit.day, edit.body, edit.version)?
+            match move selected {
+                .Some(row) => rows.push(.Changed(move row)),
                 .None => rows.push(.Conflict),
             }
         }

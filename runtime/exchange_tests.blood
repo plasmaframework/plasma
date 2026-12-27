@@ -17,6 +17,16 @@ test "request query and header semantics" {
     assert req.body.len() == 3
 }
 
+test "query search skips unrelated values without skipping decoded names" {
+    let ignored = std.text.repeat("%C3%A7+%26", 2048)
+    let req = Request.new("GET", "/?skip=$ignored&&%71=first%26two%3Dyes&q=later&%2B=plus&+=space&=value")
+    assert req.query("q") == .Some("first&two=yes")
+    assert req.query("+") == .Some("plus") && req.query(" ") == .Some("space")
+    assert req.query("") == .Some("value") && req.query("Q").is_none()
+    assert Request.new("GET", "/?&&").query("").is_none()
+    assert Request.new("GET", "/?q&q=later").query("q") == .Some("")
+}
+
 test "response headers validate and JSON escapes user data" {
     let res = error(409, "changed \"one\"\n")
     assert res.status == 409

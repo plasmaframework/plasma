@@ -54,6 +54,30 @@ priv fn enqueue<T: std.Clone, U>(mut state: CommitState<T, U>, limit: u64, id: u
     .Ok(.Some(move signal))
 }
 
+// Consume each owned row exactly once. A bad count fails the complete
+// group before any caller can observe a successful response.
+priv fn distribute<T, U: std.Storable>(mut state: CommitState<T, U>, ids: [u64], id: u64,
+                                        move results: Result<Vec<U>, str>) -> Result<U, str> {
+    let own: Result<U, str> = .Err("Missing commit result")
+    let message = match move results {
+        .Ok(rows) if rows.len() == ids.len => {
+            let i = 0u64
+            for row in move rows {
+                if ids[i] == id { own = .Ok(move row) }
+                else { let _ = state.replies.put(ids[i], .Ok(move row)) }
+                i += 1
+            }
+            return move own
+        },
+        .Ok(_) => "Wrong number of commit results",
+        .Err(reason) => reason.clone(),
+    }
+    for i in 0..ids.len {
+        if ids[i] != id { let _ = state.replies.put(ids[i], .Err(message.clone())) }
+    }
+    .Err(move message)
+}
+
 /// Join an existing batch without running the callback for every command.
 /// Run immediately when idle. While busy, park on a one-shot signal. The
 /// last writer wakes one successor to take the entire waiting batch in
@@ -77,9 +101,12 @@ pub fn CommitQueue.submit<T: std.Portable + std.Clone + std.Storable, U: std.Por
         },
     }
     let turn = std.sync.Mutex.with<CommitState<T, U>, WorkTurn<T, U>>(queue.state) { mut state =>
-        if state.replies.remove(id) is .Some(reply) {
-            state.outstanding -= 1
-            return .Ready(reply.clone())
+        match state.replies.remove(id) {
+            .Some(reply) => {
+                state.outstanding -= 1
+                return .Ready(move reply)
+            },
+            .None => (),
         }
         state.owner = .Some(std.tasks.job_id())
         .Lead {
@@ -93,16 +120,8 @@ pub fn CommitQueue.submit<T: std.Portable + std.Clone + std.Storable, U: std.Por
         .Lead { ids, batch, signals } => {
             let replies = work(batch)
             let (current, next) = std.sync.Mutex.with<CommitState<T, U>, (Result<U, str>, Option<std.sync.Shared<std.sync.Latch>>)>(queue.state) { mut state =>
-                let own: Result<U, str> = .Err("Missing commit result")
-                for i in 0..ids.len() {
-                    let result: Result<U, str> = match replies {
-                        .Ok(rows) if rows.len() == ids.len() => .Ok(rows[i].clone()),
-                        .Ok(_) => .Err("Wrong number of commit results"),
-                        .Err(message) => .Err(message.clone()),
-                    }
-                    if ids[i] == id { own = move result }
-                    else { let _ = state.replies.put(ids[i], move result) }
-                }
+                let finished = std.mem.replace(mut replies, .Err(""))
+                let own = distribute(mut state, ids, id, move finished)
                 state.outstanding -= 1
                 state.owner = .None
                 state.writing = !state.waiting.is_empty()

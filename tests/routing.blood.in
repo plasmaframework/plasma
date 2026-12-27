@@ -9,6 +9,8 @@ struct Link { name: str, params: Vec<Entry>, search: Vec<Entry> }
 @derive(std.Json)
 struct Case { method: str, target: str }
 @derive(std.Json)
+struct Lookups { keys: Vec<str>, targets: Vec<str> }
+@derive(std.Json)
 struct Reply { status: u16, action: str, allow: str, body: str }
 
 fn params(values: [Entry]) -> Vec<plasma.Param> {
@@ -59,6 +61,16 @@ pub fn main() -> u8 {
             let replies: Vec<Option<str>> = []
             for row in links {
                 replies.push(router.href(row.name, params(row.params), params(row.search)))
+            }
+            output = std.json.encode(replies)
+        } else if args[1] == "query" {
+            let input = std.json.decode<Lookups>(args[2]) catch { _ => return 12 }
+            let replies: Vec<Vec<Option<str>>> = []
+            for target in input.targets {
+                let req = plasma.Request.new("GET", target)
+                let row: Vec<Option<str>> = []
+                for key in input.keys { row.push(req.query(key)) }
+                replies.push(move row)
             }
             output = std.json.encode(replies)
         } else if args[1] == "reject" {

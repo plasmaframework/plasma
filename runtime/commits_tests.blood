@@ -62,3 +62,25 @@ test "commit queue hands one batch to a successor and returns each caller its ow
         assert commit_probe(queue, 5, start, finish) == .Ok("5/1")
     }
 }
+
+test "commit queue moves large results to their owners and fans out failures" {
+    let queue = CommitQueue.new<u64, str>(3)
+    defer queue.close()
+    let good = std.sync.Mutex.with<CommitState<u64, str>, bool>(queue.state) { mut state =>
+        let keys = [1u64, 7u64, 3u64]
+        let rows: Vec<str> = [std.text.repeat("first", 256), std.text.repeat("leader", 256), std.text.repeat("last", 256)]
+        let leader = distribute(mut state, keys, 7, .Ok(move rows))
+        if leader != .Ok(std.text.repeat("leader", 256)) || state.replies.remove(7).is_some() { return false }
+        if state.replies.remove(3) != .Some(.Ok(std.text.repeat("last", 256))) { return false }
+        if state.replies.remove(1) != .Some(.Ok(std.text.repeat("first", 256))) { return false }
+        let wrong: Result<str, str> = .Err("Wrong number of commit results")
+        if distribute(mut state, keys, 1, .Ok(["a", "b"])) != wrong { return false }
+        if state.replies.remove(3) != .Some(wrong.clone()) || state.replies.remove(7) != .Some(wrong.clone()) { return false }
+        let failure = std.text.repeat("Storage refused. ", 128)
+        let refused: Result<str, str> = .Err(failure.clone())
+        if distribute(mut state, keys, 3, .Err(move failure)) != refused { return false }
+        state.replies.remove(1) == .Some(refused.clone()) && state.replies.remove(7) == .Some(refused.clone()) &&
+            state.replies.is_empty()
+    }
+    assert good
+}
