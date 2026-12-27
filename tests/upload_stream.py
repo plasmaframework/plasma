@@ -5,6 +5,7 @@ from hashlib import sha256
 from http.client import HTTPResponse
 import json
 from pathlib import Path
+from select import select
 import shutil
 import signal
 import socket
@@ -230,6 +231,54 @@ def parcels(app):
     print('Restart, cross-site refusal, deletion, SIGINT replacement and SIGTERM upload cleanup passed')
 
 
+def full_pool(app):
+    """Check admission and shutdown on a host with all four Parcel workers."""
+    private = app / 'out/parcel'
+    stage, objects = private / 'staging', private / 'files'
+    body = upload(b'x' * (1024 * 1024))
+    for stop in (signal.SIGINT, signal.SIGTERM):
+        # Leave peers connected until after shutdown. A local close would
+        # otherwise hide a worker failing to notice cancellation.
+        with ExitStack() as peers:
+            with serve(app, app / 'bin/app', clean_path=True, name='Parcel',
+                       check_exit=True, shutdown=stop) as origin:
+                address = ('127.0.0.1', urlsplit(origin).port)
+                assert post(origin, '/store', TYPE, upload(b'saved'))['status'] == 303
+                saved, = objects.iterdir()
+                original = saved.read_bytes()
+                assert original.endswith(b'saved')
+
+                def partial(count):
+                    peer = peers.enter_context(start(origin, body[:524288], '/store', length=len(body)))
+                    eventually(lambda: sum(path.stat().st_size > 0 for path in stage.iterdir()) == count)
+                    return peer
+
+                def fill_queue():
+                    # The rejected socket need not be the last one opened.
+                    waiting = [peers.enter_context(socket.create_connection(address, timeout=5)) for _ in range(5)]
+                    rejected, = select(waiting, [], [], 5)[0]
+                    assert response(rejected) == (503, None, b'')
+                    waiting.remove(rejected)
+                    return waiting
+
+                active = [partial(i) for i in range(1, 5)]
+                queued = fill_queue()
+                for peer in queued:
+                    peer.sendall(b'GET /store HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n')
+                active[0].close()
+                for peer in queued:
+                    status, _, page = response(peer)
+                    assert status == 200 and b'../outside' in page
+                assert len(list(stage.iterdir())) == 3 and saved.read_bytes() == original
+                partial(4)
+                queued = fill_queue()
+            assert not any(stage.iterdir())
+            assert list(objects.iterdir()) == [saved] and saved.read_bytes() == original
+            for peer in queued:
+                assert peer.recv(1) == b''
+        print(f'{stop.name} with four active uploads and four queued sockets, 503, recovery and cleanup passed')
+
+
 def browsers(app):
     from playwright.sync_api import expect, sync_playwright
 
@@ -281,6 +330,7 @@ if __name__ == '__main__':
         raise RuntimeError('Run without -O')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--http-only', action='store_true', help='Run the native and HTTP checks without Playwright')
+    parser.add_argument('--full-pool', action='store_true', help='Check the queue on a host with four Parcel workers')
     args = parser.parse_args()
     with TemporaryDirectory(prefix='plasma-stream-upload-') as tmp:
         base = Path(tmp)
@@ -301,3 +351,5 @@ if __name__ == '__main__':
             print('HTTP checks complete. Run again without --http-only to check the browser forms.')
         else:
             browsers(parcel)
+        if args.full_pool:
+            full_pool(parcel)
