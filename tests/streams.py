@@ -221,15 +221,21 @@ def failed_board(browser, origin):
         route.fulfill(status=503, content_type='text/html', body='<h1>Unavailable</h1>')
 
     page.route('**/?from=manly', unavailable)
-    page.goto(origin + '/')
+    response = page.goto(origin + '/')
+    policy = response.headers['content-security-policy']
+    assert "default-src 'self'" in policy and "'unsafe-eval'" not in policy
     page.locator('#draft').fill('Meet at the ferry')
     page.evaluate("""() => {
       window.failures = []
       window.initialBoard = document
-      addEventListener('plasma:error', e => failures.push(e.detail.message))
+      addEventListener('plasma:error', e => {
+        failures.push(e.detail.message)
+        document.documentElement.dataset.boardFailures = String(failures.length)
+      })
     }""")
     page.get_by_text('Reverse route').click()
-    page.wait_for_function("window.failures?.length || document.querySelector('h1')?.textContent === 'Unavailable'")
+    # WebKit enforces the document CSP when Playwright evaluates a polling string.
+    expect(page.locator('html')).to_have_attribute('data-board-failures', '1')
     assert requests == [False], requests
     assert page.evaluate("window.initialBoard === document && failures.length === 1 && failures[0].includes('503')")
     expect(page.locator('#draft')).to_have_value('Meet at the ferry')
