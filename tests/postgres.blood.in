@@ -1,0 +1,310 @@
+/// Compiled only by tests/postgres.py inside a disposable workspace.
+namespace notebook
+
+@derive(std.Json)
+struct Field {
+    name: str,
+    text: Option<str>,
+    number: Option<i64>,
+    real: Option<f64>,
+    flag: Option<bool>,
+    blob: Option<Vec<u8>>,
+}
+
+@derive(std.Json)
+struct Probe { kind: str, sql: str, values: Vec<Field>, keys: Vec<Field>, schema: str, name: str }
+
+@derive(std.Json)
+struct Answer {
+    rows: Vec<Vec<Field>> = [],
+    count: Option<i64> = .None,
+    flag: Option<bool> = .None,
+    error: Option<str> = .None,
+    migration: Option<str> = .None,
+}
+
+fn input(field: Field) -> plasma.postgres.Value {
+    if field.text is .Some(text) { return .Text(text.clone()) }
+    if field.number is .Some(n) { return .Int(n) }
+    if field.real is .Some(x) { return .Real(x) }
+    if field.flag is .Some(flag) { return .Bool(flag) }
+    if field.blob is .Some(bytes) { return .Blob(bytes.clone()) }
+    .Null
+}
+
+fn pairs(items: [Field]) -> Vec<(str, plasma.postgres.Value)> {
+    let fields: Vec<(str, plasma.postgres.Value)> = []
+    for field in items { fields.push((field.name.clone(), input(field))) }
+    move fields
+}
+
+fn output(row: plasma.postgres.Row) -> Vec<Field> {
+    let fields: Vec<Field> = []
+    for i in 0..row.columns.len() {
+        let value = row.values[i]
+        let blob: Option<Vec<u8>> = if value is .Blob(bytes) { .Some(bytes.clone()) } else { .None }
+        fields.push(Field {
+            name: row.columns[i].clone(), text: value.as_str(), number: value.as_i64(),
+            real: value.as_f64(), flag: value.as_bool(), blob: move blob,
+        })
+    }
+    move fields
+}
+
+fn transactions(mut db: plasma.postgres.Database, kind: str) -> Result<Vec<plasma.postgres.Row>, str>
+    needs { std.sys.Net, std.sys.Poll } {
+    let insert = r#"INSERT INTO events(label) VALUES ($1)"#
+    let options = plasma.postgres.Transaction { isolation: .Serializable, read_only: kind == "readonly" }
+    db.transaction_with(options) { mut tx =>
+        if kind == "isolation" { return tx.all("SHOW transaction_isolation", []) }
+        if kind == "deferred" {
+            let _ = tx.execute("INSERT INTO refs(label) VALUES ('missing')", [])?
+        } else if kind == "ddl-rollback" {
+            let _ = tx.execute("CREATE TABLE transient(id integer)", [])?
+            return .Err("Requested rollback")
+        } else if kind == "nested" {
+            let _ = tx.execute(insert, [.Text("outer")])?
+            let inner: Result<(), str> = tx.transaction() { mut child =>
+                let _ = child.execute(insert, [.Text("lost")])?
+                let _ = child.execute(insert, [.Text("outer")])?
+                .Ok(())
+            }
+            if inner != .Err("SQLSTATE 23505") { return .Err("Expected nested constraint error") }
+            let _ = tx.transaction() { mut child => child.execute(insert, [.Text("inner")]) }?
+            let _ = tx.execute(insert, [.Text("tail")])?
+        } else {
+            let _ = tx.execute(insert, [.Text(kind.clone())])?
+            if kind == "rollback" { return .Err("Requested rollback") }
+        }
+        .Ok([])
+    }
+}
+
+@derive(std.Json)
+struct Spec { id: str, name: str, up: str, down: Option<str> }
+
+@derive(std.Json)
+struct Input {
+    action: str,
+    entries: Vec<Spec>,
+    journal: str,
+    dry: bool,
+    step: Option<u64>,
+    to: Option<str>,
+}
+
+@derive(std.Json)
+struct Row {
+    id: str, name: str, status: str,
+    checksum: Option<str>, batch: Option<i64>, appliedAt: Option<str>,
+}
+
+@derive(std.Json)
+struct Run { applied: Vec<Row>, reverted: Vec<Row>, sql: Vec<str> }
+
+@derive(std.Json)
+struct Refused { error: str }
+
+fn report(entries: [plasma.postgres.MigrationStatus]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for item in entries {
+        let status = match item.state {
+            .Pending => "pending", .Applied => "applied",
+            .Missing => "missing", .Drifted => "drifted",
+        }
+        rows.push(Row {
+            id: item.id.clone(), name: item.name.clone(), status,
+            checksum: item.checksum.clone(), batch: item.batch, appliedAt: item.applied_at.clone(),
+        })
+    }
+    move rows
+}
+
+fn run(mut db: plasma.postgres.Database, input: Input) -> Result<str, str> needs { std.sys.Net, std.sys.Poll } {
+    let entries: Vec<plasma.postgres.Migration> = []
+    for spec in input.entries {
+        entries.push(plasma.postgres.Migration {
+            id: spec.id.clone(), name: spec.name.clone(), up: spec.up.clone(), down: spec.down.clone(),
+        })
+    }
+    if input.action == "status" {
+        return .Ok(std.json.encode(report(db.migration_status(entries, input.journal)?)))
+    }
+    let options = plasma.postgres.MigrationOptions {
+        direction: if input.action == "up" { .Up } else { .Down },
+        step: input.step, to: input.to.clone(), dry_run: input.dry, journal_table: input.journal.clone(),
+    }
+    let result = db.migrate(entries, options)?
+    .Ok(std.json.encode(Run {
+        applied: report(result.applied), reverted: report(result.reverted), sql: move result.sql,
+    }))
+}
+
+fn exercise(mut db: plasma.postgres.Database, item: Probe)
+    -> Result<Answer, str> needs { std.sys.Net, std.sys.Poll } {
+    let out = Answer {}
+    match item.kind {
+        "migration" => {
+            let spec = std.json.decode<Input>(item.sql) catch { _ => return .Err("Invalid test migration") }
+            out.migration = .Some(run(mut db, spec)?)
+        }
+        "exec" | "raw" | "one" => {
+            let values: Vec<plasma.postgres.Value> = []
+            for field in item.values { values.push(input(field)) }
+            if item.kind == "exec" {
+                out.count = .Some(db.execute(item.sql, values)?)
+            } else if item.kind == "one" {
+                if db.one(item.sql, values)? is .Some(row) { out.rows.push(output(row)) }
+            } else {
+                for row in db.all(item.sql, values)? { out.rows.push(output(row)) }
+            }
+        }
+        "exists" => out.flag = .Some(db.has_table(item.name, item.schema)?)
+        "column" => out.flag = .Some(db.has_column(item.name, item.sql, item.schema)?)
+        "create" | "find" | "update" | "delete" => {
+            let .Some(info) = db.inspect_table(item.name, item.schema)? else { return .Err("Missing fixture") }
+            let key: plasma.postgres.Key = if item.keys.len() == 1 {
+                .Scalar(input(item.keys[0]))
+            } else { .Named(pairs(item.keys)) }
+            if item.kind == "create" {
+                out.rows.push(output(db.create(info, pairs(item.values))?))
+            } else if item.kind == "update" {
+                out.rows.push(output(db.update_by_key(info, key, pairs(item.values))?))
+            } else if item.kind == "find" {
+                if db.find(info, key)? is .Some(row) { out.rows.push(output(row)) }
+            } else {
+                out.flag = .Some(db.delete_by_key(info, key)?)
+            }
+        }
+        "commit" | "nested" | "rollback" | "readonly" | "ddl-rollback" | "deferred" | "isolation" => {
+            for row in transactions(mut db, item.kind)? { out.rows.push(output(row)) }
+        }
+        _ => return .Err("Unknown probe")
+    }
+    .Ok(move out)
+}
+
+fn guards(url: str) -> Result<(), str>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let limits = plasma.postgres.Options {
+        max_rows: 2, max_result_bytes: 128, max_cached_statements: 2, lock_timeout_ms: 100,
+    }
+    let small = plasma.postgres.Database.open_with(url, limits)?
+    defer plasma.postgres.Database.close(move small)
+    if small.one("SELECT generate_series(1,2)", []).is_ok() ||
+        small.all("SELECT generate_series(1,3)", []).is_ok() ||
+        small.query("SELECT repeat('a', 129)", []).is_ok() ||
+        small.execute("BEGIN", []).is_ok() ||
+        small.execute("/* nested /* comment */ */ COMMIT", []).is_ok() ||
+        small.execute("INSERT INTO events VALUES ('extra'); INSERT INTO events VALUES ('extra2')", []).is_ok() ||
+        small.execute(r#"SELECT $1::text"#, [.Text("bad\0input")]).is_ok() ||
+        small.execute(r#"SELECT $1::text"#, []).is_ok() ||
+        small.cached_statements() > 2 {
+        return .Err("Expected parameter, statement and result guards")
+    }
+    let .Some(pair) = small.one("SELECT 1 AS value, 2 AS value", [])? else { return .Err("Expected duplicate names") }
+    let .Some(first) = pair.get("value") else { return .Err("Missing field") }
+    if first.as_i64() != .Some(1) || pair.values[1].as_i64() != .Some(2) { return .Err("Column order") }
+    let db = plasma.postgres.Database.open(url)?
+    defer plasma.postgres.Database.close(move db)
+    let _ = db.execute("SELECT pg_advisory_lock(hashtext('busy'))", [])?
+    let blocked: Result<i64, str> = small.with_migration_lock("busy") { mut owner => owner.execute("SELECT 1", []) }
+    let _ = db.execute("SELECT pg_advisory_unlock(hashtext('busy'))", [])?
+    if blocked != .Err("SQLSTATE 55P03") { return .Err("Expected advisory lock contention") }
+    let acquired = small.with_migration_lock("busy") { mut owner =>
+        let nested: Result<i64, str> = owner.with_migration_lock("second") { mut child => child.execute("SELECT 1", []) }
+        if nested.is_ok() { return .Err("Expected refusal of nested migration locks") }
+        owner.execute("SELECT 1", [])
+    }?
+    if acquired != 1 { return .Err("Migration lock recovery") }
+    let unlocked = small.with_migration_lock("release_guard") { mut owner =>
+        owner.execute("SELECT pg_advisory_unlock(hashtext('release_guard'))", [])
+    }
+    if unlocked.is_ok() || !small.is_closed() { return .Err("Unlock failure must prevent reuse") }
+    for script in ["COMMIT", "-- data-table/transaction: none\nCREATE TABLE unwanted(id int)",
+                   "CREATE TABLE unwanted(id int); CREATE TABLE second_statement(id int)"] {
+        let entry = plasma.postgres.Migration { id: "001", name: "bad", up: script.clone() }
+        let options = plasma.postgres.MigrationOptions { journal_table: "guard_history" }
+        if db.migrate([entry], options).is_ok() || db.has_table("unwanted")? {
+            return .Err("Invalid migration escaped transaction ownership")
+        }
+    }
+    if !db.migration_status([], "guard_history")?.is_empty() { return .Err("Unexpected guard journal record") }
+
+    let .Some(info) = db.inspect_table("Labels", "Work")? else { return .Err("Missing labels") }
+    if info.primary_key != ["part no", "room"] { return .Err("Composite key order") }
+    let key = plasma.postgres.Key.Named([("room", .Text("blue")), ("part no", .Int(4))])
+    if db.delete_by_key(info, .Scalar(.Int(4))).is_ok() ||
+        db.delete_by_key(info, .Named([("room", .Text("blue")), ("room", .Text("blue"))])).is_ok() ||
+        db.delete_by_key(info, .Named([("room", .Text("blue")), ("part no", .Null)])).is_ok() ||
+        db.update_by_key(info, key, [("unknown", .Text("x"))]).is_ok() ||
+        db.create(info, [("label", .Text("a")), ("label", .Text("b"))]).is_ok() {
+        return .Err("Expected strict key and field validation")
+    }
+    let stale: Result<(), str> = db.transaction() { mut tx =>
+        let _ = tx.execute(r#"ALTER TABLE "Work"."Labels" ADD COLUMN changed TEXT"#, [])?
+        if tx.delete_by_key(info, key) != .Err("PostgreSQL table metadata changed") {
+            return .Err("Expected a stale table rejection")
+        }
+        .Err("Undo schema change")
+    }
+    if stale != .Err("Undo schema change") || db.has_column("Labels", "changed", "Work")? {
+        return .Err("Stale schema rollback")
+    }
+    let aborted: Result<(), str> = db.transaction() { mut tx =>
+        let _ = tx.execute("INSERT INTO events VALUES ('discarded')", [])?
+        if tx.execute("SELECT 1/0", []).is_ok() { return .Err("Expected division error") }
+        .Ok(())
+    }
+    if aborted != .Err("PostgreSQL transaction aborted") { return .Err("Swallowed query failure") }
+    let dotted: Result<(), str> = db.transaction() { mut tx =>
+        let _ = tx.execute(r#"CREATE TABLE "Work"."A.B" ("a.b" integer, title text, width integer GENERATED ALWAYS AS (length(title)) STORED, PRIMARY KEY ("a.b") INCLUDE (title))"#, [])?
+        let .Some(table) = tx.inspect_table("A.B", "Work")? else { return .Err("Missing dotted table") }
+        if table.primary_key != ["a.b"] { return .Err("Non-key INCLUDE") }
+        let row = tx.create(table, [("a.b", .Int(7)), ("title", .Text("one"))])?
+        if row.values[2].as_i64() != .Some(3) { return .Err("Generated readback") }
+        if tx.update_by_key(table, .Scalar(.Int(7)), [("width", .Int(9))]).is_ok() {
+            return .Err("Generated write")
+        }
+        .Err("Undo dotted table")
+    }
+    if dotted != .Err("Undo dotted table") { return .Err(dotted.error() ?? "Dotted transaction committed") }
+    // Terminate only this process's own disposable backend while inside its
+    // transaction. A failed undo must keep the callback error and forbid reuse.
+    let lost: Result<(), str> = db.transaction() { mut tx =>
+        let _ = tx.execute("INSERT INTO events VALUES ('lost-connection')", [])?
+        let _ = tx.execute("SELECT pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid())", [])
+        .Err("Callback error")
+    }
+    if !(lost.error() ?? "").starts_with("Callback error. Rollback failed.") ||
+        !db.is_closed() || db.execute("SELECT 1", []).is_ok() {
+        return .Err("Rollback failure did not retire the connection")
+    }
+    .Ok(())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        if !(std.sys.Fs.exists(".plasma-postgres-test") ?? false) { return 2 }
+        let url = std.sys.Env.var("PLASMA_PG_FIXTURE") ?? { return 2 }
+        if !url.starts_with("postgresql://plasma_fixture:") || !url.contains("@127.0.0.1:") ||
+            !url.ends_with("/plasma_candidate?sslmode=disable") { return 2 }
+        let suite = std.sys.Env.var("PLASMA_PG_CASES") ?? { return 2 }
+        let tests = std.json.decode<Vec<Probe>>(suite) catch { _ => return 3 }
+        let .Ok(db) = plasma.postgres.Database.open(url) else { return 4 }
+        defer plasma.postgres.Database.close(move db)
+        let results: Vec<Answer> = []
+        for item in tests {
+            let result = match exercise(mut db, item) {
+                .Ok(value) => move value
+                .Err(reason) => Answer { error: .Some(reason.clone()) }
+            }
+            if db.is_in_transaction() || db.is_closed() { return 5 }
+            results.push(move result)
+        }
+        if db.cached_statements() == 0 || db.cached_statements() > 32 { return 6 }
+        if guards(url) is .Err(reason) { std.sys.Stdio.eprintln(reason); return 8 }
+        std.sys.Stdio.write_out(std.json.encode(results)) catch { _ => return 7 }
+        0
+    }
+}

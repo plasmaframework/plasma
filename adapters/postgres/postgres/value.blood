@@ -1,0 +1,116 @@
+/// PostgreSQL values are owned by the caller after the query returns.
+namespace plasma.postgres
+
+pub enum Value { Null, Text(str), Int(i64), Bool(bool), Real(f64), Blob(Vec<u8>) }
+
+pub fn Value.as_str(value: Value) -> Option<str> {
+    match value { .Text(s) => .Some(s.clone()), _ => .None }
+}
+
+pub fn Value.as_i64(value: Value) -> Option<i64> {
+    match value { .Int(n) => .Some(n), _ => .None }
+}
+
+pub fn Value.as_bool(value: Value) -> Option<bool> {
+    match value { .Bool(flag) => .Some(flag), _ => .None }
+}
+
+pub fn Value.as_f64(value: Value) -> Option<f64> {
+    match value { .Real(n) => .Some(n), _ => .None }
+}
+
+/// Preserve result order and duplicate names. get returns the first match.
+pub struct Row {
+    pub columns: Vec<str>,
+    pub values: Vec<Value>,
+}
+
+pub fn Row.get(row: Row, name: str) -> Option<view Value> from { row } {
+    for i in 0..row.columns.len() {
+        if row.columns[i] == name { return row.values.get_view(i) }
+    }
+    .None
+}
+
+fn bindings(values: [Value]) -> Result<Vec<pg.Param>, str> {
+    if values.len > 1024 { return .Err("Too many PostgreSQL parameters") }
+    let available = 4_194_304u64
+    let params: Vec<pg.Param> = Vec.with_capacity(values.len)
+    for value in values {
+        let size: u64 = match value {
+            .Text(text) => text.len()
+            .Blob(bytes) => bytes.len()
+            _ => 64
+        }
+        if size > available { return .Err("PostgreSQL parameters exceed 4 MiB") }
+        available -= size
+        let param = match value {
+            .Null => pg.Param.null()
+            .Text(text) => {
+                if text.contains("\0") { return .Err("NUL in PostgreSQL text") }
+                pg.Param.text(text)
+            }
+            .Int(n) => pg.Param.ext(pg.INT8, false, .Some(std.bytes.of_str("$n")))
+            .Real(n) => pg.Param.ext(pg.FLOAT8, false, .Some(std.bytes.of_str("$n")))
+            .Bool(flag) => pg.Param.ext(pg.BOOL, false, .Some(std.bytes.of_str(pg.encode_bool(flag))))
+            .Blob(bytes) => pg.Param.ext(pg.BYTEA, true, .Some(bytes.clone()))
+        }
+        params.push(move param)
+    }
+    .Ok(move params)
+}
+
+priv fn decode(oid: u32, data: Vec<u8>) -> Result<Value, str> {
+    let text = std.text.from_utf8(data) catch { _ => return .Err("Invalid UTF-8 from PostgreSQL") }
+    if oid == pg.INT2 || oid == pg.INT4 || oid == pg.INT8 || oid == pg.OID {
+        let n = pg.decode_i64(text) catch { _ => return .Err("Invalid PostgreSQL integer") }
+        return .Ok(.Int(n))
+    }
+    if oid == pg.BOOL {
+        let flag = pg.decode_bool(text) catch { _ => return .Err("Invalid PostgreSQL boolean") }
+        return .Ok(.Bool(flag))
+    }
+    if oid == pg.FLOAT4 || oid == pg.FLOAT8 {
+        let n = pg.decode_f64(text) catch { _ => return .Err("Invalid PostgreSQL float") }
+        return .Ok(.Real(n))
+    }
+    if oid == pg.BYTEA {
+        let bytes = pg.decode_bytea_text(text) catch { _ => return .Err("Invalid PostgreSQL bytea") }
+        return .Ok(.Blob(move bytes))
+    }
+    // Keep NUMERIC exact. UUID, JSON, temporal and extension types retain their text representation.
+    .Ok(.Text(move text))
+}
+
+// The driver has already drained the wire response. Bound the rows and cell bytes
+// that this adapter materialises. Application SELECTs should also use SQL LIMIT.
+fn collect(result: pg.QueryResult, limits: Options) -> Result<Vec<Row>, str> {
+    if result.rows.len() > limits.max_rows { return .Err("PostgreSQL row limit exceeded") }
+    if result.fields.len() > 256 { return .Err("More than 256 result columns") }
+    let names: Vec<str> = []
+    let width = 0u64
+    for field in result.fields {
+        if field.format != 0 { return .Err("Expected text result columns") }
+        width += field.name.len()
+        names.push(field.name.clone())
+    }
+    let budget = limits.max_result_bytes
+    let rows: Vec<Row> = Vec.with_capacity(result.rows.len())
+    for raw in result.rows {
+        if raw.len() != names.len() { return .Err("Mismatched PostgreSQL row width") }
+        if width > budget { return .Err("PostgreSQL result byte limit exceeded") }
+        budget -= width
+        let values: Vec<Value> = Vec.with_capacity(raw.len())
+        for i in 0..raw.len() {
+            if raw[i] is .Some(data) {
+                if data.len() > budget { return .Err("PostgreSQL result byte limit exceeded") }
+                budget -= data.len()
+                values.push(decode(result.fields[i].type_oid, data)?)
+            } else {
+                values.push(.Null)
+            }
+        }
+        rows.push(Row { columns: names.clone(), values: move values })
+    }
+    .Ok(move rows)
+}

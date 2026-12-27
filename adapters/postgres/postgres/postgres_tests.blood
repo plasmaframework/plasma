@@ -1,0 +1,54 @@
+namespace plasma.postgres
+
+test "PostgreSQL defaults verify the server and permit plaintext only on IPv4 loopback" {
+    let base = "postgresql://notes:example@db.invalid/notebook"
+    let .Ok(config) = configuration(base, Options {}) else { assert false; return }
+    assert config.sslmode == .VerifyFull
+    assert config.options.contains("statement_timeout=15000")
+    assert config.options.contains("lock_timeout=5000")
+    assert configuration("$base?sslmode=disable", Options {}).is_err()
+    assert configuration("$base?options=anything", Options {}).is_err()
+    assert configuration("$base?connect_timeout=600", Options {}).is_err()
+    let local = "postgres://notes@127.0.0.1:5999/dev?sslmode=disable"
+    let .Ok(dev) = configuration(local, Options {}) else { assert false; return }
+    assert dev.sslmode == .Disable && dev.port == 5999
+    assert configuration(local, Options { max_rows: 0 }).is_err()
+    assert configuration(local, Options { max_result_bytes: 16_777_217 }).is_err()
+    assert configuration(local, Options { max_cached_statements: 129 }).is_err()
+    assert configuration(local, Options { lock_timeout_ms: 0 }).is_err()
+    assert configuration(local, Options { statement_timeout_ms: 0 }).is_err()
+    assert !failure(.Auth("example")).contains("example")
+    assert !failure(.Config("example")).contains("example")
+}
+
+test "PostgreSQL control commands stay outside the public statement API" {
+    assert statement("-- note\r\n/* outer /* inner */ */ sEleCt 1").is_ok()
+    assert statement("WITH data AS (VALUES(1)) SELECT * FROM data").is_ok()
+    for sql in ["", "/*", "/* nested /* xx */", ";select 1", "BEGIN", "/* c */ COMMIT",
+                "-- c\nABORT", "END", "SAVEPOINT x", "RELEASE x", "ROLLBACK", "COPY x FROM STDIN",
+                "START TRANSACTION", "PREPARE TRANSACTION 'x'", "SET ROLE other", "DISCARD ALL", "SELECT \0"] {
+        assert statement(sql).is_err()
+    }
+}
+
+test "PostgreSQL identifiers retain dots as data and reject truncated names" {
+    assert qualified("A.B", "In\"box") == .Ok("\"A.B\".\"In\"\"box\"")
+    assert identifier("").is_err()
+    assert identifier("bad\nname").is_err()
+    assert identifier("name\0").is_err()
+    assert identifier("0123456789012345678901234567890123456789012345678901234567890123").is_err()
+}
+
+test "PostgreSQL binding distinguishes null, empty text and binary zero" {
+    let .Ok(values) = bindings([.Null, .Text(""), .Blob([0, 127, 255]), .Bool(false), .Int(-9), .Real(1.25)]) else {
+        assert false
+        return
+    }
+    assert values[0].bytes.is_none() && values[1].bytes == .Some([])
+    assert values[2].oid == pg.BYTEA && values[2].binary && values[2].bytes == .Some([0, 127, 255])
+    assert values[3].oid == pg.BOOL && values[4].oid == pg.INT8 && values[5].oid == pg.FLOAT8
+    assert bindings([.Text("x\0y")]).is_err()
+    let excessive: Vec<Value> = []
+    for _ in 0..1025 { excessive.push(.Null) }
+    assert bindings(excessive).is_err()
+}

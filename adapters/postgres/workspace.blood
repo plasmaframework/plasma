@@ -1,0 +1,8 @@
+Workspace {
+    members: ["postgres", "example"]
+    grants: [
+        Grant { via: ["pg", "tls"], caps: [.Fs] }
+        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    toolchain: "0.0.24"
+}

@@ -1,0 +1,78 @@
+namespace plasma.postgres
+
+@derive(Copy, Eq)
+pub enum Isolation { ReadCommitted, RepeatableRead, Serializable }
+
+@derive(Copy)
+pub struct Transaction {
+    pub isolation: Isolation = .ReadCommitted,
+    pub read_only: bool = false,
+}
+
+priv fn control(mut db: Database, sql: str, tag: str, status: pg.TxStatus) -> Result<(), str>
+    needs { std.sys.Net, std.sys.Poll } {
+    let result = db.raw.query(sql, [], 0, .None) catch { e => return .Err(failure(e)) }
+    if result.command_tag != tag || db.raw.tx_status() != status {
+        return .Err("Unexpected PostgreSQL transaction response")
+    }
+    .Ok(())
+}
+
+priv fn undo(mut db: Database, nested: bool, name: str) -> Result<(), str>
+    needs { std.sys.Net, std.sys.Poll } {
+    if db.raw.is_closed() { return .Err("PostgreSQL connection closed") }
+    if nested {
+        control(mut db, "ROLLBACK TO SAVEPOINT $name", "ROLLBACK", .InTx)?
+        return control(mut db, "RELEASE SAVEPOINT $name", "RELEASE", .InTx)
+    }
+    // Deferred constraints can abort COMMIT and leave the server idle already.
+    if db.raw.tx_status() == .Idle { return .Ok(()) }
+    control(mut db, "ROLLBACK", "ROLLBACK", .Idle)
+}
+
+/// Commit only a successful callback. Nested scopes use savepoints.
+pub fn Database.transaction<T>(mut db: Database, work: |mut Database| -> Result<T, str>)
+    -> Result<T, str> needs { std.sys.Net, std.sys.Poll } {
+    db.transaction_with(Transaction {}, work)
+}
+
+/// Isolation and read_only apply at the outer transaction boundary.
+pub fn Database.transaction_with<T>(
+    mut db: Database, options: Transaction, work: |mut Database| -> Result<T, str>,
+) -> Result<T, str> needs { std.sys.Net, std.sys.Poll } {
+    ready(db)?
+    if db.depth >= 32 { return .Err("PostgreSQL transaction nesting exceeds 32") }
+    let nested = db.depth > 0
+    let name = "plasma_${db.depth}"
+    if nested {
+        control(mut db, "SAVEPOINT $name", "SAVEPOINT", .InTx)?
+    } else {
+        let isolation: pg.Isolation = match options.isolation {
+            .ReadCommitted => .ReadCommitted
+            .RepeatableRead => .RepeatableRead
+            .Serializable => .Serializable
+        }
+        let begin = pg.format_begin_sql(pg.TxOptions { isolation, read_only: options.read_only })
+        control(mut db, begin, "BEGIN", .InTx)?
+    }
+    db.depth += 1
+    let result = work(mut db)
+    let state = ready(db)
+    db.depth -= 1
+    if result.is_ok() {
+        // A swallowed SQL error leaves PostgreSQL's whole transaction aborted.
+        let finish = if state.is_err() { move state }
+            else if nested { control(mut db, "RELEASE SAVEPOINT $name", "RELEASE", .InTx) }
+            else { control(mut db, "COMMIT", "COMMIT", .Idle) }
+        match finish {
+            .Ok(_) => return result
+            .Err(message) => result = .Err(message.clone())
+        }
+    }
+    if undo(mut db, nested, name) is .Err(reason) {
+        db.failed = true
+        let cause = result.error() ?? "Transaction failed"
+        return .Err("$cause. Rollback failed. $reason")
+    }
+    result
+}

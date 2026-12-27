@@ -130,6 +130,10 @@ python -B tools/render-airspace.py "$flight/sky/bin/airspace" still.jpg --frame 
 
 Each silent MP4 spans one UTC day in 1,800 frames at 30 fps. The landscape cut is 1920 × 1080 and the portrait cut is 1080 × 1920. The camera visits twelve regions. Each frame advances 48 seconds of the recording, independent of the time taken to render. Include the [data credits and licence](tutorial/airspace/data/README.md) with any shared copy.
 
+## Check PostgreSQL
+
+Follow [the optional notebook guide](POSTGRES.md) to fetch the adapter's lockfile. Install the development dependencies below and have `postgres:18.7-alpine` available in local Docker. Run `python -B tests/postgres.py`. The fixture runs its own server on loopback with two independent databases, checks the stored results with `psql` and removes the container. The Node-only comparison uses `pg@8.23.1`.
+
 ## Compare with Remix
 
 Install Node 24 with npm for these optional comparisons. Keep the dependencies in [framework/parity](framework/parity/package.json). The reference imports Remix 3.5.0 and pins the matching UI package to 0.16.0. It uses the same saved forecasts and page templates as Cirrus. It has its own request handling, queries and data model.

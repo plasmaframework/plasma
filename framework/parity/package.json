@@ -3,7 +3,9 @@
   "private": true,
   "type": "module",
   "devDependencies": {
-    "remix": "3.5.0",
-    "@remix-run/ui": "0.16.0"
+    "@remix-run/ui": "0.16.0",
+    "mysql2": "3.27.0",
+    "pg": "8.23.1",
+    "remix": "3.5.0"
   }
 }

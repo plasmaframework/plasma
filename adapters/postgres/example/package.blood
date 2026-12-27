@@ -1,0 +1,8 @@
+Package {
+    name: "notebook"
+    entry: "notebook.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Random, .Stdio]
+    deps: [
+        Dep { name: "plasma.postgres", caps: [.Clock, .Fs, .Net, .Random] }
+    ]
+}

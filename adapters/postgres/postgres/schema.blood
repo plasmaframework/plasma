@@ -1,0 +1,101 @@
+/// PostgreSQL catalogue access. Schema and object names are always separate.
+namespace plasma.postgres
+
+@derive(Eq)
+pub struct ColumnInfo {
+    pub name: str,
+    pub declared_type: str,
+    pub not_null: bool,
+    pub identity: bool,
+    pub generated: bool,
+    pub primary_key: i64,
+}
+
+@derive(Eq)
+pub struct TableInfo {
+    pub schema: str,
+    pub name: str,
+    pub oid: i64,
+    pub columns: Vec<ColumnInfo>,
+    pub primary_key: Vec<str>,
+}
+
+fn identifier(name: str) -> Result<str, str> {
+    if name.len() > 63 { return .Err("PostgreSQL identifier exceeds 63 bytes") }
+    let quoted = pg.quote_ident(name) catch { _ => return .Err("Invalid PostgreSQL identifier") }
+    .Ok(move quoted)
+}
+
+fn qualified(schema: str, name: str) -> Result<str, str> {
+    let owner = identifier(schema)?
+    let table = identifier(name)?
+    .Ok("$owner.$table")
+}
+
+priv fn check_existence(mut db: Database, sql: str, values: [Value]) -> Result<bool, str>
+    needs { std.sys.Net, std.sys.Poll } {
+    let .Some(row) = db.one(sql, values)? else { return .Err("No PostgreSQL catalogue result") }
+    let .Bool(found) = row.values[0] else { return .Err("Invalid PostgreSQL catalogue result") }
+    .Ok(found)
+}
+
+pub fn Database.has_table(mut db: Database, table: str, schema: str = "public")
+    -> Result<bool, str> needs { std.sys.Net, std.sys.Poll } {
+    let source = qualified(schema, table)?
+    check_existence(mut db, r#"SELECT pg_catalog.to_regclass($1) IS NOT NULL"#, [.Text(move source)])
+}
+
+pub fn Database.has_column(mut db: Database, table: str, column: str, schema: str = "public")
+    -> Result<bool, str> needs { std.sys.Net, std.sys.Poll } {
+    let source = qualified(schema, table)?
+    let _ = identifier(column)?
+    let sql = r#"SELECT EXISTS (
+        SELECT FROM pg_catalog.pg_attribute
+        WHERE attrelid = pg_catalog.to_regclass($1) AND attname = $2
+            AND attnum > 0 AND NOT attisdropped)"#
+    check_existence(mut db, sql, [.Text(move source), .Text(column.clone())])
+}
+
+/// Inspect ordinary and partitioned tables. Keep the declared order of
+/// primary key columns and omit non-key INCLUDE columns and dropped columns.
+pub fn Database.inspect_table(mut db: Database, table: str, schema: str = "public")
+    -> Result<Option<TableInfo>, str> needs { std.sys.Net, std.sys.Poll } {
+    let _ = qualified(schema, table)?
+    let sql = r#"SELECT c.oid, a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
+        a.attnotnull, (a.attidentity <> ''), (a.attgenerated <> '' OR a.attidentity = 'a'),
+        CASE WHEN pg_catalog.array_position(p.indkey::smallint[], a.attnum) < p.indnkeyatts
+             THEN pg_catalog.array_position(p.indkey::smallint[], a.attnum) + 1 ELSE 0 END
+        FROM pg_catalog.pg_class AS c
+        JOIN pg_catalog.pg_namespace AS n ON n.oid = c.relnamespace
+        LEFT JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+        LEFT JOIN pg_catalog.pg_index AS p ON p.indrelid = c.oid AND p.indisprimary
+        WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('r','p')
+        ORDER BY a.attnum LIMIT 129"#
+    let rows = db.query(sql, [.Text(schema.clone()), .Text(table.clone())])?
+    if rows.is_empty() { return .Ok(.None) }
+    if rows.len() > 128 { return .Err("Table exceeds 128 columns") }
+    let .Int(oid) = rows[0].values[0] else { return .Err("Missing PostgreSQL table OID") }
+    let columns: Vec<ColumnInfo> = []
+    for row in rows {
+        if row.values[1] is .Null { continue }
+        let .Text(name) = row.values[1] else { return .Err("Missing column name") }
+        let .Text(kind) = row.values[2] else { return .Err("Missing column type") }
+        let .Bool(required) = row.values[3] else { return .Err("Missing not-null flag") }
+        let .Bool(identity) = row.values[4] else { return .Err("Missing identity flag") }
+        let .Bool(generated) = row.values[5] else { return .Err("Missing generated flag") }
+        let .Int(position) = row.values[6] else { return .Err("Missing primary key position") }
+        columns.push(ColumnInfo {
+            name: name.clone(), declared_type: kind.clone(), not_null: required,
+            identity, generated, primary_key: position,
+        })
+    }
+    let keys: Vec<str> = []
+    for pos in 0..columns.len() {
+        for column in columns {
+            if column.primary_key == pos.to_i64() + 1 { keys.push(column.name.clone()) }
+        }
+    }
+    .Ok(.Some(TableInfo {
+        schema: schema.clone(), name: table.clone(), oid, columns: move columns, primary_key: move keys,
+    }))
+}

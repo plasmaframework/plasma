@@ -1,0 +1,164 @@
+/// A linear PostgreSQL connection backed by Blood's optional pg package.
+namespace plasma.postgres
+
+@derive(Copy)
+pub struct Options {
+    pub max_rows: u64 = 1_024,
+    pub max_result_bytes: u64 = 8_388_608,
+    pub max_cached_statements: u64 = 32,
+    pub statement_timeout_ms: u64 = 15_000,
+    pub lock_timeout_ms: u64 = 5_000,
+}
+
+pub linear struct Database {
+    priv raw: pg.Conn,
+    priv limits: Options,
+    priv depth: u32 = 0,
+    priv failed: bool = false,
+    priv migration_lock: bool = false,
+}
+
+// Do not expose the URL, query text or server detail (which can include bound values).
+fn failure(error: pg.Error) -> str {
+    match error {
+        .Server(server) => "SQLSTATE ${server.code}"
+        .Config(_) => "Invalid PostgreSQL configuration"
+        .Auth(_) => "PostgreSQL authentication failed"
+        .Tls(_) => "PostgreSQL TLS failed"
+        .Io(_) => "PostgreSQL I/O failed"
+        .Protocol(_) => "PostgreSQL protocol error"
+        .Codec(_) => "Invalid PostgreSQL value"
+        .Closed => "PostgreSQL connection closed"
+        .Unsupported(_) => "Unsupported PostgreSQL operation"
+    }
+}
+
+fn configuration(url: str, options: Options) -> Result<pg.Config, str> {
+    if url.len() > 8192 || options.max_rows == 0 || options.max_rows > 10_000 ||
+        options.max_result_bytes == 0 || options.max_result_bytes > 16_777_216 ||
+        options.max_cached_statements > 128 ||
+        options.statement_timeout_ms == 0 || options.statement_timeout_ms > 120_000 ||
+        options.lock_timeout_ms == 0 || options.lock_timeout_ms > 60_000 {
+        return .Err("Invalid PostgreSQL limits")
+    }
+    let config = pg.Config.from_url(url) catch { e => return .Err(failure(e)) }
+    if !config.options.is_empty() || config.connect_timeout_ms == 0 || config.connect_timeout_ms > 60_000 {
+        return .Err("Invalid PostgreSQL startup options")
+    }
+    if config.sslmode == .Disable {
+        if config.host != "127.0.0.1" { return .Err("Plain PostgreSQL requires 127.0.0.1") }
+    } else {
+        config.sslmode = .VerifyFull
+    }
+    config.options = "-c statement_timeout=${options.statement_timeout_ms} -c lock_timeout=${options.lock_timeout_ms} -c client_encoding=UTF8"
+    config.max_cached_stmts = options.max_cached_statements
+    config.max_queued_notifications = 0
+    config.max_queued_notices = 0
+    .Ok(move config)
+}
+
+pub fn Database.open(url: str) -> Result<Database, str>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    Database.open_with(url, Options {})
+}
+
+pub fn Database.open_with(url: str, options: Options) -> Result<Database, str>
+    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let config = configuration(url, options)?
+    let raw = pg.connect(config) catch { e => return .Err(failure(e)) }
+    .Ok(Database { raw: move raw, limits: options })
+}
+
+pub fn Database.close(move db: Database) needs { std.sys.Net, std.sys.Poll } {
+    let Database { raw, .. } = move db
+    pg.Conn.close(move raw)
+}
+
+pub fn Database.is_in_transaction(db: Database) -> bool { db.depth != 0 }
+
+pub fn Database.is_closed(db: Database) -> bool { db.failed || db.raw.is_closed() }
+
+pub fn Database.cached_statements(db: Database) -> u64 { db.raw.cached_stmt_count() }
+
+fn ready(db: Database) -> Result<(), str> {
+    if db.is_closed() { return .Err("Close and reopen this PostgreSQL connection") }
+    let status = db.raw.tx_status()
+    if status == .Failed { return .Err("PostgreSQL transaction aborted") }
+    if (db.depth == 0) != (status == .Idle) { return .Err("Unexpected PostgreSQL transaction state") }
+    .Ok(())
+}
+
+// Only application-owned statements. Extended query Parse also rejects a
+// second command. Keep direct transaction and protocol controls out of callbacks.
+fn statement(sql: str) -> Result<u64, str> {
+    if sql.is_empty() || sql.len() > 65_536 || sql.contains("\0") {
+        return .Err("Expected one PostgreSQL statement up to 64 KiB")
+    }
+    let bytes: [u8] = sql
+    let i = 0u64
+    while i < bytes.len() {
+        let b = bytes[i]
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' { i += 1; continue }
+        if i + 1 < bytes.len() && b == '-' && bytes[i + 1] == '-' {
+            i += 2
+            while i < bytes.len() && bytes[i] != '\n' && bytes[i] != '\r' { i += 1 }
+            continue
+        }
+        if i + 1 < bytes.len() && b == '/' && bytes[i + 1] == '*' {
+            i += 2
+            let depth = 1u32
+            while depth > 0 && i + 1 < bytes.len() {
+                if bytes[i] == '/' && bytes[i + 1] == '*' { depth += 1; i += 2 }
+                else if bytes[i] == '*' && bytes[i + 1] == '/' { depth -= 1; i += 2 }
+                else { i += 1 }
+            }
+            if depth != 0 { return .Err("Unterminated PostgreSQL comment") }
+            continue
+        }
+        break
+    }
+    let start = i
+    while i < bytes.len() && ((bytes[i] >= 'A' && bytes[i] <= 'Z') || (bytes[i] >= 'a' && bytes[i] <= 'z')) {
+        i += 1
+    }
+    let word = std.text.ascii_lower_str(sql[start..i].clone())
+    match word {
+        "select" | "values" | "table" | "show" | "with" | "explain" |
+        "insert" | "update" | "delete" | "merge" | "truncate" |
+        "create" | "alter" | "comment" | "drop" | "analyze" =>
+            .Ok(std.hash.xxh64(bytes, 0))
+        _ => .Err("Unsupported PostgreSQL statement. Use transaction callbacks for transaction control")
+    }
+}
+
+/// Execute one extended-protocol statement and return its command tag count.
+pub fn Database.execute(mut db: Database, sql: str, params: [Value]) -> Result<i64, str>
+    needs { std.sys.Net, std.sys.Poll } {
+    ready(db)?
+    let id = statement(sql)?
+    let encoded = bindings(params)?
+    let count = db.raw.exec(sql, encoded, id, .Auto) catch { e => return .Err(failure(e)) }
+    .Ok(count)
+}
+
+/// Materialise the SELECT or RETURNING result after ReadyForQuery.
+pub fn Database.query(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str>
+    needs { std.sys.Net, std.sys.Poll } {
+    ready(db)?
+    let id = statement(sql)?
+    let encoded = bindings(params)?
+    let result = db.raw.query(sql, encoded, id, .Auto) catch { e => return .Err(failure(e)) }
+    collect(result, db.limits)
+}
+
+pub fn Database.all(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str>
+    needs { std.sys.Net, std.sys.Poll } {
+    db.query(sql, params)
+}
+
+pub fn Database.one(mut db: Database, sql: str, params: [Value]) -> Result<Option<Row>, str>
+    needs { std.sys.Net, std.sys.Poll } {
+    let rows = db.query(sql, params)?
+    if rows.len() > 1 { return .Err("Expected at most one PostgreSQL row") }
+    .Ok((try rows.pop()).ok())
+}
