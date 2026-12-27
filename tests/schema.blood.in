@@ -1,0 +1,50 @@
+/// Compare read-only schema operations from a generated application.
+namespace app
+
+@derive(std.Json)
+struct Probe { name: str, schema: str, column: str }
+
+@derive(std.Json)
+struct Answer { table: Option<bool>, column: Option<bool> }
+
+@derive(std.Json)
+struct Report { checks: Vec<Answer>, tables: Vec<plasma.sqlite.TableInfo> }
+
+fn inspect(mut db: plasma.sqlite.Database, probes: [Probe])
+    -> Result<Report, str> needs { std.sys.Fs, std.sys.Clock } {
+    let checks: Vec<Answer> = []
+    for item in probes {
+        checks.push(Answer {
+            table: db.has_table(item.name, item.schema).ok(),
+            column: db.has_column(item.name, item.column, item.schema).ok(),
+        })
+    }
+    let tables: Vec<plasma.sqlite.TableInfo> = []
+    for name in db.table_names()? {
+        let .Some(table) = db.inspect_table(name)? else { return .Err("Missing table $name") }
+        tables.push(move table)
+    }
+    .Ok(Report { checks: move checks, tables: move tables })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".schema-test") ?? false) ||
+            !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
+        let probes = std.json.decode<Vec<Probe>>(args[0]) catch { _ => return 3 }
+        let db = match plasma.sqlite.Database.open_with("fixture.sqlite", plasma.sqlite.Options { foreign_keys: true }) {
+            .Ok(opened) => move opened,
+            .Err(reason) => { std.sys.Stdio.eprintln(reason); return 4 },
+        }
+        defer plasma.sqlite.Database.close(move db)
+        let report = inspect(mut db, probes)
+        if db.is_in_transaction() { return 5 }
+        let .Ok(result) = report else {
+            std.sys.Stdio.eprintln(report.error() ?? "Inspection failed")
+            return 7
+        }
+        std.sys.Stdio.write_out(std.json.encode(result)) catch { _ => return 8 }
+        0
+    }
+}

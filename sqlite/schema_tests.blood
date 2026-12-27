@@ -1,0 +1,64 @@
+namespace plasma.sqlite
+
+test "SQLite schema predicates distinguish catalogue spelling, views and hidden columns" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        assert !expect(db.has_table("Page"))? && !expect(db.has_column("Page", "Title"))?
+        assert expect(db.inspect_table("Page"))?.is_none()
+        let _ = expect(db.execute("CREATE TABLE Page(id INTEGER PRIMARY KEY, Title TEXT, derived INT GENERATED ALWAYS AS (id+1) VIRTUAL)", []))?
+        let _ = expect(db.execute("CREATE VIEW titles AS SELECT Title AS heading FROM Page", []))?
+        assert expect(db.has_table("Page"))? && !expect(db.has_table("page"))?
+        assert expect(db.has_column("page", "Title", "MAIN"))?
+        assert !expect(db.has_column("Page", "title"))? && !expect(db.has_column("Page", "derived"))?
+        assert !expect(db.has_table("titles"))? && expect(db.has_column("TITLES", "heading"))?
+        assert expect(db.inspect_table("titles"))?.is_none() && expect(db.inspect_table("page"))?.is_none()
+        assert expect(db.table_names())? == ["Page"]
+        assert db.has_table("Page", "temp").is_err() && db.has_column("Page", "Title", "other").is_err()
+        assert db.has_table("Page\0").is_err() && db.has_column("Page", "Title\0").is_err()
+        assert db.inspect_table("Page\0").is_err() && !db.is_in_transaction()
+    }
+}
+
+test "SQLite schema inspection quotes a single identifier and keeps default SQL distinct from no default" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let table = "notes.\"☁"
+        let _ = expect(db.execute("CREATE TABLE \"notes.\"\"☁\"(\"from\" INTEGER PRIMARY KEY, value TEXT DEFAULT NULL, size INT NOT NULL DEFAULT 3)", []))?
+        let _ = expect(db.execute("CREATE INDEX \"order\" ON \"notes.\"\"☁\"(size, value) WHERE size>0", []))?
+        assert expect(db.has_table(table))? && expect(db.has_column(table, "from"))?
+        assert !expect(db.has_column("main.notes.\"☁", "size"))?
+        let info = expect(db.inspect_table(table))?.get()?
+        assert info.name == table && info.columns.len() == 3
+        assert info.columns[0].primary_key == 1 && !info.columns[0].not_null && info.columns[0].default_sql.is_none()
+        assert info.columns[1].default_sql == .Some("NULL") && info.columns[2].not_null
+        assert info.columns[2].default_sql == .Some("3") && info.columns[2].declared_type == "INT"
+        assert info.indexes.len() == 1 && info.indexes[0].name == "order" && info.indexes[0].partial
+        assert info.indexes[0].terms[0].name == .Some("size") && info.indexes[0].terms[1].name == .Some("value")
+        assert info.foreign_keys.is_empty() && !db.is_in_transaction()
+    }
+}
+
+test "SQLite schema inspection sees uncommitted changes and follows rollback" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE items(key INTEGER, tenant TEXT, PRIMARY KEY(tenant, key))", []))?
+        let undo: Result<(), str> = db.transaction_immediate() { mut tx =>
+            let _ = tx.execute("CREATE TABLE links(a TEXT, b INTEGER, FOREIGN KEY(a,b) REFERENCES items(tenant,key) ON DELETE CASCADE)", [])?
+            let _ = tx.execute("ALTER TABLE items ADD COLUMN extra TEXT", [])?
+            assert tx.has_table("links")? && tx.has_column("items", "extra")?
+            let .Some(links) = tx.inspect_table("links")? else { return .Err("missing") }
+            assert links.foreign_keys.len() == 2 && links.foreign_keys[0].id == links.foreign_keys[1].id
+            assert links.foreign_keys[0].parent_column == .Some("tenant") && links.foreign_keys[1].position == 1
+            assert links.foreign_keys[1].on_delete == "CASCADE" && tx.is_in_transaction()
+            .Err("undo")
+        }
+        assert undo is .Err("undo")
+        assert !expect(db.has_table("links"))? && !expect(db.has_column("items", "extra"))?
+        let items = expect(db.inspect_table("items"))?.get()?
+        assert items.columns.len() == 2 && items.columns[0].primary_key == 2 && items.columns[1].primary_key == 1
+        assert !db.is_in_transaction()
+    }
+}

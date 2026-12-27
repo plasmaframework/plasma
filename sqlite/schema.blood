@@ -1,0 +1,158 @@
+/// Inspect SQLite's main catalogue without creating tables or running migrations.
+namespace plasma.sqlite
+
+priv fn main_schema(schema: str) -> Result<(), str> {
+    if !schema.is_empty() && !std.text.eq_ignore_ascii_case(schema, "main") {
+        return .Err("Only SQLite's main schema is available")
+    }
+    .Ok(())
+}
+
+// PRAGMAs cannot use bound parameters. Quote one entire identifier, including
+// any literal dots, spaces and embedded quotes. Never split a qualified name.
+priv fn schema_identifier(name: str) -> Result<str, str> {
+    if name.contains("\0") { return .Err("NUL in SQLite identifier") }
+    let escaped = name.replace("\"", "\"\"")
+    .Ok("\"$escaped\"")
+}
+
+/// Exact catalogue spelling. Views are not tables.
+pub fn Database.has_table(mut db: Database, table: str, schema: str = "main")
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    main_schema(schema)?
+    if table.contains("\0") { return .Err("NUL in SQLite identifier") }
+    let sql = "SELECT 1 FROM sqlite_schema WHERE type='table' AND name=? LIMIT 1"
+    .Ok(db.one(sql, [.Text(table.clone())])?.is_some())
+}
+
+/// SQLite resolves the table or view name. Compare the column spelling
+/// exactly, using table_info so generated and hidden columns are excluded.
+pub fn Database.has_column(mut db: Database, table: str, column: str, schema: str = "main")
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    main_schema(schema)?
+    if column.contains("\0") { return .Err("NUL in SQLite identifier") }
+    let name = schema_identifier(table)?
+    for row in db.query("PRAGMA main.table_info($name)", [])? {
+        if metadata_text(row, 1)? == column { return .Ok(true) }
+    }
+    .Ok(false)
+}
+
+/// Ordinary catalogue tables in binary name order, excluding SQLite's
+/// reserved sqlite_ names. Views have their own catalogue type.
+pub fn Database.table_names(mut db: Database) -> Result<Vec<str>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let names: Vec<str> = []
+    for row in db.query("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name", [])? {
+        let name = metadata_text(row, 0)?
+        if !name.ascii_lower_str().starts_with("sqlite_") { names.push(move name) }
+    }
+    .Ok(move names)
+}
+
+@derive(std.Json, std.Eq)
+pub struct ColumnInfo {
+    pub name: str,
+    pub declared_type: str,
+    pub not_null: bool,
+    pub default_sql: Option<str>,
+    pub primary_key: i64,
+}
+
+@derive(std.Json, std.Eq)
+pub struct IndexTerm {
+    pub cid: i64,
+    pub name: Option<str>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct IndexInfo {
+    pub name: str,
+    pub is_unique: bool,
+    pub origin: str,
+    pub partial: bool,
+    pub terms: Vec<IndexTerm>,
+}
+
+@derive(std.Json, std.Eq)
+pub struct ForeignKeyColumn {
+    pub id: i64,
+    pub position: i64,
+    pub parent_table: str,
+    pub column: str,
+    pub parent_column: Option<str>,
+    pub on_update: str,
+    pub on_delete: str,
+    pub match_rule: str,
+}
+
+@derive(std.Json, std.Eq)
+pub struct TableInfo {
+    pub name: str,
+    pub columns: Vec<ColumnInfo>,
+    pub indexes: Vec<IndexInfo>,
+    pub foreign_keys: Vec<ForeignKeyColumn>,
+}
+
+priv fn metadata_text(row: Row, index: u64) -> Result<str, str> {
+    let value = row.values.get_view(index) ?? { return .Err("Missing SQLite metadata") }
+    .Ok(value.as_str() ?? { return .Err("Expected SQLite metadata text") })
+}
+
+priv fn optional_text(row: Row, index: u64) -> Result<Option<str>, str> {
+    let value = row.values.get_view(index) ?? { return .Err("Missing SQLite metadata") }
+    if value is .Null { return .Ok(.None) }
+    .Ok(.Some(metadata_text(row, index)?))
+}
+
+priv fn metadata_int(row: Row, index: u64) -> Result<i64, str> {
+    let value = row.values.get_view(index) ?? { return .Err("Missing SQLite metadata") }
+    .Ok(value.as_i64() ?? { return .Err("Expected SQLite metadata number") })
+}
+
+priv fn describe_table(mut db: Database, table: str)
+    -> Result<Option<TableInfo>, str> needs { std.sys.Fs, std.sys.Clock } {
+    if !db.has_table(table)? { return .Ok(.None) }
+    let name = schema_identifier(table)?
+    let columns: Vec<ColumnInfo> = []
+    for row in db.query("PRAGMA main.table_info($name)", [])? {
+        columns.push(ColumnInfo {
+            name: metadata_text(row, 1)?, declared_type: metadata_text(row, 2)?,
+            not_null: metadata_int(row, 3)? != 0, default_sql: optional_text(row, 4)?,
+            primary_key: metadata_int(row, 5)?,
+        })
+    }
+    let indexes: Vec<IndexInfo> = []
+    for row in db.query("PRAGMA main.index_list($name)", [])? {
+        let index = metadata_text(row, 1)?
+        let key = schema_identifier(index)?
+        let terms: Vec<IndexTerm> = []
+        for term in db.query("PRAGMA main.index_info($key)", [])? {
+            terms.push(IndexTerm { cid: metadata_int(term, 1)?, name: optional_text(term, 2)? })
+        }
+        indexes.push(IndexInfo {
+            name: index, is_unique: metadata_int(row, 2)? != 0, origin: metadata_text(row, 3)?,
+            partial: metadata_int(row, 4)? != 0, terms: move terms,
+        })
+    }
+    indexes.sort_by(|a: IndexInfo, b: IndexInfo| -> std.Ordering { a.name.cmp(b.name) })
+    let foreign_keys: Vec<ForeignKeyColumn> = []
+    for row in db.query("PRAGMA main.foreign_key_list($name)", [])? {
+        foreign_keys.push(ForeignKeyColumn {
+            id: metadata_int(row, 0)?, position: metadata_int(row, 1)?,
+            parent_table: metadata_text(row, 2)?, column: metadata_text(row, 3)?,
+            parent_column: optional_text(row, 4)?, on_update: metadata_text(row, 5)?,
+            on_delete: metadata_text(row, 6)?, match_rule: metadata_text(row, 7)?,
+        })
+    }
+    .Ok(.Some(TableInfo {
+        name: table.clone(), columns: move columns, indexes: move indexes, foreign_keys: move foreign_keys,
+    }))
+}
+
+/// Read the visible columns, indexes and references in one consistent
+/// snapshot. Reuse an existing transaction, including its uncommitted DDL.
+pub fn Database.inspect_table(mut db: Database, table: str)
+    -> Result<Option<TableInfo>, str> needs { std.sys.Fs, std.sys.Clock } {
+    if db.is_in_transaction() { return describe_table(mut db, table) }
+    db.transaction() { mut tx => describe_table(mut tx, table) }
+}

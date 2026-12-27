@@ -98,6 +98,7 @@ fn inputs() -> Vec<str> {
         "client/fake.blood", "client/client_tests.blood",
         "sqlite/package.blood", "sqlite/database.blood", "sqlite/value.blood",
         "sqlite/transaction.blood", "sqlite/prepared.blood", "sqlite/database_tests.blood",
+        "sqlite/schema.blood", "sqlite/schema_tests.blood",
         "sqlite/migrations.blood", "sqlite/migrations_tests.blood",
         "sqlite/revisions.blood", "sqlite/revisions_tests.blood",
         "sqlite/session.blood", "sqlite/session_tests.blood",

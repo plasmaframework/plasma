@@ -92,6 +92,8 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 ### Upgrade a schema
 
+[Inspect a SQLite schema](SCHEMA.md) with `has_table` and `has_column`. For a complete list of visible columns, indexes and foreign key references on one table, call `inspect_table` with the exact name from `table_names`.
+
 [SQLite migrations](MIGRATIONS.md) take an ordered history of named SQL changes. Inspect `migration_status` and preview the changes with `dry_run` before calling `migrate`. Each successful step commits its own journal entry alongside the schema change. A failed step leaves the earlier commits in place.
 
 ## Comparison scope
@@ -101,6 +103,6 @@ The optional [Remix comparison](framework/parity/packages.mjs) runs inside the [
 | Area | Compared | Still open |
 | --- | --- | --- |
 | HTTP | JSON POST, repeated headers, response status, invalid headers, GET with a body and invalid JSON | Streaming bodies, caller cancellation and automatic redirect handling |
-| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit and [transactional migrations](MIGRATIONS.md) | General table queries, schema discovery, migration file loading and the wider driver matrix |
+| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
 
 The [loopback check](tests/wire.blood.in) exercises concurrent transfers, response order, timeouts and size limits. The [weather replay](tests/weather.py) covers all seven lessons, including upgrades and an independent deployment.
