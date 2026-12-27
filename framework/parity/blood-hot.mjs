@@ -1,10 +1,15 @@
 // Compare browser update decisions from the pinned Remix asset server.
 // A private channel sends explicit watcher batches without racing a real editor.
 import { createAssetServer } from 'remix/assets'
-import { mkdtemp, realpath, mkdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, realpath, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import assert from 'node:assert/strict'
+
+for (const [name, version] of [['remix', '3.5.0'], ['@remix-run/assets', '1.0.5']]) {
+  const url = new URL('./node_modules/' + name + '/package.json', import.meta.url)
+  assert.equal(JSON.parse(await readFile(url, 'utf8')).version, version)
+}
 
 const rootDir = await mkdtemp(join(await realpath(tmpdir()), 'plasma-remix-hot-'))
 const app = join(rootDir, 'app')
@@ -13,7 +18,8 @@ const sources = {
     'if (import.meta.hot) import.meta.hot.accept()\n',
   'parts/label.js': "export { prefix } from '../leaf.js'\n",
   'leaf.js': "export const prefix = 'first'\n",
-  'plain.js': "export const name = 'old'\n"
+  // A component boundary initially accepts every route to the helper.
+  'plain.js': "import './board.js'\nexport const name = 'old'\n"
 }
 let onFiles
 const channel = {
@@ -56,12 +62,20 @@ try {
   results.direct = await edit('board.js', sources['board.js'].replace('= prefix', "= prefix + '!'"))
   results.reexport = await edit('parts/label.js', sources['parts/label.js'] + 'export const id = 1\n')
   results.leaf = await edit('leaf.js', "export const prefix = 'second'\n")
+  assert.equal(results.leaf, '/board.js')
   results.broken = await edit('leaf.js', 'export const prefix = ;')
   assert.equal((await fetchFile('leaf.js')).status, 500)
   assert.deepEqual(diagnostics, ['TRANSFORM_FAILED'])
   results.repaired = await edit('leaf.js', "export const prefix = 'fixed'\n")
   assert.equal((await fetchFile('leaf.js')).status, 200)
-  results.plain = await edit('plain.js', "export const name = 'new'\n")
+  // The ordinary entry now reaches the helper without going through the
+  // accepting board. That one unclaimed branch requires a reload.
+  results.plain = await edit('plain.js', "export { prefix as name } from './parts/label.js'\n")
+  assert.equal(results.plain, 'reload')
+  await server.getScriptEntry('app/plain.js')
+  assert.equal((await fetchFile('plain.js')).status, 200)
+  results.mixed = await edit('leaf.js', "export const prefix = 'mixed'\n")
+  assert.equal(results.mixed, 'reload')
   console.log(JSON.stringify(results))
 } finally {
   server?.close()

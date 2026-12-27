@@ -35,7 +35,8 @@ def prepare(project):
         'parts/label.js': "export { prefix } from '../leaf.js?unit=label#text'\n",
         'leaf.js': "export const prefix = 'first '\n",
         'stable.js': "window.siblingLoads = (window.siblingLoads ?? 0) + 1\n",
-        'plain.js': "document.body.dataset.plain = 'old'\n",
+        # Edits below board.js stop there, even though a plain entry imports it.
+        'plain.js': "import './board.js'\ndocument.body.dataset.plain = 'old'\n",
         'peer.js': """import { heading } from './shared.js'
 export function Peer({ root, signal }) {
   window.peers = (window.peers ?? 0) + 1
@@ -59,7 +60,7 @@ export function Peer({ root, signal }) {
     marker = '        page.trusted(plasma.component("TripNote"'
     assert text.count(marker) == 1
     text = text.replace(marker, '''        page.trusted(plasma.component("Peer", "extra", trip.to, "<output></output>"))
-        page.trusted("<script type=module src=/plain.js></script>")
+        page.trusted("<script type=module src='/plain.js?screen=main#portal'></script>")
 ''' + marker)
     main.write_text(text.replace(r'data-plasma-module=\"/board.js\"',
                                  r'data-plasma-module=\"/board.js /peer.js\"'))
@@ -98,6 +99,7 @@ def validators(origin, public, files, reference):
     assert snapshot[root]['imports'] == [helper, '/stable.js']
     assert snapshot[helper]['imports'] == [child]
     assert snapshot[child]['imports'] == []
+    assert snapshot['/plain.js']['imports'] == [root]
     assert tag and tag.startswith('W/"'), tag
     for _ in range(15):
         state(origin, tag, 304)
@@ -193,7 +195,7 @@ def browser_check(origin, public, files, browser, reference):
         accepted = [path for path in modules if path in ('/board.js', '/peer.js')]
         target = reference.get(case, '/board.js')
         assert sorted(accepted) == ([target, '/peer.js'] if both else [target]), (case, modules)
-        assert '/stable.js' not in modules
+        assert '/stable.js' not in modules and '/plain.js' not in modules, (case, modules)
         assert len(modules) == len(set(modules)), (case, modules)
         modules.clear()
 
@@ -254,8 +256,13 @@ export const prefix = value.toUpperCase()
     save(board, 'export const = ;')
     check('before reload', 'paired', failed=True)
 
-    save(public / 'plain.js', "document.body.dataset.plain = 'new'\n")
-    tag, _ = state(origin)
+    save(public / 'plain.js', """import { prefix as caption } from './parts/label.js?lang=en#heading'
+document.body.dataset.plain = 'new'
+document.body.dataset.caption = caption.trim()
+""")
+    tag, snapshot = state(origin)
+    assert snapshot['/plain.js']['imports'] == ['/parts/label.js']
+    assert snapshot['/parts/label.js']['imports'] == ['/shared.js']
     # WebKit can report 200 to its inspector even when native fetch got 304.
     # Observe the actual validator on the next poll and read the Fetch status.
     with page.expect_request(lambda req: req.url == origin + '/__plasma/state' and
@@ -271,9 +278,20 @@ export const prefix = value.toUpperCase()
     with page.expect_event('framenavigated', predicate=lambda frame: frame == page.main_frame):
         save(board, direct)
     expect(body).to_have_attribute('data-plain', 'new')
+    expect(body).to_have_attribute('data-caption', 'paired')
     expect(label).to_have_text('paired new Manly')
     assert len(documents) == 2 and not faults, (documents, faults)
-    print(f'{generation} mounts, {failures} recoverable errors, two owners, one deferred reload')
+
+    # Board and Peer can both accept the edit. The ordinary script reaches
+    # the same helper through a re-export, so it needs a fresh document.
+    assert reference['mixed'] == 'reload'
+    with page.expect_event('framenavigated', predicate=lambda frame: frame == page.main_frame):
+        save(public / 'shared.js', "export const heading = 'mixed '\n")
+    expect(body).to_have_attribute('data-caption', 'mixed')
+    expect(label).to_have_text('mixed new Manly')
+    expect(peer).to_have_text('mixed')
+    assert len(documents) == 3 and not faults, (documents, faults)
+    print(f'{generation} mounts, {failures} recoverable errors, two owners, one deferred and one mixed reload')
     page.close()
 
 

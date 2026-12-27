@@ -38,6 +38,8 @@ A compatible update remounts live instances with a shallow copy of their `state`
 
 Documents with an explicit script-free content security policy receive no development script. CSS links swap after the replacement loads. A changed template, an unclaimed script or a successful Blood rebuild can reload the document. A pending asset reload waits for failed updates to recover. A failed Blood build leaves the last working server running.
 
+When an ordinary same-origin `<script type="module" src="…">` and a component import the same helper, the ordinary script needs a fresh document to see an edit. Plasma reloads once if any import path from that script to the helper bypasses an accepting component. Imports through the accepting component alone can still update in place. Registering a file without loading it as a script does not create another document entry.
+
 ## Scope and limits
 
 - The scanner recognises relative and root-relative literal `import` declarations, re-exports, side-effect imports and `import('./file.js')`. Plasma tracks registered `text/javascript` and `application/javascript` assets. The browser resolves modules and checks JavaScript syntax.
@@ -56,4 +58,4 @@ blood run plasmac.main -- bundle
 python -B tests/hot.py
 ```
 
-The [Remix 3.5.0 comparison](framework/parity/blood-hot.mjs) uses the pinned asset server’s watcher channel to check direct and transitive update targets, a syntax error and repair, and a script without an accepting owner. [The browser check](tests/hot.py) generates a fresh Harbour project and exercises those decisions in Chromium, Firefox and WebKit. It also checks renamed files, restored modification times, a cycle, a lazy import, paired saves, two owners, failed setup, listener disposal and a delayed full reload.
+The [Remix 3.5.0 comparison](framework/parity/blood-hot.mjs) uses the pinned asset server’s watcher channel to check direct and transitive update targets, a syntax error and repair, and a script without an accepting owner. It checks a shared helper with and without a separate import path from an ordinary script. [The browser check](tests/hot.py) generates a fresh Harbour project and exercises those decisions in Chromium, Firefox and WebKit. It also checks renamed files, restored modification times, a cycle, a lazy import, paired saves, two owners, failed setup, listener disposal and a delayed full reload.

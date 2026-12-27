@@ -24,12 +24,16 @@ CREATE TABLE "in""box"("group key" TEXT PRIMARY KEY, count INTEGER);
 INSERT INTO "in""box" VALUES('team',7);
 CREATE TABLE scratch(name TEXT);
 INSERT INTO scratch VALUES('unkeyed');
+CREATE TABLE blobs(token BLOB PRIMARY KEY, label TEXT);
+INSERT INTO blobs VALUES(x'00ff','binary'),(x'','empty');
 """
 UPDATE = """
 UPDATE entries SET body='revised' WHERE id=2;
 UPDATE shared SET body='storm' WHERE space='East' AND day='Sat';
 DELETE FROM notes WHERE day='2026-07-18';
 """
+
+BINARY = dict(token=b'\x00\xff', label='binary')
 
 # A key object uses the table declaration's field order. An extra field
 # cannot replace a missing key or narrow a complete primary-key match.
@@ -59,6 +63,16 @@ CASES = [
     ('shared', {}, 'missing'),
     ('in"box', {'group key': 'team'}, {'group key': 'team', 'count': 7}),
     ('scratch', 'unkeyed', 'unkeyed'),
+    ('blobs', dict(token=BINARY['token']), BINARY),
+    ('blobs', dict(token=b''), dict(token=b'', label='empty')),
+    ('blobs', dict(token=b'\x00'), None),
+]
+# Scalar bytes are a SQLite value in Plasma. The locked driver reads a
+# Uint8Array as a key object, so it requires a property called "token".
+# Keep both a hit and a miss separate from the matching cases.
+DIFFERENCES = [
+    ('blobs', BINARY['token'], BINARY, 'missing'),
+    ('blobs', b'\x00', None, 'missing'),
 ]
 REOPEN = [
     ('entries', 1, dict(id=1, tag='shared', body='one')),
@@ -71,7 +85,8 @@ REOPEN = [
 
 def field(name, value):
     return dict(name=name, text=value if isinstance(value, str) else None,
-                number=value if isinstance(value, int) else None)
+                number=value if isinstance(value, int) else None,
+                blob=list(value) if isinstance(value, bytes) else None)
 
 
 def cases(corpus):
@@ -98,20 +113,25 @@ def check(answer, corpus):
 def compare(root, binary):
     (root / '.lookup-test').touch()
     path = root / 'fixture.sqlite'
-    for script, corpus in [(CREATE, CASES), (UPDATE, REOPEN)]:
+    for script, corpus, differences in [(CREATE, CASES, DIFFERENCES), (UPDATE, REOPEN, [])]:
         with closing(sqlite3.connect(path)) as db:
             db.executescript(script)
             assert db.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
         before = path.read_bytes()
-        data = json.dumps(list(cases(corpus)))
-        for command, env in [(['node', ORACLE], None), ([binary], dict(os.environ, PATH=''))]:
+        native = corpus + [(name, key, row) for name, key, row, _ in differences]
+        reference = corpus + [(name, key, error) for name, key, _, error in differences]
+        data = json.dumps(list(cases(native)))
+        for command, env, expected in [(['node', ORACLE], None, reference),
+                                       ([binary], dict(os.environ, PATH=''), native)]:
             output = subprocess.check_output([*command, data], cwd=root, timeout=30, env=env)
             assert path.read_bytes() == before, command
-            check(json.loads(output), corpus)
+            check(json.loads(output), expected)
     outcomes = [value for _, _, value in CASES + REOPEN]
-    assert len(outcomes) == 30 and outcomes.count(None) == 8
+    assert len(outcomes) == 33 and outcomes.count(None) == 9
     assert sum(isinstance(value, str) for value in outcomes) == 7
-    print('30 primary-key cases matched including 8 missing rows and 7 refused lookups.')
+    assert len(DIFFERENCES) == 2
+    print('33 primary-key cases matched including 9 missing rows and 7 refused lookups.')
+    print('Two scalar blob differences checked separately for a hit and a miss.')
 
 
 def build(root):

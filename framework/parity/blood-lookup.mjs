@@ -24,6 +24,7 @@ const sources = {
   },
   'in"box': { columns: { 'group key': c.text(), count: c.integer() }, primaryKey: 'group key' },
   scratch: { columns: { name: c.text() } },
+  blobs: { columns: { token: c.binary(), label: c.text() }, primaryKey: 'token' },
 }
 
 const answer = []
@@ -39,7 +40,7 @@ try {
       answer.push({ error: error.message, row: null })
       continue
     }
-    const input = field => field.text ?? field.number
+    const input = field => field.blob === null ? field.text ?? field.number : Uint8Array.from(field.blob)
     for (const { named, fields } of probes) {
       const key = named ? Object.fromEntries(fields.map(f => [f.name, input(f)])) : input(fields[0])
       try {
@@ -48,6 +49,7 @@ try {
           row: row === null ? null : Object.entries(row).map(([name, value]) => ({
             name, text: typeof value === 'string' ? value : null,
             number: typeof value === 'number' ? value : null,
+            blob: value instanceof Uint8Array ? Array.from(value) : null,
           })),
           error: null,
         })

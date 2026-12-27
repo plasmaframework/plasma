@@ -26,14 +26,19 @@ INSERT INTO "in""box" VALUES
     (5,NULL,NULL,'Later',1.5,NULL);
 CREATE TABLE shared(day TEXT, team INTEGER, entry TEXT, PRIMARY KEY(team, day));
 INSERT INTO shared VALUES('Sun',1,'East'),('Sun',2,'West'),(NULL,1,'Pending');
+CREATE TABLE notes(day TEXT PRIMARY KEY, body TEXT);
+INSERT INTO notes VALUES(NULL,'Undated'),('Sun','Weekend');
 """
 
 
-def probe(select, expected, mode='page', *, id=1, day='Sun', limit=2, offset=0):
+def probe(select, expected, mode='page', *, id=1, day='Sun', named=None, limit=2, offset=0):
     aliases = isinstance(select, dict)
     pairs = select.items() if aliases else [(s, s) for s in select or []]
     fields = None if select is None else [dict(name=k, source=v) for k, v in pairs]
-    return dict(mode=mode, fields=fields, aliases=aliases, id=id, day=day, limit=limit, offset=offset), expected
+    if named is None:
+        named = mode == 'pair'
+    return dict(mode=mode, fields=fields, aliases=aliases, id=id, day=day, named=named,
+                limit=limit, offset=offset), expected
 
 
 CASES = [
@@ -54,6 +59,8 @@ CASES = [
     probe(['entry'], [2], 'pair', id=2),
     probe({'label': 'entry'}, [3], 'pair', day=None),
     probe(['entry'], [], 'pair', id=3),
+    probe(['body'], [2], 'day'),
+    probe(['body'], [1], 'day', day=None, named=True),
     probe([], 'empty'),
     probe({}, 'empty', 'key'),
     probe(['missing'], 'column'),
@@ -70,6 +77,11 @@ DIFFERENCES = [
     (probe(['ID'], 'column'), probe({'ID': 'id'}, [3, 4])),
     (probe({'': 'id'}, 'name'), probe({'': 'id'}, [3, 4])),
     (probe({'id': TITLE}, [3, 4]), probe({'id': TITLE}, [4, 3])),
+    # Unlike db.find(), query.find() treats a scalar null as a value for
+    # one column and rejects it for a composite key. Plasma always misses.
+    (probe(['body'], [], 'day', day=None), probe(['body'], [1], 'day', day=None)),
+    (probe(['entry'], [], 'pair', day=None, named=False),
+     probe(['entry'], 'composite', 'pair', day=None, named=False)),
 ]
 
 
@@ -81,7 +93,8 @@ def cell(name, value):
 
 
 def check(answers, tables, reference):
-    errors = ({'column': 'no such column', 'empty': 'syntax error'} if reference else
+    errors = ({'column': 'no such column', 'empty': 'syntax error',
+               'composite': 'Composite primary keys require an object value'} if reference else
               {'column': 'Unknown projection column', 'empty': 'Empty projection',
                'duplicate': 'Duplicate projection name', 'name': 'Empty projection name'})
     corpus = CASES + [locked if reference else native for native, locked in DIFFERENCES]
@@ -89,7 +102,7 @@ def check(answers, tables, reference):
         if isinstance(expected, str):
             assert answer['rows'] is None and errors[expected] in answer['error'], (request, answer)
             continue
-        source = tables[request['mode'] == 'pair']
+        source = tables[request['mode']]
         rows = []
         for index in expected:
             row = source[index - 1]
@@ -106,8 +119,10 @@ def compare(root, binary):
     with closing(sqlite3.connect(path)) as db:
         db.executescript(CREATE)
         db.row_factory = sqlite3.Row
-        tables = [db.execute('SELECT * FROM "in""box" ORDER BY id').fetchall(),
-                  db.execute('SELECT * FROM shared ORDER BY rowid').fetchall()]
+        inbox = db.execute('SELECT * FROM "in""box" ORDER BY id').fetchall()
+        tables = dict(page=inbox, key=inbox,
+                      pair=db.execute('SELECT * FROM shared ORDER BY rowid').fetchall(),
+                      day=db.execute('SELECT * FROM notes ORDER BY rowid').fetchall())
     before = path.read_bytes()
     corpus = CASES + [native for native, _ in DIFFERENCES]
     data = json.dumps([request for request, _ in corpus])
@@ -116,11 +131,11 @@ def compare(root, binary):
         assert path.read_bytes() == before
         check(json.loads(raw), tables, env is None)
     outcomes = [v for _, v in CASES]
-    assert len(outcomes) == 23 and outcomes.count([]) == 4
+    assert len(outcomes) == 25 and outcomes.count([]) == 4
     assert outcomes.count('empty') == 2 and outcomes.count('column') == 4
-    assert len(DIFFERENCES) == 4
-    print('23 projections matched Remix 3.5.0, including four misses or empty pages and six refusals.')
-    print('Four differences checked separately for source names, aliases and sort order.')
+    assert len(DIFFERENCES) == 6
+    print('25 projections matched Remix 3.5.0, including four misses or empty pages and six refusals.')
+    print('Six differences checked separately for source names, aliases, sort order and scalar nulls.')
 
 
 def build(root):

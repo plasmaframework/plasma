@@ -39,10 +39,31 @@ priv fn hot_source() -> str {
   // newly added members, so each reachable module is visited at most once.
   const versioned = new Set()
   const retained = new Map()
-  function reach(paths, edges) {
+  function reach(paths, edges, boundaries) {
     const seen = new Set(paths)
-    for (const path of seen) for (const next of edges.get(path) || []) seen.add(next)
+    for (const path of seen) {
+      if (boundaries?.has(path)) continue
+      for (const next of edges.get(path) || []) seen.add(next)
+    }
     return seen
+  }
+  function needsReload(changes, parents, children, claimed) {
+    const paths = changes.filter(file => file.digest).map(file => file.path)
+    if (!paths.length) return false
+    const covered = reach(claimed, children)
+    if (paths.some(path => !covered.has(path))) return true
+    // One accepting component cannot update a separate module script that
+    // imports the same helper. Stop at each accepting boundary and check only
+    // actual document entries. Some registered importers may never load.
+    const scripts = document.querySelectorAll('script[src][type="module" i]')
+    if (!scripts.length) return false
+    const exposed = reach(paths, parents, claimed)
+    for (const script of scripts) {
+      let url
+      try { url = new URL(script.src) } catch { continue }
+      if (url.origin === location.origin && exposed.has(url.pathname) && !claimed.has(url.pathname)) return true
+    }
+    return false
   }
   function modules(changes, next, stamp, accept) {
     const parents = new Map(), children = new Map()
@@ -79,8 +100,7 @@ priv fn hot_source() -> str {
       } }
       window.dispatchEvent(new CustomEvent('plasma:hot', { detail }))
     }
-    const covered = reach(claimed, children)
-    if (changes.some(file => file.digest && !covered.has(file.path))) reload = true
+    if (needsReload(changes, parents, children, claimed)) reload = true
     return children
   }
   async function update(next) {

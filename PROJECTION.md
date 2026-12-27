@@ -51,7 +51,7 @@ After [building the CLI and installing the comparison packages](CONTRIBUTING.md)
 
 The cap applies only to explicit Plasma projections. These checks cover one table, literal columns and aliases. For joins, expressions or aggregates, use [bound SQL](PACKAGES.md#statement-results).
 
-The comparison records four differences separately.
+The comparison records six differences separately.
 
 | Request | Plasma | Locked Remix SQLite driver |
 | --- | --- | --- |
@@ -59,5 +59,7 @@ The comparison records four differences separately.
 | Select `ID` when the declared name is `id` | Requires the exact spelling | Returns the value under `ID` |
 | Give `id` an empty alias | Rejects the alias | Returns an empty property name |
 | Rename the title to `id` and sort by `id` | Sorts by the source key | Sorts by the aliased title |
+| Pass a scalar null for a nullable single key with a matching NULL row | Returns no row | `query.select(...).find(null)` returns that row |
+| Pass a scalar null for a composite key | Returns no row | `query.select(...).find(null)` requires a key object and throws |
 
-Prefer aliases that do not shadow sort keys.
+Prefer aliases that do not shadow sort keys. Plasma treats a scalar null as a miss with or without a projection, as Remix `db.find` does. To search for SQL NULL, supply a [named key](LOOKUP.md) such as `.Named([("day", .Null)])`.

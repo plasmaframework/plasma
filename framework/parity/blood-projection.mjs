@@ -27,6 +27,10 @@ const shared = table({
   name: 'shared', columns: { day: c.text(), team: c.integer(), entry: c.text() },
   primaryKey: ['team', 'day'],
 })
+const notes = table({
+  name: 'notes', columns: { day: c.text(), body: c.text() }, primaryKey: 'day',
+})
+const sources = { page: inbox, key: inbox, pair: shared, day: notes }
 
 function cells(row) {
   return Object.entries(row).map(([name, value]) => ({
@@ -40,10 +44,10 @@ function cells(row) {
 
 const answers = []
 try {
-  for (const { mode, fields, aliases, id, day, limit, offset } of JSON.parse(process.argv[2])) {
-    assert.ok(['page', 'key', 'pair'].includes(mode))
+  for (const { mode, fields, aliases, id, day, named, limit, offset } of JSON.parse(process.argv[2])) {
+    assert.ok(Object.hasOwn(sources, mode))
     try {
-      let query = db.query(mode === 'pair' ? shared : inbox)
+      let query = db.query(sources[mode])
       if (fields) {
         query = aliases
           ? query.select(Object.fromEntries(fields.map(f => [f.name, f.source])))
@@ -54,13 +58,15 @@ try {
         rows = await query.where({ opened: null }).orderBy('rank"by', 'desc')
           .orderBy('id').limit(limit).offset(offset).all()
       } else {
-        const row = await query.find(mode === 'pair' ? { day, team: id } : id)
+        let key = mode === 'key' ? id : day
+        if (named) key = mode === 'pair' ? { day, team: id } : { day }
+        const row = await query.find(key)
         rows = row === null ? [] : [row]
       }
       answers.push({ error: null, rows: rows.map(cells) })
     } catch (error) {
       const reason = error.cause?.message ?? error.message
-      assert.match(reason, /no such column|syntax error/i)
+      assert.match(reason, /no such column|syntax error|Composite primary keys require an object value/i)
       answers.push({ error: reason, rows: null })
     }
   }

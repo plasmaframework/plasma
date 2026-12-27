@@ -136,13 +136,54 @@ def normalise(result, action, stamps):
     rows = result if action == 'status' else result['applied'] + result['reverted']
     for row in rows:
         if action == 'status' and row['status'] != 'pending':
-            stamp = row.pop('appliedAt')
-            stamps[row['id']] = datetime.fromisoformat(stamp).replace(tzinfo=UTC)
+            stamp = datetime.fromisoformat(row.pop('appliedAt'))
+            stamps[row['id']] = stamp.astimezone(UTC) if stamp.tzinfo else stamp.replace(tzinfo=UTC)
         else:
             # Native Option.None encodes as null. JavaScript omits the field.
             for key in ['appliedAt', 'batch', 'checksum']:
                 assert row.pop(key, None) is None
     return result
+
+
+def check_timezones(root, reference, native):
+    # Use the same journal for all four status reads. Pin both seasons away
+    # from clock changes so the expected instants do not depend on today's date.
+    folder = root / 'timezones'
+    folder.mkdir()
+    (folder / '.migration-test').touch()
+    path = folder / 'fixture.sqlite'
+    samples = [
+        (CREATE, '2026-01-15 00:30:00', '2026-01-14T13:30:00.000Z'),
+        (INSERT, '2026-07-15 00:30:00', '2026-07-14T14:30:00.000Z'),
+    ]
+
+    def run(peer, action, zone):
+        command, env = peer
+        data = json.dumps(dict(entries=[entry for entry, _, _ in samples], action=action,
+                               journal=DEFAULT, dry=False, to=None, step=None))
+        return json.loads(subprocess.check_output([*command, data], cwd=folder, timeout=20,
+                                                  env=dict(env, TZ=zone)))
+
+    result = run(native, 'up', 'UTC')
+    assert result['sql'] == [entry['up'] for entry, _, _ in samples]
+    with closing(sqlite3.connect(path)) as db:
+        for entry, stamp, _ in samples:
+            changed = db.execute('UPDATE data_table_migrations SET applied_at=? WHERE id=?',
+                                 (stamp, entry['id']))
+            assert changed.rowcount == 1
+        db.commit()
+    before = path.read_bytes()
+    for zone in ['UTC', 'Australia/Sydney']:
+        for peer, converts_dates in [(native, False), (reference, True)]:
+            rows = run(peer, 'status', zone)
+            assert path.read_bytes() == before
+            for row, (entry, stamp, sydney) in zip(rows, samples, strict=True):
+                expected = stamp
+                if converts_dates:
+                    expected = sydney if zone == 'Australia/Sydney' else stamp.replace(' ', 'T') + '.000Z'
+                assert row == dict(id=entry['id'], name=entry['name'], status='applied', batch=1,
+                                   checksum=sha256(entry['up'].encode()).hexdigest(), appliedAt=expected), (zone, row)
+    print('Four status reads checked UTC and Sydney time in January and July on one unchanged journal.')
 
 
 def compare(root, binary):
@@ -182,6 +223,7 @@ def compare(root, binary):
     cases(call)
     assert (count, failures) == (50, 12), (count, failures)
     print(f'{count} migration calls with {failures} refusals, including shared-file handovers')
+    check_timezones(root, *peers)
 
 
 def build(folder):

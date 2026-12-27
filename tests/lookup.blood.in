@@ -2,7 +2,7 @@
 namespace app
 
 @derive(std.Json)
-struct Field { name: str, text: Option<str>, number: Option<i64> }
+struct Field { name: str, text: Option<str>, number: Option<i64>, blob: Option<Vec<u8>> }
 
 @derive(std.Json)
 struct Probe { named: bool, fields: Vec<Field> }
@@ -16,6 +16,7 @@ struct Answer { row: Option<Vec<Field>>, error: Option<str> }
 fn input(field: Field) -> plasma.sqlite.Value {
     if field.text is .Some(text) { return .Text(text.clone()) }
     if field.number is .Some(n) { return .Int(n) }
+    if field.blob is .Some(bytes) { return .Blob(bytes.clone()) }
     .Null
 }
 
@@ -46,8 +47,10 @@ fn probe_all(mut db: plasma.sqlite.Database, batches: [Batch])
                 let fields: Vec<Field> = []
                 for i in 0..row.columns.len() {
                     let value = row.values[i]
-                    if value is .Real | .Blob { return .Err("Unexpected storage class") }
-                    fields.push(Field { name: row.columns[i].clone(), text: value.as_str(), number: value.as_i64() })
+                    if value is .Real { return .Err("Unexpected storage class") }
+                    let blob: Option<Vec<u8>> = if value is .Blob(bytes) { .Some(bytes.clone()) } else { .None }
+                    fields.push(Field { name: row.columns[i].clone(), text: value.as_str(),
+                                        number: value.as_i64(), blob: move blob })
                 }
                 values = .Some(move fields)
             }
