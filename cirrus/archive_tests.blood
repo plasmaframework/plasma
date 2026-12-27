@@ -149,3 +149,57 @@ END;
         assert expect_archive(archive.change(FIRST, .Some("retry"), 0))?.get("version")?.as_i64() == .Some(1)
     }
 }
+
+// Compare the in-memory projection with the original parameterised aggregate.
+priv const SUMMARY: str = """
+SELECT count(*) AS count, min(low) AS low, max(high) AS high,
+       round(avg(high),1) AS avgHigh, round(sum(rain),1) AS rain, sum(rain>=1) AS wet
+FROM weather WHERE day BETWEEN ? AND ?
+"""
+
+test "history windows preserve SQL bounds, rounding and wet day counts after corrections" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,-3,-1.25,0.99")?))?
+        let _ = {
+            let initial = expect_archive(open_archive("/history.sqlite", "/history.gz"))?
+            defer Archive.close(move initial)
+            let _ = expect_archive(initial.db.execute(
+                "UPDATE weather SET low=-4,high=1.25,rain=1.25 WHERE day=?",
+                [.Text("2024-02-29")],
+            ))?
+        }
+        let a = expect_archive(open_archive("/history.sqlite", "/missing.gz"))?
+        defer Archive.close(move a)
+        for (start, end) in [
+            (FIRST, FIRST), (FIRST, "2006-01-02"), ("2006-01-02", "2006-01-02"),
+            ("2006-01-02", "2018-11-23"), ("2024-02-28", "2024-03-01"),
+            ("2024-02-29", "2024-02-29"), ("2024-02-29", LAST), (LAST, LAST), (FIRST, LAST)
+        ] {
+            let (actual, record) = expect_archive(a.history(start, end, LAST))?
+            let sql = expect_archive(one(mut a.db, SUMMARY, [.Text(start.clone()), .Text(end.clone())]))?
+            assert actual == sql
+            assert record.get("day")? == .Str(LAST)
+        }
+        for bad in ["2005-12-31", "2026-01-01", "2025-02-29", "2020-02", "2020-02-22T00:00"] {
+            assert a.history(bad, LAST, FIRST).is_err()
+            assert a.history(FIRST, bad, FIRST).is_err()
+            assert a.history(FIRST, LAST, bad).is_err()
+        }
+        let _ = expect_archive(a.change(FIRST, .Some("warm"), 0))?
+        let (_, edited) = expect_archive(a.history(LAST, LAST, FIRST))?
+        assert edited.get("body")? == .Str("warm")
+        assert edited.get("version")?.as_i64() == .Some(1)
+    }
+}
+
+test "an invalid observation in an existing archive fails before serving" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
+        let _ = {
+            let a = expect_archive(open_archive("/invalid.sqlite", "/history.gz"))?
+            defer Archive.close(move a)
+            let _ = expect_archive(a.db.execute("UPDATE weather SET high=90 WHERE day=?", [.Text(FIRST)]))?
+        }
+        assert expect_open_error("/invalid.sqlite") == "Invalid observation on 2006-01-01"
+    }
+}

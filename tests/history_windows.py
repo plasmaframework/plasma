@@ -1,0 +1,123 @@
+"""Check native Cirrus against the locked Remix app on disposable weather archives."""
+
+import argparse
+import json
+import random
+import shutil
+import sqlite3
+from contextlib import closing, contextmanager
+from datetime import timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from observations import DAYS, END, START, seed
+from responses import main_fragment
+from server import serve
+from weather import BLOOD, PARITY, client
+
+
+@contextmanager
+def pair(binary, node, native_db, remix_db):
+    with (
+        serve(BLOOD, binary, database=native_db) as native,
+        serve(PARITY, node, name='Remix', args=['server.mjs'], database=remix_db) as remix,
+    ):
+        yield client(native), client(remix)
+
+
+def compare(native, remix, params):
+    path = '/api/weather?' + params
+    actual, expected = native(path), remix(path)
+    assert actual == expected, (params, actual['history'], expected['history'])
+    path = '/?' + params
+    html, reference = native(path, raw=True), remix(path, raw=True)
+    assert main_fragment(html) == main_fragment(reference), params
+    return actual
+
+
+def windows():
+    # A selection is independent of the day opened in the editor.
+    for start, end, day in (
+        (START, START, END),
+        (END, END, START),
+        (START, END, START),
+        ('2024-02-28', '2024-03-01', '2024-02-29'),
+        ('2024-02-29', '2024-02-29', '2024-02-29'),
+        ('2016-02-29', '2024-02-29', '2016-02-29'),
+        (START, START + timedelta(days=1), START),
+        (END - timedelta(days=1), END, END),
+    ):
+        yield f'places=perth,sydney&from={start}&to={end}&day={day}'
+    rng = random.Random(3524)
+    for _ in range(64):
+        offset = rng.randrange(DAYS)
+        start = START + timedelta(days=offset)
+        end = start + timedelta(days=rng.randrange(DAYS - offset))
+        day = START + timedelta(days=rng.randrange(DAYS))
+        yield f'places=canberra,perth,brisbane,melbourne&from={start}&to={end}&day={day}'
+    for invalid in (
+        'from=2005-12-31', 'to=2026-01-01', 'from=2024-03-01&to=2024-02-29',
+        'day=2023-02-29', 'day=2024-02-29T12:00', 'day=', 'places=unknown',
+        'places=sydney,sydney', 'places=perth,melbourne,canberra,sydney,brisbane',
+    ):
+        yield invalid
+
+
+def check(binary):
+    for name, version in [('remix', '3.5.0'), ('@remix-run/ui', '0.16.0')]:
+        package = PARITY / 'node_modules' / name / 'package.json'
+        assert json.loads(package.read_text())['version'] == version, package
+    node = shutil.which('node')
+    if not node:
+        raise RuntimeError('The optional Remix comparison needs Node 24')
+    cases = list(windows())
+    with TemporaryDirectory(prefix='cirrus-windows-') as tmp:
+        paths = [Path(tmp) / f'{app}.sqlite' for app in ('native', 'remix')]
+        for path in paths:
+            seed(path)
+        with pair(binary, node, *paths) as (native, remix):
+            for params in cases:
+                compare(native, remix, params)
+            params = f'from={END}&to={END}&day={START}'
+            note = {'day': str(START), 'body': 'Rain "☁"\n</textarea> & @@cards@@', 'version': 0}
+            for status in (200, 409):
+                assert native('/api/notes', status, 'POST', note) == remix(
+                    '/api/notes', status, 'POST', note
+                )
+                record = compare(native, remix, params)['record']
+                assert record['body'] == note['body'] and record['version'] == 1
+
+        # Reopen after correcting observations on disk. Exercise both signs of
+        # an exact half-tenth, the wet-day threshold and a cancelling pair.
+        for path in paths:
+            with closing(sqlite3.connect(path)) as db, db:
+                db.executemany(
+                    'UPDATE weather SET low=?,high=?,rain=? WHERE day=?',
+                    [
+                        (-3, -1.25, 0.99, str(START)),
+                        (-1, 1.25, 1.0, str(START + timedelta(days=1))),
+                        (0, 25.25, 1.25, '2024-02-29'),
+                        (-5, -1.35, 1.01, str(END)),
+                    ],
+                )
+        with pair(binary, node, *paths) as (native, remix):
+            for params in cases:
+                compare(native, remix, params)
+            params = f'from={START}&to={START + timedelta(days=1)}&day={START}'
+            page = compare(native, remix, params)
+            assert page['history']['wet'] == 1 and page['history']['avgHigh'] == 0
+            assert page['record']['version'] == 1
+            note['version'] = 1
+            assert native('/api/notes', 200, 'DELETE', note) == remix(
+                '/api/notes', 200, 'DELETE', note
+            )
+            assert compare(native, remix, params)['record']['body'] == ''
+    print(f'Matched {2 * len(cases) + 4} JSON models and HTML main elements across two archive opens')
+
+
+if __name__ == '__main__':
+    if not __debug__:
+        raise RuntimeError('Run without -O')
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--binary', type=Path, default=BLOOD / 'bin/weather')
+    check(parser.parse_args().binary.resolve(strict=True))

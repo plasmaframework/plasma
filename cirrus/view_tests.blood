@@ -112,3 +112,57 @@ test "history gains a safely escaped editor when a revision is present" {
         }
     }
 }
+
+priv fn projection_model(places: std.json.Value, f: Forecasts) -> std.json.Value {
+    let out = std.json.object()
+    out.push("cities", f.cities)
+    out.push("places", places)
+    out.push("error", .Str("☁ </textarea> & @@cards@@\n\"quoted\""))
+    std.json.ObjectBuilder.finish(move out)
+}
+
+test "prepared forecasts preserve order, live refresh, fallback and escaping" {
+    provide { std.sys.SystemFs, std.sys.Clock.Test } {
+        let .Ok(f) = Forecasts.load(false) else { assert false; return }
+        defer Forecasts.close(move f)
+        let .Ok(original) = cirrus.cards.Templates.load() else { assert false; return }
+        let .Ok(prepared) = cirrus.cards.Templates.load() else { assert false; return }
+        prepared.prepare(f)
+        assert prepared.prepared()
+        let ids: Vec<str> = ["melbourne", "sydney"]
+        provide { plasma.client.Fake } {
+            plasma.client.Stub.on(.Get, f.forecasts[1].url, 503, "{}")
+            let changed = f.forecasts[0].saved.encode().replace("22.5", "18.7")
+            plasma.client.Stub.on(.Get, f.forecasts[0].url, 200, changed)
+            let full = projection_model(f.places(ids), f)
+            let compact = projection_model(f.places(ids, true), f)
+            assert compact.get("places")?.at(0)? == .Str("melbourne")
+            assert compact.get("places")?.at(1)?.get("source")? == .Str("live")
+            assert prepared.json(compact).body == plasma.json(full).body
+            let .Ok(html) = prepared.render(compact) else { assert false; return }
+            assert original.render(full) == .Ok(html.clone())
+            assert html.contains("Open-Meteo forecast") && html.contains("Live data unavailable")
+            assert html.contains("<strong>19°</strong>")
+            assert plasma.client.Stub.request_count() == 2
+
+            let invalid = projection_model(std.json.Value.parse("[\"missing\"]")?, f)
+            assert prepared.render(invalid).is_err()
+            assert prepared.json(invalid).status == 500
+            assert original.render(compact).is_err()
+        }
+
+        // A fresh reply and a timeout swap which city uses the prepared view.
+        std.sys.Clock.Test.advance(std.time.seconds(601))
+        provide { plasma.client.Fake } {
+            plasma.client.Stub.timeout(.Get, f.forecasts[0].url)
+            plasma.client.Stub.on(.Get, f.forecasts[1].url, 200, f.forecasts[1].saved.encode())
+            let compact = projection_model(f.places(ids, true), f)
+            let full = projection_model(f.places(ids), f)
+            assert compact.get("places")?.at(0)?.get("source")? == .Str("live")
+            assert compact.get("places")?.at(1)? == .Str("sydney")
+            assert prepared.json(compact).body == plasma.json(full).body
+            assert prepared.render(compact) == original.render(full)
+            assert plasma.client.Stub.request_count() == 2
+        }
+    }
+}

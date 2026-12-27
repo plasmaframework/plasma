@@ -328,7 +328,7 @@ priv fn page(template: str, move fields: plasma.HtmlFields, model: std.json.Valu
     fields.render(template)
 }
 
-priv fn render_page(shell: str, template: str, model: std.json.Value) -> Result<str, str> {
+priv fn render_page(templates: Templates, model: std.json.Value) -> Result<str, str> {
     let cities = field(model, "cities")?
     let places = field(model, "places")?
     if !cities.is_array() || !places.is_array() || places.len() == 0 || places.len() > 4 {
@@ -337,14 +337,20 @@ priv fn render_page(shell: str, template: str, model: std.json.Value) -> Result<
     let multiple = places.len() > 1
     let ids: str = ""
     let cards = std.text.with_capacity(places.len() * 9000)
-    let first = text(item_at(places, 0)?, "id")?
+    let first: str = ""
     for i in 0..places.len() {
         let place = item_at(places, i)?
-        let id = text(place, "id")?
-        let city = lookup_city(cities, id)?
-        if i > 0 { ids.push(",") }
+        let id = if place.as_str() is .Some(key) {
+            let .Some(saved) = templates.snapshots.get_view_str(key) else { return .Err("Unknown saved forecast") }
+            cards.push(saved.html)
+            key.clone()
+        } else {
+            let id = text(place, "id")?
+            cards.push(card(templates.place, place, lookup_city(cities, id)?)?)
+            id
+        }
+        if i > 0 { ids.push(",") } else { first = id.clone() }
         ids.push(id)
-        cards.push(card(template, place, city)?)
     }
     let warning = if model.get_view("error") is .Some(message) && message.as_str_view() is .Some(s) {
         "<p role=\"alert\">${plasma.escape_html(s.to_owned())}</p>"
@@ -357,15 +363,74 @@ priv fn render_page(shell: str, template: str, model: std.json.Value) -> Result<
     fields.text("mode", if multiple { "multi" } else { "single" })
     fields.trusted("warning", move warning)
     fields.trusted("cards", move cards)
-    fields.trusted("cities", choices(cities)?)
-    page(shell, move fields, model)
+    fields.trusted("cities", if templates.prepared() { templates.choices.clone() } else { choices(cities)? })
+    page(templates.shell, move fields, model)
 }
+
+priv struct Snapshot { html: str, json: str }
 
 /// Load once when starting the server. During development reload both
 /// templates together so every card in a response uses the same revision.
 pub struct Templates {
     priv shell: str,
-    priv place: str
+    priv place: str,
+    priv choices: str = "",
+    priv cities: str = "",
+    priv snapshots: Map<str, Snapshot> = Map.new(),
+}
+
+// A production Weather owns one matching catalogue, snapshot set and pair of
+// templates for its lifetime. Never retain a live forecast or journal entry.
+fn Templates.prepare(mut templates: Templates, forecasts: cirrus.Forecasts) {
+    templates.snapshots = Map.new()
+    let .Ok(options) = choices(forecasts.cities) else { return }
+    let snapshots: Map<str, Snapshot> = Map.new()
+    for i in 0..forecasts.forecasts.len() {
+        let .Some(city) = forecasts.cities.at_view(i) else { return }
+        let .Ok(id) = text(city, "id") else { return }
+        let place = forecasts.snapshot(i, id)
+        let .Ok(html) = card(templates.place, place, city) else { return }
+        snapshots.insert(move id, Snapshot { html, json: place.encode() })
+    }
+    templates.snapshots = move snapshots
+    templates.choices = options.clone()
+    templates.cities = forecasts.cities.encode()
+}
+
+fn Templates.prepared(templates: Templates) -> bool {
+    !templates.snapshots.is_empty()
+}
+
+// Each variable fragment is a complete value from the standard JSON encoder.
+// Copy those bytes directly so large saved series need no repeated parsing.
+fn Templates.json(templates: Templates, model: std.json.Value) -> plasma.Response {
+    if !templates.prepared() { return plasma.json(model) }
+    let .Object { keys, values } = model else { return plasma.error(500, "Invalid weather model") }
+    let out = std.bytes.Bytes.with_capacity(4096)
+    out.push_str("{")
+    for i in 0..keys.len() {
+        if i > 0 { out.push_str(",") }
+        let key = keys.get(i)
+        out.push_str(std.json.encode(key))
+        out.push_str(":")
+        if key == "cities" {
+            out.push_str(templates.cities)
+        } else if key == "places" {
+            let places = values.get(i)
+            out.push_str("[")
+            for j in 0..places.len() {
+                if j > 0 { out.push_str(",") }
+                let .Some(place) = places.at_view(j) else { return plasma.error(500, "Invalid forecast") }
+                if place.as_str_view() is .Some(id) {
+                    let .Some(saved) = templates.snapshots.get_view_str(id) else { return plasma.error(500, "Unknown saved forecast") }
+                    out.push_str(saved.json)
+                } else { out.push_str(place.encode()) }
+            }
+            out.push_str("]")
+        } else { out.push_str(values.get(i).encode()) }
+    }
+    out.push_str("}")
+    plasma.bytes(std.bytes.Bytes.into_vec(move out), "application/json")
 }
 
 priv fn load_template(path: str) -> Result<str, str> needs { std.sys.Fs } {
@@ -378,13 +443,13 @@ priv fn load_template(path: str) -> Result<str, str> needs { std.sys.Fs } {
 pub fn Templates.load() -> Result<Templates, str> needs { std.sys.Fs } {
     .Ok(Templates {
         shell: load_template("shared/shell.html")?,
-        place: load_template("shared/place.html")?
+        place: load_template("shared/place.html")?,
     })
 }
 
 /// Render the same model returned by /api/weather directly into the first response.
 pub fn Templates.render(templates: Templates, model: std.json.Value) -> Result<str, str> {
-    let content = render_page(templates.shell, templates.place, model)?
+    let content = render_page(templates, model)?
     let out = std.text.with_capacity(content.len + 300)
     out.push("<!DOCTYPE html><html lang=\"en-AU\"><head><meta charset=\"utf-8\">")
     out.push("<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">")

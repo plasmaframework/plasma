@@ -25,12 +25,6 @@ CREATE TABLE notes (
 );
 """
 
-priv const SUMMARY: str = """
-SELECT count(*) AS count, min(low) AS low, max(high) AS high,
-       round(avg(high),1) AS avgHigh, round(sum(rain),1) AS rain, sum(rain>=1) AS wet
-FROM weather WHERE day BETWEEN ? AND ?
-"""
-
 priv const RECORD: str = """
 SELECT w.day AS day, w.low AS low, w.high AS high, w.rain AS rain, coalesce(n.body,'') AS body,
        CASE WHEN n.body<>'' THEN n.version ELSE 0 END AS version
@@ -46,11 +40,21 @@ priv const EDIT_NOTE: str = "UPDATE notes SET body=?,version=version+1 WHERE day
 // never give a stale editor the right to overwrite the replacement.
 priv const DELETE_NOTE: str = "UPDATE notes SET body='' WHERE day=? AND version=? AND body<>''"
 
-pub linear struct Archive { db: plasma.sqlite.Database }
+// Weather observations are a read-only dataset. Keep one chronological copy
+// per archive and refresh it on reopen. Journal entries always come from SQLite.
+@derive(Copy)
+priv struct Observation { low: f64, high: f64, rain: f64 }
+priv struct Observations { first: i64, days: Vec<Observation> }
+
+pub linear struct Archive { db: plasma.sqlite.Database, observations: Observations }
 
 pub fn Archive.close(move archive: Archive) needs { std.sys.Fs } {
-    let Archive { db } = move archive
+    let Archive { db, .. } = move archive
     plasma.sqlite.Database.close(move db)
+}
+
+priv fn valid_observation(low: f64, high: f64, rain: f64) -> bool {
+    -100.0 <= low && low <= high && high <= 70.0 && rain >= 0.0 && std.f64.is_finite(rain)
 }
 
 // Import the four unquoted columns of the supplied gzip snapshot. A malformed
@@ -75,7 +79,7 @@ priv fn seed(mut db: plasma.sqlite.Database, data_path: str) -> Result<(), str> 
         let low = std.num.parse_f64(cols[1]) catch { _ => return .Err("Invalid low on $expected") }
         let high = std.num.parse_f64(cols[2]) catch { _ => return .Err("Invalid high on $expected") }
         let rain = std.num.parse_f64(cols[3]) catch { _ => return .Err("Invalid rain on $expected") }
-        if !(-100.0 <= low && low <= high && high <= 70.0 && rain >= 0.0 && std.f64.is_finite(rain)) {
+        if !valid_observation(low, high, rain) {
             return .Err("Invalid observation on $expected")
         }
         let _ = db.execute(
@@ -86,7 +90,7 @@ priv fn seed(mut db: plasma.sqlite.Database, data_path: str) -> Result<(), str> 
     .Ok(())
 }
 
-priv fn initialise(mut db: plasma.sqlite.Database, data_path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+priv fn initialise(mut db: plasma.sqlite.Database, data_path: str) -> Result<Observations, str> needs { std.sys.Fs, std.sys.Clock } {
     let tables = db.query("SELECT name FROM sqlite_schema WHERE type='table'", [])?
     if tables.is_empty() {
         let _ = db.execute(WEATHER_TABLE, [])?
@@ -95,24 +99,31 @@ priv fn initialise(mut db: plasma.sqlite.Database, data_path: str) -> Result<(),
         seed(mut db, data_path)?
     }
     // An existing, partial archive should never be overwritten or topped up.
-    let days = db.query("SELECT day FROM weather ORDER BY day", [])?
-    if days.len() != DAY_COUNT { return .Err("Expected 7,305 Sydney days") }
+    let .Some(size) = db.one("SELECT count(*) FROM weather", [])? else { return .Err("Missing weather history") }
+    if size.values[0].as_i64() != .Some(DAY_COUNT.to_i64()) { return .Err("Expected 7,305 Sydney days") }
+    let rows = db.query("SELECT day,low,high,rain FROM weather ORDER BY day", [])?
+    let days: Vec<Observation> = Vec.with_capacity(DAY_COUNT)
     let start = std.time.parse_date(FIRST) catch { _ => return .Err("Invalid date range") }
-    for i in 0..DAY_COUNT {
+    for i in 0..rows.len() {
         let expected = std.time.format_date(std.time.add_days(start, i.to_i64()))
-        if days[i].values[0].as_str() != .Some(expected) {
-            return .Err("Weather archive contains a gap")
-        }
+        let values = rows[i].values
+        if values[0].as_str() != .Some(expected.clone()) { return .Err("Weather archive contains a gap") }
+        let low = values[1].as_f64() ?? { return .Err("Invalid low on $expected") }
+        let high = values[2].as_f64() ?? { return .Err("Invalid high on $expected") }
+        let rain = values[3].as_f64() ?? { return .Err("Invalid rain on $expected") }
+        if !valid_observation(low, high, rain) { return .Err("Invalid observation on $expected") }
+        days.push(Observation { low, high, rain })
     }
     // Check the joined notes table before the first request.
     let _ = one(mut db, RECORD, [.Text(LAST)])?
-    .Ok(())
+    .Ok(Observations { first: std.time.days_from_civil(start), days })
 }
 
-priv fn configure_archive(mut db: plasma.sqlite.Database, data_path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
-    db.transaction_immediate() { mut tx => initialise(mut tx, data_path) }?
+priv fn configure_archive(mut db: plasma.sqlite.Database, data_path: str) -> Result<Observations, str> needs { std.sys.Fs, std.sys.Clock } {
+    let data = db.transaction_immediate() { mut tx => initialise(mut tx, data_path) }?
     // A persistent journal-mode change is safe only after checking the schema.
-    db.enable_wal()
+    db.enable_wal()?
+    .Ok(data)
 }
 
 pub fn open_archive(path: str, data_path: str) -> Result<Archive, str> needs { std.sys.Fs, std.sys.Clock } {
@@ -120,11 +131,13 @@ pub fn open_archive(path: str, data_path: str) -> Result<Archive, str> needs { s
         return .Err("Choose a private SQLite file for the weather archive")
     }
     let db = plasma.sqlite.Database.open_with(path, plasma.sqlite.Options { foreign_keys: true })?
-    if configure_archive(mut db, data_path) is .Err(message) {
-        plasma.sqlite.Database.close(move db)
-        return .Err(message.clone())
+    match configure_archive(mut db, data_path) {
+        .Ok(observations) => .Ok(Archive { db: move db, observations })
+        .Err(message) => {
+            plasma.sqlite.Database.close(move db)
+            .Err(message)
+        }
     }
-    .Ok(Archive { db: move db })
 }
 
 priv fn one(
@@ -146,14 +159,69 @@ priv fn one(
     .Ok(std.json.ObjectBuilder.finish(move obj))
 }
 
+// Preserve the native SQLite aggregate's compensated addition order and
+// decimal rounding, including half-tenths in means and very small rain totals.
+@derive(Copy)
+priv struct Total { sum: f64 = 0.0, correction: f64 = 0.0 }
+
+priv fn Total.add(mut total: Total, n: f64) {
+    let next = total.sum + n
+    if std.f64.abs(total.sum) > std.f64.abs(n) {
+        total.correction += (total.sum - next) + n
+    } else {
+        total.correction += (n - next) + total.sum
+    }
+    total.sum = next
+}
+
+priv fn Total.rounded(total: Total, divisor: f64) -> Result<std.json.Value, str> {
+    let decimal = std.text.fmt_f64_fixed((total.sum + total.correction) / divisor, 1)
+    let number = std.num.parse_f64(decimal) catch { _ => return .Err("Invalid weather total") }
+    .Ok(std.json.Value.from_f64(number))
+}
+
+priv fn Observations.index(data: Observations, day: str) -> Result<u64, str> {
+    let date = std.time.parse_date(day) catch { _ => return .Err("Invalid date range") }
+    let index = std.time.days_from_civil(date) - data.first
+    if index < 0 || index.to_u64() >= data.days.len() { return .Err("Invalid date range") }
+    .Ok(index.to_u64())
+}
+
+priv fn Observations.summary(data: Observations, from: str, to: str) -> Result<std.json.Value, str> {
+    let first = data.index(from)?
+    let last = data.index(to)?
+    if last < first { return .Err("Invalid date range") }
+    let count = last - first + 1
+    let low = data.days[first].low
+    let high = data.days[first].high
+    let wet: i64 = 0
+    let highs = Total {}
+    let rain = Total {}
+    for i in first..(last + 1) {
+        let day = data.days[i]
+        if day.low < low { low = day.low }
+        if day.high > high { high = day.high }
+        if day.rain >= 1.0 { wet += 1 }
+        highs.add(day.high)
+        rain.add(day.rain)
+    }
+    let out = std.json.object()
+    out.push("count", std.json.Value.from_i64(count.to_i64()))
+    out.push("low", std.json.Value.from_f64(low))
+    out.push("high", std.json.Value.from_f64(high))
+    out.push("avgHigh", highs.rounded(count.to_f64())?)
+    out.push("rain", rain.rounded(1.0)?)
+    out.push("wet", std.json.Value.from_i64(wet))
+    .Ok(std.json.ObjectBuilder.finish(move out))
+}
+
 pub fn Archive.history(
     mut archive: Archive,
     from: str,
     to: str,
     day: str,
 ) -> Result<(std.json.Value, std.json.Value), str> needs { std.sys.Fs, std.sys.Clock } {
-    if !valid_day(from) || !valid_day(to) || from > to { return .Err("Invalid date range") }
-    let summary = one(mut archive.db, SUMMARY, [.Text(from.clone()), .Text(to.clone())])?
+    let summary = archive.observations.summary(from, to)?
     let record = archive.read(day)?
     .Ok((summary, record))
 }

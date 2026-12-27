@@ -24,7 +24,7 @@ fn page(state: Weather, req: plasma.Request, editor: bool, cancelled: || -> bool
         return plasma.error(500, "Cannot read weather history")
     }
     model.push("cities", state.forecasts.cities)
-    model.push("places", state.forecasts.places(ids))
+    model.push("places", state.forecasts.places(ids, state.templates.prepared()))
     if cancelled() { return plasma.text("Cancelled", 503) }
     model.push("from", .Str(from))
     model.push("to", .Str(to))

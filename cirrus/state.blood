@@ -13,6 +13,7 @@ fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.s
     let dev = std.sys.Env.var("PLASMA_DEV") == .Some("1")
     let templates = cirrus.cards.Templates.load()?
     let forecasts = Forecasts.load(offline)?
+    if !dev { templates.prepare(forecasts) }
     let archive = match open_archive(path, "data/history.csv.gz") {
         .Ok(a) => move a,
         .Err(e) => {

@@ -62,6 +62,8 @@ Open a file or `:memory:` with `plasma.sqlite.Database.open`. The connection has
 
 Use `open_with` to pass `plasma.sqlite.Options`. The defaults are a 5,000 ms busy timeout, foreign keys off and full synchronisation. Enable foreign keys on every connection that needs them. `enable_wal()` explicitly changes a file’s journal mode. Cirrus [checks the schema first](cirrus/archive.blood).
 
+Cirrus loads its 7,305 historical observations once per open archive. Restart after correcting that dataset. Journal reads and writes still use SQLite on every request. In production, the application also prepares the saved forecast cards and their JSON once per catalogue. Live forecasts follow the provider cache, and development reloads the templates.
+
 | Method | Result on success |
 | --- | --- |
 | `execute(sql, params)` | Number of rows directly changed |

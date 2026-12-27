@@ -16,7 +16,7 @@ fn page_routes() -> plasma.Router {
 
 fn show_page(req: plasma.Request, model: std.json.Value, templates: cirrus.cards.Templates, dev: bool)
     -> plasma.Response needs { std.sys.Fs } {
-    if req.route == "weather" { return plasma.json(model) }
+    if req.route == "weather" { return templates.json(model) }
     // Re-read both templates once per development request, even for four cities.
     let rendered: Result<str, str> = if dev {
         match cirrus.cards.Templates.load() {

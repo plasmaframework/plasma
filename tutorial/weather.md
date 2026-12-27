@@ -170,7 +170,7 @@ Try `/?from=2024-02-01&to=2024-02-29&day=2024-02-29#history`. The daily record s
 
 <!-- screenshot archive -->
 
-Look at `SUMMARY` in `cirrus/archive.blood`. The two dates are bound as parameters. SQLite counts the wet days by adding the results of `rain>=1`. Try the same date in both fields to confirm that the interval includes both ends.
+Look at `Observations.summary` in `cirrus/archive.blood`. On opening the archive, Cirrus reads the validated observations into memory in date order. It counts days with at least 1 mm of rain in the selected interval. Reopen the archive to pick up corrections to historical observations. Try the same date in both fields to confirm that the interval includes both ends.
 
 Try a parameterised query in `cirrus/archive_tests.blood`. Run `plasma test` and then remove the example. The in-memory database keeps your journal untouched. Plasma uses the supplied clock for SQL timestamps, so the test can freeze time. The `one` method returns an optional row and reports an error for multiple rows. The `defer` closes the connection even if the test returns early.
 

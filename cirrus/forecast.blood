@@ -85,6 +85,14 @@ fn canonical(v: std.json.Value) -> std.json.Value {
     }
 }
 
+priv fn place(id: str, data: std.json.Value, source: str) -> std.json.Value {
+    let entry = std.json.object()
+    entry.push("id", .Str(id.clone()))
+    entry.push("forecast", data)
+    entry.push("source", .Str(source.clone()))
+    std.json.ObjectBuilder.finish(move entry)
+}
+
 struct CityForecast {
     url: str,
     saved: std.json.Value,
@@ -142,6 +150,10 @@ fn Forecasts.from_data(cities: std.json.Value, saved: std.json.Value, offline: b
     .Ok(Forecasts { cache: move cache, cities: cities.clone(), index, forecasts, offline })
 }
 
+fn Forecasts.snapshot(f: Forecasts, i: u64, id: str) -> std.json.Value {
+    place(id, f.forecasts[i].saved, if f.offline { "snapshot" } else { "fallback" })
+}
+
 fn Forecasts.close(move f: Forecasts) {
     let Forecasts { cache, .. } = move f
     let _ = std.sync.Mutex.into_inner<Vec<CacheEntry>>(move cache)
@@ -166,7 +178,9 @@ fn live_result(reply: Result<plasma.client.Response, plasma.client.Error>) -> Op
 /// Reserve missing cities under the cache lock. A concurrent request for a
 /// city being refreshed can use the last reading or snapshot immediately.
 /// No lock is held during network I/O, validation or response rendering.
-fn Forecasts.places(f: Forecasts, ids: Vec<str>) -> std.json.Value needs { plasma.client.Client, std.sys.Clock } {
+/// A prepared view can resolve a saved forecast by city ID. Live results
+/// always travel in full, even when mixed with saved forecasts.
+fn Forecasts.places(f: Forecasts, ids: Vec<str>, projected: bool = false) -> std.json.Value needs { plasma.client.Client, std.sys.Clock } {
     if !f.valid(ids) { return .List { items: std.buf.new() } }
     let lookups: Vec<u64> = []
     for id in ids {
@@ -206,19 +220,17 @@ fn Forecasts.places(f: Forecasts, ids: Vec<str>) -> std.json.Value needs { plasm
     let items: buf<std.json.Value> = std.buf.new()
     for j in 0..lookups.len() {
         let i = lookups[j]
-        let entry = std.json.object()
-        entry.push("id", .Str(ids[j].clone()))
-        let live = std.sync.Mutex.with<Vec<CacheEntry>, Option<std.json.Value>>(f.cache) { mut cache =>
-            cache[i].live.clone()
+        if !f.offline {
+            let live = std.sync.Mutex.with<Vec<CacheEntry>, Option<std.json.Value>>(f.cache) { mut cache =>
+                cache[i].live.clone()
+            }
+            if live is .Some(data) {
+                items.push(place(ids[j], data, "live"))
+                continue
+            }
         }
-        if live is .Some(data) {
-            entry.push("forecast", data)
-            entry.push("source", .Str("live"))
-        } else {
-            entry.push("forecast", f.forecasts[i].saved)
-            entry.push("source", .Str(if f.offline { "snapshot" } else { "fallback" }))
-        }
-        items.push(std.json.ObjectBuilder.finish(move entry))
+        if projected { items.push(.Str(ids[j].clone())) }
+        else { items.push(f.snapshot(i, ids[j])) }
     }
     .List { items }
 }
