@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 31 fixtures import **39 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 33 fixtures import **41 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -16,6 +16,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-conditions.mjs](framework/parity/blood-conditions.mjs) | [conditions.py](tests/conditions.py) | `remix/headers/if-match`, `remix/headers/if-none-match` | 0 |
 | [blood-controls.mjs](framework/parity/blood-controls.mjs) | [controls.py](tests/controls.py) | `@remix-run/ui/accordion`, `@remix-run/ui/button`, `@remix-run/ui/tabs`, `@remix-run/ui/toggle` | 0 |
 | [blood-counts.mjs](framework/parity/blood-counts.mjs) | [counts.py](tests/counts.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-dialogs.mjs](framework/parity/blood-dialogs.mjs) | [dialogs.py](tests/dialogs.py) | `@remix-run/ui/dialog` | 0 |
 | [blood-draft-journal.mjs](framework/parity/blood-draft-journal.mjs) | [draft_store.py](tests/draft_store.py) | — | 1 |
 | [blood-drafts.mjs](framework/parity/blood-drafts.mjs) | [drafts.py](tests/drafts.py) | — | 1 |
 | [blood-files.mjs](framework/parity/blood-files.mjs) | [files.py](tests/files.py) | `remix/middleware/compression`, `remix/middleware/static`, `remix/response/file`, `remix/router` | 0 |
@@ -27,6 +28,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-lookup.mjs](framework/parity/blood-lookup.mjs) | [lookup.py](tests/lookup.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-migrations.mjs](framework/parity/blood-migrations.mjs) | [migrations.py](tests/migrations.py) | `remix/data-table/migrations`, `remix/data-table/sqlite` | 0 |
 | [blood-outbound.mjs](framework/parity/blood-outbound.mjs) | [outbound.py](tests/outbound.py) | `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
+| [blood-predicates.mjs](framework/parity/blood-predicates.mjs) | [predicates.py](tests/predicates.py) | `remix/data-table`, `remix/data-table/operators`, `remix/data-table/sqlite` | 0 |
 | [blood-preferences.mjs](framework/parity/blood-preferences.mjs) | [preferences.py](tests/preferences.py) | `remix/headers/accept`, `remix/headers/accept-encoding`, `remix/headers/accept-language`, `remix/headers/vary` | 0 |
 | [blood-projection.mjs](framework/parity/blood-projection.mjs) | [projection.py](tests/projection.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [blood-public-json.mjs](framework/parity/blood-public-json.mjs) | [public_json.py](tests/public_json.py) | `remix/middleware/compression` | 0 |
@@ -42,13 +44,12 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [packages.mjs](framework/parity/packages.mjs) | [packages.py](tests/packages.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [server.mjs](framework/parity/server.mjs) | [history_windows.py](tests/history_windows.py), [weather.py](tests/weather.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/middleware/render`, `remix/middleware/static`, `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
 
-## Paths without a direct import (92)
+## Paths without a direct import (90)
 
 - `@remix-run/ui/anchor`
 - `@remix-run/ui/animation`
 - `@remix-run/ui/autocomplete`
 - `@remix-run/ui/combobox`
-- `@remix-run/ui/dialog`
 - `@remix-run/ui/form`
 - `@remix-run/ui/listbox`
 - `@remix-run/ui/menu`
@@ -82,7 +83,6 @@ Each row links a fixture named by a Python test to its static imports and litera
 - `remix/data-table/cli`
 - `remix/data-table/migrations/node`
 - `remix/data-table/mysql`
-- `remix/data-table/operators`
 - `remix/data-table/postgres`
 - `remix/data-table/sql-helpers`
 - `remix/fetch-proxy`

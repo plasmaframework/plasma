@@ -134,11 +134,11 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 ### List matching rows
 
-[Read a bounded page](FIND-MANY.md) with `db.find_many(table, page)`. Supply equality filters, an explicit order and an optional limit and offset. End the order with a unique field to break ties.
+[Read a bounded page](FIND-MANY.md) with `db.find_many(table, page)`. Set an explicit order. Add equality filters, [predicates](PREDICATES.md), a limit and an offset as needed. End the order with a unique field to break ties.
 
 [Select columns](PROJECTION.md) with `FindMany.select` or `table.projected_lookup`. Filtering, sorting and key lookups can use fields that the result omits.
 
-[Count matching rows](COUNTS.md) with `db.count(table, page.filter)` or test for one match with `db.exists(table, page.filter)`. Omit the filter to include all rows.
+[Count matching rows](COUNTS.md) with `db.count(table, page.filter, page.predicates)` or test for one match with `db.exists(table, page.filter, page.predicates)`. Omit both vectors to include all rows.
 
 [Load related rows](RELATIONS.md) with `db.related(source, rows, target, relation)`. Use `.HasMany` for a page per parent, `.HasOne` for the first match, or `.BelongsTo` to look up the parent of each row. A missing match leaves an empty group in the corresponding position.
 
@@ -155,6 +155,6 @@ The optional [Remix comparison](framework/parity/packages.mjs) runs inside the [
 | Area | Compared | Still open |
 | --- | --- | --- |
 | HTTP | JSON POST, repeated headers, response status, invalid headers, GET with a body, invalid JSON and cooperative cancellation in workers | Streaming bodies and automatic redirect handling |
-| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [primary-key lookups](LOOKUP.md), [ordered lists](FIND-MANY.md), [counts and existence](COUNTS.md), [column selection](PROJECTION.md), [direct relations](RELATIONS.md), [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
+| SQLite | Bound text, blobs, real values, NULL, clock, foreign keys, timeout, nested savepoints, schema rollback, recovery after a failed commit, [primary-key lookups](LOOKUP.md), [ordered lists](FIND-MANY.md), [predicate operators](PREDICATES.md), [counts and existence](COUNTS.md), [column selection](PROJECTION.md), [direct relations](RELATIONS.md), [schema inspection](SCHEMA.md) and [transactional migrations](MIGRATIONS.md) | General table queries, schema generation, migration file loading and the wider driver matrix |
 
 The [loopback check](tests/wire.blood.in) exercises concurrent transfers, response order, timeouts and size limits. The [weather replay](tests/weather.py) covers all seven lessons, including upgrades and an independent deployment.

@@ -31,14 +31,15 @@ test "read two pages of unread mail" {
 
 ## Choose the filters and order
 
-Reuse the [inspected table](SCHEMA.md) for each read. Inspect it again after a schema change. `db.find_many(table, page)` returns `Result<Vec<Row>, str>`. By default, a successful read returns every column in SQLite’s result order. Use [`select`](PROJECTION.md) to choose or rename fields. No matches produce an empty list. Use [bound SQL](PACKAGES.md#statement-results) for a join or a different predicate.
+Reuse the [inspected table](SCHEMA.md) for each read. Inspect it again after a schema change. `db.find_many(table, page)` returns `Result<Vec<Row>, str>`. By default, a successful read returns every column in SQLite’s result order. Use [`select`](PROJECTION.md) to choose or rename fields. No matches produce an empty list. Use [bound SQL](PACKAGES.md#statement-results) for a join or a custom condition.
 
-* `filter` defaults to empty. Each pair adds an equality condition. All conditions must hold. `.Null` matches SQL NULL, which differs from empty text. Repeat a field only in the sort order.
+* `filter` defaults to empty. Each pair adds an equality condition. All conditions must hold. `.Null` matches SQL NULL, which differs from empty text. Use each field once in this vector.
+* [`predicates`](PREDICATES.md) adds comparisons such as `.Gte(.Int(2))` and `.InList([.Text("open"), .Text("review")])`. Several may refer to the same field.
 * `order_by` requires at least one field. Use `.Asc` or `.Desc` for each. `plasma.sqlite.SortDirection.parse(value)` also accepts `asc` and `desc` in any ASCII case.
 * `limit` defaults to 200. It accepts zero through 1,000 rows. `offset` starts at zero and must fit in a signed SQLite integer. A row limit does not bound the size of an individual record.
-* Use exact, visible column names from the main schema. A dot is part of the identifier. Unknown names and repeated filters fail. The helper quotes names and binds the values, limit and offset.
+* Use exact, visible column names from the main schema. A dot is part of the identifier. Unknown names and repeated fields in `filter` fail. The helper quotes names and binds the values, limit and offset.
 
-To [count the matches](COUNTS.md) across all pages, call `db.count(table, page.filter)`. Use `db.exists(table, page.filter)` to test for a match.
+To [count the matches](COUNTS.md) across all pages, call `db.count(table, page.filter, page.predicates)`. Use `db.exists(table, page.filter, page.predicates)` to test for a match.
 
 When concurrent edits could move rows between pages, read related pages inside one [transaction](PACKAGES.md#statement-results). For large offsets consider a cursor over a stable key.
 

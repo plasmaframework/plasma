@@ -2,6 +2,8 @@
 
 Plasma can enhance existing HTML with an optional [browser module](runtime/controls.blood). It has no third-party imports. The page decides when to load it. A plain form can still submit a checkbox before the module arrives.
 
+Use the separate [dialog module](DIALOGS.md) for modal and non-modal panels. Both modules work independently.
+
 Register `router.add("GET", "/controls.js", "controls")`. In the matching handler return `req.controls_script()` to enable compression and revalidation. The [complete test app](tests/controls.blood.in) shows the route on a concurrent server.
 
 ## Keep a form usable during startup

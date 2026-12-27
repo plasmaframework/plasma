@@ -141,6 +141,7 @@ node framework/parity/blood-imports.mjs --check
 python -B tests/preferences.py
 python -B tests/conditions.py
 python -B tests/controls.py
+python -B tests/dialogs.py
 python -B tests/json_actions.py
 python -B tests/public_json.py
 python -B tests/files.py
@@ -158,6 +159,7 @@ python -B tests/schema.py
 python -B tests/lookup.py
 python -B tests/find_many.py
 python -B tests/counts.py
+python -B tests/predicates.py
 python -B tests/relations.py
 python -B tests/projection.py
 python -B tests/weather.py --remix

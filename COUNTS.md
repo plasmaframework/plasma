@@ -29,7 +29,9 @@ test "show the unread count above one page of messages" {
 
 ## Choose the filter
 
-Use a [table inspected from the main schema](SCHEMA.md). Pass the same `filter` as an [ordered page](FIND-MANY.md) or omit it to include every row. Plasma requires exact column names and one value per field. It binds each value and combines the conditions with `AND`. A null value tests `IS NULL`. Equality uses the column’s SQLite affinity and collation.
+Use a [table inspected from the main schema](SCHEMA.md). For an [ordered page](FIND-MANY.md) call `db.count(table, page.filter, page.predicates)` or `db.exists(table, page.filter, page.predicates)`. Omit both vectors to include every row. Use one equality per field in `filter`. [`predicates`](PREDICATES.md) can combine multiple comparisons on the same field.
+
+Plasma requires exact column names. It binds each value and combines the conditions with `AND`. An equality with a null value tests `IS NULL`. Equality uses the column’s SQLite affinity and collation.
 
 `count` returns `Result<i64, str>`. The total includes rows whose fields are null and can exceed the page limit. `exists` returns `Result<bool, str>` and selects a constant with `LIMIT 1`. No matches give zero and false respectively. Both propagate a failed query, including a missing table. Inspect the table again after a schema change.
 
@@ -39,4 +41,4 @@ If a page and its total must agree while other connections make edits, read them
 
 After [building the CLI and installing the locked development packages](CONTRIBUTING.md), run `python3 tests/counts.py`. The [Remix 3.5.0 driver](framework/parity/blood-counts.mjs) uses `db.query(table)` with equality filters followed by `count()` and `exists()`. The [generated application](tests/counts.blood.in) submits both operations separately. The cases include an empty table, all five SQLite storage classes, a case-insensitive collation, quoted names, rejected predicates and reads after edits and reopening.
 
-Remix counts the filtered rows for both operations. It ignores paging, selection and ordering for these terminals. In Plasma, pass only the filter. The comparison checks three differences separately. Remix accepts a table-qualified field and allows repeated filters in chained `where` calls. Plasma uses literal catalogue names and rejects repeated fields. Joins, grouping, arbitrary predicates, column conversions and model hooks remain outside this comparison.
+Remix counts the filtered rows for both operations. It ignores paging, selection and ordering for these terminals. In Plasma, pass the conditions independently of the page bounds. The comparison checks three differences separately. Remix accepts a table-qualified field and allows repeated filters in chained `where` calls. Plasma uses literal catalogue names and rejects repeated fields within `filter`. Joins, grouping, arbitrary predicates, column conversions and model hooks remain outside this comparison.

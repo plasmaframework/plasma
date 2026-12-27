@@ -1,0 +1,151 @@
+namespace plasma.sqlite
+
+test "ordered predicates preserve values, aliases, counts and transaction snapshots" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let create = "CREATE TABLE \"day.log\"(id INTEGER PRIMARY KEY, team TEXT COLLATE NOCASE, \"due.day\" INT, \"label\"\"raw\" TEXT)"
+        let _ = expect(db.execute(create, []))?
+        let add = "INSERT INTO \"day.log\" VALUES(?,?,?,?)"
+        for i in 0..6u64 {
+            let team = if i == 2 { "west" } else { "East" }
+            let label = if i == 3 { "That's due?" } else { "Checked" }
+            let _ = expect(db.execute(add, [.Int(i.to_i64()), .Text(team), .Int(i.to_i64()), .Text(label)]))?
+        }
+        let table = expect(db.inspect_table("day.log"))?.get()?
+        let page = FindMany {
+            filter: [("team", .Text("EAST"))],
+            predicates: [("due.day", .Gte(.Int(1))), ("due.day", .Lt(.Int(4))), ("label\"raw", .NotNull)],
+            select: .Aliases([("card", "id")]), order_by: [("id", .Desc)], limit: 1,
+        }
+        let first = expect(db.find_many(table, page))?
+        assert first.len() == 1 && first[0].get("card").get()?.as_i64() == .Some(3)
+        assert db.count(table, page.filter, page.predicates) is .Ok(2)
+        assert db.exists(table, page.filter, page.predicates) is .Ok(true)
+        page.offset = 1
+        let second = expect(db.find_many(table, page))?
+        assert second.len() == 1 && second[0].values[0].as_i64() == .Some(1)
+        page.offset = 0
+        page.predicates.push(("label\"raw", .Eq(.Text("That's due?"))))
+        assert db.count(table, page.filter, page.predicates) is .Ok(1)
+        let undo: Result<(), str> = db.transaction_immediate() { mut tx =>
+            let _ = tx.execute("DELETE FROM \"day.log\" WHERE id=?", [.Int(3)])?
+            assert tx.find_many(table, page)?.is_empty()
+            assert tx.count(table, page.filter, page.predicates)? == 0
+            assert !tx.exists(table, page.filter, page.predicates)?
+            .Err("undo")
+        }
+        assert undo is .Err("undo")
+        assert db.exists(table, page.filter, page.predicates) is .Ok(true)
+    }
+}
+
+test "membership and comparisons keep SQLite's null and empty set semantics" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE item(id INTEGER, score REAL, note TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO item VALUES(1,NULL,''),(2,1.5,NULL),(3,1,'First')", []))?
+        let table = expect(db.inspect_table("item"))?.get()?
+        let samples: Vec<(Predicate, i64)> = [
+            (.Eq(.Null), 1), (.Ne(.Null), 2), (.IsNull, 1), (.NotNull, 2),
+            (.Gt(.Int(1)), 1), (.Gte(.Null), 0), (.Lt(.Real(1.5)), 1), (.Lte(.Null), 0),
+            (.Between(.Int(1), .Real(1.5)), 2), (.Between(.Int(1), .Null), 0),
+            (.InList([]), 0), (.NotInList([]), 3), (.InList([.Null, .Real(1.5), .Real(1.5)]), 1),
+            (.NotInList([.Null, .Real(1.5)]), 0), (.NotInList([.Real(1.5)]), 1),
+        ]
+        for sample in samples {
+            let predicates: Vec<(str, Predicate)> = [("score", sample.0.clone())]
+            assert expect(db.count(table, [], predicates))? == sample.1
+            assert expect(db.exists(table, [], predicates))? == (sample.1 != 0)
+        }
+        assert db.count(table, [], [("note", .Like(""))]) is .Ok(1)
+        assert db.count(table, [], [("note", .ILike("f_r%"))]) is .Ok(1)
+        assert db.count(table, [], [("note", .Like("?'"))]) is .Ok(0)
+    }
+}
+
+test "predicate limits apply to the complete input including repeated columns" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE labels(id INTEGER PRIMARY KEY, ref INT)", []))?
+        let _ = expect(db.execute("INSERT INTO labels VALUES(1,NULL)", []))?
+        let table = expect(db.inspect_table("labels"))?.get()?
+        let page = FindMany { order_by: [("id", .Asc)], limit: 0 }
+        for _ in 0..128 { page.predicates.push(("ref", .IsNull)) }
+        assert db.count(table, [], page.predicates) is .Ok(1)
+        page.predicates.push(("ref", .IsNull))
+        assert db.find_many(table, page) is .Err("List exceeds 128 predicates")
+        assert db.exists(table, [], page.predicates) is .Err("List exceeds 128 predicates")
+        let items: Vec<Value> = []
+        for i in 0..998u64 { items.push(.Int(i.to_i64())) }
+        page.predicates = [("id", .InList(move items)), ("id", .Between(.Int(1), .Int(2)))]
+        assert db.count(table, [], page.predicates) is .Ok(1)
+        page.predicates.push(("ref", .Eq(.Null)))
+        assert db.count(table, [], page.predicates) is .Err("List exceeds 1000 predicate values")
+        assert db.find_many(table, page) is .Err("List exceeds 1000 predicate values")
+        let link = Relation { kind: .HasMany, foreign_key: "ref", target_key: "id", page: move page }
+        assert db.related(table, [], table, link) is .Err("List exceeds 1000 predicate values")
+        link.page.predicates = [("ref", .InList([])), ("Id", .NotInList([]))]
+        assert db.related(table, [], table, link) is .Err("Unknown list column")
+        assert db.count(table, [], link.page.predicates) is .Err("Unknown list column")
+        assert db.exists(table) is .Ok(true)
+    }
+}
+
+test "a cached catalogue cannot turn a removed predicate column into a string" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE messages(id INTEGER, label TEXT)", []))?
+        let table = expect(db.inspect_table("messages"))?.get()?
+        let page = FindMany { order_by: [("id", .Asc)], predicates: [("label", .InList([]))] }
+        assert db.count(table, [], page.predicates) is .Ok(0)
+        let _ = expect(db.execute("DROP TABLE messages", []))?
+        let _ = expect(db.execute("CREATE TABLE messages(id INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO messages VALUES(1)", []))?
+        for item in [Predicate.InList([]), Predicate.NotInList([]), Predicate.Eq(.Text("label"))] {
+            page.predicates = [("label", item.clone())]
+            assert db.find_many(table, page).is_err()
+            assert db.count(table, [], page.predicates).is_err()
+            assert db.exists(table, [], page.predicates).is_err()
+        }
+        assert !db.is_in_transaction() && db.count(table) is .Ok(1)
+    }
+}
+
+test "wide equality and operator filters stay within SQLite's expression depth" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let schema = "CREATE TABLE wide(id INTEGER PRIMARY KEY, owner INTEGER"
+        let page = FindMany { select: .Columns(["id"]), order_by: [("id", .Asc)] }
+        for i in 0..257u64 {
+            schema.push(", c$i INTEGER DEFAULT $i")
+            page.filter.push(("c$i", .Int(i.to_i64())))
+        }
+        schema.push(")")
+        let _ = expect(db.execute(schema, []))?
+        let _ = expect(db.execute("INSERT INTO wide(id,owner) VALUES(1,1),(2,1),(3,2)", []))?
+        let table = expect(db.inspect_table("wide"))?.get()?
+        let parents = expect(db.find_many(table, page))?
+        assert parents.len() == 3 && db.count(table, page.filter) is .Ok(3)
+        for _ in 0..127 { page.predicates.push(("id", .Gte(.Int(1)))) }
+        page.predicates.push(("id", .Ne(.Int(2))))
+        assert db.count(table, page.filter, page.predicates) is .Ok(2)
+        assert db.exists(table, page.filter, page.predicates) is .Ok(true)
+        let hits = expect(db.find_many(table, page))?
+        assert hits.len() == 2 && hits[0].values[0].as_i64() == .Some(1)
+        assert hits[1].values[0].as_i64() == .Some(3)
+        let link = Relation { kind: .HasMany, foreign_key: "owner", target_key: "id", page: move page }
+        let groups = expect(db.related(table, parents, table, link))?
+        assert groups.len() == 3 && groups[0].len() == 1 && groups[1].len() == 1 && groups[2].is_empty()
+        assert groups[0][0].values[0].as_i64() == .Some(1)
+        assert groups[1][0].values[0].as_i64() == .Some(3)
+        link.page.filter[128] = ("c128", .Int(-1))
+        assert db.exists(table, link.page.filter, link.page.predicates) is .Ok(false)
+        link.page.filter[128] = ("c256", .Int(256))
+        assert db.find_many(table, link.page) is .Err("Duplicate list filter")
+    }
+}

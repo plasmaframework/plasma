@@ -1,0 +1,70 @@
+/// Bound comparisons shared by lists, totals and direct relations.
+namespace plasma.sqlite
+
+/// Each comparison applies to one visible column. Multiple entries may
+/// constrain the same column. A row must satisfy every comparison.
+pub enum Predicate {
+    Eq(Value), Ne(Value), Gt(Value), Gte(Value), Lt(Value), Lte(Value),
+    Between(Value, Value), InList(Vec<Value>), NotInList(Vec<Value>),
+    IsNull, NotNull, Like(str), ILike(str),
+}
+
+// Count the supplied values, including nulls. Empty sets still consume one
+// predicate, as do the tests without a comparison value.
+priv fn operand_count(predicate: Predicate) -> u64 {
+    match predicate {
+        .IsNull | .NotNull => 0,
+        .Between(_, _) => 2,
+        .InList(items) | .NotInList(items) => items.len(),
+        _ => 1,
+    }
+}
+
+priv fn membership(field: str, negate: bool, values: [Value], mut sql: str, mut params: Vec<Value>) {
+    sql.push(field)
+    sql.push(if negate { " NOT IN (" } else { " IN (" })
+    if values.len == 0 {
+        // An empty set is empty even for a null field. Keep the column
+        // reference so SQLite still refuses a stale, removed field.
+        sql.push("SELECT NULL WHERE 0")
+    }
+    for i in 0..values.len {
+        if i > 0 { sql.push(", ") }
+        sql.push("?")
+        params.push(values[i].clone())
+    }
+    sql.push(")")
+}
+
+priv fn compare_value(field: str, op: str, value: Value, mut sql: str, mut params: Vec<Value>) {
+    sql.push("$field $op ?")
+    params.push(value.clone())
+}
+
+priv fn append_predicate(field: str, predicate: Predicate, mut sql: str, mut params: Vec<Value>) {
+    match predicate {
+        .IsNull | .Eq(.Null) => sql.push("$field IS NULL"),
+        .NotNull | .Ne(.Null) => sql.push("$field IS NOT NULL"),
+        .Eq(v) => compare_value(field, "=", v, mut sql, mut params),
+        .Ne(v) => compare_value(field, "<>", v, mut sql, mut params),
+        .Gt(v) => compare_value(field, ">", v, mut sql, mut params),
+        .Gte(v) => compare_value(field, ">=", v, mut sql, mut params),
+        .Lt(v) => compare_value(field, "<", v, mut sql, mut params),
+        .Lte(v) => compare_value(field, "<=", v, mut sql, mut params),
+        .Between(low, high) => {
+            sql.push("$field BETWEEN ? AND ?")
+            params.push(low.clone())
+            params.push(high.clone())
+        },
+        .InList(items) => membership(field, false, items, mut sql, mut params),
+        .NotInList(items) => membership(field, true, items, mut sql, mut params),
+        .Like(pattern) => {
+            sql.push("$field LIKE ?")
+            params.push(.Text(pattern.clone()))
+        },
+        .ILike(pattern) => {
+            sql.push("lower($field) LIKE lower(?)")
+            params.push(.Text(pattern.clone()))
+        },
+    }
+}

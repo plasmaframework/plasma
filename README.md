@@ -141,7 +141,7 @@ Choose the packages when you create an app. They work independently of the weath
 | `plasma new journal --sqlite` | Bound queries, transactions and savepoints |
 | `plasma new inventory --client --sqlite` | Both packages and their tests |
 
-The SQLite starter includes [migrations](MIGRATIONS.md) and [schema inspection](SCHEMA.md). Use the inspected table to [look up a primary key](LOOKUP.md) or [read an ordered page](FIND-MANY.md) with equality and null filters. Both can [select and rename columns](PROJECTION.md). [Count matching rows](COUNTS.md) or check for a match using the same filters. Use [direct relations](RELATIONS.md) to fetch a page for each parent in a single target query.
+The SQLite starter includes [migrations](MIGRATIONS.md) and [schema inspection](SCHEMA.md). Use the inspected table to [look up a primary key](LOOKUP.md) or [read an ordered page](FIND-MANY.md) with equality and null filters. For ranges, sets and patterns, add [predicates](PREDICATES.md) to the page. Both can [select and rename columns](PROJECTION.md). [Count matching rows](COUNTS.md) or check for a match using the same filters. Use [direct relations](RELATIONS.md) to fetch a page for each parent in a single target query.
 
 For a protected application, see [signed sessions and CSRF](SESSIONS.md). The guide covers login, secret rotation, expiry and logout in a generated SQLite project.
 
@@ -183,6 +183,7 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 - [HTML](runtime/html.blood) escapes text and keeps trusted markup explicit. [Cirrus](cirrus/controller.blood) maps requests to [forecast](cirrus/forecast.blood) and [journal](cirrus/notes.blood) actions.
 - [Choose a response](PREFERENCES.md) using `Accept`, `Accept-Language` or `Accept-Encoding` and merge `Vary` fields.
 - [Check preconditions](CONDITIONS.md) before rendering a response or applying a change to an existing representation.
+- [Dialogs](DIALOGS.md) manage focus, dismissal, scrolling and keyboard interaction in an inline panel.
 - [Browser controls](CONTROLS.md) add buttons, switches, tabs and accordions to an existing page. Load the optional module on the pages that use it.
 - [Parallel loaders](LOADERS.md) combine independent reads with per-source deadlines and bounded caching. [Event channels](EVENTS.md) let browsers reconnect, replay missed updates and recover from gaps. [Optimistic actions](ACTIONS.md) update a control immediately and reconcile rejected or conflicting writes.
 - [CLI](cli/main.blood) creates projects, watches Blood sources, runs tests and builds standalone applications. [Plasma ’88](site/README.md) is a separate site with a Blood renderer compiled to WebAssembly.

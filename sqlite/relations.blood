@@ -178,7 +178,7 @@ pub fn Database.related(mut db: Database, source: TableInfo, rows: [Row], target
     }
     let any = !params.is_empty()
     sql.push(")")
-    list_filters(target, table, relation.page.filter, mut sql, mut params, false)?
+    list_filters(target, table, relation.page.filter, relation.page.predicates, mut sql, mut params, false)?
     if any && relation.page.limit != 0 {
         // Subtract the offset so the last page cannot overflow i64.
         sql.push(") AS ranked WHERE rn > ? AND rn - ? <= ? ORDER BY rn LIMIT 10001")

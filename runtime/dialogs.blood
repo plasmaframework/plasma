@@ -1,0 +1,424 @@
+namespace plasma
+
+/// Opt in to browser dialogs without loading the other controls.
+pub fn dialogs_script() -> Response {
+    bytes(std.bytes.of_str(dialogs_source()), "text/javascript; charset=utf-8")
+}
+
+/// Apply the same revalidation and compression policy as the frame script.
+pub fn Request.dialogs_script(req: Request) -> Response {
+    script_resource(req, dialogs_source())
+}
+
+priv fn dialogs_source() -> str {
+    r#"// Each subscription owns its current invocation. Share the reasons so a
+// retained signal cannot retain a dispatch stack or the detached control.
+const uiReentry = new DOMException('', 'EventReentry')
+const uiDetached = new DOMException('', 'AbortError')
+function subscribeUiEvent(node, type, listener, options) {
+  const owner = options?.signal
+  const capture = typeof options === 'boolean' ? options : !!options?.capture
+  let current
+  function invoke(event) {
+    current?.abort(uiReentry)
+    current = new AbortController()
+    if (typeof listener === 'function') listener.call(node, event, current.signal)
+    else listener?.handleEvent(event, current.signal)
+  }
+  function stop() {
+    node.removeEventListener(type, invoke, capture)
+    owner?.removeEventListener('abort', stop)
+    current?.abort(uiDetached)
+    current = undefined
+  }
+  node.addEventListener(type, invoke, options)
+  if (!owner?.aborted) owner?.addEventListener('abort', stop, {once:true})
+  return stop
+}
+export class DialogChangeEvent extends Event{
+  constructor(open,reason,sourceEvent){
+    super('rmx:dialog-change',{bubbles:true,cancelable:true})
+    Object.assign(this,{open,reason,sourceEvent})
+  }
+}
+export function onDialogChange(node,fn,options){
+  return subscribeUiEvent(node,'rmx:dialog-change',fn,options)
+}
+
+const implicitStops='[contenteditable=""],[contenteditable=true i],[contenteditable=plaintext-only i],audio[controls],video[controls],details'
+const focusable='a[href],area[href],button,input,select,textarea,[tabindex]:not(slot),details>summary:first-of-type,'+implicitStops
+// Editors and native media controls can participate in sequential focus while
+// reporting tabIndex=-1. Preserve an explicit opt-out.
+function tabStop(node) {
+  if(!node.matches(focusable)||node.matches(':disabled,input[type=hidden]'))return false
+  if(node.tabIndex<0&&(!node.matches(implicitStops)||
+    !Number.isNaN(Number.parseInt(node.getAttribute('tabindex'),10))))return false
+  if(node.localName==='details'&&node.querySelector(':scope > summary'))return false
+  // The browser groups radios by form owner, name and tree. An unchecked
+  // radio is indeterminate until a peer is selected.
+  if(node.type==='radio'&&node.name&&!node.checked&&!node.matches(':indeterminate'))return false
+  return !!node.getClientRects().length&&getComputedStyle(node).visibility!=='hidden'
+}
+function stops(root) {
+  const order = n => n.tabIndex > 0 ? n.tabIndex : Infinity
+  return [...root.querySelectorAll(focusable)]
+    .filter(n => !n.closest('[inert]') && !n.hasAttribute('data-rmx-focus-guard') && tabStop(n))
+    .sort((a,b) => order(a) - order(b))
+}
+function focus(node) {
+  if (!node?.isConnected || node.closest('[inert]')) return false
+  node.focus({preventScroll:true})
+  return node.ownerDocument.activeElement === node
+}
+function attr(el, name, value) {
+  if (value == null) el.removeAttribute(name)
+  else el.setAttribute(name, String(value))
+}
+const owners = new WeakMap()
+const documents = new WeakMap()
+const live = '[aria-live]:not([aria-live=off]),[role=alert],[role=log],[role=status]'
+
+// One set of document listeners while any surface is visible. A closing
+// surface keeps ownership until its finite exit animations have settled.
+function manager(doc) {
+  if (documents.has(doc)) return documents.get(doc)
+  const controller = new AbortController()
+  const {signal} = controller
+  const listen = (type, fn, capture=false) => doc.addEventListener(type,fn,{signal,capture})
+  const layers = []
+  const top = () => layers.at(-1)
+  const trap = () => layers.findLast(layer => layer.modal)
+  const view = doc.defaultView
+  let sheet, left, scrollTop
+  function scroll(lock) {
+    if (lock === !!sheet) return
+    if (lock) {
+      left = view.scrollX
+      scrollTop = view.scrollY
+      sheet = new view.CSSStyleSheet()
+      const gutter = view.innerWidth > doc.documentElement.clientWidth &&
+        view.getComputedStyle(doc.documentElement).scrollbarGutter === 'auto'
+      sheet.replaceSync('@layer plasma { :root{overflow:hidden!important;' +
+        (gutter ? 'scrollbar-gutter:stable!important' : '') + '} }')
+      doc.adoptedStyleSheets = [...doc.adoptedStyleSheets, sheet]
+    } else {
+      doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(s => s !== sheet)
+      sheet = undefined
+      if (view.scrollX !== left || view.scrollY !== scrollTop) view.scrollTo(left, scrollTop)
+    }
+  }
+  function contains(layer,node) {
+    return layers.slice(layers.indexOf(layer)).some(item => item.surface.contains(node))
+  }
+  // Let native keyboard navigation handle the controls. Redirect only a
+  // crossing of the surface boundary, or Tab in an empty dialog.
+  function guard(layer, before) {
+    const marker = doc.createElement('span')
+    marker.dataset.rmxFocusGuard = ''
+    marker.tabIndex = 0
+    if (/^(Mac|iP|iOS)/.test(view.navigator.platform) && view.CSS.supports('-webkit-backdrop-filter','none'))
+      marker.setAttribute('role','button')
+    else marker.setAttribute('aria-hidden','true')
+    marker.style.cssText = 'position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none'
+    marker.addEventListener('focus', e => {
+      const backwards = before === layer.surface.contains(e.relatedTarget)
+      const target = stops(layer.surface).at(backwards ? -1 : 0) ?? layer.surface
+      if (focus(target)) target.scrollIntoView({block:'nearest',inline:'nearest'})
+    })
+    return marker
+  }
+  const restore = new Map()
+  function excluded(start) {
+    const outside = new Set()
+    if (!start) return outside
+    const allowed = new Set(doc.body.querySelectorAll(live))
+    for (const layer of layers.slice(layers.indexOf(start))) {
+      for (const node of [...layer.targets, ...layer.guards]) allowed.add(node)
+    }
+    const ancestors = new Set()
+    for (const target of allowed)
+      for (let n=target.parentElement; n; n=n.parentElement) ancestors.add(n)
+    function walk(root) {
+      for (const child of root.children) {
+        if (allowed.has(child)) continue
+        if (ancestors.has(child)) walk(child)
+        else outside.add(child)
+      }
+    }
+    walk(doc.body)
+    return outside
+  }
+  function sync() {
+    observer.disconnect()
+    const boundary = trap()
+    const blocker = layers.findLast(layer => layer.modal === true)
+    layers.forEach((item,i) => {
+      item.surface.style.setProperty('--rmx-layer-order', String(i*2+2))
+      item.backdrop?.style.setProperty('--rmx-layer-order', String(i*2+1))
+      if (item === boundary) {
+        if (!item.guards.length) item.guards.push(guard(item,true), guard(item,false))
+        const [first,last] = item.guards
+        if (item.surface.previousSibling !== first) item.surface.before(first)
+        if (item.surface.nextSibling !== last) item.surface.after(last)
+      } else for (const marker of item.guards.splice(0)) marker.remove()
+    })
+    const hidden = excluded(boundary)
+    const inert = boundary === blocker ? hidden : excluded(blocker)
+    for (const [node, [initial,aria]] of restore) {
+      if (hidden.has(node) || inert.has(node)) continue
+      attr(node, 'inert', initial)
+      attr(node, 'aria-hidden', aria)
+      restore.delete(node)
+    }
+    for (const node of new Set([...hidden, ...inert])) {
+      if (!restore.has(node)) restore.set(node, [node.getAttribute('inert'),node.getAttribute('aria-hidden')])
+      attr(node, 'inert', inert.has(node) ? '' : restore.get(node)[0])
+      node.setAttribute('aria-hidden', 'true')
+    }
+    scroll(!!blocker)
+    if (layers.length) observer.observe(doc.documentElement, {
+      childList:true, subtree:true, attributeFilter:['inert','aria-hidden','aria-live','role']
+    })
+  }
+  const observer = new MutationObserver(records => {
+    for (const item of [...layers].reverse()) {
+      if (!doc.body?.contains(item.surface)) item.destroy()
+    }
+    const layer = top()
+    if (!layer) return
+    if (trap() && records.some(r => !layer.surface.contains(r.target))) sync()
+    if (layer.last && !layer.surface.contains(layer.last) &&
+        (doc.activeElement === doc.body || layer.surface.contains(doc.activeElement))) focus(layer.surface)
+  })
+  let redirecting = false
+  listen('focusin', e => {
+    const layer = top()
+    if (redirecting || !layer?.open) return
+    const boundary = trap()
+    const node = doc.activeElement
+    if (boundary && !contains(boundary,node)) {
+      redirecting = true
+      if (!contains(boundary,boundary.last) || !focus(boundary.last)) focus(boundary.surface)
+      redirecting = false
+    } else if (layer.surface.contains(node)) layer.last = node
+    else if (!layer.modal && !layer.trigger(node) && layer.options.closeOnOutsideClick !== false)
+      layer.dismiss('focus-out',e)
+  })
+  listen('keydown', e => {
+    const layer = top()
+    if (!layer?.open || e.defaultPrevented) return
+    if (e.key === 'Tab' && !e.altKey && !e.metaKey && !e.ctrlKey && trap() === layer &&
+        !stops(layer.surface).length) {
+      e.preventDefault()
+      focus(layer.surface)
+    }
+    if (e.key !== 'Escape' || e.repeat || e.isComposing || e.keyCode === 229 ||
+        layer.options.closeOnEscape === false) return
+    e.preventDefault()
+    e.stopPropagation()
+    layer.dismiss('escape-key',e)
+  })
+  let down, timer
+  function reset() { clearTimeout(timer); down = undefined }
+  function inside(layer, e) {
+    return e.composedPath().includes(layer.surface) || layer.trigger(e.target)
+  }
+  listen('pointerdown', e => {
+    reset()
+    down = {layer:top(), inside:inside(top(),e)}
+  },true)
+  listen('pointerup', () => { down ??= {}; timer = setTimeout(reset,0) },true)
+  listen('pointercancel',reset,true)
+  listen('click', e => {
+    const layer = top(), origin = down
+    reset()
+    if (!layer?.open || layer.options.closeOnOutsideClick === false || e.button !== 0 ||
+        inside(layer,e) || origin && (origin.layer !== layer || origin.inside) ||
+        e.composedPath().some(node => node.matches?.(live))) return
+    if (layer.modal === true) e.stopPropagation()
+    layer.dismiss('outside-click',e)
+  },true)
+  function release(layer) {
+    layers.splice(layers.indexOf(layer),1)
+    for (const marker of layer.guards.splice(0)) marker.remove()
+    for (const [node,order] of layer.orders) {
+      if (order) node.style.setProperty('--rmx-layer-order',order)
+      else node.style.removeProperty('--rmx-layer-order')
+    }
+    sync()
+    if (!layers.length) {
+      reset()
+      controller.abort()
+      documents.delete(doc)
+    }
+  }
+  const state = {layers,top,trap,sync,release}
+  documents.set(doc,state)
+  return state
+}
+
+export function dialog(surface, options={}) {
+  const doc = surface?.ownerDocument
+  if (!doc?.body?.contains(surface) || surface === doc.body || !surface.id ||
+      !(surface instanceof doc.defaultView.HTMLElement) || surface.localName === 'dialog' ||
+      doc.querySelectorAll('#' + doc.defaultView.CSS.escape(surface.id)).length !== 1)
+    throw new TypeError('Use a connected light DOM panel with a unique id, such as a section')
+  owners.get(surface)?.destroy()
+  const opts = {modal:true, ...options}
+  const triggers = [...doc.querySelectorAll('[aria-haspopup=dialog]')]
+    .filter(node => node.getAttribute('aria-controls') === surface.id)
+  const backdrop = doc.getElementById(surface.id + '-backdrop')
+  const targets = [surface,backdrop].filter(Boolean)
+  const controller = new AbortController()
+  const {signal} = controller
+  const asButton = node => {
+    if (node.localName === 'button' && !node.hasAttribute('type')) node.type = 'button'
+  }
+  if (!surface.hasAttribute('role')) surface.setAttribute('role','dialog')
+  if (!surface.hasAttribute('tabindex')) surface.tabIndex = -1
+  if (backdrop) {
+    backdrop.setAttribute('aria-hidden','true')
+    backdrop.style.inset ||= '0'
+  }
+  for (const node of targets) {
+    node.hidden = true
+    node.removeAttribute('data-open')
+    node.style.position ||= 'fixed'
+    node.style.zIndex ||= 'calc(var(--rmx-layer-base, 0) + var(--rmx-layer-order, 0))'
+  }
+  for (const button of surface.querySelectorAll('[data-close]')) asButton(button)
+  let open = false, internal = opts.defaultOpen ?? false, state, opener, previous, closing, revision = 0
+  const layer = {
+    surface, backdrop, targets, guards:[], options:opts, destroy,
+    get modal() { return opts.modal ?? true },
+    get open() { return open },
+    trigger(node) { return opener?.contains(node) || triggers.some(t => t.contains(node)) },
+    dismiss(reason,event) { request(false,reason,event) }
+  }
+  function resolve(option) {
+    const value = typeof option === 'function' ? option() : option
+    return value === false || value instanceof doc.defaultView.HTMLElement ? value : null
+  }
+  function finish() {
+    if (!state) return
+    const restore = state.top() === layer && closing !== 'focus-out' &&
+      !(layer.modal === false && closing === 'outside-click')
+    const destination = restore ? resolve(opts.finalFocus) ?? opener ?? previous : false
+    const scope = state
+    state = undefined
+    scope.release(layer)
+    for (const node of targets) {
+      node.hidden = true
+      node.removeAttribute('data-open')
+    }
+    if (destination !== false && !focus(destination)) {
+      const parent = scope.trap()
+      if (parent && !focus(parent.last)) focus(parent.surface)
+    }
+  }
+  function paint() {
+    for (const node of [...targets,...triggers]) node.dataset.state = open ? 'open' : 'closed'
+    for (const trigger of triggers) trigger.setAttribute('aria-expanded', String(open))
+    attr(surface,'aria-modal', layer.modal === false ? null : 'true')
+  }
+  // A closed panel has no document observer. A stale reference must not
+  // install a scroll lock or make the page inert after a frame replacement.
+  function mounted() {
+    if (signal.aborted) return false
+    if (doc.body?.contains(surface)) return true
+    destroy()
+    return false
+  }
+  function render(event,modeChanged=false) {
+    if (!mounted()) return
+    const next = opts.open ?? internal
+    const changed = open !== next
+    open = next
+    paint()
+    if (!changed) {
+      if (open && modeChanged) {
+        state.sync()
+        if (state.trap() === layer && !surface.contains(doc.activeElement) &&
+            (!surface.contains(layer.last) || !focus(layer.last))) focus(surface)
+      }
+      return
+    }
+    const token = ++revision
+    if (open && !state) {
+      previous = doc.activeElement
+      layer.last = null
+      layer.orders = targets.map(n => [n,n.style.getPropertyValue('--rmx-layer-order')])
+      for (const node of targets) {
+        node.hidden = false
+        node.setAttribute('data-open','')
+      }
+      state = manager(doc)
+      state.layers.push(layer)
+      state.sync()
+      const initial = resolve(opts.initialFocus)
+      if (initial !== false) {
+        const target = initial ?? (event?.pointerType === 'touch' ? surface : stops(surface)[0])
+        if (!focus(target)) focus(surface)
+      }
+    }
+    const finite = targets.flatMap(n => n.getAnimations())
+      .filter(a => a.effect?.getComputedTiming().endTime !== Infinity)
+    Promise.allSettled(finite.map(a => a.finished)).then(() => {
+      if (signal.aborted || revision !== token) return
+      if (!open) finish()
+      opts.onOpenChangeComplete?.(open)
+    })
+  }
+  function request(next,reason,sourceEvent,trigger) {
+    if (!mounted() || next === open) return
+    const event = new DialogChangeEvent(next,reason,sourceEvent)
+    surface.dispatchEvent(event)
+    opts.onOpenChange?.(next,event)
+    if (signal.aborted || event.defaultPrevented) return
+    closing = next ? undefined : reason
+    if (next) opener = trigger
+    if (opts.open === undefined) {
+      internal = next
+      render(sourceEvent)
+    }
+  }
+  const enabled = (node,e) => !e.defaultPrevented && !node.matches(':disabled') &&
+    node.getAttribute('aria-disabled') !== 'true'
+  for (const node of triggers) {
+    asButton(node)
+    node.addEventListener('click',e => {
+      if (enabled(node,e)) request(!open,'trigger',e,node)
+    },{signal})
+  }
+  surface.addEventListener('click',e => {
+    const close = e.target.closest?.('[data-close]')
+    if (close?.closest('[role=dialog],[role=alertdialog]') === surface && enabled(close,e))
+      request(false,'close',e)
+  },{signal})
+  function destroy() {
+    if (signal.aborted) return
+    controller.abort()
+    owners.delete(surface)
+    open = internal = false
+    paint()
+    finish()
+  }
+  const api = {
+    get open() { return open },
+    show(trigger) { request(true,'programmatic',undefined,trigger) },
+    close() { request(false,'programmatic') },
+    update(patch={}) {
+      if (signal.aborted) return
+      const previous = layer.modal
+      Object.assign(opts,patch)
+      render(undefined,previous !== layer.modal)
+    },
+    destroy
+  }
+  owners.set(surface,api)
+  render()
+  opts.ref?.(api)
+  return api
+}
+"#
+}
