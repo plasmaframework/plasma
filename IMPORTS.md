@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 47 fixtures import **52 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 49 fixtures import **57 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -13,6 +13,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [actions.mjs](framework/parity/actions.mjs) | [actions.py](tests/actions.py) | `remix/data-schema`, `remix/data-schema/form-data`, `remix/middleware/form-data`, `remix/response/redirect`, `remix/router`, `remix/routes` | 0 |
 | [blood-actions-live.mjs](framework/parity/blood-actions-live.mjs) | [actions_live.py](tests/actions_live.py) | `remix/middleware/form-data`, `remix/response/redirect`, `remix/router` | 0 |
 | [blood-actions.mjs](framework/parity/blood-actions.mjs) | [chains.py](tests/chains.py) | `remix/form-data-parser`, `remix/middleware/form-data`, `remix/middleware/method-override`, `remix/response/redirect`, `remix/router`, `remix/routes` | 0 |
+| [blood-auth.mjs](framework/parity/blood-auth.mjs) | [auth.py](tests/auth.py) | `remix/auth`, `remix/cookie`, `remix/middleware/auth`, `remix/middleware/cors`, `remix/middleware/csp`, `remix/middleware/csrf`, `remix/middleware/session`, `remix/router`, `remix/session-storage/memory` | 0 |
 | [blood-choices.mjs](framework/parity/blood-choices.mjs) | [choices.py](tests/choices.py) | `@remix-run/ui/autocomplete`, `@remix-run/ui/combobox`, `@remix-run/ui/select` | 0 |
 | [blood-conditions.mjs](framework/parity/blood-conditions.mjs) | [conditions.py](tests/conditions.py) | `remix/headers/if-match`, `remix/headers/if-none-match` | 0 |
 | [blood-controls.mjs](framework/parity/blood-controls.mjs) | [controls.py](tests/controls.py) | `@remix-run/ui/accordion`, `@remix-run/ui/button`, `@remix-run/ui/tabs`, `@remix-run/ui/toggle` | 0 |
@@ -53,12 +54,13 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-sessions.mjs](framework/parity/blood-sessions.mjs) | [sessions.py](tests/sessions.py) | `remix/cookie`, `remix/middleware/auth`, `remix/middleware/csrf`, `remix/middleware/form-data`, `remix/middleware/session`, `remix/router`, `remix/session-storage/memory` | 0 |
 | [blood-streams.mjs](framework/parity/blood-streams.mjs) | [streams.py](tests/streams.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
 | [blood-through.mjs](framework/parity/blood-through.mjs) | [through.py](tests/through.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
+| [blood-uploads-stream.mjs](framework/parity/blood-uploads-stream.mjs) | [upload_stream.py](tests/upload_stream.py) | `remix/file-storage/fs`, `remix/form-data-parser`, `remix/form-data-parser/future` | 0 |
 | [blood-uploads.mjs](framework/parity/blood-uploads.mjs) | [uploads.py](tests/uploads.py) | `remix/middleware/form-data`, `remix/middleware/method-override`, `remix/router` | 0 |
 | [blood-views.mjs](framework/parity/blood-views.mjs) | [views.py](tests/views.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/component/server` | 0 |
 | [packages.mjs](framework/parity/packages.mjs) | [packages.py](tests/packages.py) | `remix/data-table`, `remix/data-table/sqlite` | 0 |
 | [server.mjs](framework/parity/server.mjs) | [history_windows.py](tests/history_windows.py), [weather.py](tests/weather.py) | `remix/component`, `remix/component/jsx-runtime`, `remix/middleware/render`, `remix/middleware/static`, `remix/node-fetch-server`, `remix/router`, `remix/routes` | 0 |
 
-## Paths without a direct import (79)
+## Paths without a direct import (74)
 
 - `@remix-run/ui/anchor`
 - `@remix-run/ui/animation`
@@ -67,7 +69,6 @@ Each row links a fixture named by a Python test to its static imports and litera
 - `remix`
 - `remix/assert`
 - `remix/assets/types/hmr`
-- `remix/auth`
 - `remix/bun-hmr`
 - `remix/bun-hmr/runtime`
 - `remix/bun-hmr/types`
@@ -92,10 +93,8 @@ Each row links a fixture named by a Python test to its static imports and litera
 - `remix/data-table/sql-helpers`
 - `remix/fetch-proxy`
 - `remix/file-storage`
-- `remix/file-storage/fs`
 - `remix/file-storage/memory`
 - `remix/file-storage/s3`
-- `remix/form-data-parser/future`
 - `remix/fs`
 - `remix/headers`
 - `remix/headers/cache-control`
@@ -112,8 +111,6 @@ Each row links a fixture named by a Python test to its static imports and litera
 - `remix/lazy-file`
 - `remix/middleware/async-context`
 - `remix/middleware/cop`
-- `remix/middleware/cors`
-- `remix/middleware/csp`
 - `remix/middleware/form-data/future`
 - `remix/middleware/logger`
 - `remix/mime`

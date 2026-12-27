@@ -60,6 +60,12 @@ Run `plasma test`. For dynamic routes, read `req.param("id")` and `req.query("q"
 
 Test the result, status, Location header and rejected writes. Check the form in a browser as well as in memory. See the [framework examples](https://github.com/plasmaframework/plasma/blob/main/site/docs.md#forms-and-actions) for complete form and middleware tests.
 
+## Request policies and uploads
+
+Use `req.authenticate` with a verifier for each credential scheme. Stop on an early response, use `require_auth` on protected routes and check permissions on the target record. Configure `.Cors` before routing, with the origins the application trusts. Keep CSRF checks on session writes. Use `req.with_csp` and its per-request nonce for trusted inline scripts.
+
+Use `plasma.serve_uploads` and a named `UploadRoute` for large multipart requests. Apply `Pipeline.check_upload` before receipt and normal authorisation before a write. Keep the staging directory private. Use `file.open_reader()` to consume staged or buffered data, then close the reader. Treat all supplied names as metadata. Choose storage keys on the server and respect cancellation.
+
 ## Share a control
 
 For a small shared record, authorise the request, validate `req.action_revision()` and compare the revision inside the write transaction. Return `plasma.action_snapshot` with status 409 on a conflict. Publish the new revision through `plasma.Events` only after committing. Test a stale write, an interrupted event stream and two browsers receiving the same revision. Keep a snapshot route for initial reads and gaps. Never use a channel name or a QR code as proof of access.

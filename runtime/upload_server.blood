@@ -1,0 +1,362 @@
+/// Opt-in HTTP/1 ingress. One request per connection and a bounded pool of
+/// blocking workers. The regular reactor and its response streams are unchanged.
+/// Blood parses and de-chunks each request. No second HTTP parser lives here.
+namespace plasma
+
+priv struct UploadWire {
+    socket: http.Socket,
+    conn: http.Conn,
+    config: http.Config,
+    until: u64,
+    complete: bool = false,
+}
+
+priv fn UploadWire.close(move wire: UploadWire) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    wire.socket.close()
+}
+
+// Poll in slices to observe shutdown even with a completely idle peer.
+// Neither the total deadline nor the progress deadline moves on a timeout.
+priv fn UploadWire.receive(mut wire: UploadWire, cancelled: || -> bool) -> Result<(), u16>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let until = std.num.min<u64>(wire.until, http.read_deadline(std.sys.Clock.now(), wire.config.read_progress_ms))
+    loop {
+        if cancelled() { return .Err(503) }
+        let now = std.sys.Clock.now()
+        if now >= until { return .Err(408) }
+        let slice = std.num.min<u64>(until, http.read_deadline(now, 200))
+        let read: Option<u64> = try wire.socket.read(mut wire.conn.rx, 16384, slice)
+        if read is .Some(n) { return if n == 0 { .Err(400) } else { .Ok(()) } }
+        if std.sys.Clock.now() < slice { return .Err(400) }
+    }
+}
+
+priv fn UploadWire.head(mut wire: UploadWire, cancelled: || -> bool) -> Result<(http.RequestHead, u64), u16>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let scan = 0u64
+    loop {
+        match http.next_head(wire.conn.rx.view_of(), mut scan) {
+            .Whole { head, end } => return .Ok((head, end)),
+            .Refused { status, .. } => return .Err(status),
+            .More => wire.receive(cancelled)?,
+        }
+    }
+}
+
+priv fn UploadWire.pull(mut wire: UploadWire, mut buffer: std.bytes.Bytes, cancelled: || -> bool)
+    -> Result<bool, u16> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= wire.until { return .Err(408) }
+        match wire.conn.take_body_chunk(wire.config, mut buffer, now / 1_000_000) {
+            .Refused { status } => return .Err(status),
+            .Complete => { wire.complete = true; return .Ok(true) },
+            .Data { complete, .. } => { wire.complete = complete; return .Ok(complete) },
+            .NeedMore => {
+                // An incomplete chunk extension can remain until its CRLF.
+                if wire.conn.rx.len() - wire.conn.at > 8192 { return .Err(413) }
+                wire.receive(cancelled)?
+            },
+        }
+    }
+}
+
+priv fn upload_failure(status: u16) -> Response {
+    match status {
+        408 => text("Request timeout", status),
+        413 => text("Body too large", status),
+        503 => text("Cancelled", status),
+        _ => text("Invalid request", status),
+    }
+}
+
+priv fn select_upload(router: Router, route: UploadRoute, req: Request) -> Option<Request> needs { std.sys.Fs } {
+    if req.method == "GET" || req.method == "HEAD" || !req.media_type().starts_with("multipart/") { return .None }
+    let input = req.clone()
+    let strip = false
+    if resolve(router, mut input, mut strip).is_some() || input.route != route.action { return .None }
+    .Some(move input)
+}
+
+// A streaming route can tighten a chain's multipart limits, never widen
+// them. The parser runs just once, with strict errors and the smallest caps.
+priv fn upload_limits(chain: Chain, route: UploadRoute) -> UploadLimits {
+    let out = route.limits
+    for hook in chain.hooks {
+        if !hook.route.is_empty() && hook.route != route.action { continue }
+        if hook.step is .Multipart { limits, .. } {
+            out.max_parts = std.num.min<u64>(out.max_parts, limits.max_parts)
+            out.max_files = std.num.min<u64>(out.max_files, limits.max_files)
+            out.max_header_size = std.num.min<u64>(out.max_header_size, limits.max_header_size)
+            out.max_file_size = std.num.min<u64>(out.max_file_size, limits.max_file_size)
+            out.max_total_size = std.num.min<u64>(out.max_total_size, limits.max_total_size)
+        }
+    }
+    out
+}
+
+priv fn UploadWire.start(mut wire: UploadWire, head: http.RequestHead, end: u64) -> Result<bool, u16>
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    match wire.conn.begin_body_stream(wire.config, head, end, now / 1_000_000) {
+        .Refused { status } => .Err(status),
+        .Complete => { wire.complete = true; .Ok(true) },
+        .Streaming { .. } => {
+            if head.expect_continue {
+                let until = std.num.min<u64>(wire.until, http.read_deadline(now, wire.config.read_progress_ms))
+                wire.socket.write_all(b"HTTP/1.1 100 Continue\r\n\r\n", until) catch { _ => return .Err(400) }
+            }
+            .Ok(false)
+        },
+    }
+}
+
+// Unwind only the hooks that would have run before a failed multipart
+// step. Later authorisation or application callbacks must not see a
+// successful empty submission in place of a malformed one.
+priv fn upload_prefix(chain: Chain, action: str) -> Chain {
+    let prefix = Chain.new()
+    for scope in ["", action.clone()] {
+        for hook in chain.hooks {
+            if hook.route != scope { continue }
+            if hook.step is .Multipart { .. } { return prefix }
+            prefix.add(hook.step.clone(), scope)
+        }
+    }
+    prefix
+}
+
+priv fn invalid_upload(router: Router, chain: Chain, action: str, move req: Request, problem: MultipartError,
+                       cancelled: || -> bool)
+    -> Response needs { std.sys.Fs } {
+    req.form = FormData { parsed: true }
+    let prefix = upload_prefix(chain, action)
+    dispatch_prepared(router, prefix, move req, true, action, cancelled) { _input, _cancel => multipart_failure(problem) }
+}
+
+priv fn stream_upload(mut wire: UploadWire, router: Router, route: UploadRoute, chain: Chain, move req: Request,
+                      head: http.RequestHead, end: u64, cancelled: || -> bool)
+    -> Response needs { WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let parser = IncomingForm.start(route, req.header("Content-Type") ?? "") catch {
+        problem => return invalid_upload(router, chain, route.action, move req, problem, cancelled),
+    }
+    defer {
+        if !IncomingForm.close(move parser) { std.sys.Stdio.eprintln("Could not remove one or more temporary uploads") }
+    }
+    parser.limits = upload_limits(chain, route)
+    let done = match wire.start(head, end) { .Ok(value) => value, .Err(status) => return upload_failure(status) }
+    let pending = std.bytes.Bytes.new()
+    loop {
+        if !done { done = match wire.pull(mut pending, cancelled) {
+            .Ok(value) => value,
+            .Err(status) => return upload_failure(status),
+        } }
+        let result = IncomingForm.feed(mut parser, mut pending, done, cancelled)
+        if result is .Err(problem) {
+            return invalid_upload(router, chain, route.action, move req, problem, cancelled)
+        }
+        if done { break }
+    }
+    req.form = std.mem.replace(mut parser.form, FormData {})
+    dispatch_prepared(router, chain, move req, true, route.action, cancelled) { input, cancel =>
+        if input.route != route.action { error(400, "Changed upload route") } else { WorkerApp.respond(input, cancel) }
+    }
+}
+
+priv fn dispatch_incoming(mut wire: UploadWire, router: Router, route: UploadRoute, head: http.RequestHead,
+                       end: u64, cancelled: || -> bool)
+    -> Response needs { Pipeline, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let empty = std.bytes.Span { off: 0, len: 0 }
+    let req = from_wire(http.WireRequest { head, body: empty }, wire.conn.rx.view_of())
+    if req.invalid || head.authority.len > 0 { return upload_failure(400) }
+    if select_upload(router, route, req) is .Some(probe) {
+        if head.content_length > route.max_body { return upload_failure(413) }
+        if probe.cross_site() { return error(403, "Cross-site upload") }
+        if Pipeline.check_upload(probe) is .Some(res) { return res.clone() }
+        wire.config.max_body = route.max_body
+        return stream_upload(mut wire, router, route, Pipeline.middleware(), move req, head, end, cancelled)
+    }
+    if reject_head(router, head) is .Some(res) { return move res }
+    let done = match wire.start(head, end) { .Ok(value) => value, .Err(status) => return upload_failure(status) }
+    let buffer = std.bytes.Bytes.new()
+    while !done { done = match wire.pull(mut buffer, cancelled) {
+            .Ok(value) => value,
+            .Err(status) => return upload_failure(status),
+        } }
+    req.set_body(buffer.view_of())
+    dispatch_with(router, Pipeline.middleware(), move req, true, cancelled) { input, cancel =>
+        WorkerApp.respond(input, cancel)
+    }
+}
+
+priv fn upload_connection(move fd: std.os.Fd, router: Router, route: UploadRoute, cancelled: || -> bool)
+    needs { Pipeline, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let .Ok(socket) = (try http.Socket.from_fd(move fd)) else { return }
+    let now = std.sys.Clock.now()
+    let config = http.Config { max_body: router.max_body, idle_ms: route.timeout_ms, read_progress_ms: route.progress_ms }
+    let wire = UploadWire { socket, conn: http.Conn.open(config, now / 1_000_000), config,
+                             until: http.read_deadline(now, route.timeout_ms) }
+    defer wire.close()
+    let method = http.Method.Get
+    let res = match wire.head(cancelled) {
+        .Err(status) => upload_failure(status),
+        .Ok(pair) => {
+            let (head, end) = pair
+            method = head.method
+            dispatch_incoming(mut wire, router, route, head, end, cancelled)
+        },
+    }
+    if res.is_streaming() { res = error(500, "Upload listener requires a buffered response") }
+    default_cache(mut res)
+    let date = http.date_header(std.sys.Clock.wall())
+    send(mut wire.conn.tx, move res, date, true, method)
+    let until = http.read_deadline(std.sys.Clock.now(), route.progress_ms)
+    let sent: Option<()> = try wire.socket.write_all(wire.conn.tx.view_of(), until)
+    if sent.is_none() { return }
+    if !wire.complete {
+        // Flush a refusal before closing. Discard a bounded amount of data
+        // already in flight so a TCP reset does not hide the HTTP error.
+        let end = http.read_deadline(std.sys.Clock.now(), 150)
+        let discard = std.bytes.Bytes.new()
+        let remaining = 262144u64
+        while remaining > 0 && std.sys.Clock.now() < end {
+            discard.clear()
+            let n: Option<u64> = try wire.socket.read(mut discard, std.num.min<u64>(remaining, 16384), end)
+            let .Some(count) = n else { break }
+            if count == 0 { break }
+            remaining -= count
+        }
+    }
+}
+
+// Keep a readiness subscription while Socket owns the connection. A worker
+// waiting inside application code can observe a peer disconnect even after
+// the complete request has arrived, without consuming any additional input.
+priv fn peer_stopped(mut poll: std.sys.Poller, mut events: Vec<std.sys.PollEvent>) -> bool needs { std.sys.Poll } {
+    events.clear()
+    if (try http.poll.wait_once(mut poll, mut events, .Some(0))) is .Err(_) { return true }
+    for event in events { if event.hangup || event.error { return true } }
+    false
+}
+
+priv fn monitor_upload(move fd: std.os.Fd, router: Router, route: UploadRoute, jobs: std.sync.Channel<std.os.Fd>)
+    needs { Pipeline, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let .Ok(poll) = (try std.sys.Poll.open()) else {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    defer { let _ = try std.sys.Poll.close(mut poll) }
+    if (try std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))) is .Err(_) {
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let stopped = false
+    upload_connection(move fd, router, route, || -> bool {
+        if !stopped { stopped = jobs.is_closed() || std.tasks.scope_cancelled() || peer_stopped(mut poll, mut events) }
+        stopped
+    })
+}
+
+priv fn run_uploads(router: Router, route: UploadRoute, jobs: std.sync.Channel<std.os.Fd>)
+    needs { Pipeline, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    loop {
+        let next: Option<std.os.Fd> = try jobs.recv()
+        let .Some(fd) = move next else { break }
+        if jobs.is_closed() || std.tasks.scope_cancelled() {
+            std.sys.Net.close_quiet(move fd)
+            break
+        }
+        monitor_upload(move fd, router, route, jobs)
+    }
+}
+
+priv fn finish_uploads(move jobs: std.sync.Channel<std.os.Fd>) needs { std.sys.Net } {
+    jobs.close_drain(|move fd: std.os.Fd| { std.sys.Net.close_quiet(move fd) })
+}
+
+priv fn accept_uploads(jobs: std.sync.Channel<std.os.Fd>, name: str, host: str, addr: u32, port: u16)
+    needs { std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    let listener = http.listen_on(addr, port)?
+    defer std.sys.Net.close_quiet(move listener)
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close()?
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll)?
+    let readable = std.sys.Interest.of(.Readable)
+    std.sys.Poll.register_fd(mut poll, listener.borrow(), std.sys.Token { raw: 1 }, readable)?
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: 2 }, readable)?
+    }
+    let bound = std.sys.Net.local_port(listener)?
+    std.sys.Stdio.eprintln(WARNING)
+    std.sys.Stdio.write_out("$name · http://$host:$bound\n")?
+    let events: Vec<std.sys.PollEvent> = []
+    let failures = 0u64
+    while !std.tasks.scope_cancelled() {
+        events.clear()
+        let _ = http.poll.wait_once(mut poll, mut events, .Some(250_000_000))?
+        if std.sys.Signals.try_recv(signals)?.is_some() { break }
+        for event in events {
+            if event.token.raw != 1 { continue }
+            // Level triggered. Return to the signal check after each accept.
+            let fd = std.sys.Net.accept_nonblocking(listener) catch {
+                err => {
+                    if err.kind is .WouldBlock { continue }
+                    failures += 1
+                    if failures > 32 { fail err }
+                    continue
+                },
+            }
+            failures = 0
+            match jobs.try_send(move fd) {
+                .Ok(_) => {},
+                .Err(reason) => {
+                    let extra = match move reason {
+                        .Closed { item } => move item,
+                        .Full { item } => move item,
+                    }
+                    let refusal = b"HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+                    defer std.sys.Net.close_quiet(move extra)
+                    if (try std.sys.Net.send(extra, refusal)) is .Err(_) { continue }
+                },
+            }
+        }
+    }
+}
+
+/// Receive multipart on the selected action using bounded temporary files.
+/// Other actions still use router.max_body and the normal Pipeline. Bind a
+/// Pipeline (or Pipeline.Empty) and WorkerApp as for serve_pipeline.
+pub fn serve_uploads(router: Router, name: str, host: str, port: u16, route: UploadRoute)
+    -> Result<(), str> needs { Pipeline, WorkerApp, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock,
+                                std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
+    router.validate()?
+    let addr = bind_address(host)?
+    if route.max_body == 0 || route.max_body > 0xffff_ffff || route.workers == 0 ||
+       route.progress_ms == 0 || route.timeout_ms == 0 { return .Err("Invalid upload limits") }
+    let found = false
+    for entry in router.routes {
+        if entry.name == route.action && entry.method != "GET" && entry.method != "HEAD" { found = true }
+    }
+    if !found || route.action.is_empty() || route.action == router.default_handler { return .Err("Invalid upload action") }
+    if ensure_private_dir(route.directory) is .Err(_) { return .Err("Cannot prepare upload directory") }
+    let prepared = prepared_router(router)?
+    let count = std.num.min<u64>(route.workers, http.WorkerPool.max_workers())
+    let jobs = std.sync.Channel.new<std.os.Fd>(count)
+    defer finish_uploads(move jobs)
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..count {
+            let worker = fork { run_uploads(prepared, route, jobs) }
+            tasks.push_linear(move worker)
+        }
+        let result = try accept_uploads(jobs, name, host, addr, port)
+        jobs.close()
+        for task in move tasks { std.tasks.Task.join_ok<()>(move task) }
+        match result {
+            .Ok(_) => .Ok(()),
+            .Err(err) => .Err("Could not serve $host:$port ($err)"),
+        }
+    }
+}

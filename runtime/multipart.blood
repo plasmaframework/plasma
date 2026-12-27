@@ -1,7 +1,7 @@
 namespace plasma
 
 @derive(Copy)
-priv enum MultipartError { Invalid, Header, Size, Total, Parts, Files, Cancelled }
+priv enum MultipartError { Invalid, Header, Size, Total, Parts, Files, Cancelled, Storage, TextLimit }
 
 // A parameter can contain semicolons and quoted pairs. Boundary names
 // ignore case and keep the first occurrence. Disposition uses the last.
@@ -66,8 +66,15 @@ priv fn upload_name(disposition: str) -> Option<str> {
     parameter(disposition, "filename")
 }
 
-priv fn append_part(mut form: FormData, headers: [u8], body: [u8], limits: UploadLimits)
-    -> Result<(), MultipartError> {
+priv struct PartMeta {
+    field: str = "",
+    name: str = "",
+    media_type: str = "",
+    file: bool = false,
+}
+
+// Both ingress paths use the same metadata and filename decoding.
+priv fn parse_part_headers(headers: [u8]) -> Result<PartMeta, MultipartError> {
     let raw = part_text(headers)?
     let disposition = ""
     let media = ""
@@ -84,12 +91,22 @@ priv fn append_part(mut form: FormData, headers: [u8], body: [u8], limits: Uploa
         }
     }
     let field = parameter(disposition, "name") ?? ""
-    if field.is_empty() { return .Ok(()) }
+    if field.is_empty() { return .Ok(PartMeta {}) }
     let filename = upload_name(disposition)
     if filename.is_some() || media == "application/octet-stream" {
-        if form.files.len() >= limits.max_files { return .Err(.Files) }
         let name = filename ?? "file-upload"
         let media_type = if media.is_empty() { "application/octet-stream" } else { media.ascii_lower_str() }
+        return .Ok(PartMeta { field, name, media_type, file: true })
+    }
+    .Ok(PartMeta { field })
+}
+
+priv fn append_part(mut form: FormData, headers: [u8], body: [u8], limits: UploadLimits)
+    -> Result<(), MultipartError> {
+    let PartMeta { field, name, media_type, file } = parse_part_headers(headers)?
+    if field.is_empty() { return .Ok(()) }
+    if file {
+        if form.files.len() >= limits.max_files { return .Err(.Files) }
         form.order.push(.File(form.files.len()))
         form.files.push(Upload { field, name, media_type, bytes: body.to_vec() })
     } else {
@@ -121,12 +138,16 @@ priv fn find_boundary(body: [u8], start: u64, marker: [u8], cancelled: || -> boo
     .Err(.Invalid)
 }
 
-priv fn multipart(mut form: FormData, body: [u8], media: str, limits: UploadLimits, cancelled: || -> bool)
-    -> Result<(), MultipartError> {
+priv fn multipart_marker(media: str) -> Result<str, MultipartError> {
     let boundary = parameter(media, "boundary", true) ?? ""
     if boundary.is_empty() || boundary.len() > 70 { return .Err(.Invalid) }
     for c in boundary.chars() { if c < 32 || c > 126 { return .Err(.Invalid) } }
-    let marker = "\r\n--$boundary"
+    .Ok("\r\n--$boundary")
+}
+
+priv fn multipart(mut form: FormData, body: [u8], media: str, limits: UploadLimits, cancelled: || -> bool)
+    -> Result<(), MultipartError> {
+    let marker = multipart_marker(media)?
     let delimiter: [u8] = marker
     let at = if std.bytes.starts_with(body, delimiter[2..]) { delimiter.len - 2 }
              else { find_boundary(body, 0, delimiter, cancelled, body.len, .Invalid)? + delimiter.len }
@@ -163,6 +184,20 @@ priv fn multipart(mut form: FormData, body: [u8], media: str, limits: UploadLimi
     .Ok(())
 }
 
+priv fn multipart_failure(problem: MultipartError) -> Response {
+    match problem {
+        .Invalid => text("Invalid multipart form", 400),
+        .Header => text("Part headers too large", 413),
+        .Size => text("Part too large", 413),
+        .Total => text("Form too large", 413),
+        .Parts => text("Too many parts", 413),
+        .Files => text("Too many files", 413),
+        .Cancelled => text("Cancelled", 503),
+        .Storage => text("Upload storage unavailable", 500),
+        .TextLimit => text("Text fields too large", 413),
+    }
+}
+
 fn parse_multipart(mut req: Request, limits: UploadLimits, suppress_errors: bool, cancelled: || -> bool)
     -> Option<Response> {
     if req.form.parsed || req.method == "GET" || req.method == "HEAD" ||
@@ -172,16 +207,10 @@ fn parse_multipart(mut req: Request, limits: UploadLimits, suppress_errors: bool
     // Publish fields only after validating the closing boundary.
     match move result {
         .Ok(_) => req.form = move form,
-        .Err(.Invalid) => {
-            if !suppress_errors { return .Some(text("Invalid multipart form", 400)) }
+        .Err(problem) => {
+            if !suppress_errors || !(problem is .Invalid) { return .Some(multipart_failure(problem)) }
             req.form = FormData { parsed: true }
         },
-        .Err(.Header) => return .Some(text("Part headers too large", 413)),
-        .Err(.Size) => return .Some(text("Part too large", 413)),
-        .Err(.Total) => return .Some(text("Form too large", 413)),
-        .Err(.Parts) => return .Some(text("Too many parts", 413)),
-        .Err(.Files) => return .Some(text("Too many files", 413)),
-        .Err(.Cancelled) => return .Some(text("Cancelled", 503)),
     }
     .None
 }

@@ -1,0 +1,44 @@
+namespace app
+
+priv fn close_sqlite_sessions(move store: std.sync.Mutex<plasma.sqlite.Database>) needs { std.sys.Fs } {
+    plasma.sqlite.Database.close(std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store))
+}
+
+/// Call db.install_sessions() before providing this layer. Assign a non-empty
+/// scope to each authenticated subject. Both are empty for anonymous sessions.
+/// The worker pool shares this connection. Keep application writes separate.
+layer SQLiteSessions(move store: std.sync.Mutex<plasma.sqlite.Database>): plasma.SessionStore
+    needs { std.sys.Fs, std.sys.Clock } {
+    defer close_sqlite_sessions(move store)
+
+    fn read(id: str) -> Result<Option<plasma.StoredSession>, str> {
+        std.sync.Mutex.with<plasma.sqlite.Database, Result<Option<plasma.StoredSession>, str>>(store) { mut db =>
+            let .Some(current) = db.request_session(id)? else { return .Ok(.None) }
+            let row = current.record
+            .Ok(.Some(plasma.StoredSession {
+                id: row.id.clone(), subject: row.user.clone(), scope: row.workspace.clone(),
+                csrf: row.csrf.clone(), notice: current.notice.clone(),
+            }))
+        }
+    }
+
+    fn replace(change: plasma.SessionWrite) -> Result<(), str> {
+        std.sync.Mutex.with<plasma.sqlite.Database, Result<(), str>>(store) { mut db =>
+            db.transaction_immediate() { mut tx =>
+                let row = change.record
+                tx.replace_session(plasma.sqlite.SessionChange {
+                    old_id: change.previous.clone(), id: row.id.clone(), csrf: row.csrf.clone(),
+                    user: row.subject.clone(), workspace: row.scope.clone(), ttl_seconds: change.ttl_seconds,
+                })?
+                if !row.notice.is_empty() { tx.flash_session(row.id, row.notice)? }
+                .Ok(())
+            }
+        }
+    }
+
+    fn revoke(id: str) -> Result<(), str> {
+        std.sync.Mutex.with<plasma.sqlite.Database, Result<(), str>>(store) { mut db =>
+            db.delete_session(id)
+        }
+    }
+}

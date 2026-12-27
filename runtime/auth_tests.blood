@@ -1,0 +1,136 @@
+namespace plasma
+
+priv fn auth_fixture(method: str, candidate: str, _req: Request) -> AuthDecision {
+    if method == "neutral" { return .Abstain }
+    if method == "challenge" { return .Challenge("Example") }
+    if candidate != "known" { return .Failure(AuthFailure {}) }
+    .Success(Identity { subject: "member", scope: "notes" })
+}
+
+test "optional authentication stops at the first decision and denies missing setup" {
+    let anonymous = Request.new("GET", "/")
+    assert anonymous.require_auth().get()?.status == 500
+    assert anonymous.authenticate([], auth_fixture).get()?.status == 500
+    assert anonymous.authenticate([.Session {}], auth_fixture).get()?.status == 500
+    assert anonymous.authenticate([.ApiKey {}, .ApiKey {}], auth_fixture).get()?.status == 500
+    assert anonymous.authenticate([.Custom("neutral"), .Bearer {}], auth_fixture).is_none()
+    assert anonymous.auth().is_some() && anonymous.identity().is_none()
+    assert anonymous.require_auth().get()?.status == 401
+    let req = Request.new("GET", "/")
+    req.set_header("X-Secret", "known")
+    assert req.authenticate([.Custom("neutral"), .ApiKey { name: "service", header: "X-Secret" }], auth_fixture).is_none()
+    assert req.identity().get()?.subject == "member" && req.auth().get()?.method == "service"
+    assert req.require_auth().is_none()
+    assert req.authenticate([.Custom("other")], auth_fixture).get()?.status == 500
+}
+
+test "custom challenges are retained, malformed configuration and duplicate fields fail closed" {
+    let req = Request.new("GET", "/")
+    req.set_header("Authorization", "Token known")
+    let schemes: Vec<AuthScheme> = [.Bearer { scheme: "Token", challenge: "Token realm=\"notes\"" }]
+    assert req.authenticate([.Bearer { challenge: "bad\r\nfield" }], auth_fixture).get()?.status == 500
+    assert req.authenticate([.ApiKey { header: "Bad Header" }], auth_fixture).get()?.status == 500
+    let copy = req.clone()
+    assert copy.authenticate(schemes, auth_fixture).is_none() && copy.identity().is_some()
+    req.fields.append("Authorization", "Token known")?
+    assert req.authenticate(schemes, auth_fixture).is_none()
+    let res = req.require_auth().get()?
+    assert res.status == 401 && res.header("WWW-Authenticate") == .Some("Token realm=\"notes\"")
+    let other = Request.new("GET", "/")
+    assert other.authenticate([.Custom("challenge")], auth_fixture).is_none()
+    assert other.require_auth().get()?.header("WWW-Authenticate") == .Some("Example")
+}
+
+test "application context names cannot impersonate framework scopes" {
+    let req = Request.new("GET", "/")
+    for name in ["\0plasma:identity", "\0plasma:session", "\0\0plasma:identity", "\0plasma:csp"] {
+        let key = ContextKey<str> { name: name.clone() }
+        req.put(key, "fixture")
+        assert req.has(key) && req.get(key) == .Some("fixture")
+    }
+    assert req.auth().is_none() && session_subject(req).is_none() && req.csp_nonce().is_none()
+}
+
+priv layer UnavailableStore: SessionStore {
+    fn read(_id: str) -> Result<Option<StoredSession>, str> { .Err("unavailable") }
+    fn replace(_change: SessionWrite) -> Result<(), str> { .Err("cannot save") }
+    fn revoke(_id: str) -> Result<(), str> { .Err("cannot revoke") }
+}
+
+test "session middleware rejects nested owners, unsigned writes and unavailable storage" {
+    provide { std.sys.Clock.Fixed, std.sys.Random.Fixed, UnavailableStore } {
+        let .Ok(policy) = SessionPolicy.new("https://notes.example", "a disposable key for request scope tests") else {
+            assert false
+            return
+        }
+        let req = Request.new("GET", "/")
+        req.set_header("Host", "notes.example")
+        let nested = policy.with_session(mut req) { mut same, mut first =>
+            if first.complete_auth(Identity { subject: "member" }).is_ok() { return text("Unexpected login") }
+            policy.with_session(mut same) { mut _inner, mut _session => text("Unexpected second scope") }
+        }
+        assert nested.status == 500
+        let write = Request.new("POST", "/")
+        write.set_header("Host", "notes.example")
+        let denied = policy.with_session(mut write) { mut _input, mut _session => text("Unexpected write") }
+        assert denied.status == 401
+        let previous = text("issued")
+        let .Ok(id) = session_token() else { assert false; return }
+        assert policy.set_cookie(mut previous, id)
+        let load = Request.new("GET", "/")
+        load.set_header("Host", "notes.example")
+        load.set_header("Cookie", previous.header("Set-Cookie").get()?.split_views(";")[0])
+        let failed = policy.with_session(mut load) { mut _input, mut _session => text("Unexpected load") }
+        assert failed.status == 503 && failed.headers("Set-Cookie").is_empty()
+    }
+}
+
+priv layer MismatchedStore: SessionStore {
+    fn read(_id: str) -> Result<Option<StoredSession>, str> {
+        .Ok(.Some(StoredSession {
+            id: std.text.repeat("b", 64), csrf: std.text.repeat("c", 64),
+            subject: "member", scope: "notes",
+        }))
+    }
+    fn replace(_change: SessionWrite) -> Result<(), str> { .Err("Unexpected replacement") }
+    fn revoke(_id: str) -> Result<(), str> { .Err("Unexpected revocation") }
+}
+
+test "a session adapter must return the requested live record" {
+    provide { std.sys.Clock.Fixed, MismatchedStore } {
+        let .Ok(policy) = SessionPolicy.new("https://notes.example", "disposable key for a store error fixture") else {
+            assert false
+            return
+        }
+        let issued = text("")
+        assert policy.set_cookie(mut issued, std.text.repeat("a", 64))
+        let req = Request.new("GET", "/")
+        req.set_header("Host", "notes.example")
+        req.set_header("Cookie", issued.header("Set-Cookie").get()?.split_views(";")[0])
+        let res = policy.with_session(mut req) { mut _r, mut _s => text("Unexpected identity") }
+        assert res.status == 503 && res.header("Set-Cookie").is_none()
+        let guest = Request.new("GET", "/")
+        guest.set_header("Host", "notes.example")
+        let duplicate = policy.with_session(mut guest) { mut _r, mut _s =>
+            let reply = text("Unexpected cookie")
+            let _ = reply.append_header("Set-Cookie", "__Host-plasma=duplicate; Path=/")
+            move reply
+        }
+        assert duplicate.status == 503 && duplicate.header("Set-Cookie").is_none()
+    }
+}
+
+test "typed credential parsing short-circuits and verifiers can capture account state" {
+    let req = Request.new("GET", "/")
+    let verified = req.verify_credentials<str>(|_input: Request| -> Option<str> { .None }) { _fields, _input =>
+        .Some(Identity { subject: "unexpected" })
+    }
+    assert verified.is_none()
+    let expected = "known"
+    req.set_header("Authorization", "Bearer known")
+    let decision = req.authenticate([.Bearer {}]) { method, value, _input =>
+        if method != "bearer" || !std.crypto.ct_eq(value, expected) { return .Failure(AuthFailure {}) }
+        .Success(Identity { subject: "reader" })
+    }
+    assert decision.is_none() && req.identity().get()?.subject == "reader"
+}

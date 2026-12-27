@@ -1,0 +1,174 @@
+/// A private filesystem store. Only a digest of the key reaches the path.
+/// Metadata and content share one atomically replaced file.
+namespace plasma
+
+pub struct FileStore { priv directory: str }
+
+@derive(std.Json, std.Eq)
+pub struct StoredMetadata {
+    pub key: str,
+    pub name: str,
+    pub media_type: str,
+    pub size: u64,
+    pub last_modified: i64,
+}
+
+pub struct StoredFile {
+    pub metadata: StoredMetadata,
+    priv path: str,
+}
+
+pub struct FilePage {
+    pub files: Vec<StoredMetadata> = [],
+    pub cursor: Option<str> = .None,
+}
+
+priv const MAX_STORED_METADATA: u64 = 65536
+
+// The application owns the directory and all its parents. Refuse a link or
+// regular file in place of the root. New roots are private on POSIX hosts.
+priv fn ensure_private_dir(directory: str) -> Result<(), SaveError> needs { std.sys.Fs } {
+    if directory.trim().is_empty() { return .Err(.Storage) }
+    if (try std.sys.Fs.stat(directory)) is .Err(err) {
+        if !(err.kind is .NotFound) { return .Err(.Storage) }
+        let parent = std.path.parent(directory) ?? "."
+        if !parent.is_empty() {
+            std.sys.Fs.make_dir_all(parent) catch { _ => return .Err(.Storage) }
+        }
+        if (try std.sys.Fs.create_dir_mode(directory, 0o700)) is .Err(failure) {
+            if !(failure.kind is .Exists) { return .Err(.Storage) }
+        }
+    }
+    let info = std.sys.Fs.stat(directory) catch { _ => return .Err(.Storage) }
+    if !(info.kind is .Dir) { return .Err(.Storage) }
+    .Ok(())
+}
+
+pub fn FileStore.open(directory: str) -> Result<FileStore, SaveError> needs { std.sys.Fs } {
+    ensure_private_dir(directory)?
+    .Ok(FileStore { directory: directory.clone() })
+}
+
+priv fn object_leaf(key: str) -> str { "${std.enc.hex_32(std.crypto.sha256(key))}.pfs" }
+
+priv fn stored_header(fd: std.os.Fd) -> Result<(StoredMetadata, u64), SaveError> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat_fd(fd) catch { _ => return .Err(.Storage) }
+    if stat.kind != .File || stat.len < 8 { return .Err(.Storage) }
+    let header = std.sys.Fs.read_exact_at(fd, 0, 8) catch { _ => return .Err(.Storage) }
+    if !std.bytes.starts_with(header.view_of(), b"PFS1") { return .Err(.Storage) }
+    let count = std.bytes.load_u32_le(header.view_of(), 4).to_u64()
+    if count > MAX_STORED_METADATA || count > stat.len - 8 { return .Err(.Storage) }
+    let bytes = std.sys.Fs.read_exact_at(fd, 8, count) catch { _ => return .Err(.Storage) }
+    let meta = std.json.decode_bytes<StoredMetadata>(bytes.view_of()) catch { _ => return .Err(.Storage) }
+    if meta.size != stat.len - 8 - count { return .Err(.Storage) }
+    .Ok((move meta, 8 + count))
+}
+
+/// Return metadata without reading the payload. A file may have been
+/// replaced before a later open_reader(), so the reader rechecks metadata.
+pub fn FileStore.get(store: FileStore, key: str) -> Result<Option<StoredFile>, SaveError> needs { std.sys.Fs } {
+    let path = std.path.join(store.directory, object_leaf(key))
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { e => {
+        if e.kind is .NotFound { return .Ok(.None) }
+        return .Err(.Storage)
+    }}
+    defer std.sys.Fs.close_quiet(move fd)
+    let (metadata, _) = stored_header(fd)?
+    if metadata.key != key { return .Err(.Storage) }
+    .Ok(.Some(StoredFile { metadata: move metadata, path: move path }))
+}
+
+pub fn FileStore.has(store: FileStore, key: str) -> Result<bool, SaveError> needs { std.sys.Fs } {
+    .Ok(store.get(key)?.is_some())
+}
+
+pub fn StoredFile.open_reader(file: StoredFile) -> Result<UploadReader, SaveError> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(file.path, .ReadNonBlockNoFollow) catch { _ => return .Err(.Storage) }
+    if stored_header(fd) is .Ok(pair) && pair.0 == file.metadata {
+        return .Ok(UploadReader { file: .Some(move fd), start: pair.1, size: file.metadata.size })
+    }
+    std.sys.Fs.close_quiet(move fd)
+    .Err(.Storage)
+}
+
+pub fn StoredFile.read_chunk(file: StoredFile, offset: u64, limit: u64 = 65536)
+    -> Result<Vec<u8>, SaveError> needs { std.sys.Fs } {
+    let reader = file.open_reader()?
+    defer reader.close()
+    reader.read_chunk(offset, limit)
+}
+
+pub fn FileStore.put(store: FileStore, key: str, upload: Upload, cancelled: || -> bool,
+                     modified_ms: Option<i64> = .None) -> Result<StoredFile, SaveError> needs { std.sys.Fs, std.sys.Clock } {
+    if key.len() > MAX_STORED_METADATA || upload.name.len() > MAX_STORED_METADATA ||
+        upload.media_type.len() > MAX_STORED_METADATA { return .Err(.Storage) }
+    let path = std.path.join(store.directory, object_leaf(key))
+    let _ = writable_leaf(path)?
+    let metadata = StoredMetadata {
+        key: key.clone(), name: upload.name.clone(), media_type: upload.media_type.clone(),
+        size: upload.size(), last_modified: modified_ms ?? (std.sys.Clock.wall().ns / 1_000_000),
+    }
+    let encoded = std.json.encode(metadata)
+    if encoded.len() > MAX_STORED_METADATA { return .Err(.Storage) }
+    let prefix = std.bytes.Bytes.with_capacity(8 + encoded.len())
+    prefix.push_bytes(b"PFS1")
+    prefix.push_u32_le(encoded.len().to_u32())
+    prefix.push_str(encoded)
+    publish_upload(upload, path, prefix.view_of(), cancelled)?
+    .Ok(StoredFile { metadata: move metadata, path: move path })
+}
+
+// A link or directory in place of an object must never be removed or
+// replaced. The application owns the root and all its parent directories.
+priv fn writable_leaf(path: str) -> Result<bool, SaveError> needs { std.sys.Fs } {
+    let info = std.sys.Fs.stat(path) catch { e => {
+        if e.kind is .NotFound { return .Ok(false) }
+        return .Err(.Storage)
+    }}
+    if info.kind != .File { return .Err(.Storage) }
+    .Ok(true)
+}
+
+/// Removing an absent key succeeds and returns false.
+pub fn FileStore.remove(store: FileStore, key: str) -> Result<bool, SaveError> needs { std.sys.Fs } {
+    let path = std.path.join(store.directory, object_leaf(key))
+    if !writable_leaf(path)? { return .Ok(false) }
+    std.sys.Fs.remove(path) catch { e => {
+        if e.kind is .NotFound { return .Ok(false) }
+        return .Err(.Storage)
+    }}
+    .Ok(true)
+}
+
+/// Stable digest order keeps a page cursor useful after an earlier entry
+/// has been removed. Only the metadata of candidate objects is read.
+pub fn FileStore.list(store: FileStore, prefix: str = "", limit: u64 = 32, cursor: Option<str> = .None)
+    -> Result<FilePage, SaveError> needs { std.sys.Fs } {
+    if limit == 0 { return .Err(.Storage) }
+    let after = cursor ?? ""
+    let names: Vec<str> = []
+    let entries = std.sys.Fs.list(store.directory) catch { _ => return .Err(.Storage) }
+    for entry in entries {
+        if entry.kind == .File && entry.name.len() == 68 && entry.name.ends_with(".pfs") && entry.name > after {
+            names.push(entry.name.clone())
+        }
+    }
+    names.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    let page = FilePage {}
+    let last = ""
+    for name in names {
+        let path = std.path.join(store.directory, name)
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { e => {
+            if e.kind is .NotFound { continue }
+            return .Err(.Storage)
+        }}
+        defer std.sys.Fs.close_quiet(move fd)
+        let (meta, _) = stored_header(fd)?
+        if object_leaf(meta.key) != name { return .Err(.Storage) }
+        if !meta.key.starts_with(prefix) { continue }
+        if page.files.len() == limit { page.cursor = .Some(move last); break }
+        page.files.push(move meta)
+        last = name.clone()
+    }
+    .Ok(move page)
+}

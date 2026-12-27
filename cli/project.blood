@@ -75,6 +75,8 @@ fn inputs() -> Vec<str> {
         "licenses/blood/LICENSE", "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
         "runtime/package.blood", "runtime/exchange.blood", "runtime/exchange_tests.blood",
         "runtime/session.blood", "runtime/session_tests.blood",
+        "runtime/auth.blood", "runtime/session_store.blood", "runtime/auth_tests.blood",
+        "runtime/cors.blood", "runtime/csp.blood", "runtime/policy_tests.blood",
         "runtime/preferences.blood", "runtime/preferences_tests.blood",
         "runtime/validators.blood", "runtime/validators_tests.blood",
         "runtime/files.blood", "runtime/preload.blood", "runtime/file_conditions.blood", "runtime/files_tests.blood",
@@ -104,6 +106,8 @@ fn inputs() -> Vec<str> {
         "runtime/events.blood", "runtime/events_tests.blood",
         "runtime/middleware_tests.blood",
         "runtime/multipart.blood", "runtime/uploads.blood", "runtime/uploads_tests.blood",
+        "runtime/upload_stream.blood", "runtime/upload_stream_tests.blood", "runtime/upload_server.blood",
+        "runtime/file_store.blood", "runtime/file_store_tests.blood",
         "client/package.blood", "client/client.blood", "client/transport.blood",
         "client/fake.blood", "client/client_tests.blood",
         "sqlite/package.blood", "sqlite/database.blood", "sqlite/value.blood",
@@ -132,6 +136,7 @@ fn inputs() -> Vec<str> {
         "tutorial/first.blood.in", "tutorial/reader-main.blood.in",
         "tutorial/forecast.blood.in", "tutorial/model.blood.in",
         "tutorial/cards.blood.in", "tutorial/history.blood.in", "tutorial/hello.blood.in",
+        "tutorial/session_store.blood.in",
         "tutorial/albums/main.blood.in", "tutorial/albums/view.blood.in",
         "tutorial/albums/albums.css", "tutorial/albums/README.md",
         "tutorial/stream/main.blood.in", "tutorial/stream/board.css", "tutorial/stream/board.js", "tutorial/stream/README.md",
@@ -287,6 +292,7 @@ fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
         include(mut files, "README.md", "tutorial/albums/README.md")?
     } else if n == 0 {
         include(mut files, "app/main.blood", "tutorial/hello.blood.in")?
+        if plan.sqlite { include(mut files, "app/session_store.blood", "tutorial/session_store.blood.in")? }
         include(mut files, "README.md", "tutorial/hello.md")?
     } else {
         weather_files(mut files, n)?

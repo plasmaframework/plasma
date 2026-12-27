@@ -1,17 +1,23 @@
 # Parcel
 
-Before the first build, run `blood pkg fetch` in this directory to verify the locked packages.
+Run `blood pkg fetch` once to verify the locked packages. Run `plasma dev` and open the printed address. Use disposable files with this demo. Anyone who can reach the server can replace or remove the saved file and see its metadata.
 
-Run `plasma dev` and open the printed address. Select one to three small sample files, add an optional batch name and submit the native form. Try an empty file, repeated names and a file just over 128 KiB. Turn off scripting to exercise the same workflow.
+## Inspect a small batch
 
-This example inspects file metadata and byte counts in memory. It does not save files or display their contents. Use disposable data only. Plasma is a developer alpha and Blood is pre-alpha. Do not use in production.
+The home page accepts up to three files, 128 KiB each and 256 KiB of combined content including the optional batch name. Try an empty file, repeated names and a file just over the limit. The inspector discards each batch after the request. It never displays the file contents.
 
-## Adapt the handler
+`inspect` uses the buffered `.Multipart` middleware. The router accepts 272 KiB including part headers and boundaries. The transport can refuse a larger request before entering the app.
 
-In `app/main.blood`, the `inspect` action opts into `.Multipart` with a limit of three files, four parts, 128 KiB per part and 256 KiB of combined part content. The router accepts up to 272 KiB of encoded body including boundaries and headers. Requests over that outer cap can receive a 413 before the application runs.
+## Save a larger file
 
-Check `req.form.files` for every upload and `req.form.file("files")` for the first. Text fields stay in `req.form.entries`. The submitted filename, field name and media type are untrusted. Escape all three for HTML and validate the bytes before interpreting them.
+Follow **Save a larger file on this server** to `/store`. Choose one file up to 8 MiB. The browser follows a 303 redirect after saving. Reload to see the saved name, type and exact size without resubmitting the file. Try replacing it with an oversized file, follow **Try another file** and check the earlier file is still there. Use **Remove file** to clear the store. Both workflows work with scripting disabled.
 
-For a private application that needs persistence, choose a server-owned path outside the public directory. After validating the whole form and authorising the update, call `file.save(path, cancelled)`. This replaces that one destination atomically. The directory must already exist. Use an application-level quota and separate destinations for different owners. Never construct a path from a submitted filename.
+In `app/main.blood`, `serve_uploads` gives just the `publish` action a 9 MiB encoded multipart allowance. The server writes incoming file data into `out/parcel/staging`. It calls the handler only after validating the entire submission. The handler selects the fixed key `latest` in a private `FileStore` at `out/parcel/files`. Each replacement publishes metadata and file bytes together. The example stores one object across restarts. Keep this directory private and outside any static file root.
 
-Run `plasma test` to check validation and escaping. Run `plasma build` and then `./bin/app` from this directory to serve the standalone build. Keep `public/parcel.css` alongside the executable.
+`req.form.file("doc")` returns the first matching file. `req.form.files` holds all files and `req.form.entries` holds text. Use `file.size()`, `file.read_chunk(0)` or `file.open_reader()` for a staged upload. Its `bytes` vector is empty. Names, types and field names come from the sender. Escape them for HTML and never turn a submitted name into a filesystem path.
+
+## Adapt the example
+
+Authorise each write, check the content and set per-owner quotas before storing real data. Use a private directory and keys chosen by your app. If all you need is one file without metadata, `file.save(path, cancelled)` atomically replaces a server-chosen path whose parent exists.
+
+Run `plasma test` for the small in-memory actions and `plasma build` to create `./bin/app`. Start the binary in this directory with `public/parcel.css` alongside it. Plasma is a developer alpha and Blood is pre-alpha. Keep this demo out of production.

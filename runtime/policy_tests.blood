@@ -1,0 +1,91 @@
+namespace plasma
+
+priv layer PolicyPage: App {
+    fn handle(req: Request) -> Response {
+        let res = text(req.method)
+        let _ = res.set_header("Vary", "Accept-Encoding")
+        res
+    }
+}
+
+priv fn with_cors(req: Request, move policy: Cors) -> Response needs { std.sys.Fs } {
+    let router = Router.new()
+    router.add("GET", "/", "home")
+    router.add("OPTIONS", "/", "options")
+    let chain = Chain.new()
+    chain.add(.Cors(move policy))
+    provide { PolicyPage } { router.fetch(req, chain) }
+}
+
+test "CORS is opt-in, credentials require exact origins and errors remain decorated" {
+    provide { std.sys.Fs.Empty } {
+        let req = Request.new("GET", "/")
+        req.set_header("Origin", "https://reader.example")
+        assert with_cors(req, Cors {}).header("Access-Control-Allow-Origin").is_none()
+        let open = with_cors(req, Cors { origins: ["*"] })
+        assert open.header("Access-Control-Allow-Origin") == .Some("*")
+        assert open.header("Vary") == .Some("Accept-Encoding")
+        assert with_cors(req, Cors { origins: ["*"], credentials: true }).status == 500
+        assert with_cors(req, Cors { origins: ["https://reader.example/path"] }).status == 500
+        assert with_cors(req, Cors { origins: ["https://reader.example"], exposed_headers: ["Bad Name"] }).status == 500
+        let missing = Request.new("GET", "/missing")
+        missing.set_header("Origin", "https://reader.example")
+        let failed = with_cors(missing, Cors { origins: ["https://reader.example"] })
+        assert failed.status == 404 && failed.header("Access-Control-Allow-Origin") == .Some("https://reader.example")
+        req.fields.append("Origin", "https://reader.example")?
+        assert with_cors(req, Cors { origins: ["https://reader.example"] }).status == 400
+    }
+}
+
+test "CORS handles fixed headers and continuing preflights with distinct Vary fields" {
+    provide { std.sys.Fs.Empty } {
+        let req = Request.new("OPTIONS", "/")
+        req.set_header("Origin", "https://reader.example")
+        req.set_header("Access-Control-Request-Method", "POST")
+        req.set_header("Access-Control-Request-Headers", "X-Client")
+        let fixed = with_cors(req, Cors { origins: ["https://reader.example"], preflight_continue: true,
+            allowed_headers: .Some(["X-Label", "x-label", "Content-Type"]) })
+        assert fixed.status == 200 && fixed.body_text() == "OPTIONS"
+        assert fixed.header("Access-Control-Allow-Headers") == .Some("X-Label, Content-Type")
+        assert fixed.header("Vary") == .Some("Accept-Encoding, Origin, Access-Control-Request-Method")
+        let refused = with_cors(req, Cors {})
+        assert refused.status == 403 && refused.header("Access-Control-Allow-Origin").is_none()
+        req.set_header("Access-Control-Request-Headers", "Invalid Name")
+        assert with_cors(req, Cors { origins: ["*"] }).status == 400
+    }
+}
+
+test "CSP validates trusted policy templates before entering a handler" {
+    provide { std.sys.Random.Fixed } {
+        for raw in ["", " ", "bad_name value", "report-to a b", "script-src 'self', img-src *",
+                    "script-src {nonce}", "script-src 'none'\r\n"] {
+            let req = Request.new("GET", "/")
+            let res = req.with_csp(Csp { policy: raw.clone() }) { mut _current => text("Unexpected dispatch") }
+            assert res.status == 500
+        }
+        let req = Request.new("GET", "/")
+        let config = Csp { policy: "sandbox", reporting_endpoints: [Param { name: "Bad", value: "/report" }] }
+        let bad = req.with_csp(config) { mut _current => text("Unexpected dispatch") }
+        assert bad.status == 500
+        let only = req.with_csp(Csp { report_only_policy: "style-src 'nonce-{nonce}'" }) { mut current =>
+            html(current.csp_nonce() ?? "")
+        }
+        let nonce = only.body_text()
+        assert nonce.len() == 64 && only.header("Content-Security-Policy").is_none()
+        assert only.header("Content-Security-Policy-Report-Only") == .Some("style-src 'nonce-$nonce'")
+    }
+}
+
+priv layer MissingEntropy: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: std.os.EIO } }
+}
+
+test "CSP does not render when the nonce cannot be obtained" {
+    provide { MissingEntropy } {
+        let req = Request.new("GET", "/")
+        let res = req.with_csp(Csp { policy: "script-src 'nonce-{nonce}'" }) { mut _current =>
+            html("Unexpected content")
+        }
+        assert res.status == 503 && req.csp_nonce().is_none()
+    }
+}

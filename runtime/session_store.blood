@@ -1,0 +1,140 @@
+namespace plasma
+
+/// One live server-side record. A store must enforce its own expiry and
+/// consume any next-request notice atomically when loading the record.
+pub struct StoredSession {
+    pub id: str,
+    pub csrf: str,
+    pub subject: str = "",
+    pub scope: str = "",
+    pub notice: str = "",
+}
+
+pub struct SessionWrite {
+    pub previous: str,
+    pub record: StoredSession,
+    pub ttl_seconds: u64,
+}
+
+/// Keep storage outside the router and the cookie. For rotation, replace must
+/// consume the old live row and save the new record in the same transaction.
+pub shareable service SessionStore {
+    fn read(id: str) -> Result<Option<StoredSession>, str>
+    fn replace(change: SessionWrite) -> Result<(), str>
+    fn revoke(id: str) -> Result<(), str>
+}
+
+priv const SESSION_SUBJECT: str = "\0plasma:session"
+fn session_subject(req: Request) -> Option<str> {
+    let .Some(value) = req.context.lookup(SESSION_SUBJECT) else { return .None }
+    .Some(value.clone())
+}
+
+pub struct Session {
+    priv current: Option<StoredSession>,
+    priv write: bool,
+    priv next: Option<StoredSession> = .None,
+    priv revoke: bool = false,
+}
+
+/// The notice seen at entry remains available for this entire request.
+pub fn Session.notice(session: Session) -> str {
+    if session.current is .Some(value) { return value.notice.clone() }
+    ""
+}
+
+pub fn Session.scope(session: Session) -> str {
+    if session.current is .Some(value) { return value.scope.clone() }
+    ""
+}
+
+priv fn session_fields(subject: str, scope: str, notice: str) -> bool {
+    if subject.is_empty() && !scope.is_empty() { return false }
+    if subject.len() > 256 || scope.len() > 256 || notice.len() > 4096 { return false }
+    subject.trim() == subject && scope.trim() == scope &&
+        !subject.contains("\0") && !scope.contains("\0") && !notice.contains("\0")
+}
+
+priv fn renew(mut session: Session, subject: str, scope: str, notice: str) -> Result<str, str>
+    needs { std.sys.Random } {
+    if session.revoke || session.next.is_some() || !session_fields(subject, scope, notice) {
+        return .Err("Invalid session change")
+    }
+    let id = session_token()?
+    let csrf = session_token()?
+    if id == csrf { return .Err("Independent session tokens required") }
+    if session.current is .Some(old) && (old.id == id || old.csrf == csrf || old.id == csrf || old.csrf == id) {
+        return .Err("Fresh session tokens required")
+    }
+    session.next = .Some(StoredSession {
+        id, csrf: csrf.clone(), subject: subject.clone(), scope: scope.clone(), notice: notice.clone(),
+    })
+    .Ok(move csrf)
+}
+
+/// Reuse the current proof or prepare a guest session for the first form.
+pub fn Session.start(mut session: Session) -> Result<str, str> needs { std.sys.Random } {
+    if session.revoke { return .Err("Session closed") }
+    if session.next is .Some(pending) { return .Ok(pending.csrf.clone()) }
+    if session.current is .Some(value) { return .Ok(value.csrf.clone()) }
+    renew(mut session, "", "", "")
+}
+
+/// Only call after verifying an account. A successful protected write rotates
+/// both the session ID and CSRF token. Return the new token to the same client.
+pub fn Session.complete_auth(mut session: Session, user: Identity, notice: str = "") -> Result<str, str>
+    needs { std.sys.Random } {
+    if !session.write || user.subject.is_empty() { return .Err("A protected login is required") }
+    renew(mut session, user.subject, user.scope, notice)
+}
+
+pub fn Session.destroy(mut session: Session) -> Result<(), str> {
+    if !session.write || session.next.is_some() || session.revoke { return .Err("A protected logout is required") }
+    session.revoke = true
+    .Ok(())
+}
+
+priv fn session_unavailable() -> Response { access_error(503, "Session unavailable") }
+
+/// Enter once after the desired form parser. Do not issue a new cookie until
+/// storage accepts the matching change. Retain unrelated response cookies.
+pub fn SessionPolicy.with_session(policy: SessionPolicy, mut req: Request,
+                                 next: |mut Request, mut Session| -> Response from {}) -> Response
+    needs { SessionStore, std.sys.Clock } {
+    if req.context.contains(SESSION_SUBJECT) { return access_error(500, "Session already loaded") }
+    if !policy.accepts_host(req) { return access_error(400, "Unexpected Host") }
+    policy.bind(mut req)
+    let id = policy.session_id(req) ?? ""
+    let live: Option<StoredSession> = .None
+    if !id.is_empty() {
+        let .Ok(found) = SessionStore.read(id) else { return session_unavailable() }
+        live = move found
+    }
+    let write = !session_safe(req.method) || !session_safe(req.original_method())
+    let subject = ""
+    let previous = if live.is_some() { id.clone() } else { "" }
+    if live is .Some(record) {
+        if !std.crypto.ct_eq(record.id, id) || record.id == record.csrf || !session_token_ok(record.csrf) ||
+            !session_fields(record.subject, record.scope, record.notice) { return session_unavailable() }
+        if !policy.check_csrf(req, record.csrf) { return access_error(403, "Invalid request origin or CSRF token") }
+        subject = record.subject.clone()
+    } else if write { return access_error(401, "Session required") }
+    let _ = req.context.put(SESSION_SUBJECT.clone(), move subject)
+    let current = Session { current: move live, write }
+    let res = next(mut req, mut current)
+    if !res.set_header("Cache-Control", "no-store") || session_has_cookie(policy, res) {
+        return session_unavailable()
+    }
+    let owner = if current.current is .Some(row) { row.id.clone() } else { "" }
+    if !std.crypto.ct_eq(owner, previous) || current.write != write { return session_unavailable() }
+    if res.status < 200 || res.status >= 400 || res.status == 304 { return move res }
+    if current.revoke {
+        if !policy.clear_cookie(mut res) { return session_unavailable() }
+        if SessionStore.revoke(id).is_err() { return session_unavailable() }
+    } else if current.next is .Some(pending) {
+        if !policy.set_cookie(mut res, pending.id) { return session_unavailable() }
+        let change = SessionWrite { previous, record: pending.clone(), ttl_seconds: policy.ttl_seconds() }
+        if SessionStore.replace(change).is_err() { return session_unavailable() }
+    }
+    res
+}

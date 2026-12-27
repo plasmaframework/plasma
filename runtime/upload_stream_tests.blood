@@ -1,0 +1,88 @@
+namespace plasma
+
+priv fn upload_splits() -> UploadRoute {
+    UploadRoute { directory: "stage", action: "upload", limits: UploadLimits {
+        max_files: 1, max_parts: 2, max_file_size: 32, max_total_size: 45,
+    } }
+}
+
+priv fn inspect_split(data: [u8], cut: u64) -> Result<(), MultipartError> needs { std.sys.Fs } {
+    let parser = IncomingForm.start(upload_splits(), "multipart/form-data; boundary=\"demo\"")?
+    defer { assert IncomingForm.close(move parser) }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(data[..cut])
+    IncomingForm.feed(mut parser, mut bytes, false, active_upload)?
+    bytes.push_bytes(data[cut..])
+    IncomingForm.feed(mut parser, mut bytes, true, active_upload)?
+    if !bytes.is_empty() || parser.form.get("item") != .Some("café 🍋") ||
+        parser.form.order.len() != 2 || parser.form.files.len() != 1 { return .Err(.Invalid) }
+    let file = parser.form.files[0]
+    if file.name != "café" || !file.bytes.is_empty() || file.staged_path().is_none() { return .Err(.Invalid) }
+    let .Ok(reader) = file.open_reader() else { return .Err(.Storage) }
+    defer reader.close()
+    if reader.read_chunk(0, 3) is .Ok(data1) && (data1.to_str() ?? "") == "two" &&
+        reader.read_chunk(3) is .Ok(data2) && (data2.to_str() ?? "") == "\r\n--demx" {
+        return .Ok(())
+    }
+    .Err(.Invalid)
+}
+
+test "upload stream accepts every two-chunk split through UTF-8, headers and partial markers" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("stage")?
+        let content = SAMPLE.replace("one", "café 🍋").replace("two", "two\r\n--demx")
+        let sample = "preface\r\n$content \t\r\ntrailer"
+        for cut in 0..sample.len() + 1 {
+            assert inspect_split(sample, cut).is_ok()
+            assert std.sys.Fs.list("stage")?.is_empty()
+        }
+    }
+}
+
+test "upload stream leaves no partial data on disconnect, late syntax errors and cancellation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("stage")?
+        for ending in ["", "\r\n--demo-", "\r\n--demo--!", "\r\n--demo--\r", "\r\n--demo--"] {
+            let .Ok(parser) = IncomingForm.start(upload_splits(), "multipart/form-data; boundary=demo")
+                else { assert false; return }
+            let pending = std.bytes.Bytes.new()
+            let prefix = SAMPLE.replace("\r\n--demo--", "")
+            for byte in std.bytes.of_str(prefix) {
+                pending.push_bytes([byte])
+                assert IncomingForm.feed(mut parser, mut pending, false, active_upload).is_ok()
+                assert pending.len() < 100
+            }
+            assert (try std.sys.Fs.list("stage")) is .Ok(found) && found.len() == 1
+            pending.push_str(ending)
+            if ending == "\r\n--demo--" {
+                assert IncomingForm.feed(mut parser, mut pending, true, || -> bool { true }) is .Err(.Cancelled)
+            } else {
+                assert IncomingForm.feed(mut parser, mut pending, true, active_upload) is .Err(.Invalid)
+            }
+            assert IncomingForm.close(move parser)
+            assert std.sys.Fs.list("stage")?.is_empty()
+        }
+    }
+}
+
+test "upload stream enforces file, named text and aggregate allowances before publication" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("stage")?
+        for kind in [0u64, 1, 2] {
+            let policy = upload_splits()
+            if kind == 0 { policy.limits.max_file_size = 4 }
+            if kind == 1 { policy.max_text = 2 }
+            if kind == 2 { policy.limits.max_total_size = 7 }
+            let .Ok(parser) = IncomingForm.start(policy, "multipart/form-data; boundary=demo")
+                else { assert false; return }
+            let data = std.bytes.Bytes.new()
+            data.push_str(SAMPLE.replace("two", "12345"))
+            let result = IncomingForm.feed(mut parser, mut data, true, active_upload)
+            if kind == 0 { assert result is .Err(.Size) }
+            if kind == 1 { assert result is .Err(.TextLimit) }
+            if kind == 2 { assert result is .Err(.Total) }
+            assert IncomingForm.close(move parser)
+            assert std.sys.Fs.list("stage")?.is_empty()
+        }
+    }
+}

@@ -1,0 +1,201 @@
+namespace app
+
+@derive(std.Json)
+struct Part {
+    field: str,
+    kind: str,
+    name: str = "",
+    media: str = "",
+    data: str,
+}
+
+@derive(std.Json)
+struct Report { method: str, parts: Vec<Part> }
+
+fn after(mut _req: plasma.Request, mut res: plasma.Response) {
+    let _ = res.set_header("X-After", "yes")
+}
+
+fn after_form(mut req: plasma.Request) -> Option<plasma.Response> {
+    if req.query("guard").is_some() { return .Some(plasma.text("Reached the next step", 409)) }
+    .None
+}
+
+fn wrong_route(mut _req: plasma.Request) -> Option<plasma.Response> {
+    .Some(plasma.text("Reached the wrong action", 409))
+}
+
+layer Inspect: plasma.Pipeline {
+    fn check_upload(req: plasma.Request) -> Option<plasma.Response> {
+        if req.route != "inspect" || req.header("X-Deny").is_some() { return .Some(plasma.text("Denied", 403)) }
+        .None
+    }
+
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.After(after))
+        chain.add(.Multipart { limits: plasma.UploadLimits {
+            max_parts: 5, max_files: 2, max_header_size: 180, max_file_size: 32, max_total_size: 50,
+        } })
+        chain.add(.Before(after_form))
+        chain.add(.Before(wrong_route), "erase")
+        chain.add(.Form {})
+        chain.add(.MethodOverride {})
+        chain
+    }
+}
+
+fn report(req: plasma.Request) -> plasma.Response needs { std.sys.Fs } {
+    if !req.body.is_empty() { return plasma.text("Unexpected buffered multipart", 500) }
+    let parts: Vec<Part> = []
+    for item in req.form.order {
+        match item {
+            .Text(i) => {
+                let pair = req.form.entries[i]
+                parts.push(Part { field: pair.0.clone(), kind: "text", data: pair.1.clone() })
+            },
+            .File(i) => {
+                let file = req.form.files[i]
+                if !file.bytes.is_empty() || file.staged_path().is_none() { return plasma.text("Memory file", 500) }
+                let .Ok(reader) = file.open_reader() else { return plasma.text("Read", 500) }
+                defer reader.close()
+                let at = 0u64
+                let data = ""
+                while at < file.size() {
+                    let .Ok(bytes) = reader.read_chunk(at, 3) else { return plasma.text("Chunk", 500) }
+                    if bytes.is_empty() { return plasma.text("Unexpected end", 500) }
+                    data.push(std.enc.hex_str(bytes.view_of()))
+                    at += bytes.len()
+                }
+                parts.push(Part { field: file.field.clone(), kind: "file", name: file.name.clone(),
+                    media: file.media_type.clone(), data })
+            },
+        }
+    }
+    plasma.json(Report { method: req.method.clone(), parts })
+}
+
+@derive(std.Json)
+struct Item { name: str, media: str, size: u64, modified: i64, data: str }
+
+@derive(std.Json)
+struct Storage {
+    missing: Option<Item>,
+    saved: Item,
+    has: bool,
+    retained: Item,
+    after_restart: Item,
+    replacement: Item,
+    ids: Vec<str>,
+    removed: bool,
+}
+
+fn describe(file: plasma.StoredFile) -> Result<Item, plasma.SaveError> needs { std.sys.Fs } {
+    let bytes = file.read_chunk(0)?
+    let meta = file.metadata
+    .Ok(Item { name: meta.name.clone(), media: meta.media_type.clone(), size: meta.size,
+               modified: meta.last_modified, data: std.enc.hex_str(bytes.view_of()) })
+}
+
+fn storage(cancelled: || -> bool) -> Result<Storage, plasma.SaveError> needs { std.sys.Fs, std.sys.Clock } {
+    let store = plasma.FileStore.open("objects")?
+    let key = "../../folder/étude?x=1"
+    let original = plasma.Upload.from_bytes("doc", "../blob.bin", "APPLICATION/OCTET-STREAM", [0, 255, 3])
+    let missing: Option<Item> = if store.get(key)? is .Some(row) { .Some(describe(row)?) } else { .None }
+    let saved = describe(store.put(key, original, cancelled, .Some(123456))?)?
+    let has = store.has(key)?
+    let interrupted = plasma.Upload.from_bytes("doc", "pending", "text/plain", [3, 4, 5])
+    let calls = 0u64
+    if !(store.put(key, interrupted, || -> bool { calls += 1; calls == 3 }) is .Err(.Cancelled)) {
+        return .Err(.Storage)
+    }
+    let .Some(prior) = store.get(key)? else { return .Err(.Storage) }
+    let retained = describe(prior)?
+    let other = plasma.FileStore.open("objects")?
+    let .Some(again) = other.get(key)? else { return .Err(.Storage) }
+    let after_restart = describe(again)?
+    let file = plasma.Upload.from_bytes("doc", "a.txt", "text/plain", std.bytes.of_str("書"))
+    let replacement = describe(other.put(key, file, cancelled, .Some(234567))?)?
+    for id in ["set/one", "set/two", "set/three", "other"] { let _ = store.put(id, original, cancelled)? }
+    let ids: Vec<str> = []
+    let cursor: Option<str> = .None
+    loop {
+        let page = store.list("set/", 2, cursor)?
+        for meta in page.files {
+            if meta.name != original.name || meta.media_type != original.media_type || meta.size != original.size() {
+                return .Err(.Storage)
+            }
+            ids.push(meta.key.clone())
+        }
+        cursor = page.cursor.clone()
+        if cursor.is_none() || ids.len() >= 8 { break }
+    }
+    ids.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    let _ = store.remove(key)?
+    let _ = store.remove(key)?
+    let removed = !store.has(key)?
+    .Ok(Storage { missing, saved, has, retained, after_restart, replacement, ids, removed })
+}
+
+// Pause after writing a private copy but before its rename.
+fn wait_for_close(cancelled: || -> bool) -> bool needs { std.sys.Fs } {
+    if (try std.sys.write_text("staged", "")) is .Err(_) { return true }
+    let flag = std.sync.WaitFlag.new()
+    defer flag.close()
+    for _ in 0..2000 {
+        if cancelled() { return true }
+        let _ = flag.wait_timeout(5_000_000)
+    }
+    false
+}
+
+fn save(req: plasma.Request, cancelled: || -> bool) -> plasma.Response needs { std.sys.Fs } {
+    let .Some(file) = req.form.file("doc") else { return plasma.text("Missing", 422) }
+    let calls = 0u64
+    let result = file.save("latest", || -> bool {
+        calls += 1
+        if req.query("hold").is_some() && calls == 3 { return wait_for_close(cancelled) }
+        cancelled()
+    })
+    match result {
+        .Ok(_) => plasma.text("Saved", 201),
+        .Err(.Storage) => plasma.text("Storage", 500),
+        .Err(.Cancelled) => {
+            let _ = try std.sys.write_text("cancelled", "")
+            plasma.text("Cancelled", 503)
+        },
+    }
+}
+
+layer Uploads: plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock } {
+    fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if req.route == "ready" { return plasma.text("ready") }
+        if req.route == "storage" {
+            let .Ok(rows) = storage(cancelled) else { return plasma.text("Storage", 500) }
+            return plasma.json(rows)
+        }
+        if req.route == "form" { return plasma.text(req.form.get("value") ?? "") }
+        if req.query("save").is_some() { return save(req, cancelled) }
+        report(req)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Uploads, Inspect } {
+        let router = plasma.Router.new()
+        router.max_body = 128
+        router.add("GET", "/health", "ready")
+        router.add("POST", "/storage", "storage")
+        router.add("POST", "/plain", "form")
+        router.add("POST", "/inspect", "inspect")
+        router.add("PATCH", "/inspect", "inspect")
+        router.add("DELETE", "/inspect", "erase")
+        let rule = plasma.UploadRoute {
+            action: "inspect", directory: "stage", max_text: 50, max_body: 8192, progress_ms: 1500,
+        }
+        match plasma.serve_uploads(router, "Uploads", "127.0.0.1", 0, rule) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

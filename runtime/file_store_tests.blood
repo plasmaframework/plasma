@@ -1,0 +1,83 @@
+namespace plasma
+
+priv fn stored_sample(name: str, data: str) -> Upload {
+    Upload { field: "asset", name: name.clone(), media_type: "text/plain", bytes: std.bytes.of_str(data) }
+}
+
+priv fn active_upload() -> bool { false }
+
+test "file store metadata travels with the bytes, with no key in any pathname" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let .Ok(storage) = FileStore.open("private/files") else { assert false; return }
+        let key = "../../other/a?é"
+        let file = stored_sample("../a.txt", "old")
+        assert storage.has(key) is .Ok(false)
+        let .Ok(saved) = storage.put(key, file, active_upload, .Some(42)) else { assert false; return }
+        assert storage.has(key) is .Ok(true) && saved.metadata.key == key
+        assert saved.metadata.last_modified == 42 && saved.metadata.size == 3
+        assert (try std.sys.Fs.list("private/files")) is .Ok(names) && names.len() == 1
+        assert !std.sys.Fs.exists("other")? && !std.sys.Fs.exists("private/a.txt")?
+        let .Ok(reader) = saved.open_reader() else { assert false; return }
+        defer reader.close()
+        assert reader.read_chunk(1, 1) is .Ok(data) && data.to_str()? == "l"
+        assert reader.read_chunk(std.u64.MAX) is .Ok(end) && end.is_empty()
+        let next = stored_sample("b.txt", "new contents")
+        let calls: u64 = 0
+        assert storage.put(key, next, || -> bool { calls += 1; calls == 3 }) is .Err(.Cancelled)
+        assert saved.read_chunk(0) is .Ok(prior) && prior.to_str()? == "old"
+        assert storage.put(key, next, active_upload).is_ok()
+        assert saved.read_chunk(0) is .Err(.Storage)
+        assert reader.read_chunk(0) is .Ok(pinned) && pinned.to_str()? == "old"
+        let .Ok(again) = FileStore.open("private/files") else { assert false; return }
+        let .Ok(.Some(row)) = again.get(key) else { assert false; return }
+        assert row.metadata.name == "b.txt" && row.metadata.media_type == "text/plain"
+        assert row.read_chunk(4) is .Ok(data2) && data2.to_str()? == "contents"
+        assert again.remove(key) is .Ok(true)
+        assert again.remove(key) is .Ok(false) && again.get(key) is .Ok(.None)
+        assert std.sys.Fs.list("private/files")?.is_empty()
+    }
+}
+
+test "file store pages filter by prefix and tolerate a removed cursor" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let .Ok(storage) = FileStore.open("objects") else { assert false; return }
+        let file = stored_sample("name", "")
+        for key in ["a", "set/A", "set/B", "set/C", "set/D", "set/E", "x"] {
+            assert storage.put(key, file, active_upload).is_ok()
+        }
+        assert storage.list("", 0) is .Err(.Storage)
+        let .Ok(first) = storage.list("set/", 2) else { assert false; return }
+        assert first.files.len() == 2 && first.cursor.is_some()
+        assert storage.remove(first.files[1].key) is .Ok(true)
+        let .Ok(next) = storage.list("set/", 3, first.cursor) else { assert false; return }
+        assert next.files.len() == 3 && next.cursor.is_none()
+        for item in next.files {
+            assert item.key.starts_with("set/") && item.key != first.files[0].key
+            assert item.size == 0 && item.name == "name"
+        }
+        let path = std.path.join("objects", object_leaf("a"))
+        std.sys.write_text(path, "PFS1broken")?
+        assert storage.get("a") is .Err(.Storage)
+        assert FileStore.open(path) is .Err(.Storage)
+    }
+}
+
+test "file store avoids directory and metadata conflicts and leaves no unpublished file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let .Ok(store) = FileStore.open("vault") else { assert false; return }
+        let path = std.path.join("vault", object_leaf("file"))
+        std.sys.Fs.make_dir_all(path)?
+        let file = Upload.from_bytes("", "Résumé", "TEXT/PLAIN", [0, 255, 42])
+        assert file.media_type == "text/plain" && file.size() == 3
+        assert store.put("file", file, active_upload) is .Err(.Storage)
+        assert store.remove("file") is .Err(.Storage)
+        assert std.sys.Fs.list("vault")?.len() == 1
+        assert store.put("other", file, active_upload) is .Ok(_)
+        let long = "x".repeat(65537)
+        assert store.put("other", Upload.from_bytes("", long, "", []), active_upload) is .Err(.Storage)
+        let .Ok(.Some(found)) = store.get("other") else { assert false; return }
+        assert found.metadata.name == file.name && found.metadata.size == 3
+        assert store.remove("other") is .Ok(true)
+        assert std.sys.Fs.list("vault")?.len() == 1
+    }
+}

@@ -127,7 +127,7 @@ Enter the new directory, run `blood pkg fetch`, then `plasma dev`.
 | --- | --- |
 | `plasma new harbour --stream` | Type a trip note and reverse the route. Watch the wharf and boarding details arrive separately. Edit `public/board.css` to try a live update. |
 | `plasma new library --albums` | Save the same album in two tabs to exercise validation, redirects and conflict detection. |
-| `plasma new parcel --uploads` | Inspect multipart uploads, including empty and oversized files, without keeping them on disk. |
+| `plasma new parcel --uploads` | Inspect small files in memory or [stream a larger file](UPLOADS.md) to a private store and remove it. |
 
 ### Edit a record collection
 
@@ -148,6 +148,8 @@ Use [the PostgreSQL workspace](POSTGRES.md) to try prepared queries, savepoints,
 The SQLite starter includes [migrations](MIGRATIONS.md) and [schema inspection](SCHEMA.md). Use the inspected table to [look up a primary key](LOOKUP.md) or [read an ordered page](FIND-MANY.md) with equality and null filters. For ranges, sets and patterns, add [predicates](PREDICATES.md) to the page. Both can [select and rename columns](PROJECTION.md). [Count matching rows](COUNTS.md) or check for a match using the same filters. Use [direct relations](RELATIONS.md) to fetch a page for each parent in a single target query, or [follow a second link](NESTED.md) to retrieve the children on each page. For a join table, [page the links first](THROUGH.md) and return a list of distinct matches for each parent.
 
 [Create one row](KEY-WRITES.md#create-a-row) and use its complete declared key to [update or delete it](KEY-WRITES.md#change-or-remove-a-row). For an import, [insert several rows together](CREATE-MANY.md). To change a group, [filter the rows or select an ordered page](FILTERED-WRITES.md). For a shared document with an expected revision, use [document revisions](REVISIONS.md).
+
+[Authentication and request policies](AUTH.md) covers ordered sign-in methods, required routes, credential checks, cross-origin access and per-request script nonces. The generic `--sqlite` project includes a session adapter you can opt into.
 
 For a protected application, see [signed sessions and CSRF](SESSIONS.md). The guide covers login, secret rotation, expiry and logout in a generated SQLite project.
 
@@ -201,7 +203,7 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 
 ## Current limits
 
-The router handles origin-form paths and search constraints. A parameter stops at a raw dot or slash. See [route matching limits](ROUTING.md#validation-and-limits) before migrating existing patterns. Requests are buffered before multipart parsing. The default request limit is 8 KiB. Streams require a producer pool, and cancellation is cooperative. Marked same-origin links and GET or POST forms can update the page or a named frame. Unmarked forms keep native navigation. [Component edits](HOT.md), changes to registered JavaScript dependencies and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
+The router handles origin-form paths and search constraints. A parameter stops at a raw dot or slash. See [route matching limits](ROUTING.md#validation-and-limits) before migrating existing patterns. The standard listener buffers requests with an 8 KiB default limit. [Parcel](UPLOADS.md) demonstrates a separate streaming limit for one multipart route. Streams require a producer pool, and cancellation is cooperative. Marked same-origin links and GET or POST forms can update the page or a named frame. Unmarked forms keep native navigation. [Component edits](HOT.md), changes to registered JavaScript dependencies and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
 
 The [behavioural checks](CONTRIBUTING.md) cover specific starter, package and Cirrus workflows. The broader Remix API remains a development target.
 

@@ -5,6 +5,8 @@ fn routes() -> plasma.Router {
     // Includes part headers and boundaries as well as the submitted values.
     r.max_body = 272 * 1024
     r.form_routes("/", plasma.FormRoutes { page: "home", action: "inspect" })
+    r.form_routes("/store", plasma.FormRoutes { page: "store", action: "publish" })
+    r.add("POST", "/store/clear", "clear")
     r.asset("/parcel.css", "public/parcel.css", "text/css; charset=utf-8")
     r
 }
@@ -17,7 +19,7 @@ fn page(content: str, status: u16 = 200) -> plasma.Response {
         <body><header><div><a href="/"><svg viewBox="0 0 32 32" aria-hidden="true">
         <path fill="#ff975c" d="M16 1 30 8 16 15 2 8z"/><path fill="#ff743b" d="M2 10 15 17v14L2 24z"/>
         <path fill="#ffc095" d="M30 10 17 17v14l13-7z"/></svg>Parcel</a><span>Plasma in Blood</span></div></header>
-        <main>$content</main><footer>Files are processed in memory and discarded after the request.</footer></body></html>
+        <main>$content</main><footer>Use disposable data only. The inspector discards files. The store keeps one file on this server.</footer></body></html>
         """
     let res = plasma.html(plasma.render_document(move body), status)
     let _ = res.set_header("Content-Security-Policy", "default-src 'none'; style-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'")
@@ -39,7 +41,58 @@ fn picker(problem: str = "", status: u16 = 200) -> plasma.Response {
         <p id="limits">Up to 3 files · 128 KiB each · 256 KiB total including the batch name</p>
         <button>Inspect files <span aria-hidden="true">→</span></button>
         </form>
+        <p class="secondary"><a href="/store">Save a larger file on this server</a></p>
         """, status)
+}
+
+fn storage_page(problem: str = "", status: u16 = 200) -> plasma.Response needs { std.sys.Fs } {
+    let alert = if problem.is_empty() { "" } else { "<p role=\"alert\">${plasma.escape_html(problem)}</p>" }
+    let .Ok(store) = plasma.FileStore.open("out/parcel/files") else { return plasma.text("Storage unavailable", 500) }
+    let .Ok(saved) = store.get("latest") else { return plasma.text("Storage unavailable", 500) }
+    let preview = if saved is .Some(file) {
+        let name = plasma.escape_html(file.metadata.name)
+        let media = plasma.escape_html(file.metadata.media_type)
+        let size = file.metadata.size
+        """
+            <h2>Saved on this server</h2>
+            <ul><li><div><bdi>$name</bdi><small>$media</small></div><strong>$size bytes</strong></li></ul>
+            <form class="clear" method="post" action="/store/clear"><button>Remove file</button></form>
+            """
+    } else { "<p>No saved file.</p>" }
+    page("""
+        <h1>Save a file</h1>
+        <p>Anyone who can reach this demo can see the name, replace the file or remove it.</p>
+        $alert
+        <form method="post" action="/store" enctype="multipart/form-data">
+        <label for="doc">Sample file</label>
+        <input id="doc" type="file" name="doc" required aria-describedby="limits">
+        <p id="limits">Up to 8 MiB. A successful upload replaces the previous file.</p>
+        <button>Save file <span aria-hidden="true">→</span></button>
+        </form>
+        $preview
+        <p class="secondary"><a href="/">Inspect files without saving</a></p>
+        """, status)
+}
+
+fn store_file(req: plasma.Request, cancelled: || -> bool) -> plasma.Response needs { std.sys.Fs, std.sys.Clock } {
+    if req.cross_site() { return plasma.text("Cross-site request", 403) }
+    if req.media_type() != "multipart/form-data" { return storage_page("Choose a multipart form.", 415) }
+    let .Some(file) = req.form.file("doc") else { return storage_page("Choose a file.", 422) }
+    if file.name.is_empty() || req.form.order.len() != 1 { return storage_page("Choose one named file.", 422) }
+    let .Ok(store) = plasma.FileStore.open("out/parcel/files") else { return storage_page("Storage unavailable.", 500) }
+    match store.put("latest", file, cancelled) {
+        .Ok(_) => plasma.redirect("/store", 303),
+        .Err(.Storage) => storage_page("The file could not be saved.", 500),
+        .Err(.Cancelled) => plasma.text("Cancelled", 503),
+    }
+}
+
+fn clear_file(req: plasma.Request, cancelled: || -> bool) -> plasma.Response needs { std.sys.Fs } {
+    if req.cross_site() { return plasma.text("Cross-site request", 403) }
+    let .Ok(store) = plasma.FileStore.open("out/parcel/files") else { return storage_page("Storage unavailable.", 500) }
+    if cancelled() { return plasma.text("Cancelled", 503) }
+    if store.remove("latest") is .Err(_) { return storage_page("The file could not be removed.", 500) }
+    plasma.redirect("/store", 303)
 }
 
 fn multipart_only(mut req: plasma.Request) -> Option<plasma.Response> {
@@ -52,9 +105,28 @@ fn explain(mut _req: plasma.Request, mut res: plasma.Response) {
     if res.status == 413 { res = picker("This batch exceeds a limit. Choose fewer or smaller files.", 413) }
 }
 
+fn explain_storage(mut _req: plasma.Request, mut res: plasma.Response) {
+    if res.status == 400 || res.status == 413 {
+        let reason = if res.status == 413 { "Choose one file up to 8 MiB." } else { "We couldn't read that form." }
+        res = page("""
+            <h1>File not saved</h1>
+            <p role="alert">$reason The previous file is unchanged.</p>
+            <a class="back" href="/store">Try another file</a>
+            """, res.status)
+    }
+}
+
+fn store_limits() -> plasma.UploadLimits {
+    plasma.UploadLimits {
+        max_files: 1, max_parts: 1, max_file_size: 8 * 1024 * 1024, max_total_size: 8 * 1024 * 1024,
+    }
+}
+
 layer Forms: plasma.Pipeline {
     fn middleware() -> plasma.Chain {
         let chain = plasma.Chain.new()
+        chain.add(.After(explain_storage), "publish")
+        chain.add(.Multipart { limits: store_limits() }, "publish")
         chain.add(.After(explain), "inspect")
         chain.add(.Before(multipart_only), "inspect")
         chain.add(.Multipart { limits: plasma.UploadLimits {
@@ -64,9 +136,12 @@ layer Forms: plasma.Pipeline {
     }
 }
 
-layer Parcel: plasma.WorkerApp {
+layer Parcel: plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock } {
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
         if req.route == "home" { return picker() }
+        if req.route == "store" { return storage_page() }
+        if req.route == "publish" { return store_file(req, cancelled) }
+        if req.route == "clear" { return clear_file(req, cancelled) }
         let title = (req.form.get("title") ?? "").trim()
         if title.len() > 320 || req.form.get_all("title").len() > 1 {
             return picker("Enter one short batch name.", 422)
@@ -98,7 +173,11 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("Check HOST and PORT")
             return 1
         }
-        match plasma.serve_pipeline(routes(), "Parcel", options.host, options.port) {
+        let uploads = plasma.UploadRoute {
+            action: "publish", directory: "out/parcel/staging", max_body: 9 * 1024 * 1024,
+            limits: store_limits(),
+        }
+        match plasma.serve_uploads(routes(), "Parcel", options.host, options.port, uploads) {
             .Ok(_) => 0,
             .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
         }
@@ -106,7 +185,7 @@ pub fn main() -> u8 {
 }
 
 test "the native form escapes metadata and does not echo the contents" {
-    provide { std.sys.Fs.Empty, Forms, Parcel, plasma.Local } {
+    provide { std.sys.Fs.Empty, std.sys.Clock.Fixed, Forms, Parcel, plasma.Local } {
         let r = routes()
         let chain = plasma.Pipeline.middleware()
         let req = plasma.Request.new("POST", "/")
@@ -117,5 +196,22 @@ test "the native form escapes metadata and does not echo the contents" {
         let res = r.fetch(req, chain)
         assert res.status == 200 && res.body_text().contains("&lt;b&gt;")
         assert res.body_text().contains("6 bytes") && !res.body_text().contains("sample")
+    }
+}
+
+test "the same store action accepts a small local upload and redirects once" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, Forms, Parcel, plasma.Local } {
+        let router = routes()
+        let chain = plasma.Pipeline.middleware()
+        let req = plasma.Request.new("POST", "/store")
+        req.set_header("Content-Type", "multipart/form-data; boundary=x")
+        req.set_body("--x\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"<b>\"\r\n\r\npayload\r\n--x--")
+        let response = router.fetch(req, chain)
+        assert response.status == 303 && response.header("Location") == .Some("/store")
+        let page = router.fetch(plasma.Request.new("GET", "/store"), chain)
+        assert page.body_text().contains("&lt;b&gt;") && !page.body_text().contains("payload")
+        assert page.body_text().contains("7 bytes")
+        assert router.fetch(plasma.Request.new("POST", "/store/clear"), chain).status == 303
+        assert router.fetch(plasma.Request.new("GET", "/store"), chain).body_text().contains("No saved file")
     }
 }

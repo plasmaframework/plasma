@@ -39,3 +39,9 @@ strong { white-space: nowrap; font-variant-numeric: tabular-nums; font-weight: 6
   .total, header div { flex-wrap: wrap; gap: .3rem }
   form { margin-top: 1.25rem }
 }
+.secondary { margin-top: 1.4rem; text-align: center }
+.secondary a { color: #174f92; text-underline-offset: .2em }
+h2 { margin: 1.75rem 0 .35rem; font-size: 1.2rem }
+.clear { margin-top: .65rem }
+.clear button { margin-top: 0; background: #eff5ff; color: #153e72; border: 1px solid #bccde2 }
+.clear button:hover { background: #e2edff }

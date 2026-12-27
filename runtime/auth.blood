@@ -1,0 +1,203 @@
+namespace plasma
+
+/// The application's stable subject and optional tenant or workspace.
+/// A subject identifies a caller. Check resource permissions separately.
+@derive(std.Json)
+pub struct Identity {
+    pub subject: str,
+    pub scope: str = "",
+}
+
+@derive(std.Json)
+pub struct AuthFailure {
+    pub code: str = "invalid_credentials",
+    pub message: str = "Invalid credentials",
+    pub challenge: str = "",
+}
+
+@derive(std.Json)
+pub struct AuthState {
+    pub method: str = "",
+    pub identity: Option<Identity> = .None,
+    pub failure: Option<AuthFailure> = .None,
+}
+
+pub enum AuthDecision {
+    Abstain,
+    Success(Identity),
+    Failure(AuthFailure),
+    Challenge(str),
+}
+
+pub enum AuthScheme {
+    Bearer { name: str = "bearer", header: str = "Authorization", scheme: str = "Bearer", challenge: str = "" },
+    ApiKey { name: str = "api-key", header: str = "X-Api-Key" },
+    Session { name: str = "session" },
+    Custom(str),
+}
+
+fn auth_token(value: str) -> bool {
+    !value.is_empty() && http.token_end(value, 0, value.len()) == value.len()
+}
+
+fn auth_printable(value: str) -> bool {
+    for c in value.chars() {
+        if c < ' ' || c > '~' { return false }
+    }
+    true
+}
+
+fn access_error(status: u16, message: str) -> Response {
+    let res = text(message, status)
+    let _ = res.set_header("Cache-Control", "no-store")
+    res
+}
+
+// Only runtime code writes these slots. The dispatcher clears them with the
+// rest of the request context before every dispatch, including nested requests.
+priv const AUTH_KEY: str = "\0plasma:identity"
+
+pub fn Request.auth(req: Request) -> Option<AuthState> {
+    let .Some(raw) = req.context.lookup(AUTH_KEY) else { return .None }
+    let result: Option<AuthState> = try std.json.decode<AuthState>(raw)
+    result
+}
+
+pub fn Request.identity(req: Request) -> Option<Identity> {
+    let .Some(state) = req.auth() else { return .None }
+    state.identity.clone()
+}
+
+priv fn auth_accept(mut req: Request, move state: AuthState) -> Option<Response> {
+    let _ = req.context.put(AUTH_KEY.clone(), std.json.encode(state))
+    .None
+}
+
+priv fn bad_auth() -> Option<Response> {
+    .Some(access_error(500, "Invalid authentication configuration"))
+}
+
+priv fn auth_fail(mut req: Request, method: str, move failure: AuthFailure) -> Option<Response> {
+    if !auth_printable(failure.challenge) { return bad_auth() }
+    auth_accept(mut req, AuthState { method: method.clone(), failure: .Some(move failure) })
+}
+
+priv fn auth_name(scheme: AuthScheme) -> str {
+    match scheme {
+        .Bearer { name, .. } => name.clone(),
+        .ApiKey { name, .. } => name.clone(),
+        .Session { name } => name.clone(),
+        .Custom(name) => name.clone(),
+    }
+}
+
+priv fn auth_valid(schemes: [AuthScheme]) -> bool {
+    if schemes.len == 0 { return false }
+    let known: Set<str> = Set.new()
+    for item in schemes {
+        let name = auth_name(item)
+        if !auth_token(name) || known.contains(name) { return false }
+        known.insert(move name)
+        match item {
+            .Bearer { header, scheme, challenge, .. } => {
+                if !auth_token(header) || !auth_token(scheme) || !auth_printable(challenge) { return false }
+            },
+            .ApiKey { header, .. } => if !auth_token(header) { return false },
+            _ => {},
+        }
+    }
+    true
+}
+
+/// Process schemes in order. The verifier sees the method name, its candidate
+/// value and the original request. Custom schemes read the request themselves.
+/// A refusal records an error for require_auth. It never tries another scheme.
+pub fn Request.authenticate(mut req: Request, schemes: [AuthScheme],
+                            verify: |str, str, Request| -> AuthDecision from {}) -> Option<Response> {
+    if req.context.contains(AUTH_KEY) || !auth_valid(schemes) { return bad_auth() }
+    for item in schemes {
+        let method = auth_name(item)
+        let value = ""
+        let challenge = ""
+        match item {
+            .Bearer { header, scheme, challenge: custom, .. } => {
+                challenge = if custom.is_empty() { scheme.clone() } else { custom.clone() }
+                if !session_single(req, header) {
+                    return auth_fail(mut req, method, AuthFailure { challenge })
+                }
+                let .Some(raw) = req.header(header) else { continue }
+                let line = raw.replace("\t", " ").trim()
+                let i = line.find(" ") ?? {
+                    return auth_fail(mut req, method, AuthFailure { challenge, message: "$header header is malformed" })
+                }
+                if !line[0..i].eq_ignore_ascii_case(scheme) { continue }
+                value = line[i + 1..].trim()
+                if value.is_empty() {
+                    return auth_fail(mut req, method, AuthFailure {
+                        challenge, code: "missing_credentials", message: "$scheme token is missing",
+                    })
+                }
+            },
+            .ApiKey { header, .. } => {
+                if !session_single(req, header) { return auth_fail(mut req, method, AuthFailure {}) }
+                let .Some(raw) = req.header(header) else { continue }
+                value = raw.trim()
+                if value.is_empty() {
+                    return auth_fail(mut req, method, AuthFailure {
+                        code: "missing_credentials", message: "$header header is empty",
+                    })
+                }
+            },
+            .Session { .. } => {
+                let .Some(user) = session_subject(req) else { return bad_auth() }
+                if user.is_empty() { continue }
+                value = move user
+            },
+            .Custom(_) => {},
+        }
+        let result = verify(method, value, req)
+        match move result {
+            .Abstain => continue,
+            .Success(user) => {
+                if user.subject.trim().is_empty() { return bad_auth() }
+                return auth_accept(mut req, AuthState { method, identity: .Some(move user) })
+            },
+            .Failure(failure) => {
+                if failure.challenge.is_empty() { failure.challenge = move challenge }
+                return auth_fail(mut req, method, move failure)
+            },
+            .Challenge(line) => {
+                if line.trim().is_empty() { return bad_auth() }
+                return auth_fail(mut req, method, AuthFailure { challenge: move line })
+            },
+        }
+    }
+    auth_accept(mut req, AuthState {})
+}
+
+/// The caller supplies the denial response. An existing challenge takes priority.
+pub fn Request.require_auth_with(req: Request, reject: |AuthState| -> Response from {}) -> Option<Response> {
+    let .Some(state) = req.auth() else { return bad_auth() }
+    if state.identity.is_some() { return .None }
+    let res = reject(state)
+    if state.failure is .Some(reason) && !reason.challenge.is_empty() && res.header("WWW-Authenticate").is_none() {
+        if !res.append_header("WWW-Authenticate", reason.challenge) { return bad_auth() }
+    }
+    let _ = res.set_header("Cache-Control", "no-store")
+    .Some(move res)
+}
+
+pub fn Request.require_auth(req: Request) -> Option<Response> {
+    req.require_auth_with() { _state => text("Unauthorized", 401) }
+}
+
+/// Pass this directly to Chain.add(.Before(...), route).
+pub fn require_auth(mut req: Request) -> Option<Response> { req.require_auth() }
+
+/// Keep decoding separate from the application's account verification.
+/// Malformed or ambiguous input never reaches the verifier.
+pub fn Request.verify_credentials<T>(req: Request, parse: |Request| -> Option<T> from {},
+                                    verify: |T, Request| -> Option<Identity> from {}) -> Option<Identity> {
+    let .Some(fields) = parse(req) else { return .None }
+    verify(fields, req)
+}

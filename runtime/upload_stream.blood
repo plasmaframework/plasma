@@ -1,0 +1,201 @@
+/// Incremental multipart decoding. The HTTP connection supplies dechunked
+/// input. Keep at most one header or a possible delimiter across calls.
+namespace plasma
+
+/// Only multipart requests resolving to action receive the larger body cap.
+/// Directory is a trusted, private path outside the public asset tree.
+pub struct UploadRoute {
+    pub action: str,
+    pub directory: str,
+    pub limits: UploadLimits = UploadLimits {},
+    pub max_body: u64 = 44_040_192,
+    pub max_text: u64 = 65536,
+    pub workers: u64 = 4,
+    pub timeout_ms: u64 = 60000,
+    pub progress_ms: u64 = 10000,
+}
+
+@derive(Copy)
+priv enum PartPhase { First, Preamble, Edge, Opening, Closing, Headers, Payload, End }
+
+priv linear struct IncomingForm {
+    marker: str,
+    directory: str,
+    limits: UploadLimits,
+    text_left: u64,
+    phase: PartPhase = .First,
+    count: u64 = 0,
+    total: u64 = 0,
+    part: u64 = 0,
+    search: u64 = 0,
+    meta: PartMeta = PartMeta {},
+    text: std.bytes.Bytes = std.bytes.Bytes.new(),
+    writer: Option<std.sys.AtomicFile> = .None,
+    paths: Vec<std.path.OsPath> = [],
+    form: FormData = FormData { parsed: true },
+}
+
+fn IncomingForm.start(route: UploadRoute, media: str) -> Result<IncomingForm, MultipartError> {
+    let marker = multipart_marker(media)?
+    .Ok(IncomingForm { marker: move marker, directory: route.directory.clone(),
+                        limits: route.limits, text_left: route.max_text })
+}
+
+fn IncomingForm.close(move incoming: IncomingForm) -> bool needs { std.sys.Fs } {
+    let IncomingForm { writer, paths, .. } = move incoming
+    match move writer {
+        .Some(file) => file.abort(),
+        .None => {},
+    }
+    // Paths remain owned by the request even after handing the validated
+    // descriptors to the application. A middleware edit cannot leak a file.
+    let clean = true
+    for path in paths {
+        if (try std.sys.Fs.remove_os(path)) is .Err(err) && !(err.kind is .NotFound) { clean = false }
+    }
+    clean
+}
+
+fn IncomingForm.begin_part(mut incoming: IncomingForm, headers: [u8])
+    -> Result<(), MultipartError> needs { std.sys.Fs } {
+    if incoming.count >= incoming.limits.max_parts { return .Err(.Parts) }
+    incoming.count += 1
+    incoming.part = 0
+    incoming.meta = parse_part_headers(headers)?
+    if incoming.meta.file {
+        if incoming.form.files.len() >= incoming.limits.max_files { return .Err(.Files) }
+        // AtomicFile opens an exclusive, mode-0600, server-generated sibling.
+        // It is never renamed onto a destination supplied by a client.
+        let target = std.path.join(incoming.directory, "upload")
+        let file = std.sys.AtomicFile.create(target, 0o600) catch { _ => return .Err(.Storage) }
+        let prior = std.mem.replace<Option<std.sys.AtomicFile>>(mut incoming.writer, .Some(move file))
+        match move prior {
+            .Some(previous) => { previous.abort(); return .Err(.Storage) },
+            .None => {},
+        }
+    }
+    .Ok(())
+}
+
+fn IncomingForm.append(mut incoming: IncomingForm, data: [u8])
+    -> Result<(), MultipartError> needs { std.sys.Fs } {
+    if data.len == 0 { return .Ok(()) }
+    let part_room = incoming.limits.max_file_size - incoming.part
+    let total_room = incoming.limits.max_total_size - incoming.total
+    if data.len > part_room || data.len > total_room {
+        if total_room < part_room { return .Err(.Total) }
+        return .Err(.Size)
+    }
+    incoming.part += data.len
+    incoming.total += data.len
+    if incoming.writer is .Some(file) {
+        file.write_all(data) catch { _ => return .Err(.Storage) }
+    } else if !incoming.meta.field.is_empty() {
+        if data.len > incoming.text_left { return .Err(.TextLimit) }
+        incoming.text_left -= data.len
+        incoming.text.push_bytes(data)
+    }
+    .Ok(())
+}
+
+fn IncomingForm.end_part(mut incoming: IncomingForm) -> Result<(), MultipartError> needs { std.sys.Fs } {
+    let PartMeta { field, name, media_type, file } = std.mem.replace(mut incoming.meta, PartMeta {})
+    if field.is_empty() { return .Ok(()) }
+    if file {
+        let writer = std.mem.replace<Option<std.sys.AtomicFile>>(mut incoming.writer, .None)
+        let .Some(temp) = move writer else { return .Err(.Storage) }
+        let (path, fd) = temp.into_parts()
+        incoming.paths.push(path.clone())
+        std.sys.Fs.close(move fd) catch { _ => return .Err(.Storage) }
+        let temporary = path.to_str() catch { _ => return .Err(.Storage) }
+        incoming.form.order.push(.File(incoming.form.files.len()))
+        incoming.form.files.push(Upload { field, name, media_type, bytes: [],
+                                          temporary: move temporary, staged_size: incoming.part })
+    } else {
+        incoming.form.add_text(move field, part_text(incoming.text.view_of())?)
+        incoming.text.clear()
+    }
+    .Ok(())
+}
+
+// Only a suffix matching the start of the marker could change meaning when
+// the next socket read arrives. Everything before that suffix can be written.
+priv fn trailing_marker(bytes: [u8], marker: [u8]) -> u64 {
+    let keep = std.num.min<u64>(bytes.len, marker.len - 1)
+    while keep > 0 && !std.bytes.starts_with(marker, bytes[bytes.len - keep..]) { keep -= 1 }
+    keep
+}
+
+fn IncomingForm.process(mut incoming: IncomingForm, bytes: [u8], last: bool, cancelled: || -> bool)
+    -> Result<u64, MultipartError> needs { std.sys.Fs } {
+    let at = 0u64
+    let delimiter = incoming.marker.clone()
+    let marker: [u8] = delimiter
+    loop {
+        if cancelled() { return .Err(.Cancelled) }
+        let left = bytes.len - at
+        match incoming.phase {
+            .First => {
+                if left < marker.len - 2 { break }
+                if std.bytes.starts_with(bytes[at..], marker[2..]) {
+                    at += marker.len - 2
+                    incoming.phase = .Edge
+                } else { incoming.phase = .Preamble }
+            },
+            .Preamble | .Payload => {
+                let found = std.bytes.find(bytes, at, bytes.len, marker)
+                let end = if found == bytes.len {
+                    bytes.len - trailing_marker(bytes[at..], marker)
+                } else { found }
+                if incoming.phase is .Payload { incoming.append(bytes[at..end])? }
+                at = end
+                if found == bytes.len { break }
+                if incoming.phase is .Payload { incoming.end_part()? }
+                at += marker.len
+                incoming.phase = .Edge
+            },
+            .Edge => {
+                if left == 0 || (left == 1 && bytes[at] == '-') { break }
+                if std.bytes.starts_with(bytes[at..], b"--") {
+                    incoming.phase = .Closing
+                    at += 2
+                } else { incoming.phase = .Opening }
+            },
+            .Opening | .Closing => {
+                while at < bytes.len && http.is_ows(bytes[at]) { at += 1 }
+                if at == bytes.len && last && incoming.phase is .Closing {
+                    incoming.phase = .End
+                    continue
+                }
+                if at == bytes.len || (at + 1 == bytes.len && bytes[at] == '\r') { break }
+                if !std.bytes.starts_with(bytes[at..], b"\r\n") { return .Err(.Invalid) }
+                at += 2
+                incoming.phase = if incoming.phase is .Closing { .End } else { .Headers }
+            },
+            .Headers => {
+                let room = std.num.min<u64>(left, incoming.limits.max_header_size)
+                let limit = at + room + std.num.min<u64>(left - room, 4)
+                let found = std.bytes.find(bytes, at + incoming.search, limit, b"\r\n\r\n")
+                if found == limit {
+                    if left - room >= 4 || (last && left > room) { return .Err(.Header) }
+                    incoming.search = left - std.num.min<u64>(3, left)
+                    break
+                }
+                incoming.search = 0
+                incoming.begin_part(bytes[at..found])?
+                at = found + 4
+                incoming.phase = .Payload
+            },
+            .End => return .Ok(bytes.len),
+        }
+    }
+    if last { return .Err(.Invalid) }
+    .Ok(at)
+}
+
+fn IncomingForm.feed(mut incoming: IncomingForm, mut pending: std.bytes.Bytes,
+                          last: bool, cancelled: || -> bool) -> Result<(), MultipartError> needs { std.sys.Fs } {
+    let consumed = incoming.process(pending.view_of(), last, cancelled)?
+    pending.consume(consumed)
+    .Ok(())
+}

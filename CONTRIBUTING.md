@@ -159,11 +159,14 @@ python -B tests/files.py
 python -B tests/routing.py --all
 python -B tests/routing.py --alloc
 python -B tests/uploads.py
+python -B tests/upload_stream.py
+python -B tests/upload_policy.py
 python -B tests/streams.py
 python -B tests/frames.py
 python -B tests/views.py
 python -B tests/hot.py
 python -B tests/sessions.py
+python -B tests/auth.py --browsers
 python -B tests/outbound.py --remix
 python -B tests/packages.py --remix
 python -B tests/migrations.py

@@ -1,0 +1,217 @@
+/// Disposable loopback service. Every credential below is synthetic.
+namespace app
+
+fn routes() -> plasma.Router {
+    let router = plasma.Router.new()
+    for name in ["optional", "required", "custom", "preserve", "named"] { router.add("ANY", "/$name", name) }
+    for name in ["html", "html-error", "cached", "text", "merge", "nested", "filter", "skip", "profile", "start", "who"] {
+        router.add("GET", "/$name", name)
+    }
+    for name in ["login", "write", "logout", "cancel", "duplicate"] { router.add("POST", "/$name", name) }
+    router
+}
+
+fn account(subject: str) -> plasma.Identity {
+    plasma.Identity { subject: subject.clone(), scope: "notes" }
+}
+
+fn check_method(method: str, input: str, req: plasma.Request) -> plasma.AuthDecision {
+    if method == "first" {
+        let .Some(value) = req.header("X-First") else { return .Abstain }
+        if value == "known" { return .Success(account("member")) }
+        return .Failure(plasma.AuthFailure {
+            code: "unavailable", message: "Membership required", challenge: "Example realm=\"notes\"",
+        })
+    }
+    if method == "session" && input == "member" { return .Success(account("member")) }
+    if input == "known" && (method == "bearer" || method == "staff") { return .Success(account("reader")) }
+    if input == "known" && (method == "api-key" || method == "service") { return .Success(account("editor")) }
+    .Failure(plasma.AuthFailure {})
+}
+
+fn identify(mut req: plasma.Request) -> Option<plasma.Response> {
+    if req.route == "named" {
+        return req.authenticate([
+            .Bearer { name: "staff", header: "X-Access", scheme: "Token", challenge: "Token realm=\"notes\"" },
+            .ApiKey { name: "service", header: "X-Service" },
+        ], check_method)
+    }
+    req.authenticate([.Custom("first"), .Bearer {}, .ApiKey {}], check_method)
+}
+
+fn policy_for(mode: str) -> plasma.Cors {
+    if mode == "public" { return plasma.Cors { origins: ["*"], preflight_status: 200 } }
+    if mode == "closed" { return plasma.Cors {} }
+    if mode == "fixed" {
+        return plasma.Cors { origins: ["https://reader.example"], methods: ["post", "PUT"],
+            allowed_headers: .Some(["X-Scope", "x-SCOPE", "Content-Type"]), preflight_continue: true }
+    }
+    plasma.Cors {
+        origins: ["https://reader.example", "https://writer.example"],
+        methods: [" get ", "POST", "GET", "", "DELETE"],
+        credentials: true, private_network: true, max_age: .Some(120),
+        exposed_headers: ["X-Page", "x-page", " X-Trace "],
+    }
+}
+
+layer Hooks(move policy: plasma.Cors): plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.Cors(policy.clone()))
+        for name in ["optional", "required", "custom", "preserve", "named"] { chain.add(.Before(identify), name) }
+        for name in ["required", "named"] { chain.add(.Before(plasma.require_auth), name) }
+        chain
+    }
+}
+
+fn authorised(req: plasma.Request) -> plasma.Response {
+    if req.route == "custom" || req.route == "preserve" {
+        let rejected = req.require_auth_with() { _state =>
+            let denied = plasma.text("Denied", 403)
+            if req.route == "preserve" { let _ = denied.set_header("WWW-Authenticate", "App") }
+            move denied
+        }
+        if rejected is .Some(res) { return move res }
+    }
+    let .Some(state) = req.auth() else { return plasma.text("Missing setup", 500) }
+    let body = "anonymous"
+    if req.identity() is .Some(user) {
+        body = "ok|${state.method}|${user.subject}|${user.scope}"
+    } else if state.failure is .Some(reason) {
+        body = "failed|${state.method}|${reason.code}|${reason.message}|${reason.challenge}"
+    }
+    let res = plasma.text(body)
+    let _ = res.set_header("Vary", "Accept-Encoding, origin")
+    let _ = res.set_header("X-Handler", "yes")
+    res
+}
+
+fn document(req: plasma.Request) -> plasma.Response {
+    if req.route == "text" { return plasma.text("plain") }
+    if req.route == "cached" { return plasma.html("", 304) }
+    let nonce = req.csp_nonce() ?? { return plasma.text("Missing nonce", 500) }
+    let res = plasma.html(nonce, if req.route == "html-error" { 422 } else { 200 })
+    if req.route == "merge" {
+        let _ = res.set_header("Reporting-Endpoints", "old=\"/existing\"")
+        let _ = res.append_header("Content-Security-Policy", "img-src 'none'")
+    }
+    res
+}
+
+fn accepted(res: plasma.Response) -> bool { res.status == 202 }
+
+fn profile(mut req: plasma.Request) -> plasma.Response needs { std.sys.Random } {
+    let csp = plasma.Csp { policy: "default-src 'self'; script-src 'nonce-{nonce}'" }
+    req.with_csp(csp) { mut current =>
+        let .Some(nonce) = current.csp_nonce() else { return plasma.text("Missing nonce", 500) }
+        plasma.html("<script nonce=\"$nonce\">document.title = 'Notes'</script>")
+    }
+}
+
+fn page(mut req: plasma.Request) -> plasma.Response needs { std.sys.Random } {
+    if req.route == "profile" { return profile(mut req) }
+    if req.route == "filter" || req.route == "skip" {
+        let report = plasma.Csp { report_only_policy: "object-src 'none'", filter: .Some(accepted) }
+        return req.with_csp(report) { mut current =>
+            if current.route == "filter" { return plasma.text("Review", 202) }
+            plasma.html("Body")
+        }
+    }
+    let policy = plasma.Csp {
+        policy: "DEFAULT-src 'self'; script-src 'nonce-{nonce}'; default-src 'ignored'; report-to app",
+        report_only_policy: "style-src 'nonce-{nonce}'; object-src 'none'",
+        reporting_endpoints: [plasma.Param { name: "app", value: "https://notes.example/report" }],
+    }
+    req.with_csp(policy) { mut outer =>
+        if outer.route != "nested" { return document(outer) }
+        outer.with_csp(plasma.Csp { policy: "frame-ancestors 'none'" }) { mut inner => document(inner) }
+    }
+}
+
+struct Login { name: str, code: str }
+@derive(std.Json)
+struct Challenge { csrf: str }
+@derive(std.Json)
+struct Receipt { user: str, notice: str }
+
+fn credentials(req: plasma.Request) -> Option<Login> {
+    if !req.has_media_type("application/x-www-form-urlencoded") { return .None }
+    let form = req.form_data()
+    let names = form.get_all("name")
+    let codes = form.get_all("code")
+    if names.len() != 1 || codes.len() != 1 { return .None }
+    .Some(Login { name: names[0].clone(), code: codes[0].clone() })
+}
+
+fn verify(fields: Login, _req: plasma.Request) -> Option<plasma.Identity> {
+    if fields.name == "member" && std.crypto.ct_eq(fields.code, "known") { return .Some(account("member")) }
+    .None
+}
+
+fn visit(mut req: plasma.Request, mut session: plasma.Session) -> plasma.Response needs { std.sys.Random } {
+    if req.authenticate([.Session {}], check_method) is .Some(blocked) { return move blocked }
+    if req.route == "start" {
+        let .Ok(csrf) = session.start() else { return plasma.text("Session unavailable", 503) }
+        let res = plasma.json(Challenge { csrf })
+        let _ = res.append_header("Set-Cookie", "appearance=blue; Path=/")
+        return move res
+    }
+    if req.route == "login" || req.route == "cancel" || req.route == "duplicate" {
+        let .Some(identity) = req.verify_credentials<Login>(credentials, verify) else {
+            return plasma.text("Login failed", 401)
+        }
+        let .Ok(csrf) = session.complete_auth(identity, "Welcome") else {
+            return plasma.text("Session unavailable", 503)
+        }
+        if req.route == "cancel" { return plasma.text("Cancelled", 409) }
+        let response = plasma.json(Challenge { csrf })
+        if req.route == "duplicate" { let _ = response.append_header("Set-Cookie", "__Host-plasma=duplicate; Path=/") }
+        return move response
+    }
+    if req.require_auth() is .Some(blocked) { return move blocked }
+    let .Some(user) = req.identity() else { return plasma.text("Missing identity", 500) }
+    if user.scope != session.scope() { return plasma.text("Membership changed", 403) }
+    if req.route == "logout" {
+        if session.destroy().is_err() { return plasma.text("Logout failed", 503) }
+        return plasma.text("", 204)
+    }
+    plasma.json(Receipt { user: user.subject.clone(), notice: session.notice() })
+}
+
+layer Portal(move policy: plasma.SessionPolicy): plasma.WorkerApp
+    needs { plasma.SessionStore, std.sys.Clock, std.sys.Random } {
+    fn respond(request: plasma.Request, cancelled: || -> bool) -> plasma.Response {
+        if cancelled() { return plasma.text("Cancelled", 503) }
+        if request.auth().is_some() { return authorised(request) }
+        let req = request.clone()
+        for name in ["html", "html-error", "cached", "text", "merge", "nested", "filter", "skip", "profile"] {
+            if req.route == name { return page(mut req) }
+        }
+        policy.with_session(mut req, visit)
+    }
+}
+
+fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
+    std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks } {
+    let key = std.sys.Env.var("PORTAL_KEY") ?? { return .Err("Expected a test key") }
+    let policy = plasma.SessionPolicy.new("https://notes.example", key, 600)?
+    let path = std.sys.Env.var("PORTAL_DB") ?? { return .Err("Expected a disposable database") }
+    let db = plasma.sqlite.Database.open(path)?
+    if db.install_sessions().is_err() {
+        plasma.sqlite.Database.close(move db)
+        return .Err("Cannot initialise session storage")
+    }
+    let cors = policy_for(std.sys.Env.var("PORTAL_CORS") ?? "usual")
+    provide { SQLiteSessions(std.sync.Mutex.new<plasma.sqlite.Database>(move db)), Hooks(move cors), Portal(move policy) } {
+        plasma.serve_pipeline(routes(), "Portal", "127.0.0.1", 0, plasma.Workers { count: 3 })
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        match host() {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

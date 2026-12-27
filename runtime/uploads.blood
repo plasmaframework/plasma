@@ -16,35 +16,131 @@ pub struct Upload {
     pub field: str,
     pub name: str,
     pub media_type: str,
+    /// Buffered routes keep their in-memory bytes. On a streamed route use
+    /// size(), read_chunk() or open_reader() instead.
     pub bytes: Vec<u8>,
+    priv temporary: str = "",
+    priv staged_size: u64 = 0,
+}
+
+/// Wrap existing bytes without an extra payload copy. Like a form part,
+/// the supplied metadata remains untrusted and does not choose a path.
+pub fn Upload.from_bytes(field: str, name: str, media_type: str, move bytes: Vec<u8>) -> Upload {
+    Upload { field: field.clone(), name: name.clone(), media_type: media_type.ascii_lower_str(), bytes }
 }
 
 @derive(Copy)
 pub enum SaveError { Cancelled, Storage }
 
+pub fn Upload.size(upload: Upload) -> u64 {
+    if upload.temporary.is_empty() { upload.bytes.len() } else { upload.staged_size }
+}
+
+/// Valid only during this request. Never expose the temporary path in a reply.
+pub fn Upload.staged_path(upload: Upload) -> Option<str> {
+    if upload.temporary.is_empty() { .None } else { .Some(upload.temporary.clone()) }
+}
+
+/// One open descriptor across many bounded reads, or an owned in-memory
+/// snapshot for an upload received through the original buffered adapter.
+pub linear struct UploadReader {
+    priv file: Option<std.os.Fd>,
+    priv memory: Vec<u8> = [],
+    priv start: u64 = 0,
+    pub size: u64,
+}
+
+pub fn UploadReader.close(move reader: UploadReader) needs { std.sys.Fs } {
+    let UploadReader { file, .. } = move reader
+    match move file {
+        .Some(fd) => std.sys.Fs.close_quiet(move fd),
+        .None => {},
+    }
+}
+
+pub fn UploadReader.read_chunk(reader: UploadReader, offset: u64, limit: u64 = 65536)
+    -> Result<Vec<u8>, SaveError> needs { std.sys.Fs } {
+    if offset >= reader.size || limit == 0 { return .Ok([]) }
+    let count = std.num.min<u64>(limit, reader.size - offset)
+    if reader.file is .Some(fd) {
+        let bytes = std.sys.Fs.read_exact_at(fd, reader.start + offset, count) catch { _ => return .Err(.Storage) }
+        return .Ok(move bytes)
+    }
+    .Ok(reader.memory.view_of()[offset..offset + count].to_vec())
+}
+
+pub fn Upload.open_reader(upload: Upload) -> Result<UploadReader, SaveError> needs { std.sys.Fs } {
+    if upload.temporary.is_empty() {
+        return .Ok(UploadReader { file: .None, memory: upload.bytes.clone(), size: upload.bytes.len() })
+    }
+    let fd = std.sys.Fs.open(upload.temporary, .ReadNonBlockNoFollow) catch { _ => return .Err(.Storage) }
+    let ok = match (try std.sys.Fs.stat_fd(fd)) {
+        .Ok(stat) => stat.kind == .File && stat.len == upload.staged_size,
+        .Err(_) => false,
+    }
+    if !ok {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(.Storage)
+    }
+    .Ok(UploadReader { file: .Some(move fd), size: upload.staged_size })
+}
+
+/// Read one extent. Use open_reader() when iterating a staged file.
+pub fn Upload.read_chunk(upload: Upload, offset: u64, limit: u64 = 65536)
+    -> Result<Vec<u8>, SaveError> needs { std.sys.Fs } {
+    if upload.temporary.is_empty() {
+        if offset >= upload.bytes.len() { return .Ok([]) }
+        let end = offset + std.num.min<u64>(limit, upload.bytes.len() - offset)
+        return .Ok(upload.bytes.view_of()[offset..end].to_vec())
+    }
+    let reader = upload.open_reader()?
+    defer reader.close()
+    reader.read_chunk(offset, limit)
+}
+
+priv fn copy_upload(upload: Upload, file: std.sys.AtomicFile, cancelled: || -> bool)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    let at: u64 = 0
+    if upload.temporary.is_empty() {
+        while at < upload.bytes.len() {
+            if cancelled() { return .Err(.Cancelled) }
+            let end = at + std.num.min<u64>(65536, upload.bytes.len() - at)
+            file.write_all(upload.bytes.view_of()[at..end]) catch { _ => return .Err(.Storage) }
+            at = end
+        }
+    } else {
+        let reader = upload.open_reader()?
+        defer reader.close()
+        while at < reader.size {
+            if cancelled() { return .Err(.Cancelled) }
+            let data = reader.read_chunk(at)?
+            file.write_all(data.view_of()) catch { _ => return .Err(.Storage) }
+            at += data.len()
+        }
+    }
+    if cancelled() { return .Err(.Cancelled) }
+    .Ok(())
+}
+
+priv fn publish_upload(upload: Upload, path: str, prefix: [u8], cancelled: || -> bool)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    if cancelled() { return .Err(.Cancelled) }
+    let file = std.sys.AtomicFile.create(path, 0o600) catch { _ => return .Err(.Storage) }
+    if prefix.len > 0 && (try file.write_all(prefix)) is .Err(_) {
+        file.abort()
+        return .Err(.Storage)
+    }
+    if copy_upload(upload, file, cancelled) is .Err(reason) {
+        file.abort()
+        return .Err(reason)
+    }
+    file.commit() catch { _ => return .Err(.Storage) }
+    .Ok(())
+}
+
 /// Atomically replace one application-chosen path in a private directory.
 /// The existing file survives cancellation or a failed write. A disconnect
 /// detected after the rename cannot undo the commit.
 pub fn Upload.save(upload: Upload, path: str, cancelled: || -> bool) -> Result<(), SaveError> needs { std.sys.Fs } {
-    if cancelled() { return .Err(.Cancelled) }
-    let file = std.sys.AtomicFile.create(path, 0o600) catch { _ => return .Err(.Storage) }
-    let at: u64 = 0
-    while at < upload.bytes.len() {
-        if cancelled() {
-            file.abort()
-            return .Err(.Cancelled)
-        }
-        let end = at + std.num.min<u64>(65536, upload.bytes.len() - at)
-        if (try file.write_all(upload.bytes.view_of()[at..end])) is .Err(_) {
-            file.abort()
-            return .Err(.Storage)
-        }
-        at = end
-    }
-    if cancelled() {
-        file.abort()
-        return .Err(.Cancelled)
-    }
-    file.commit() catch { _ => return .Err(.Storage) }
-    .Ok(())
+    publish_upload(upload, path, b"", cancelled)
 }

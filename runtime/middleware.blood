@@ -62,15 +62,20 @@ pub struct ContextKey<T> {
 }
 
 pub fn Request.put<T: std.Json>(mut req: Request, key: ContextKey<T>, value: T) {
-    let _ = req.context.put(key.name.clone(), std.json.encode(value))
+    // Keep framework-owned, single-NUL names disjoint from every app key.
+    let name = if key.name.starts_with("\0") { "\0${key.name}" } else { key.name.clone() }
+    let _ = req.context.put(move name, std.json.encode(value))
 }
 
 pub fn Request.has<T>(req: Request, key: ContextKey<T>) -> bool {
+    if key.name.starts_with("\0") { return req.context.contains("\0${key.name}") }
     req.context.contains(key.name)
 }
 
 pub fn Request.get<T: std.Json + std.Clone>(req: Request, key: ContextKey<T>) -> Option<T> {
-    let .Some(raw) = req.context.lookup(key.name) else { return key.fallback.clone() }
+    let escaped = if key.name.starts_with("\0") { "\0${key.name}" } else { "" }
+    let name: view str = if escaped.is_empty() { key.name } else { escaped }
+    let .Some(raw) = req.context.lookup(name) else { return key.fallback.clone() }
     let value = std.json.decode<T>(raw) catch { std.json.Bad { .. } => return .None }
     .Some(move value)
 }
@@ -79,6 +84,7 @@ pub fn Request.get<T: std.Json + std.Clone>(req: Request, key: ContextKey<T>) ->
 /// Leave callbacks run once, in reverse order, for layers that continued.
 pub enum Layer {
     Before(fn(mut Request) -> Option<Response>),
+    Cors(Cors),
     After(fn(mut Request, mut Response) -> ()),
     Around { enter: fn(mut Request) -> Option<Response>, leave: fn(mut Request, mut Response) -> () },
     Form { max_fields: u64 = 1000 },
@@ -100,6 +106,9 @@ pub fn Chain.new() -> Chain { Chain {} }
 /// Function pointers stay local to the worker. Supply the same chain
 /// to Router.fetch for an in-memory request.
 pub shareable service Pipeline {
+    /// Optional early refusal for serve_uploads. Receives matched parameters
+    /// and request headers before reading any parts or sending 100 Continue.
+    fn check_upload(_req: Request) -> Option<Response> { .None }
     fn middleware() -> Chain
 }
 
@@ -127,6 +136,10 @@ priv fn enter_hooks(router: Router, chain: Chain, mut req: Request, mut stack: V
                 let result = before(mut req)
                 if result.is_some() { return result.clone() }
             },
+            .Cors(policy) => {
+                let result = enter_cors(policy, mut req, i, mut stack)
+                if result.is_some() { return move result }
+            },
             .After(_) => { req.file_body = true; stack.push(i) },
             .Around { enter, .. } => {
                 let result = enter(mut req)
@@ -151,7 +164,7 @@ priv fn enter_hooks(router: Router, chain: Chain, mut req: Request, mut stack: V
 }
 
 priv fn run_hooks(router: Router, chain: Chain, mut req: Request, mut stack: Vec<u64>, mut strip: bool,
-                  cancelled: || -> bool, handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
+                  upload_action: str, cancelled: || -> bool, handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
     if router.problem.len() > 0 { return error(500, "Invalid router configuration") }
     if req.invalid { return error(400, "Invalid request") }
     if req.body.len() > router.max_body { return error(413, "Body too large") }
@@ -159,6 +172,9 @@ priv fn run_hooks(router: Router, chain: Chain, mut req: Request, mut stack: Vec
     match move global { .Some(res) => return move res, .None => {}, }
     let resolved = resolve(router, mut req, mut strip)
     match move resolved { .Some(res) => return move res, .None => {}, }
+    // An override may point at another method for the same action. Do
+    // not run a different action’s scoped hooks with staged attachments.
+    if !upload_action.is_empty() && req.route != upload_action { return error(400, "Changed upload route") }
     let scoped = enter_hooks(router, chain, mut req, mut stack, true, cancelled)
     match move scoped { .Some(res) => return move res, .None => {}, }
     if cancelled() { return text("Cancelled", 503) }
@@ -184,20 +200,28 @@ priv fn default_cache(mut res: Response) {
 
 priv fn dispatch_with(router: Router, chain: Chain, move req: Request, wire: bool, cancelled: || -> bool,
                       handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
+    req.form = FormData {}
+    dispatch_prepared(router, chain, move req, wire, "", cancelled, handle)
+}
+
+// Only trusted transports may supply an already decoded form. Public fetch
+// and child requests always discard the previous request’s form first.
+priv fn dispatch_prepared(router: Router, chain: Chain, move req: Request, wire: bool, upload_action: str, cancelled: || -> bool,
+                          handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
     req.route = ""
     req.params.clear()
     req.original = req.method.clone()
     req.file_dev = !router.dev.is_empty()
     req.file_body = false
     req.context.clear()
-    req.form = FormData {}
     let stack: Vec<u64> = []
     let strip = false
-    let res = run_hooks(router, chain, mut req, mut stack, mut strip, cancelled, handle)
+    let res = run_hooks(router, chain, mut req, mut stack, mut strip, upload_action, cancelled, handle)
     default_cache(mut res)
     while (try stack.pop()) is .Ok(i) {
         match chain.hooks[i].step {
             .After(after) => after(mut req, mut res),
+            .Cors(policy) => leave_cors(policy, req, i, mut res),
             .Around { leave, .. } => leave(mut req, mut res),
             _ => {},
         }

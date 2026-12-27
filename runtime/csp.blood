@@ -1,0 +1,105 @@
+namespace plasma
+
+/// Static policy templates. The exact token 'nonce-{nonce}' expands to the
+/// request nonce shared by the handler and any nested CSP middleware.
+pub struct Csp {
+    pub policy: str = "",
+    pub report_only_policy: str = "",
+    pub reporting_endpoints: Vec<Param> = [],
+    pub filter: Option<fn(Response) -> bool> = .None,
+}
+
+priv const CSP_KEY: str = "\0plasma:csp"
+
+pub fn Request.csp_nonce(req: Request) -> Option<str> {
+    let .Some(value) = req.context.lookup(CSP_KEY) else { return .None }
+    .Some(value.clone())
+}
+
+priv fn csp_directive(name: str) -> bool {
+    for c in name.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return false }
+    }
+    !name.is_empty()
+}
+
+priv fn csp_template(raw: str, nonce: str) -> Option<str> {
+    let policy = raw.replace("\t", " ")
+    if !auth_printable(policy) || policy.contains(",") { return .None }
+    let emitted: Set<str> = Set.new()
+    let output: Vec<str> = []
+    for segment in policy.split_views(";") {
+        let part = segment.to_owned()
+        let words: Vec<str> = []
+        for token in part.split_views(" ") {
+            let word = token.to_owned()
+            if word.is_empty() { continue }
+            if words.is_empty() {
+                let name = word.ascii_lower_str()
+                if !csp_directive(name) { return .None }
+                if emitted.contains(name) { break }
+                emitted.insert(name.clone())
+                words.push(move name)
+            } else if word == "'nonce-{nonce}'" {
+                words.push("'nonce-$nonce'")
+            } else {
+                if word.contains("{nonce}") { return .None }
+                words.push(move word)
+            }
+        }
+        if words.is_empty() { continue }
+        if words[0] == "report-to" && (words.len() != 2 || !auth_token(words[1])) { return .None }
+        output.push(std.text.join(words, " "))
+    }
+    .Some(std.text.join(output, "; "))
+}
+
+priv fn csp_endpoints(endpoints: [Param]) -> Option<str> {
+    let output: Vec<str> = []
+    for entry in endpoints {
+        if entry.name.is_empty() || !auth_printable(entry.value) { return .None }
+        let first = true
+        for c in entry.name.chars() {
+            if !(c >= 'a' && c <= 'z' || c == '*' ||
+                 !first && (c >= '0' && c <= '9' || c == '_' || c == '.' || c == '-')) { return .None }
+            first = false
+        }
+        output.push("${entry.name}=${std.json.encode(entry.value)}")
+    }
+    .Some(std.text.join(output, ", "))
+}
+
+priv fn csp_applies(policy: Csp, res: Response) -> bool {
+    if res.status == 304 { return false }
+    if policy.filter is .Some(test_response) { return test_response(res) }
+    let value = res.header("Content-Type") ?? ""
+    let end = value.find(";") ?? value.len()
+    value[0..end].trim().eq_ignore_ascii_case("text/html")
+}
+
+priv fn csp_failure() -> Response { access_error(500, "Invalid content security policy") }
+
+/// Prefer one scope around all HTML outcomes. Acquire entropy only when the
+/// app opts in, keeping the default router's capability requirements unchanged.
+pub fn Request.with_csp(mut req: Request, policy: Csp, next: |mut Request| -> Response from {})
+    -> Response needs { std.sys.Random } {
+    let nonce = req.csp_nonce() ?? {
+        let .Ok(fresh) = session_token() else { return access_error(503, "Nonce unavailable") }
+        let _ = req.context.put(CSP_KEY.clone(), fresh.clone())
+        move fresh
+    }
+    let .Some(enforced) = csp_template(policy.policy, nonce) else { return csp_failure() }
+    let .Some(report) = csp_template(policy.report_only_policy, nonce) else { return csp_failure() }
+    if enforced.is_empty() && report.is_empty() { return csp_failure() }
+    let .Some(endpoints) = csp_endpoints(policy.reporting_endpoints) else { return csp_failure() }
+    let res = next(mut req)
+    if !csp_applies(policy, res) { return move res }
+    if !enforced.is_empty() && !res.append_header("Content-Security-Policy", enforced) { return csp_failure() }
+    if !report.is_empty() && !res.append_header("Content-Security-Policy-Report-Only", report) { return csp_failure() }
+    if !endpoints.is_empty() {
+        let previous = std.text.join(res.headers("Reporting-Endpoints"), ", ").trim()
+        let line = if previous.is_empty() { move endpoints } else { "$previous, $endpoints" }
+        if !res.set_header("Reporting-Endpoints", line) { return csp_failure() }
+    }
+    res
+}

@@ -1,0 +1,137 @@
+namespace plasma
+
+/// Exact, serialised web origins. An empty list opts out of cross-origin
+/// sharing. "*" must stand alone and cannot accompany credentials.
+pub struct Cors {
+    pub origins: Vec<str> = [],
+    pub methods: Vec<str> = ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE"],
+    pub allowed_headers: Option<Vec<str>> = .None,
+    pub exposed_headers: Vec<str> = [],
+    pub credentials: bool = false,
+    pub max_age: Option<u64> = .None,
+    pub private_network: bool = false,
+    pub preflight_continue: bool = false,
+    pub preflight_status: u16 = 204,
+}
+
+@derive(std.Json)
+priv struct CorsGrant {
+    origin: str,
+    preflight: bool,
+    methods: str = "",
+    headers: str = "",
+    reflect: bool = false,
+    private_request: bool = false,
+}
+
+priv fn cors_origin(value: str) -> bool {
+    let .Ok(url) = try http.parse_url(value) else { return false }
+    if !session_host(url.host) { return false }
+    let scheme = if url.scheme == .Https { "https" } else { "http" }
+    let port = if url.port == http.default_port(url.scheme) { "" } else { ":${url.port}" }
+    value == "$scheme://${url.host}$port"
+}
+
+priv fn cors_names(values: [str], upper: bool) -> Option<str> {
+    let seen: Set<str> = Set.new()
+    let words: Vec<str> = []
+    for item in values {
+        let name = item.trim()
+        if name.is_empty() { continue }
+        if !auth_token(name) { return .None }
+        let key = name.ascii_lower_str()
+        if seen.contains(key) { continue }
+        seen.insert(move key)
+        if upper { words.push(name.ascii_upper_str()) } else { words.push(move name) }
+    }
+    .Some(std.text.join(words, ", "))
+}
+
+priv fn cors_fields(policy: Cors, grant: CorsGrant, mut res: Response) -> bool {
+    if !res.set_header("Access-Control-Allow-Origin", grant.origin) { return false }
+    if grant.origin != "*" && !res.vary_on("Origin") { return false }
+    if policy.credentials && !res.set_header("Access-Control-Allow-Credentials", "true") { return false }
+    if !grant.preflight {
+        return grant.headers.is_empty() || res.set_header("Access-Control-Expose-Headers", grant.headers)
+    }
+    if !res.set_header("Access-Control-Allow-Methods", grant.methods) ||
+        !res.vary_on("Access-Control-Request-Method") { return false }
+    if !grant.headers.is_empty() && !res.set_header("Access-Control-Allow-Headers", grant.headers) { return false }
+    if grant.reflect && !res.vary_on("Access-Control-Request-Headers") { return false }
+    if policy.max_age is .Some(seconds) && !res.set_header("Access-Control-Max-Age", "$seconds") { return false }
+    if policy.private_network {
+        if !res.vary_on("Access-Control-Request-Private-Network") { return false }
+        if grant.private_request && !res.set_header("Access-Control-Allow-Private-Network", "true") { return false }
+    }
+    true
+}
+
+priv fn cors_failure() -> Option<Response> {
+    .Some(access_error(500, "Invalid CORS configuration"))
+}
+
+/// Decide against the original fields before any inner middleware can mutate
+/// them. Bind only a grant for this step, never a credential or a CSRF waiver.
+fn enter_cors(policy: Cors, mut req: Request, index: u64, mut stack: Vec<u64>) -> Option<Response> {
+    if policy.preflight_status != 200 && policy.preflight_status != 204 { return cors_failure() }
+    let allowed = false
+    let public = false
+    if !session_single(req, "Origin") { return .Some(access_error(400, "Invalid origin")) }
+    let origin = req.header("Origin")
+    for entry in policy.origins {
+        if entry == "*" {
+            if policy.credentials || policy.origins.len() != 1 { return cors_failure() }
+            public = true
+        } else if !cors_origin(entry) { return cors_failure() }
+        if origin is .Some(value) && entry == value { allowed = true }
+    }
+    let verb = req.header("Access-Control-Request-Method")
+    let preflight = req.method == "OPTIONS" && verb.is_some()
+    if req.method == "OPTIONS" {
+        for name in ["Access-Control-Request-Method", "Access-Control-Request-Headers",
+                     "Access-Control-Request-Private-Network"] {
+            if !session_single(req, name) { return .Some(access_error(400, "Invalid preflight")) }
+        }
+        if verb is .Some(method) && !auth_token(method) { return .Some(access_error(400, "Invalid preflight")) }
+    }
+    if origin.is_none() || !allowed && !public {
+        if !preflight || policy.preflight_continue { return .None }
+        return .Some(text("", if origin.is_none() { policy.preflight_status } else { 403 }))
+    }
+    let granted = if public { "*" } else { origin ?? "" }
+    let grant = CorsGrant { origin: move granted, preflight }
+    if preflight {
+        let .Some(methods) = cors_names(policy.methods, true) else { return cors_failure() }
+        grant.methods = move methods
+        if policy.allowed_headers is .Some(fixed) {
+            let .Some(names) = cors_names(fixed, false) else { return cors_failure() }
+            grant.headers = move names
+        } else if req.header("Access-Control-Request-Headers") is .Some(line) && !line.trim().is_empty() {
+            for word in line.split_views(",") {
+                if !auth_token(word.trim()) { return .Some(access_error(400, "Invalid preflight")) }
+            }
+            grant.headers = line.trim()
+            grant.reflect = true
+        }
+        grant.private_request = (req.header("Access-Control-Request-Private-Network") ?? "").eq_ignore_ascii_case("true")
+        if !policy.preflight_continue {
+            let res = text("", policy.preflight_status)
+            if !cors_fields(policy, grant, mut res) { return cors_failure() }
+            return .Some(move res)
+        }
+    } else {
+        let .Some(names) = cors_names(policy.exposed_headers, false) else { return cors_failure() }
+        grant.headers = move names
+    }
+    let _ = req.context.put("\0plasma:cors:$index", std.json.encode(grant))
+    stack.push(index)
+    .None
+}
+
+fn leave_cors(policy: Cors, req: Request, index: u64, mut res: Response) {
+    if req.context.lookup("\0plasma:cors:$index") is .Some(raw) {
+        let parsed: Option<CorsGrant> = try std.json.decode<CorsGrant>(raw)
+        if parsed is .Some(grant) && cors_fields(policy, grant, mut res) { return }
+    }
+    res = access_error(500, "Unable to apply CORS headers")
+}
