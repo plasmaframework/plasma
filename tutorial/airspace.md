@@ -2,11 +2,11 @@
 
 Turn a day of radio reports into a globe you can spin, search and fly around in a minute. Then put the controls on a second screen. Plasma serves the page, loads the observations, saves live snapshots in SQLite and synchronises the two browsers. The browser draws Earth and the aircraft.
 
-> **Developer alpha.** This tutorial uses Plasma v0.1.0-alpha.5 with Blood 0.0.26. Do not use in production. Never use this educational visualisation for navigation or flight planning.
+> **Developer alpha.** This tutorial uses Plasma v0.1.0-alpha.6 with Blood 0.0.28. Do not use in production. Never use this educational visualisation for navigation or flight planning.
 
 The archive works without an API key or an internet connection. Its 1,237,756 sampled positions come from [ADSB.lol](https://www.adsb.lol/docs/open-data/historical) contributors under the [Open Database Licence](https://opendatacommons.org/licenses/odbl/1-0/). Airport locations are from [OurAirports](https://ourairports.com/data/). NASA Earth Observatory supplied the Blue Marble and Black Marble imagery.
 
-[Play the one-minute tour](https://plasmaweb.dev/globe/#tour) or start with the first lesson below. To skip to the finished project, use `plasma new sky --airspace` or [download the project ZIP](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.5/airspace-project.zip) and run `unzip airspace-project.zip -d sky`. Enter `sky`, then run `blood pkg fetch` and `plasma dev`.
+[Play the one-minute tour](https://plasmaweb.dev/globe/#tour) or start with the first lesson below. To skip to the finished project, use `plasma new sky --airspace` or [download the project ZIP](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.6/airspace-project.zip) and run `unzip airspace-project.zip -d sky`. Enter `sky`, then run `blood pkg fetch` and `plasma dev`.
 
 ![Airspace showing a flight crossing North America with a timeline of worldwide traffic](airspace/screens/world.jpg)
 
@@ -14,10 +14,10 @@ The website plays the archived day. The local app also has **Live**, **Recording
 
 ## Serve a globe
 
-Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Git and a native C toolchain. On Apple silicon or Linux with glibc on ARM64 or x86_64, [download Plasma v0.1.0-alpha.5](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.5). Verify the unsigned archive against `SHA256SUMS`, extract it and add its directory to `PATH`. Alternatively, build the CLI from source in a fresh directory.
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Git and a native C toolchain. On Apple silicon or Linux with glibc on ARM64 or x86_64, [download Plasma v0.1.0-alpha.6](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.6). Verify the unsigned archive against `SHA256SUMS`, extract it and add its directory to `PATH`. Alternatively, build the CLI from source in a fresh directory.
 
 ```sh
-git clone --branch v0.1.0-alpha.5 https://github.com/plasmaframework/plasma.git
+git clone --branch v0.1.0-alpha.6 https://github.com/plasmaframework/plasma.git
 cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
@@ -26,7 +26,7 @@ export PATH="$PWD/bin:$PATH"
 cd ..
 ```
 
-Check that `plasma --version` prints `0.1.0-alpha.5`. Choose a new folder name. Keep the project outside the framework checkout. Run these commands in the same terminal.
+Check that `plasma --version` prints `0.1.0-alpha.6` and `plasma --help` names your Blood version. Choose a new folder name. Keep the project outside the framework checkout. Run these commands in the same terminal.
 
 ```sh
 plasma new sky --airspace --lesson 1

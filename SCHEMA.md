@@ -6,7 +6,7 @@ Use `plasma new catalogue --sqlite`. Save the following test as `app/guide_tests
 namespace app
 
 test "inspect the catalogue before reading a column" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let sql = "CREATE TABLE Pages(id INTEGER PRIMARY KEY, title TEXT NOT NULL DEFAULT 'Draft')"

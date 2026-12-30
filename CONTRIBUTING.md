@@ -1,12 +1,31 @@
 # Working on Plasma
 
-Start with [Blood 0.0.26](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
+Start with [Blood 0.0.28](README.md#get-started) and a native compiler and linker. Run the commands below from the checkout root. The application, framework, CLI and site builder are all Blood. The browser runs HTML, CSS, JavaScript and WebAssembly. Python and the locked Node packages are development tools.
 
 Follow [the storage checklist](AGENTS.md#keep-the-workspace-clean). Use disposable data and keep test services on loopback.
 
-### Moving to Blood 0.0.26
+### Moving to Blood 0.0.28
 
-The framework, tutorial reader and optional database workspaces pin Blood 0.0.26. The CLI is the root [package](package.blood) with sources in `cli/`. This lets the site import its helpers while the CLI entry point provides the native host. Fetch packages in both workspaces, then rebuild the CLI before generating an app. The runtime declares HTML, HTTP and Brotli directly. The client uses HTML through HTTP. A client-only consumer needs a lockfile resolved for its own workspace.
+The framework, tutorial reader and optional database workspaces pin Blood 0.0.28. The CLI is the root [package](package.blood) with sources in `cli/`. It shares the compiler launcher and Airspace inventory with the development site through `plasma.build`. Fetch packages in both workspaces, then rebuild the CLI before generating an app. The runtime declares HTML, HTTP, TLS and Brotli directly. The client uses HTML through HTTP. A client-only consumer needs a lockfile resolved for its own workspace.
+
+The earlier alpha.5 CLI and projects pin Blood 0.0.26. Review [the 0.0.27 changes](https://github.com/anomalyco/blood/releases/download/v0.0.27/UPGRADE.md) when moving from alpha.5. Keep the release inputs and older project databases intact. In a clean branch, follow [Blood’s migration guide](https://github.com/anomalyco/blood/releases/download/v0.0.28/UPGRADE.md) with the new compiler. Each grant for a Blood package needs `source: .Blood`. SQLite needs `.Random` both on the package and each dependency edge. A directly declared `tls` package uses its own `.Fs` permission. Remove its old transitive grant and keep the grant for `tls.io`.
+
+Add `std.sys.Random` to the services of helpers that open, wipe or reset a [SQLite database](PACKAGES.md#work-with-sqlite). `std.sys.Host` already supplies it. Use `std.sys.Random.Fixed` in isolated tests. Ordinary queries on an existing connection keep their previous services.
+
+For an existing app, generate a fresh starter in a separate directory with the same options. Compare the files, including `.agents/`, and merge your code into a working copy. If keeping your own dependencies, update the framework sources, toolchain pin and manifest grants first. Blood 0.0.28 refuses both package updates and rewrite previews when a grant lacks `source`.
+
+With the new compiler active and packages cached, check the proposed changes, update the lock and preview the rewrite in that order.
+
+```sh
+blood pkg update --offline --dry-run
+blood pkg update --offline
+blood rewrite --to 0.0.28 --from 0.0.26
+blood check --frozen
+```
+
+Omit `--offline` if you need to fetch packages. Review the lockfile and any rewrite notes. Port the service providers and test on a copy of your data.
+
+After rebuilding, run `python3 -B tests/skills.py` before the full comparison. It installs the [packaged examples](.agents/skills/plasma-data/SKILL.md) in a new app and runs their tests. Include `.agents/skills/` when searching for code that needs new services. Many search tools skip hidden directories by default.
 
 ## Local checks
 
@@ -18,15 +37,19 @@ Run the smallest test that demonstrates the change. Include a failure case. For 
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
 blood check
-blood lint runtime/ client/ sqlite/ s3/ cirrus/ cli/ modules/ site/host/ site/effect/
+blood lint runtime/ client/ sqlite/ s3/ cirrus/ cli/ tools/build/ modules/ site/host/ site/effect/
 blood test
 (cd tutorial && blood check && blood lint reader/ && blood test)
 blood run plasmac.main -- bundle
 ```
 
-The tutorial reader has its own workspace and lockfile. In Blood 0.0.26, `blood check --frozen` combines `--locked` and `--offline`. It can populate the build cache. Use `--read-only-store` to require an existing accepted revision. After fetching packages once, use `blood pkg fetch --offline` in each workspace to verify the cached dependencies. Set `BLOOD_NO_VERDICT_CACHE=1` for an uncached test run.
+The tutorial reader has its own workspace and lockfile. In Blood 0.0.28, `blood check --frozen` combines `--locked` and `--offline`. It can populate the build cache. Use `--read-only-store` to require an existing accepted revision. After fetching packages once, use `blood pkg fetch --offline` in each workspace to verify the cached dependencies. Set `BLOOD_NO_VERDICT_CACHE=1` for an uncached test run.
 
 The CLI embeds an explicit [file list](cli/project.blood). Add new starter files there and check the generated project. Rebuild `bin/plasma` after changing a template, package, tutorial or asset. Check both a new app and an in-place lesson upgrade.
+
+The [CLI](package.blood) uses Blood’s pinned `watch` package. Its `walk` and `git.config` dependencies and native call permissions belong to the CLI. The [shared build helpers](tools/build/) keep the local website independent of the watcher. The [source provider](cli/stock.blood) separates the workspace grants and lock entries before embedding any starter. Check `tests/portable.py` and `tests/installed.py --workspace-lock --directory-host` after touching this boundary.
+
+The CLI bundle and standalone Airspace builds use a temporary project. They pass `--frozen` and a sibling compiler store with `--db`. The parent owns both until the compiler group stops. Use the explicit argument for this private store. Blood 0.0.28 rejects an environment-only `BLOOD_DB` inside a checkout, even if the temporary project sits below it. The checks exercise both builds with `TMPDIR` inside an isolated checkout. `python -B tests/cli_workflow.py --only bundle` rebuilds `bin/plasma` and checks the stage has gone. Follow with `python -B tests/cli_workflow.py --only airspace` to exercise a successful installation, invalid inputs, interrupts and a user-supplied store. These commands leave active package and object caches in place. A forced kill or power loss can still leave a stage behind. Verify its exact origin and ownership before removing it.
 
 Run `python -B tests/check_starters.py --only workspace` for Folio or omit `--only` to type-check every [portable variant](tests/portable.py) with frozen dependencies. This catches application code and tests that no longer compile against the runtime. A byte-for-byte copy can still contain a broken example. Run the relevant behaviour checks below as well.
 
@@ -38,6 +61,10 @@ The MIME comparison checks that the [portable table](runtime/mime_data.blood) ma
 
 The [external package test](tests/installed.py) usually resolves the Blood tag from GitHub. With the locked dependencies already cached, run `python -B tests/installed.py --workspace-lock` to start both consumers with the workspace pins. Blood still resolves the new Plasma packages from a temporary local Git repository. Both consumers use frozen builds.
 
+When writing a standalone test that builds disposable projects, use `with temporary_project('plasma example ') as root:` from [fixture_cache](tests/fixture_cache.py) in the script’s main block. Enter before starting threads and close every child before leaving the block. It isolates the compiler workspace for the script and restores the environment on exit. For a batch or concurrent test, pass the child environment from `workspace` explicitly. Reuse `BLOOD_PKG_CACHE` and `BLOOD_OBJ_CACHE` when configured.
+
+For a Folio check, `with folio_project() as app:` from [workspace](tests/workspace.py) also covers builds started by a development server. Pass a disposable build to `folio_project(path)` to reuse its executable. Keep a separate temporary database for each scenario.
+
 The test drivers use Python 3.12 or later, SQLite and POSIX process groups. Browser checks use Playwright. A tested combination is Python 3.14 and Playwright 1.66.0 on Apple silicon macOS.
 
 ```sh
@@ -46,6 +73,12 @@ python3 -m venv .venv
 python -m pip install 'playwright==1.66.0'
 python -m playwright install chromium firefox webkit
 python -B tests/dev.py
+python -B tests/dev_watch.py
+python -B tests/cli_workflow.py
+python -B tests/cli_typecheck.py
+python -B tests/cli_test_scope.py
+python -B tests/cli_test_watch.py
+python -B tests/doctor.py
 python -B tests/outbound.py
 python -B tests/packages.py
 python -B tests/installed.py
@@ -60,7 +93,7 @@ python -B tests/docs.py
 python -B tests/weather.py
 ```
 
-These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches the three Plasma packages used by Cirrus from a temporary local Git repository and builds Cirrus as an external consumer. It also builds the bucket reader with the external S3 package and its runtime dependency. This checks the capability grants that Blood enforces across package boundaries. The portable check generates 27 variants with an empty PATH, checks both default projects and compares copied sources, licences, guides and assets against the checkout. Compare its inventory digest between platforms on the same revision. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The docs check runs five Blood examples from the framework guide. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
+These commands start temporary loopback servers and use disposable databases. Run without Python optimisation so assertions stay active. The development check covers successful and failed rebuilds and shutdown. The [watcher check](tests/dev_watch.py) pauses a completed compiler job to test a superseding edit. It exercises native notifications and polling including a same-size write with a restored modification time and a write through a second file name outside the project. It adds a nested dependency through a wildcard, verifies its HTTP output, recovers from a damaged manifest and drops the dependency again. The test records compiler calls to catch unnecessary package lookups during startup and source edits. Use `--mode native` or `--mode poll` for one path. The [test selection check](tests/cli_test_scope.py) compares a copied CLI with direct Blood selections in SQLite, Folio, Cirrus and Airspace projects. It checks the full workspace default, filter matches, JSON reports, release execution, a failed assertion and an empty selection. The [test watcher check](tests/cli_test_watch.py) exercises the copied CLI with native notifications and polling, same-length edits, ignored saves, a paused compiler, an empty selection, failed assertions, recovery and both termination signals. It also checks the offline member scan, its temporary store and the test list after adding and removing a package under a wildcard. The whole-workspace watcher uses `blood load --stage-only` with a private `--db` so it can inspect membership even with a previously checked compiler revision. The package and object caches stay in place. The [CLI workflow check](tests/cli_workflow.py) covers command help, a nested Harbour project, Airspace and a failed asset replacement. Select `--only help`, `--only project` or `--only airspace` for a focused run. Use `tests/dev.py --default-port` only when port 8055 is free. The package check generates three apps and executes the example in the [package guide](PACKAGES.md). The installed check fetches the three Plasma packages used by Cirrus from a temporary local Git repository and builds Cirrus as an external consumer. It also builds the bucket reader with the external S3 package and its runtime dependency. This checks the capability grants that Blood enforces across package boundaries. The portable check generates 27 variants with an empty PATH, checks both default projects and compares copied sources, licences, guides and assets against the checkout. Compare its inventory digest between platforms on the same revision. The skills check uses a copy of the compiled CLI, tests new and existing projects, and runs the documented route and data examples. The docs check runs five Blood examples from the framework guide. The weather check applies all seven lessons, compares their contents to fresh projects and runs the documented examples and journal checks. It needs Chromium.
 
 To test a separate build on mobile and desktop in all three engines, use the same terminal.
 
@@ -98,7 +131,9 @@ The [index replay check](tests/workspace_changes.py) covers concurrent writes, r
 
 The [first document checks](tests/workspace_opening.py) exercise HTML and HEAD responses, escaping, visibility, page size, membership and three browser engines. They count page requests and change a document while its editor starts.
 
-The [access checks](tests/workspace_access.py) use temporary workspaces, membership files and signing keys. They exercise role changes, revocation, workspace binding and private editing. The [reader checks](tests/viewer.py) use the same starter with JavaScript disabled, including sign-in and sign-out.
+For a focused run, use `python -B tests/workspace_access.py --only authority --only recovery --only notices`. Each selected group runs once with its own temporary files. You can also run `workspace_authority.py`, `workspace_recovery.py`, `workspace_notices.py`, `workspace_inventory.py` or `workspace_quota.py` directly from `tests/` for that group’s server checks. Add `--app PATH` to reuse a trusted disposable Folio build. Omit it to generate, check and build a new starter. Use `--only browser --engine chromium` on the main runner to check the UI in one engine. Without filters the main runner exercises every group and all three browsers.
+
+The [access checks](tests/workspace_access.py) use temporary workspaces, membership files and signing keys. They exercise role changes, revocation, workspace binding and private editing. A two-server check replaces one roles file while both editors are open, then verifies read-only access in one workspace and refusal in the other. The [authority checks](tests/workspace_authority.py) need OpenSSL 3 to create temporary trust roots and use a loopback HTTPS proxy. They check distinct service keys, a stale reply, remote changes and rollback on a failed final check. The [notification checks](tests/workspace_notices.py) use another temporary receiver for acknowledgements, failed delivery and queue limits. The [reader checks](tests/viewer.py) use the same starter with JavaScript disabled, including sign-in and sign-out.
 
 The [tutorial check](tests/folio_tutorial.py) applies the examples in the Folio book to a new project and exercises the progress report while another window edits the page. For the separate, browser-only demo, follow the [site checks](site/README.md#check-the-site).
 
@@ -177,7 +212,9 @@ python -B tests/replay.py remix/headers/cache-control remix/headers/accept --run
 python -B tests/replay.py 09-forms-and-mutations.md
 ```
 
-Use the Python environment with Playwright. Build the CLI and install the comparison dependencies first. With `--run`, the driver checks the pinned inventory, prints the CLI digest and runs each command in order. Each driver gets a temporary compiler cache under the configured Blood cache root. Keep that root outside any checkout. The generated projects use the system temporary directory, which can itself be in a checkout. The run shares compiled objects between drivers and reuses the configured package cache. A failed driver stops the run. The temporary directories are removed on exit, including on failure. Existing compiler workspaces are left alone.
+Use the Python environment with Playwright. Build the CLI and install the comparison dependencies first. With `--run`, the driver checks the pinned inventory, prints the CLI digest and runs each command in order. Keep the same executable for the full run. The driver checks the file identity, size and timestamps around each command and verifies the digest again at the end. If the CLI changes, restart the comparison after finishing the build. Each driver gets a temporary compiler cache under the configured Blood cache root. Keep that root outside any checkout. The generated projects use the system temporary directory, which can itself be in a checkout. The run shares compiled objects between drivers and reuses the configured package cache. A failed driver stops the run. The temporary directories are removed on exit, including on failure. Existing compiler workspaces are left alone.
+
+When run individually, the [differential comparisons](tests/differential.py) use a disposable compiler store under Blood’s cache so the source can live under a checkout. Use `python -B tests/generated_cache.py` to check cleanup on success and after an interrupted comparison with `TMPDIR` under a Git directory. This uses the bundled CLI and cached dependencies. An existing `BLOOD_DB` belongs to the caller and is left alone. Use `require_source(app, module)` for files that must match the local checkout. The check names the stale or missing file and gives the command to refresh the embedded CLI before compiling the example.
 
 Use `python -B tests/replay.py --all` to review the full plan before adding `--run`. This includes all three browsers, the installed package suites, the guide tools below, the [Cirrus comparison](tests/weather.py) and disposable database, session cache and S3 servers. Keep the frozen checks and starter checks separate. A passing run can confirm an intentional difference. Only `python -B tests/parity.py --installed --strict` checks whether all register entries are verified. Run `python -B tests/parity_test.py` and `python -B tests/replay_test.py` after changing the register or its selection rules.
 

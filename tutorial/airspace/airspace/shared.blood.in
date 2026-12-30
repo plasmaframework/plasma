@@ -15,7 +15,7 @@ layer Airspace(move cache: plasma.LoadCache): plasma.WorkerApp
 
 fn host(options: plasma.ServerOptions) -> Result<(), str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio,
-            std.tasks.Tasks, plasma.Loader, Feed, plasma.Events } {
+            std.tasks.Tasks, plasma.Loader, Feed, plasma.Events, std.sys.Random } {
     let path = std.sys.Env.var("AIRSPACE_DB") ?? "airspace-room.sqlite"
     let db = open_room(path)?
     provide { SharedRoom(move db), Airspace(plasma.LoadCache.new()) } {

@@ -12,7 +12,7 @@ from urllib.parse import quote, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from server import ROOT, request, serve
-from workspace import BROWSERS, generate, instance
+from workspace import BROWSERS, folio_project, instance
 from workspace_access import Workspace
 from workspace_extras import upload
 from workspace_pages import PNG
@@ -202,5 +202,5 @@ def check(app, engines=BROWSERS):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-reader-') as temp:
-        check(generate(Path(temp)))
+    with folio_project() as app:
+        check(app)

@@ -53,7 +53,7 @@ priv fn call_feed(route: str) -> plasma.Response needs { Feed } {
 }
 
 test "enabled requests share one update, one persisted recording and one timestamp event" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
         let .Ok(db) = open_feed(":memory:") else { assert false; return }
         std.sys.Clock.Test.advance(std.time.seconds(1_000))
         let now = std.sys.Clock.wall().ns / 1_000_000
@@ -83,7 +83,7 @@ test "enabled requests share one update, one persisted recording and one timesta
 }
 
 test "no network for disabled, cancelled, speculative, or cross-site reads" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.client.Fake, plasma.Events.None } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, plasma.client.Fake, plasma.Events.None } {
         for enabled in [false, true] {
             let .Ok(db) = open_feed(":memory:") else { assert false; return }
             provide { FlightFeed(std.sync.Mutex.new<plasma.sqlite.Database>(move db), enabled) } {
@@ -122,7 +122,7 @@ test "Retry-After accepts seconds and HTTP dates without wrapping into the past"
 }
 
 test "failed responses hold the durable retry fence without publishing or leaking details" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
         std.sys.Clock.Test.advance(std.time.seconds(1_000))
         let cursor = plasma.Events.cursor("airspace")
         let now = std.sys.Clock.wall().ns / 1_000_000
@@ -149,7 +149,7 @@ test "failed responses hold the durable retry fence without publishing or leakin
 }
 
 test "a transport timeout, a bad body or a redirect preserves the last usable snapshot" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.Events.Memory(plasma.EventOptions {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
         std.sys.Clock.Test.advance(std.time.seconds(1_000))
         let now = std.sys.Clock.wall().ns / 1_000_000
         let cursor = plasma.Events.cursor("airspace")
@@ -188,7 +188,7 @@ test "a transport timeout, a bad body or a redirect preserves the last usable sn
 }
 
 test "only twelve most recent distinct recordings survive a restart, newest first" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.Events.None } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, plasma.Events.None } {
         std.sys.Clock.Test.advance(std.time.seconds(1_000))
         let first = std.sys.Clock.wall().ns / 1_000_000
         for _ in 0..15 {
@@ -219,7 +219,7 @@ test "only twelve most recent distinct recordings survive a restart, newest firs
 }
 
 test "a rolled back refresh keeps the prior recording and the committed quota fence" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, plasma.client.Fake, plasma.Events.Memory(plasma.EventOptions {}) } {
         std.sys.Clock.Test.advance(std.time.seconds(1_000))
         let now = std.sys.Clock.wall().ns / 1_000_000
         let older = now - REFRESH_MS
@@ -242,7 +242,7 @@ test "a rolled back refresh keeps the prior recording and the committed quota fe
 }
 
 test "a different SQLite database is left alone" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open("other.sqlite") else { assert false; return }
         assert db.execute("CREATE TABLE other(id INTEGER PRIMARY KEY)", []).is_ok()
         plasma.sqlite.Database.close(move db)

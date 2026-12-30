@@ -1,0 +1,76 @@
+namespace plasmac
+
+// Blood resolves the workspace. These hints tell us when a new package
+// could change that answer without editing any existing compiler input.
+priv struct MemberScope {
+    parent: str,
+    recursive: bool,
+}
+
+priv fn member_scope(pattern: str) -> Option<MemberScope> {
+    let recursive = pattern == "**" || pattern.ends_with("/**")
+    if !recursive && pattern != "*" && !pattern.ends_with("/*") { return .None }
+    let parent = if pattern == "*" || pattern == "**" { "." }
+        else { pattern[0..pattern.len() - (if recursive { 3 } else { 2 })].clone() }
+    if parent != "." && !package_folder(parent) { return .None }
+    .Some(MemberScope { parent, recursive })
+}
+
+// Only inspect string literals in the members list. Skip comments and
+// unrelated fields so a commented-out recursive glob never starts a walk.
+priv fn member_scopes(workspace: str) -> Vec<MemberScope> {
+    let scopes: Vec<MemberScope> = []
+    if !workspace.contains("*") { return scopes }
+    let raw: [u8] = workspace
+    let n = raw.len()
+    let i = 0u64
+    let members = false
+    while i < n {
+        let c = raw[i]
+        if c == '/' && i + 1 < n && raw[i + 1] == '/' {
+            i = std.text.find_byte_in(workspace, i + 2, n, '\n')
+        } else if c == '/' && i + 1 < n && raw[i + 1] == '*' {
+            let end = workspace.find_from("*/", i + 2) ?? { break }
+            i = end + 2
+        } else if c == '"' {
+            let start = i
+            i += 1
+            while i < n && raw[i] != '"' {
+                if raw[i] == '\\' { i += 1 }
+                i += 1
+            }
+            if i >= n { break }
+            i += 1
+            if members && (try std.json.decode<str>(workspace[start..i])) is .Ok(pattern) &&
+                member_scope(pattern) is .Some(scope) { scopes.push(scope.clone()) }
+        } else if !members && c == 'm' && workspace[i..].starts_with("members") {
+            members = true
+            i += 7
+        } else if members && c == ']' { break }
+        else { i += 1 }
+    }
+    move scopes
+}
+
+// Compare only the presence of package manifests. An unrelated edit must
+// not force a compiler query. Never recurse through hidden or linked folders.
+priv fn member_markers(root: str, scopes: Vec<MemberScope>) -> Vec<str>
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let markers: Vec<str> = []
+    for scope in scopes {
+        if !local_dir(root, scope.parent)? { continue }
+        let stack: Vec<str> = [scope.parent.clone()]
+        while (try stack.pop()) is .Ok(dir) {
+            for item in std.sys.Fs.list(std.path.join(root, dir))? {
+                if !(item.kind is .Dir) || !local_name(item.name) { continue }
+                let path = if dir == "." { item.name.clone() } else { "$dir/${item.name}" }
+                let file = std.path.join(root, "$path/package.blood")
+                if std.sys.Fs.exists(file)? && std.sys.Fs.stat(file)?.kind is .File {
+                    markers.push(path.clone())
+                }
+                if scope.recursive { stack.push(move path) }
+            }
+        }
+    }
+    move markers
+}

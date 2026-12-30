@@ -2,7 +2,49 @@
 /// Run from the Blood workspace when working on the generator itself.
 namespace plasmac
 
+// Partition the checked-in manifests before embedding them. Scope the
+// native watcher and its foreign calls to the CLI. Generated apps never
+// carry those pins or the corresponding grant.
+fn scoped_workspace(cli: bool) -> Result<str, str> needs { std.sys.Fs } {
+    let source = std.sys.Fs.read_text("workspace.blood") ?? { return .Err("Cannot read workspace.blood in the Blood workspace.") }
+    let body = ""
+    let native = false
+    for line in std.text.lines(source) {
+        if line.contains("Grant {") {
+            let watcher = line.contains("via: [\"watch\", \"walk\"]")
+            if watcher { native = true }
+            if watcher != cli { continue }
+        }
+        if cli && line.contains("members: [") {
+            body.push("    members: [\".\", \"tools/build\"]\n")
+        } else {
+            body.push(line)
+            body.push("\n")
+        }
+    }
+    if !native || (!cli && body.contains("allow_ffi")) { return .Err("Check the CLI grants in workspace.blood") }
+    .Ok(move body)
+}
+
+fn scoped_lock(cli: bool) -> Result<str, str> needs { std.sys.Fs } {
+    let source = std.sys.Fs.read_text("package.lock") ?? { return .Err("Cannot read package.lock in the Blood workspace.") }
+    let native = "Lock {\n  deps: [\n"
+    for name in ["git.config", "walk", "watch"] {
+        let start = source.find("    LockedDep {\n      name: \"$name\"") ?? { return .Err("Missing $name pin") }
+        let end = source.find_from("\n    }\n", start) ?? { return .Err("Invalid $name pin") }
+        native.push(source[start..end + 7])
+        let before = source[0..start].clone()
+        before.push(source[end + 7..])
+        source = move before
+    }
+    if !cli { return .Ok(move source) }
+    native.push("  ]\n}\n")
+    .Ok(move native)
+}
+
 fn stock(path: str) -> Result<Vec<u8>, str> needs { std.sys.Fs } {
+    if path == "workspace.blood" { return .Ok(std.bytes.of_str(scoped_workspace(false)?)) }
+    if path == "package.lock" { return .Ok(std.bytes.of_str(scoped_lock(false)?)) }
     match (try std.sys.Fs.read(path)) {
         .Ok(b) => .Ok(move b),
         .Err(e) => .Err("Missing starter input $e. Run from the Plasma Blood workspace."),

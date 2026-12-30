@@ -94,4 +94,4 @@ priv layer Adapter: Client needs { http.Client } {
 
 /// Provide with std.sys.Host. One reactor per scope reuses connections,
 /// requires HTTPS and refuses private addresses. Redirects remain responses.
-pub bundle Live = { std.tasks.PoolTasks, http.DnsLookup, http.Client.Live, Adapter }
+pub bundle Live = { std.tasks.PoolTasks, tls.Unaudited, http.DnsLookup, http.Client.Live, Adapter }

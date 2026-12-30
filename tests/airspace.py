@@ -3,7 +3,7 @@
 Build bin/plasma first. No live requests or persistent databases are needed.
 """
 import argparse
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from hashlib import sha256
 from http.client import HTTPConnection
 import json
@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import serve, request, ROOT
 
 TEMPLATE = ROOT / 'tutorial/airspace'
@@ -79,7 +80,7 @@ def guide_code(app):
 
 def metadata(app, n):
     assert json.loads((app / 'plasma.json').read_text()) == dict(entry='airspace.main', binary='airspace', lesson=n)
-    assert (app / 'PLASMA_VERSION').read_text().strip() == '0.1.0-alpha.5'
+    assert (app / 'PLASMA_VERSION').read_text().strip() == '0.1.0-alpha.6'
     assert (app / 'client').exists() == (n>=3) and (app / 'sqlite').exists() == (n>=3)
     for name, lesson in [('data/airports.json',2),('public/feed.js',3),('data/tracks-11.gz',4),('public/exposure.js',4),
                          ('public/parts.js',4),
@@ -246,9 +247,13 @@ def check_screen(browser,origin,n):
         page.close()
 
 
-def lessons(browser):
-    with TemporaryDirectory(prefix='plasma-airspace-lessons-') as tmp:
-        root = Path(tmp)
+def lessons(screens):
+    with temporary_project('plasma-airspace-lessons-') as root, ExitStack() as stack:
+        browser = None
+        if screens:
+            from playwright.sync_api import sync_playwright
+            pw = stack.enter_context(sync_playwright())
+            browser = stack.enter_context(pw.chromium.launch())
         cli = Path(shutil.copy2(CLI,root/'plasma'))
         app = root/'sky'
         for args in [('--airspace','--lesson','0'),('--airspace','--lesson','9')]:
@@ -293,9 +298,5 @@ if __name__ == '__main__':
         final=opts.app.resolve()
         guide_code(final)
         standalone(final,final/'bin/airspace')
-    elif opts.screens:
-        from playwright.sync_api import sync_playwright
-        with sync_playwright() as pw, pw.chromium.launch() as chromium:
-            lessons(chromium)
     else:
-        lessons(None)
+        lessons(opts.screens)

@@ -90,7 +90,7 @@ delete env.NODE_OPTIONS
 for(const [id,pin] of [['plasma',remix],['plasma-ui',ui]]){
   const pkg=JSON.parse(readFileSync(join(root,'node_modules',id,'package.json')))
   assert.equal(pkg.private,true)
-  assert.equal(pkg.version,'0.1.0-alpha.5')
+  assert.equal(pkg.version,'0.1.0-alpha.6')
   assert.equal(pkg.dependencies,undefined)
   assert.deepEqual(Object.keys(pkg.exports).sort(),Object.keys(pin.exports).sort(),id)
   for(const condition of ['default','types']){

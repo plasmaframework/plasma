@@ -44,7 +44,7 @@ fn packed_source(root: str) -> Result<str, str> needs { std.sys.Fs } {
 
 /// The source checkout can prepare a reader or build the portable CLI.
 /// Embedded projects carry the finished reader and never run these commands.
-fn prepare(args: Vec<str>) -> Result<Option<u8>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+fn prepare(args: Vec<str>) -> Result<Option<u8>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
     let pack = args.len() == 1 && args[0] == "bundle"
     if !pack && !(args.len() >= 3 && args[0] == "new" &&
         (args[2] == "--weather" || args[2] == "--airspace" || args[2] == "--workspace")) {
@@ -57,19 +57,24 @@ fn prepare(args: Vec<str>) -> Result<Option<u8>, str> needs { std.sys.Env, std.s
     if pack { .Ok(.Some(bundle()?)) } else { .Ok(.None) }
 }
 
-fn bundle() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let dir = std.r#test.TempDir.with_prefix("plasma-build") catch { e => return .Err("$e") }
-    defer std.r#test.TempDir.close_quiet(move dir)
-    let root = dir.path()
-    // Mirror the CLI's root package so the compiled program owns its host
-    // capabilities even when the site imports its build helpers.
+fn bundle() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    project_bin(".")?
+    staged_executable("plasmac.main", "bin/plasma", stage_cli)
+}
+
+priv fn stage_cli(root: str) -> Result<(), str> needs { std.sys.Fs } {
+    // Only this executable needs native notifications. The site imports
+    // the shared compiler and asset list without the watcher's grants.
+    std.sys.Fs.make_dir_all("$root/tools/build") catch { e => return .Err("$e") }
+    for name in ["package", "compiler", "airspace", "folio"] {
+        let source = "tools/build/$name.blood"
+        let _ = std.sys.Fs.copy_file(source, "$root/$source") catch { e => return .Err("Cannot stage $source ($e)") }
+    }
     let cli = "$root/cli"
     std.sys.Fs.make_dir_all(cli) catch { e => return .Err("$e") }
     let manifest = std.sys.Fs.read("package.blood") catch { e => return .Err("$e") }
     std.sys.Fs.write("$root/package.blood", manifest) catch { e => return .Err("$e") }
     let source = packed_source(cli)?
-    std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
-    let out = std.sys.Fs.resolve("bin") catch { e => return .Err("$e") }
     let files = std.sys.Fs.list("cli") catch { e => return .Err("$e") }
     for file in files {
         let name = file.name.clone()
@@ -78,8 +83,8 @@ fn bundle() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process,
         let contents = std.sys.Fs.read("cli/$name") catch { e => return .Err("$e") }
         std.sys.Fs.write("$cli/$name", contents) catch { e => return .Err("$e") }
     }
-    // The temporary CLI package is outside the checkout's pinned workspace.
-    std.sys.write_text("$root/workspace.blood", "Workspace { members: [\".\"], toolchain: \"$BLOOD_VERSION\" }\n") catch { e => return .Err("$e") }
+    std.sys.write_text("$root/workspace.blood", scoped_workspace(true)?) catch { e => return .Err("$e") }
+    std.sys.write_text("$root/package.lock", scoped_lock(true)?) catch { e => return .Err("$e") }
     std.sys.write_text("$cli/stock.blood", source) catch { e => return .Err("$e") }
-    .Ok(compiler(["build", "plasmac.main", "--release", "-o", "$out/plasma"], root))
+    .Ok(())
 }

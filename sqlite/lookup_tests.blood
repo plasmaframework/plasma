@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "find distinguishes absent rows, stored nulls and all SQLite key value classes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE journal(entry PRIMARY KEY, body)", []))?
@@ -25,7 +25,7 @@ test "find distinguishes absent rows, stored nulls and all SQLite key value clas
 }
 
 test "find honours primary key order and reuses the query across rollback and writes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE events(day TEXT, space TEXT, note TEXT, PRIMARY KEY(space, day)) WITHOUT ROWID", []))?
@@ -53,7 +53,7 @@ test "find honours primary key order and reuses the query across rollback and wr
 }
 
 test "find requires a declared key and quotes table and column names separately" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE unkeyed(id INTEGER, data TEXT)", []))?

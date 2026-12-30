@@ -80,9 +80,91 @@ def ready(page, expression):
     })""")
 
 
+def idle_checks(origin, browser, leaf, initial, save):
+    """Advance exactly 60 seconds of scheduled delays, excluding network time."""
+    page = browser.new_page()
+    page.add_init_script('(' + CLOCK + ')()')
+    faults = []
+    page.on('pageerror', lambda error: faults.append(str(error)))
+    page.goto(origin)
+    ready(page, '!!plasmaSchedule.timer && window.mounts === 1')
+
+    def count():
+        return page.evaluate("""async () => {
+          const s = plasmaSchedule
+          const before = s.attempts
+          let time = 0
+          while (s.timer && time + s.timer.delay <= 60000) {
+            if (s.attempts - before > 120) throw Error('Excess polling')
+            const {fn, delay} = s.timer
+            s.timer = null
+            time += delay
+            await fn()
+          }
+          return s.attempts - before
+        }""")
+
+    visible = count()
+    page.evaluate('plasmaSchedule.visibility(true)')
+    hidden = count()
+    page.evaluate('plasmaSchedule.visibility(false)')
+    ready(page, 'plasmaSchedule.timer?.delay === 0')
+    page.evaluate('plasmaSchedule.tick()')
+    ready(page, 'plasmaSchedule.timer?.delay === 600')
+    path = '**/__plasma/state'
+    page.route(path, lambda route: route.abort())
+    offline = count()
+    page.unroute(path)
+    page.evaluate('plasmaSchedule.resume()')
+    ready(page, 'plasmaSchedule.timer?.delay === 0')
+    page.evaluate('plasmaSchedule.tick()')
+    ready(page, 'plasmaSchedule.timer?.delay === 600')
+    assert page.evaluate('plasmaSchedule.replies.at(-1)[0]') in (200, 304)
+    assert page.evaluate('[plasmaSchedule.active, plasmaSchedule.peak, plasmaSchedule.bad]') == [0, 1, []]
+    # Tab visibility is independent of pagehide. Drop a held, stale response
+    # and catch up with one request on return, reusing the same input node.
+    page.evaluate("""() => {
+      const s = plasmaSchedule
+      window.idleDraft = document.querySelector('#draft')
+      idleDraft.value = 'during the edit'
+      idleDraft.focus()
+      idleDraft.setSelectionRange(1, 4, 'backward')
+      s.hold = true
+    }""")
+    save(leaf, initial.replace('first', 'stale'))
+    page.evaluate('plasmaSchedule.tick()')
+    ready(page, '!!plasmaSchedule.held')
+    assert page.evaluate("""() => {
+      const s = plasmaSchedule
+      s.visibility(true)
+      s.resume()
+      return [s.signal.aborted, s.timer, s.active]
+    }""") == [True, None, 1]
+    save(leaf, initial.replace('first', 'fresh'))
+    page.evaluate('plasmaSchedule.held()')
+    ready(page, 'plasmaSchedule.active === 0')
+    assert page.evaluate('[plasmaSchedule.timer, window.mounts]') == [None, 1]
+    assert count() == 0
+    page.evaluate('plasmaSchedule.visibility(false)')
+    ready(page, 'plasmaSchedule.timer?.delay === 0')
+    page.evaluate('plasmaSchedule.tick()')
+    ready(page, 'window.mounts === 2 && plasmaSchedule.timer?.delay === 150')
+    assert page.evaluate("""() => [
+      document.querySelector('label[for=draft]').textContent,
+      document.activeElement === idleDraft, idleDraft.value, idleDraft.selectionStart,
+      idleDraft.selectionEnd, idleDraft.selectionDirection, plasmaSchedule.bad, plasmaSchedule.peak,
+    ]""") == ['fresh Manly', True, 'during the edit', 1, 4, 'backward', [], 1]
+    assert not faults, faults
+    page.close()
+    save(leaf, initial)
+    print('Scheduled attempts per minute, visible / hidden / server offline', visible, hidden, offline, flush=True)
+    assert (visible, hidden, offline) == (100, 0, 15)
+
+
 def scheduling(origin, public, files, browser, save):
     for name, source in files.items():
         (public / name).write_text(source)
+    idle_checks(origin, browser, public / 'leaf.js', files['leaf.js'], save)
     page = browser.new_page()
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
@@ -171,13 +253,14 @@ def scheduling(origin, public, files, browser, save):
     advance(150)
     assert page.evaluate('plasmaSchedule.replies.at(-1)') == [200, True]
     page.evaluate('plasmaSchedule.visibility(true)')
-    assert settled(600) == 36
+    assert page.evaluate('[plasmaSchedule.timer, plasmaSchedule.attempts]') == [None, 36]
     page.evaluate('plasmaSchedule.resume()')
-    assert settled(600) == 36
-    advance(600)
+    assert page.evaluate('[plasmaSchedule.timer, plasmaSchedule.attempts]') == [None, 36]
     page.evaluate('plasmaSchedule.visibility(false)')
-    assert settled(0) == 37
+    assert settled(0) == 36
     advance(600)
+    advance(600)
+    assert page.evaluate('plasmaSchedule.replies.slice(-2)') == [[304, True], [304, True]]
     # A missing non-imported asset removes the validator. Polling must stay at idle frequency.
     stylesheet = public / 'board.css'
     css = stylesheet.read_bytes()

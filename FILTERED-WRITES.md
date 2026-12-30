@@ -10,7 +10,7 @@ An editor closes the first two open tasks for one team. Two tasks arrived on the
 namespace app
 
 test "close one ordered page and refuse a wider deletion" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let create = "CREATE TABLE tasks(id INTEGER PRIMARY KEY, team TEXT, opened TEXT, closed INTEGER)"
@@ -53,7 +53,7 @@ test "close one ordered page and refuse a wider deletion" {
 
 Plasma rechecks the inspected main table inside an immediate transaction, or a savepoint in a surrounding transaction. It uses the same declared key and column checks as [single-row changes](KEY-WRITES.md). Primary-key changes and duplicate filter or update fields fail. Updates use `OR ABORT` to avoid replacing a neighbour on a uniqueness conflict.
 
-A paged change reads only the primary-key columns in the requested order, then binds those exact keys to one write. A selected null key fails the whole call. For text keys, the second step compares the original spelling byte for byte. This matters when the column’s collation treats two distinct keys as equal. Without a page the conditions go directly into the write. No per-row application callback runs.
+A paged change reads only the primary-key columns in the requested order. It moves the selected values into the parameters of one write, including any text and binary fields. You can reuse the same scope on another call. That call reads a fresh page. A selected null key fails the whole call. For text keys, the second step compares the original spelling byte for byte. This matters when the column’s collation treats two distinct keys as equal. Without a page the conditions go directly into the write. No per-row application callback runs.
 
 ## Compare with Remix
 

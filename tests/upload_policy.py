@@ -5,9 +5,9 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import ROOT, serve
 from upload_stream import eventually, raw
 from uploads import CLI, upload
@@ -113,7 +113,7 @@ def check(app, origin):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-upload-policy-') as tmp:
+    with temporary_project('plasma-upload-policy-') as tmp:
         app = Path(tmp) / 'files'
         subprocess.run([CLI, 'new', app.name], cwd=tmp, check=True)
         shutil.copyfile(ROOT / 'tests/upload_policy.blood.in', app / 'app/main.blood')

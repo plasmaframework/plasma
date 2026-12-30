@@ -86,3 +86,8 @@ def check(app, folder):
         db.commit()
         inventory(False)
     print('Private Folio • history, trash, descendants, links, discussion, byte accounting and invalid inventory passed.')
+
+
+if __name__ == '__main__':
+    from workspace_access import main
+    main('inventory')

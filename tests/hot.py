@@ -4,12 +4,12 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 from urllib.error import HTTPError
 from urllib.request import urlopen
 
 from playwright.sync_api import expect, sync_playwright
 from dev import save
+from fixture_cache import temporary_project
 from server import ROOT, serve
 
 
@@ -24,6 +24,50 @@ def reference(browser):
         values = [log[k][0] for k in ('first', 'update 1', 'update 2', 'update 3')]
         assert values == ['A:1', 'B:2', 'C:20', 'D:21']
         return values
+
+
+def build_notice(app, page, field):
+    # A broken Blood edit must keep the current document and draft usable.
+    source = app / 'app/main.blood'
+    original = source.read_text()
+    banner = page.locator('[data-plasma-build="failed"]')
+
+    def state(response):
+        return response.url.endswith('/__plasma/state')
+
+    def unchanged():
+        expect(field).to_have_value('unchanged')
+        expect(field).to_be_focused()
+        assert field.evaluate('f => [f === original, f.selectionStart, f.selectionEnd]') == [True, 1, 4]
+
+    try:
+        save(source, original + '\ninvalid syntax !!! private_diagnostic\n')
+        expect(banner).to_be_visible(timeout=30000)
+        expect(banner.get_by_role('status')).to_have_text(
+            'Build failed. Showing the last working version. Check the Plasma terminal.')
+        unchanged()
+        assert 'private_diagnostic' not in page.content()
+        with page.expect_response(state):
+            banner.get_by_role('button', name='Dismiss').click()
+        expect(banner).to_be_hidden()
+        with page.expect_response(state):
+            unchanged_field = field.evaluate('f => f === original')
+        assert unchanged_field
+        expect(banner).to_be_hidden()
+        save(source, original)
+        expect(banner).to_have_count(0, timeout=15000)
+        # A separate failure must be visible again after a dismissal.
+        field.evaluate('f => { f.focus(); f.setSelectionRange(1, 4) }')
+        save(source, original + '\nsecond invalid edit !!!\n')
+        expect(banner).to_be_visible(timeout=30000)
+        unchanged()
+        save(source, original)
+        expect(banner).to_have_count(0, timeout=15000)
+        unchanged()
+    finally:
+        if source.read_text() != original:
+            save(source, original)
+    print(page.context.browser.browser_type.name, 'build notice, dismissal and two undos preserved the draft and focus')
 
 
 def check_assets(app, origin, browser):
@@ -48,6 +92,7 @@ def check_assets(app, origin, browser):
             input.setSelectionRange(1, 4)
             window.addEventListener('plasma:error', () => document.body.dataset.failed = 'yes')
         }""")
+        build_notice(app, page, field)
         save(sheet, initial + '\nbody { color: rgb(16, 46, 71) }\n')
         expect(page.locator('body')).to_have_css('color', 'rgb(16, 46, 71)')
         expect(page.locator('link[rel="stylesheet"]')).to_have_count(1)
@@ -189,9 +234,9 @@ if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
     cli = ROOT / 'bin/plasma'
-    with TemporaryDirectory(prefix='plasma-hot-') as temp:
+    with temporary_project('plasma-hot-') as temp:
         subprocess.run([cli, 'new', 'board', '--stream'], cwd=temp, check=True)
-        project = Path(temp) / 'board'
+        project = temp / 'board'
         subprocess.run([cli, 'build'], cwd=project, check=True, timeout=600)
         check(project, cli)
         templates(temp, cli)

@@ -144,26 +144,30 @@ fn pause(steps: u64, cancelled: || -> bool) -> bool {
     !cancelled()
 }
 
+fn sailings(req: plasma.Request) -> plasma.Response {
+    if req.route == "frames" { return req.frame_script() }
+    let origin = req.query("from") ?? "quay"
+    if origin != "quay" && origin != "manly" { return plasma.text("Unknown wharf", 400) }
+    if req.route == "download" {
+        let res = plasma.stream(origin, "text/csv; charset=utf-8")
+        let _ = res.set_header("Content-Disposition", "attachment; filename=sailings.csv")
+        return res
+    }
+    let party = req.query("party") ?? "1"
+    if fare(party).is_empty() { return plasma.text("Choose one to four adults", 400) }
+    if req.frame_target() == .Some("fare") {
+        let page = plasma.Frames.new()
+        page.trusted(fare(party))
+        let res = page.fragment()
+        let _ = res.set_header("Vary", "X-Plasma-Frame, X-Plasma-Target")
+        return res
+    }
+    board(origin, req.query("full") == .Some("1"), party)
+}
+
 layer Harbour: plasma.WorkerApp {
     fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
-        if req.route == "frames" { return req.frame_script() }
-        let origin = req.query("from") ?? "quay"
-        if origin != "quay" && origin != "manly" { return plasma.text("Unknown wharf", 400) }
-        if req.route == "download" {
-            let res = plasma.stream(origin, "text/csv; charset=utf-8")
-            let _ = res.set_header("Content-Disposition", "attachment; filename=sailings.csv")
-            return res
-        }
-        let party = req.query("party") ?? "1"
-        if fare(party).is_empty() { return plasma.text("Choose one to four adults", 400) }
-        if req.frame_target() == .Some("fare") {
-            let page = plasma.Frames.new()
-            page.trusted(fare(party))
-            let res = page.fragment()
-            let _ = res.set_header("Vary", "X-Plasma-Frame, X-Plasma-Target")
-            return res
-        }
-        board(origin, req.query("full") == .Some("1"), party)
+        sailings(req)
     }
 
     fn frame_tree(src: str, mut page: plasma.Frames, cancelled: || -> bool) -> Result<(), str> {

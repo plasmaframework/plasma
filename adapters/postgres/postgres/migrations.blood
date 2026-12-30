@@ -98,7 +98,7 @@ priv fn register(entries: [Migration], opts: MigrationOptions) -> Result<Plan, s
 }
 
 priv fn load_journal(mut db: Database, entries: [Migration], opts: MigrationOptions)
-    -> Result<Plan, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<Plan, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     if db.is_in_transaction() { return .Err("Run migrations outside a transaction") }
     let plan = register(entries, opts)?
     let table = qualified("public", plan.table)?
@@ -139,7 +139,7 @@ priv fn load_journal(mut db: Database, entries: [Migration], opts: MigrationOpti
 
 /// Read-only. Missing and changed scripts are reported alongside known ones.
 pub fn Database.migration_status(mut db: Database, entries: [Migration], journal_table: str = "data_table_migrations")
-    -> Result<Vec<MigrationStatus>, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<Vec<MigrationStatus>, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let plan = load_journal(mut db, entries, MigrationOptions { journal_table: journal_table.clone(), dry_run: true })?
     .Ok(move plan.items)
 }
@@ -187,13 +187,13 @@ priv fn transaction_policy(script: str) -> Result<(), str> {
     .Ok(())
 }
 
-priv fn journal_size(mut db: Database, table: str) -> Result<i64, str> needs { std.sys.Net, std.sys.Poll } {
+priv fn journal_size(mut db: Database, table: str) -> Result<i64, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let .Some(row) = db.one("SELECT count(*) FROM $table", [])? else { return .Err("Missing journal") }
     .Ok(row.values[0].as_i64() ?? -1)
 }
 
 priv fn apply_step(mut db: Database, plan: Plan, item: Migration, script: str, up: bool)
-    -> Result<(), str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<(), str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let table = qualified("public", plan.table)?
     if journal_size(mut db, table)? != plan.count { return .Err("Migration history changed, recheck status") }
     // Extended Parse enforces one command even for a migration. A literal
@@ -225,7 +225,7 @@ priv fn apply_step(mut db: Database, plan: Plan, item: Migration, script: str, u
 /// Run in ID order, or reverse ID order on rollback. Each script commits
 /// with its own journal change. Earlier successes survive a later failure.
 priv fn run_migrations(mut db: Database, entries: [Migration], options: MigrationOptions)
-    -> Result<MigrationResult, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<MigrationResult, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let plan = load_journal(mut db, entries, options)?
     let indices = selected(plan, entries, options)?
     let up = options.direction == .Up
@@ -251,7 +251,7 @@ priv fn run_migrations(mut db: Database, entries: [Migration], options: Migratio
     .Ok(move result)
 }
 
-priv fn unlock(mut db: Database, name: str) -> Result<(), str> needs { std.sys.Net, std.sys.Poll } {
+priv fn unlock(mut db: Database, name: str) -> Result<(), str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let sql = r#"SELECT pg_catalog.pg_advisory_unlock(pg_catalog.hashtext($1))"#
     let result = db.raw.query(sql, [pg.Param.text(name)], 0, .None) catch { e => return .Err(failure(e)) }
     if result.rows.len() == 1 && result.rows[0].len() == 1 {
@@ -264,7 +264,7 @@ priv fn unlock(mut db: Database, name: str) -> Result<(), str> needs { std.sys.N
 /// The configured PostgreSQL lock timeout also bounds acquisition here.
 pub fn Database.with_migration_lock<T>(
     mut db: Database, name: str, work: |mut Database| -> Result<T, str>,
-) -> Result<T, str> needs { std.sys.Net, std.sys.Poll } {
+) -> Result<T, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     ready(db)?
     if db.migration_lock || db.depth != 0 { return .Err("Cannot nest a PostgreSQL migration lock") }
     let _ = journal_name(name)?
@@ -282,7 +282,7 @@ pub fn Database.with_migration_lock<T>(
 }
 
 pub fn Database.migrate(mut db: Database, entries: [Migration], options: MigrationOptions = MigrationOptions {})
-    -> Result<MigrationResult, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<MigrationResult, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     if options.dry_run { return run_migrations(mut db, entries, options) }
     db.with_migration_lock(options.journal_table) { mut owner =>
         run_migrations(mut owner, entries, options)

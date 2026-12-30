@@ -17,6 +17,7 @@ import time
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import ROOT, request, wait_for, serve
 from uploads import CLI, ORACLE, TYPE, post, start, upload, verify
 
@@ -423,8 +424,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     if args.memory_only and (not sys.platform.startswith('linux') or args.full_pool):
         parser.error('--memory-only requires Linux and runs its own queue checks')
-    with TemporaryDirectory(prefix='plasma-stream-upload-') as tmp:
-        base = Path(tmp)
+    with temporary_project('plasma-stream-upload-') as base:
         if args.memory_only:
             subprocess.run([CLI, 'new', 'parcel', '--uploads'], cwd=base, check=True)
             parcel = base / 'parcel'

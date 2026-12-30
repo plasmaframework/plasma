@@ -19,6 +19,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlencode, urlsplit
 from urllib.request import build_opener, HTTPSHandler, ProxyHandler
 
+from fixture_cache import temporary_project
 from server import ROOT, serve
 
 
@@ -420,7 +421,7 @@ if __name__ == '__main__':
     mode.add_argument('--faults-only', action='store_true', help='Use just the private fault responder without MinIO')
     mode.add_argument('--tls', action='store_true', help='Repeat the bucket checks over private HTTPS with OpenSSL')
     args = parser.parse_args()
-    with TemporaryDirectory(prefix='plasma-bucket-') as tmp:
+    with temporary_project('plasma-bucket-') as tmp:
         app, example = build(Path(tmp))
         if not args.faults_only:
             run_real(app, example)

@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "direct relations keep source positions and exact key values across pages" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE people(id INTEGER PRIMARY KEY, code TEXT)", []))?
@@ -32,7 +32,7 @@ test "direct relations keep source positions and exact key values across pages" 
 }
 
 test "direct relations validate identifiers and page bounds even without matches" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE people(id INTEGER PRIMARY KEY, code TEXT)", []))?
@@ -67,7 +67,7 @@ test "direct relations validate identifiers and page bounds even without matches
 }
 
 test "direct relations see current writes and rollback and preserve earlier results" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE folders(id INTEGER PRIMARY KEY)", []))?
@@ -100,7 +100,7 @@ test "direct relations see current writes and rollback and preserve earlier resu
 }
 
 test "direct relations keep typed keys, exact aliases and explicit filter intersections" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE p(id INTEGER PRIMARY KEY, k)", []))?
@@ -130,7 +130,7 @@ test "direct relations keep typed keys, exact aliases and explicit filter inters
 }
 
 test "direct relations bound repeated sources and refuse ambiguous or unsupported keys" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE people(id INTEGER PRIMARY KEY)", []))?
@@ -174,7 +174,7 @@ test "direct relations bound repeated sources and refuse ambiguous or unsupporte
 }
 
 test "direct relations exclude case and type neighbours before decoding a target" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE owners(id INTEGER PRIMARY KEY, code)", []))?
@@ -204,7 +204,7 @@ test "direct relations exclude case and type neighbours before decoding a target
 }
 
 test "direct relations bind a thousand different keys and stop after ten thousand target rows" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE owners(id INTEGER PRIMARY KEY)", []))?
@@ -245,7 +245,7 @@ test "direct relations bind a thousand different keys and stop after ten thousan
 }
 
 test "direct relations resolve a self link before projecting aliases and decoding selected fields" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE \"tree.log\"(id INTEGER PRIMARY KEY, \"parent.id\" INTEGER, sort INTEGER, body TEXT)", []))?
@@ -273,7 +273,7 @@ test "direct relations resolve a self link before projecting aliases and decodin
 }
 
 test "direct relations bound repeated field bytes before cloning" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, p TEXT, q BLOB)", []))?
@@ -297,7 +297,7 @@ test "direct relations bound repeated field bytes before cloning" {
 }
 
 test "direct relations stop at the field limit before decoding later rows" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE files(id INTEGER PRIMARY KEY, owner INTEGER, payload BLOB)", []))?
@@ -333,7 +333,7 @@ test "direct relations stop at the field limit before decoding later rows" {
 }
 
 test "direct relations page a single exact key once across repeated and null positions" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE folder(id INTEGER PRIMARY KEY, name TEXT)", []))?
@@ -372,7 +372,7 @@ test "direct relations page a single exact key once across repeated and null pos
 }
 
 test "direct relations bound single integer pages and ignore text with the same spelling" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE owner(id INTEGER PRIMARY KEY)", []))?
@@ -397,7 +397,7 @@ test "direct relations bound single integer pages and ignore text with the same 
 }
 
 test "related pages require a complete index with an integer leading key" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE queue(id INTEGER PRIMARY KEY, parent INTEGER, title TEXT)", []))?
@@ -423,7 +423,7 @@ test "related pages require a complete index with an integer leading key" {
 }
 
 test "indexed pages retain source positions, collation, filters and exact key membership" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE folders(id INTEGER PRIMARY KEY, team INTEGER)", []))?
@@ -468,7 +468,7 @@ test "indexed pages retain source positions, collation, filters and exact key me
 }
 
 test "indexed pages bind signed boundaries without rounding or narrowing a sparse set" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE chain(id INTEGER PRIMARY KEY, parent INTEGER)", []))?
@@ -494,7 +494,7 @@ test "indexed pages bind signed boundaries without rounding or narrowing a spars
 }
 
 test "indexed pages charge repeated sources before later malformed rows" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE branch(id INTEGER PRIMARY KEY, parent INTEGER, payload BLOB)", []))?
@@ -523,7 +523,7 @@ test "indexed pages charge repeated sources before later malformed rows" {
 }
 
 test "indexed pages keep the first rank ahead of a malformed second rank across keys" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY, parent INTEGER, body BLOB)", []))?
@@ -551,7 +551,7 @@ test "indexed pages keep the first rank ahead of a malformed second rank across 
 }
 
 test "indexed pages limit repeated SQL and keep complex pages on the common path" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE nodes(id INTEGER PRIMARY KEY, parent INTEGER)", []))?
@@ -583,7 +583,7 @@ test "indexed pages limit repeated SQL and keep complex pages on the common path
 }
 
 test "indexed pages preserve the full compound boundary and the next unexpanded page" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE nodes(id INTEGER PRIMARY KEY, parent INT)", []))?
@@ -611,7 +611,7 @@ test "indexed pages preserve the full compound boundary and the next unexpanded 
 }
 
 test "the index hint keeps the first reported error for two invalid rows at the same rank" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE tied(id INTEGER PRIMARY KEY, owner INTEGER, note BLOB)", []))?
@@ -647,7 +647,7 @@ test "the index hint keeps the first reported error for two invalid rows at the 
 }
 
 test "related pages rebind both arms and release peer reads on success and decoding failure" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         for path in ["/pages-rollback", "/pages-wal"] {
             let options = Options { busy_timeout_ms: 0 }
             let db = expect(Database.open_with(path, options))?
@@ -688,5 +688,109 @@ test "related pages rebind both arms and release peer reads on success and decod
             assert last[0][0].values[2].as_str() == .Some("third") && last[1].is_empty()
             assert !db.is_in_transaction()
         }
+    }
+}
+
+test "relation slots preserve empty text, exact keys, duplicates and repeatable filters" {
+    provide { TestStorage } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE parts(id INTEGER PRIMARY KEY, owner COLLATE NOCASE, enabled INTEGER, label TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO parts VALUES(1,'',1,'empty'),(2,0,1,'zero'),(3,'0',1,'text'),(4,1,1,'one'),(5,2,1,'two')", []))?
+        let _ = expect(db.execute("INSERT INTO parts VALUES(6,0.5,1,CAST(x'FF' AS TEXT)),(7,NULL,1,CAST(x'FF' AS TEXT)),(8,0,0,'off')", []))?
+        let t = expect(db.inspect_table("parts"))?.get()?
+        let page = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "id",
+            page: FindMany { order_by: [("id", .Desc)], select: .Columns(["label"]), filter: [("enabled", .Int(1))] },
+        }
+        let rows: Vec<Row> = []
+        let values: Vec<Value> = [.Int(2), .Int(0), .Int(0), .Int(1), .Null, .Text(""), .Text("0"), .Text("")]
+        let labels: Vec<str> = ["two", "zero", "zero", "one", "", "empty", "text", "empty"]
+        for value in move values { rows.push(Row { columns: ["id"], values: [move value] }) }
+        for length in [3u64, 4u64, 5u64, 8u64, 4u64] {
+            let groups = expect(db.related(t, rows.view_of()[0..length], t, page))?
+            assert groups.len() == length
+            for i in 0..length {
+                if i == 4 { assert groups[i].is_empty() }
+                else {
+                    assert groups[i].len() == 1
+                    assert groups[i][0].values[0].as_str() == .Some(labels[i].clone())
+                }
+            }
+        }
+        page.page.filter = [("enabled", .Int(0))]
+        let other = expect(db.related(t, rows.view_of()[0..4], t, page))?
+        assert other[0].is_empty() && other[3].is_empty()
+        assert other[1][0].values[0].as_str() == .Some("off") && other[2][0].values[0].as_str() == .Some("off")
+        assert !db.is_in_transaction()
+    }
+}
+
+test "the compound page preserves rank across input order, shadowed names and ragged keys" {
+    provide { TestStorage } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE c0(id INTEGER PRIMARY KEY, k INTEGER, rn INTEGER, c0 TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO c0 VALUES(1,2,5,'z'),(2,2,7,'y'),(3,2,7,'x'),(4,2,5,'v'),(5,-1,2,'u'),(6,-1,1,'t')", []))?
+        let plain = expect(db.inspect_table("c0"))?.get()?
+        let _ = expect(db.execute("CREATE INDEX by_k ON c0(k,rn DESC,id DESC)", []))?
+        let indexed = expect(db.inspect_table("c0"))?.get()?
+        let page = Relation {
+            kind: .HasMany, foreign_key: "k", target_key: "id",
+            page: FindMany { order_by: [("rn", .Desc), ("id", .Desc)], offset: 1, limit: 2 },
+        }
+        let rows = [Row { columns: ["id"], values: [.Int(2)] }, Row { columns: ["id"], values: [.Int(9)] },
+                    Row { columns: ["id"], values: [.Int(-1)] }, Row { columns: ["id"], values: [.Int(2)] }]
+        for table in [plain, indexed] {
+            let groups = expect(db.related(table, rows, table, page))?
+            assert groups.len() == 4 && groups[0].len() == 2 && groups[1].is_empty()
+            assert groups[2].len() == 1 && groups[3].len() == 2
+            assert groups[0][0].values[3].as_str() == .Some("y")
+            assert groups[0][1].values[3].as_str() == .Some("v")
+            assert groups[2][0].values[3].as_str() == .Some("t")
+            assert groups[3][0].values[3].as_str() == .Some("y")
+        }
+    }
+}
+
+test "unindexed relation ranks respect exact storage classes, case and repeated keys" {
+    provide { TestStorage } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE parent(id INTEGER PRIMARY KEY, k)", []))?
+        let _ = expect(db.execute("CREATE TABLE child(id INTEGER PRIMARY KEY, owner COLLATE NOCASE, body)", []))?
+        let _ = expect(db.execute("INSERT INTO parent VALUES(1,1),(2,2),(3,1),(4,NULL),(5,'1'),(6,'A'),(7,'a')", []))?
+        let _ = expect(db.execute("""
+        INSERT INTO child VALUES(10,1,'int'), (11,1,'new'), (20,2,'two'), (21,2,'new'),
+            (30,'1','text'), (31,'1','new'), (40,'A','capital'), (41,'A','new'),
+            (50,'a','lower'), (51,'a','new'), (60,1.0,CAST(x'FF' AS TEXT))
+        """, []))?
+        let p = expect(db.inspect_table("parent"))?.get()?
+        let c = expect(db.inspect_table("child"))?.get()?
+        assert c.indexes.is_empty()
+        let parents = expect(db.find_many(p, FindMany { order_by: [("id", .Asc)] }))?
+        let rel = Relation {
+            kind: .HasMany, foreign_key: "owner", target_key: "k",
+            page: FindMany { order_by: [("id", .Desc)], limit: 1, offset: 1 },
+        }
+        let all = expect(db.related(p, parents, c, rel))?
+        assert all.len() == 7 && all[3].is_empty()
+        let from_int = ["int", "two", "int"]
+        let from_text = ["text", "capital", "lower"]
+        for i in 0..3 {
+            assert all[i].len() == 1 && all[4 + i].len() == 1
+            assert all[i][0].values[2].as_str() == .Some(from_int[i].clone())
+            assert all[4 + i][0].values[2].as_str() == .Some(from_text[i].clone())
+        }
+        let ints = expect(db.related(p, parents.view_of()[0..4], c, rel))?
+        let texts = expect(db.related(p, parents.view_of()[4..7], c, rel))?
+        assert ints.len() == 4 && texts.len() == 3 && ints[3].is_empty()
+        for i in 0..3 {
+            assert ints[i].len() == 1 && ints[i][0].values[2].as_str() == .Some(from_int[i].clone())
+            assert texts[i].len() == 1 && texts[i][0].values[2].as_str() == .Some(from_text[i].clone())
+        }
+        let _ = expect(db.execute("UPDATE child SET body=CAST(x'FF' AS TEXT) WHERE id=20", []))?
+        assert db.related(p, parents.view_of()[0..4], c, rel) is .Err("Invalid SQLite text")
+        assert !db.is_in_transaction()
     }
 }

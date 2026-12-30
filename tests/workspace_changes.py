@@ -15,7 +15,7 @@ from urllib.parse import quote, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from server import HOST, serve
-from workspace import BROWSERS, generate, instance
+from workspace import BROWSERS, folio_project, instance
 from workspace_extras import fetch as discussion, upload
 from workspace_import import batch, item, submit
 from workspace_pages import PNG
@@ -245,6 +245,82 @@ def transfer(browser, origin, count):
         assert prior.evaluate("node => node.isConnected")
         print(browser.browser_type.name, f'{count} pages, decoded index bytes {size} initial, {before} catch-up,',
               f'{after} remote rename.', flush=True)
+
+
+def leaving_page(browser, origin):
+    """Exercise real navigation starts while the previous page still owns the editor."""
+    submit(origin, batch(item('leaving')))
+    with browser.new_context(base_url=origin) as context:
+        tab = context.new_page()
+        tab.set_default_timeout(10000)
+        errors, visits, writes = [], [], []
+        tab.on('pageerror', lambda error: errors.append(str(error)))
+        tab.on('console', lambda msg: errors.append(msg.text) if msg.type == 'error' else None)
+        tab.route(origin + '/destination', lambda route: visits.append(route))
+        checks = []
+        tab.on('request', lambda request: checks.append(request.url) if is_change(request) else None)
+        with tab.expect_response(is_change):
+            tab.goto('/p/leaving')
+        title = tab.get_by_role('textbox', name='Page title')
+        expect(title).to_have_value('leaving')
+
+        def start_visit(long=False):
+            before = len(checks)
+            with tab.expect_request(origin + '/destination'):
+                tab.evaluate("""() => {
+                    document.dispatchEvent(new Event('visibilitychange'))
+                    location.assign('/destination')
+                }""")
+            # Leave the new document outstanding beyond the normal 110 ms
+            # refresh delay. A refused WebKit fetch never hits the network.
+            # WebKit suspends rendering while timers keep firing. Hold the
+            # final response until the unattended retry has also fired.
+            tab.wait_for_timeout(5500 if long else 400)
+            assert len(visits) == 1 and len(checks) == before
+            assert not errors, errors
+            return visits.pop()
+
+        held = start_visit()
+        save(origin, 'leaving', 1, page('While departing'))
+        with tab.expect_response(is_change) as caught:
+            held.fulfill(status=204)
+        assert caught.value.status == 200
+        expect(title).to_have_value('While departing')
+
+        # Dismiss a real beforeunload prompt with a save in flight.
+        endpoint = origin + '/api/pages/leaving'
+
+        def hold_write(route):
+            if route.request.method == 'POST':
+                writes.append(route)
+            else:
+                route.continue_()
+
+        tab.route(endpoint, hold_write)
+        title.click()
+        with tab.expect_request(lambda r: r.url == endpoint and r.method == 'POST'):
+            title.fill('Stay and save')
+        expect(tab.locator('#save-state')).to_have_attribute('data-status', 'saving')
+        with tab.expect_event('dialog') as prompt:
+            tab.evaluate("() => { setTimeout(() => location.assign('/destination'), 0) }")
+        assert prompt.value.type == 'beforeunload'
+        with tab.expect_response(is_change):
+            prompt.value.dismiss()
+            tab.keyboard.press('End')
+            writes[0].continue_()
+        expect(tab.locator('#save-state')).to_have_attribute('data-status', 'saved')
+        assert not visits and len(writes) == 1
+        stored = read(origin, 'leaving')
+        assert stored['revision'] == 3 and stored['state']['title'] == 'Stay and save'
+        tab.unroute(endpoint, hold_write)
+        save(origin, 'leaving', 3, page('Still connected'))
+        expect(title).to_have_value('Still connected')
+
+        final = start_visit(long=browser.browser_type.name == 'webkit')
+        final.fulfill(status=200, content_type='text/html', body='<main>Destination</main>')
+        expect(tab.locator('main')).to_have_text('Destination')
+        assert not errors, errors
+    print(browser.browser_type.name, 'preserved background sync and a pending save across interrupted departures')
 
 
 def suspended_reads(browser, origin):
@@ -494,8 +570,7 @@ def main():
     args = parser.parse_args()
     if not 2 <= args.pages <= 750:
         parser.error('Choose 2 to 750 pages')
-    with TemporaryDirectory(prefix='generated-folio-') as tmp:
-        app = args.app.resolve() if args.app else generate(Path(tmp))
+    with folio_project(args.app) as app:
         check(app)
         with sync_playwright() as pw:
             for engine in args.engine or BROWSERS:
@@ -506,6 +581,8 @@ def main():
                         interruptions(browser, origin)
                     with instance(app, empty=True) as origin:
                         suspended_reads(browser, origin)
+                    with instance(app, empty=True) as origin:
+                        leaving_page(browser, origin)
                     interrupted_navigation(browser, app)
 
 

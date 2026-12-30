@@ -86,7 +86,7 @@ priv fn CacheReply.length(reply: CacheReply, line: str) -> Result<Option<u64>, s
 }
 
 fn cache_receive(mut socket: http.Socket, reply: CacheReply, until: u64, limit: u64)
-    -> Result<Option<str>, str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    -> Result<Option<str>, str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let data = std.bytes.Bytes.new()
     let end = 0u64
     while end == data.len() && data.len() < 512 {
@@ -122,10 +122,13 @@ priv fn session_cache_exchange(endpoint: SessionCacheEndpoint, command: str, rep
     let timeout = std.os.Timespec { sec: ms / 1000, nsec: (ms % 1000) * 1_000_000 }
     let until = std.sys.Clock.now() + endpoint.timeout_ms * 1_000_000
     let fd = std.sys.Net.connect(endpoint.address, .Some(timeout)) catch { _ => return .Err("Cannot connect to session cache") }
-    let socket = http.Socket.from_fd(move fd) catch { _ => return .Err("Cannot open session cache connection") }
-    defer socket.close()
-    socket.write_all(command, until) catch { _ => return .Err("Cannot write to session cache") }
-    cache_receive(mut socket, reply, until, limit)
+    // These cache endpoints are plain TCP only.
+    provide { tls.Disabled } {
+        let socket = http.Socket.from_fd(move fd) catch { _ => return .Err("Cannot open session cache connection") }
+        defer socket.close()
+        socket.write_all(command, until) catch { _ => return .Err("Cannot write to session cache") }
+        cache_receive(mut socket, reply, until, limit)
+    }
 }
 
 fn redis_command(parts: [str]) -> str {

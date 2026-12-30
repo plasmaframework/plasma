@@ -5,9 +5,9 @@ from pathlib import Path
 import shutil
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import ROOT, request, reset_on_close, wait_for, serve
 
 
@@ -91,7 +91,7 @@ def check(app, binary):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-loaders-') as tmp:
+    with temporary_project('plasma-loaders-') as tmp:
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', 'app', '--client'], cwd=tmp, check=True)
         app = Path(tmp) / 'app'

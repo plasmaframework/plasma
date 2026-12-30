@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "key writes require exact names and preserve every neighbour" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE notes(day, workspace, body, PRIMARY KEY(workspace, day))", []))?
@@ -35,7 +35,7 @@ test "key writes require exact names and preserve every neighbour" {
 }
 
 test "key writes refuse stale tables, invented keys and views" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE item(id INTEGER PRIMARY KEY, tag TEXT)", []))?
@@ -60,7 +60,7 @@ test "key writes refuse stale tables, invented keys and views" {
 }
 
 test "key writes roll back ambiguous matches when column and primary key collations differ" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let sql = "CREATE TABLE cards(code TEXT COLLATE NOCASE, label TEXT, PRIMARY KEY(code COLLATE BINARY))"
@@ -77,7 +77,7 @@ test "key writes roll back ambiguous matches when column and primary key collati
 }
 
 test "key writes restore an undecodable update inside a savepoint and honour outer rollback" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE tasks(id INTEGER PRIMARY KEY, title TEXT, legacy TEXT)", []))?
@@ -105,7 +105,7 @@ test "key writes restore an undecodable update inside a savepoint and honour out
 }
 
 test "key writes suppress provisional results on a failed commit and never replace a neighbour" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open_with(":memory:", Options { foreign_keys: true }))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE owners(id INTEGER PRIMARY KEY)", []))?
@@ -133,7 +133,7 @@ test "key writes suppress provisional results on a failed commit and never repla
 }
 
 test "key writes count every part of a wide composite primary key" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         for width in [128u64, 129u64] {
             let db = expect(Database.open(":memory:"))?
             defer Database.close(move db)
@@ -165,7 +165,7 @@ test "key writes count every part of a wide composite primary key" {
 }
 
 test "key writes enforce the change limit before execution" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let create = "CREATE TABLE wide(id INTEGER PRIMARY KEY"
@@ -188,7 +188,7 @@ test "key writes enforce the change limit before execution" {
 }
 
 test "key writes create applies defaults, returns generated keys and honours later edits" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let sql = "CREATE TABLE books(id INTEGER PRIMARY KEY, title TEXT DEFAULT 'New', price REAL, cover BLOB)"
@@ -213,7 +213,7 @@ test "key writes create applies defaults, returns generated keys and honours lat
 }
 
 test "key writes create validates fields, metadata, and the actual returned key" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let sql = "CREATE TABLE labels(lang TEXT DEFAULT 'en', code TEXT, PRIMARY KEY(code,lang))"
@@ -240,7 +240,7 @@ test "key writes create validates fields, metadata, and the actual returned key"
 }
 
 test "key writes create rolls back an ignored trigger and a caller can still finish its transaction" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE tasks(id INTEGER PRIMARY KEY, state TEXT)", []))?
@@ -267,7 +267,7 @@ test "key writes create rolls back an ignored trigger and a caller can still fin
 }
 
 test "key writes create suppresses provisional rows after deferred failure and supports a retry" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open_with(":memory:", Options { foreign_keys: true }))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE rooms(id INTEGER PRIMARY KEY)", []))?
@@ -287,7 +287,7 @@ test "key writes create suppresses provisional rows after deferred failure and s
 }
 
 test "key writes create enforces the field limit without counting defaults" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let sql = "CREATE TABLE wide(id INTEGER PRIMARY KEY"
@@ -309,7 +309,7 @@ test "key writes create enforces the field limit without counting defaults" {
 }
 
 test "explicit table mode honours nullable key groups without changing guarded calls" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE keys(part TEXT, sub INT, body TEXT, PRIMARY KEY(part,sub))", []))?

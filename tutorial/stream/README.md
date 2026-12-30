@@ -13,11 +13,13 @@ Use `plasma dev` and open the printed address. These are sample ferries, times a
 
 With `plasma dev` running, change the label in `public/board.js` or a colour in `public/board.css`. Your draft should survive either edit. A successful Blood rebuild reloads the document and clears the draft.
 
+To change how requests select a board or download, edit `sailings` in `app/main.blood`. The `Harbour` layer delegates requests to that function and supplies the stream and frame callbacks.
+
 Run `plasma test` to exercise both directions in memory. Run `plasma build` and then `./bin/app` from this directory to serve the standalone app. Keep `public/board.css` and `public/board.js` alongside the build. Set `PORT` to change the default port of 8055.
 
 ## Adapt the example
 
-Change the sample data in `crossing`. Keep the allowlist in `respond` and escape dynamic HTML with `plasma.escape_html`. A frame source is a public label passed to your handler. Plasma never opens that URL.
+Change the sample data in `crossing`. Keep the allowlist in `sailings` and escape dynamic HTML with `plasma.escape_html`. A frame source is a public label passed to your handler. Plasma never opens that URL.
 
 Use a classic script at the end of the shell to load `req.frame_script()`. The script applies finished templates as they arrive. If a lookup fails, its link stays available. The example uses two producer workers alongside the request pool. It needs a Blood worker limit of at least three.
 

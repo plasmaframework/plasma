@@ -12,7 +12,7 @@ fn studio_files() -> Vec<(str, str, str)> {
         ("studio/notices.js", "bin/studio-notices.js", SCRIPT),
         ("studio/drafts.js", "bin/studio-drafts.js", SCRIPT),
     ]
-    for name in plasmac.workspace_assets() {
+    for name in plasma.build.workspace_assets() {
         let source = if name == "transport.js" { "site/web/studio.js" } else { "tutorial/workspace/public/$name" }
         let media = if name.ends_with(".js") { SCRIPT }
             else if name.ends_with(".html") { HTML }

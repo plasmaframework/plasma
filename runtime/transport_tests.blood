@@ -44,6 +44,32 @@ test "only development document loads receive a script and registered asset upda
     }
 }
 
+test "only the active development session can mark a stale build" {
+    let env = std.sys.EnvMap.from([("PLASMA_DEV", "1"), ("PLASMA_DEV_BUILD", "0123456789abcdef"),
+                                   ("PLASMA_DEV_SESSION", ".plasma-dev-12-34")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.MemFs, ExchangeProbe } {
+        std.sys.Fs.make_dir_all("bin/.plasma-dev-12-34")?
+        std.sys.Fs.make_dir_all("bin/.plasma-dev-12-35")?
+        std.sys.write_text("bin/.plasma-dev-12-35/failed", "other")?
+        let router = server_router(Router.new())
+        let request = Request.new("GET", DEV_STATE)
+        let clean = router.fetch(request)
+        assert clean.status == 200 && clean.header("X-Plasma-Build").is_none()
+        std.sys.write_text("bin/.plasma-dev-12-34/failed", "private message")?
+        let failed = router.fetch(request)
+        assert failed.header("X-Plasma-Build") == .Some("failed")
+        assert failed.body == clean.body && failed.header("ETag") == clean.header("ETag")
+        assert router.fetch(Request.new("GET", DEV_SCRIPT)).header("X-Plasma-Build").is_none()
+        assert router.fetch(Request.new("GET", "/missing")).header("X-Plasma-Build").is_none()
+        std.sys.Fs.remove("bin/.plasma-dev-12-34/failed")?
+        assert router.fetch(request).header("X-Plasma-Build").is_none()
+    }
+    for session in ["", ".plasma-dev-1", ".plasma-dev-x-2", ".plasma-dev-1-2-3", ".plasma-dev-01-2",
+                    "../.plasma-dev-1-2", ".plasma-dev-1-2/", ".plasma-dev-18446744073709551616-2"] {
+        assert build_marker(session).is_empty()
+    }
+}
+
 test "the dev flag alone never enables the browser endpoint" {
     for id in ["", "0123456789abcde!", "toolong0123456789"] {
         let env = std.sys.EnvMap.from([("PLASMA_DEV", "1"), ("PLASMA_DEV_BUILD", id.clone())])?

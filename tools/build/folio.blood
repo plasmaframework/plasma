@@ -1,0 +1,11 @@
+namespace plasma.build
+
+/// Public UI shared by the native project and the browser demo.
+pub fn workspace_assets() -> Vec<str> {
+    [
+        "index.html", "app.js", "editor.js", "blocks.js", "tables.js", "ui.js", "transfers.js", "transport.js",
+        "merge.js", "model.js", "dialogs.js", "style.css", "blocks.css", "reader.css", "editor-engine.js", "markdown-engine.js",
+        "engine.css", "inter.woff2", "symbols.svg", "folio.svg", "coast.svg", "dusk.svg", "ridge.svg", "grove.svg",
+        "third-party.txt",
+    ]
+}

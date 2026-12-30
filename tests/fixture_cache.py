@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 def cache_root(env):
@@ -22,7 +23,7 @@ def compiler_batch():
     # disposable parent of TMPDIR. Own just one new directory beneath
     # the configured cache root. Never traverse existing workspace slots.
     root = cache_root(os.environ)
-    root.mkdir(parents=True, exist_ok=True)
+    root.mkdir(mode=0o700, parents=True, exist_ok=True)
     with TemporaryDirectory(prefix='plasma-replay-', dir=root) as session:
         yield Path(session)
 
@@ -38,3 +39,24 @@ def workspace(batch, prefix='plasma-check-'):
         if not env.get('BLOOD_OBJ_CACHE'):
             env['BLOOD_OBJ_CACHE'] = str(batch / 'objects')
         yield Path(temp), env
+
+
+@contextmanager
+def temporary_project(prefix):
+    """For a standalone test's main block, before starting any threads."""
+    with compiler_batch() as batch, workspace(batch, prefix) as (root, env):
+        # A single script can create several independent workspaces and run
+        # nested CLI commands. Give all their children the same private root.
+        with patch.dict(os.environ, env, clear=True):
+            yield root
+
+
+def require_source(app, module):
+    """Refuse stale embedded files before spending time on a generated build."""
+    root = Path(__file__).resolve().parents[1]
+    source = root / module
+    target = app / module
+    if not target.is_file() or target.read_bytes() != source.read_bytes():
+        raise AssertionError(
+            f'Generated {module} differs from the checkout. Run "blood run plasmac.main -- bundle" '
+            f'in {root} to refresh bin/plasma, then repeat the comparison.')

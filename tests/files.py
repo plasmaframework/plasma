@@ -13,8 +13,10 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
+
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import ROOT, serve, wait_for
 
 CLI = ROOT / 'bin/plasma'
@@ -445,5 +447,5 @@ if __name__ == '__main__':
     elif args.airspace:
         airspace(args.airspace.resolve(strict=True))
     else:
-        with TemporaryDirectory(prefix='plasma-files-') as tmp:
+        with temporary_project('plasma-files-') as tmp:
             check(Path(tmp).resolve())

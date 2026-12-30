@@ -10,7 +10,7 @@ test "Cirrus fetch renders a saved note and keeps its revision across applicatio
             fixtures.push((name.clone(), std.sys.Fs.read(name)?))
         }
     }
-    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, plasma.client.Fake } {
+    provide { std.sys.MemFs, std.sys.Env.Empty, std.sys.Clock.Fixed, std.sys.Random.Fixed, plasma.client.Fake } {
         std.sys.Fs.make_dir_all("data")?
         std.sys.Fs.make_dir_all("shared")?
         for (name, bytes) in fixtures { std.sys.Fs.write(name, bytes)? }

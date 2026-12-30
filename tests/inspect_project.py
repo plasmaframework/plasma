@@ -4,9 +4,9 @@ import json
 import os
 from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
 
 from differential import PARITY
+from fixture_cache import temporary_project
 from server import ROOT
 
 CLI = ROOT / 'bin/plasma'
@@ -143,5 +143,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--examples', action='store_true')
     args = parser.parse_args()
-    with TemporaryDirectory(prefix='plasma-inspection-') as folder:
-        (examples if args.examples else check)(Path(folder).resolve())
+    with temporary_project('plasma-inspection-') as folder:
+        (examples if args.examples else check)(folder.resolve())

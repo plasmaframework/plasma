@@ -15,6 +15,7 @@ from urllib.request import Request, urlopen
 from playwright.sync_api import sync_playwright
 
 from files import script as check_script
+from fixture_cache import temporary_project
 from server import ROOT, serve
 
 BROWSERS = ('chromium', 'firefox', 'webkit')
@@ -30,6 +31,13 @@ def generate(root):
         subprocess.run(cmd, cwd=app, check=True)
     assert not (app / 'folio.sqlite').exists()
     return app
+
+
+@contextmanager
+def folio_project(app=None):
+    """Own the compiler cache across generation and any nested development builds."""
+    with temporary_project('generated-folio-') as root:
+        yield app.resolve() if app else generate(root)
 
 
 @contextmanager
@@ -194,8 +202,7 @@ def main():
     parser.add_argument('--suite', action='append', choices=('native', *FLOWS))
     parser.add_argument('--engine', action='append', choices=BROWSERS)
     args = parser.parse_args()
-    with TemporaryDirectory(prefix='generated-folio-') as tmp:
-        app = args.app.resolve() if args.app else generate(Path(tmp))
+    with folio_project(args.app) as app:
         check(app, args.suite or ['native', *FLOWS], args.engine or BROWSERS)
 
 

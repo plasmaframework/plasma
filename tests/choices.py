@@ -6,11 +6,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from fixture_cache import require_source, temporary_project
 from controls import ENGINES, HOST, LIBRARY, MOUNT, PARITY, locked, reference
 from dialogs import TABBABLE
 from files import script
@@ -302,12 +302,12 @@ if __name__ == '__main__':
     parser.add_argument('--engine', choices=ENGINES)
     args = parser.parse_args()
     pins()
-    with TemporaryDirectory(prefix='plasma-choices-') as tmp:
+    with temporary_project('plasma-choices-') as tmp:
         cli = ROOT / 'bin/plasma'
         app = Path(tmp) / 'app'
         subprocess.run([cli, 'new', 'app'], cwd=tmp, check=True, timeout=90)
         for filename in ('runtime/choices.blood', 'runtime/choices_tests.blood'):
-            assert (app / filename).read_bytes() == (ROOT / filename).read_bytes()
+            require_source(app, filename)
         shutil.copyfile(ROOT / 'tests/choices.blood.in', app / 'app/main.blood')
         subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=app, check=True, timeout=180)
         subprocess.run([cli, 'build'], cwd=app, check=True, timeout=600)

@@ -10,7 +10,7 @@ Run `plasma new notebook --sqlite`, change into `notebook` and run `blood pkg fe
 namespace app
 
 test "an old edit cannot replace a newer note" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         assert db.install_revisions().is_ok()

@@ -14,18 +14,19 @@ fn page_routes() -> plasma.Router {
     router
 }
 
-fn show_page(req: plasma.Request, model: std.json.Value, templates: cirrus.cards.Templates, dev: bool)
+fn show_page(req: plasma.Request, model: std.json.Value, templates: cirrus.cards.Templates, dev: bool,
+             live: Map<str, Fragment> = Map.new())
     -> plasma.Response needs { std.sys.Fs } {
-    if req.route == "weather" { return templates.json(model) }
+    if req.route == "weather" { return templates.json(model, live) }
     // Re-read both templates once per development request, even for four cities.
     let rendered: Result<str, str> = if dev {
         match cirrus.cards.Templates.load() {
             .Ok(latest) => latest.render(model),
             .Err(e) => .Err(e.clone()),
         }
-    } else { templates.render(model) }
-    match rendered {
-        .Ok(doc) => plasma.html(doc),
+    } else { templates.render_current(model, live) }
+    match move rendered {
+        .Ok(doc) => plasma.html_owned(move doc),
         .Err(e) => plasma.text(if dev { e.clone() } else { "Cannot render weather" }, 500),
     }
 }

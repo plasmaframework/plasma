@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import require_source, temporary_project
 from read_check import response
 from server import HOST, ROOT, reset_on_close, serve, wait_for
 from workers import raw
@@ -179,12 +179,12 @@ def check(app):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-revisions-') as temp:
+    with temporary_project('plasma-revisions-') as temp:
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', 'app'], cwd=temp, check=True)
         app = Path(temp) / 'app'
         for name in ['revisions.blood', 'revisions_tests.blood']:
-            assert (ROOT / 'runtime' / name).read_bytes() == (app / 'runtime' / name).read_bytes()
+            require_source(app, f'runtime/{name}')
         shutil.copyfile(ROOT / 'tests/revisions.blood.in', app / 'app/main.blood')
         subprocess.run([cli, 'build'], cwd=app, check=True, timeout=600)
         check(app)

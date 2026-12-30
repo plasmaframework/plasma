@@ -58,18 +58,18 @@ fn configuration(url: str, options: Options) -> Result<pg.Config, str> {
 }
 
 pub fn Database.open(url: str) -> Result<Database, str>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } {
     Database.open_with(url, Options {})
 }
 
 pub fn Database.open_with(url: str, options: Options) -> Result<Database, str>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } {
     let config = configuration(url, options)?
     let raw = pg.connect(config) catch { e => return .Err(failure(e)) }
     .Ok(Database { raw: move raw, limits: options })
 }
 
-pub fn Database.close(move db: Database) needs { std.sys.Net, std.sys.Poll } {
+pub fn Database.close(move db: Database) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let Database { raw, .. } = move db
     pg.Conn.close(move raw)
 }
@@ -133,7 +133,7 @@ fn statement(sql: str) -> Result<u64, str> {
 
 /// Execute one extended-protocol statement and return its command tag count.
 pub fn Database.execute(mut db: Database, sql: str, params: [Value]) -> Result<i64, str>
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     ready(db)?
     let id = statement(sql)?
     let encoded = bindings(params)?
@@ -143,7 +143,7 @@ pub fn Database.execute(mut db: Database, sql: str, params: [Value]) -> Result<i
 
 /// Materialise the SELECT or RETURNING result after ReadyForQuery.
 pub fn Database.query(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str>
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     ready(db)?
     let id = statement(sql)?
     let encoded = bindings(params)?
@@ -152,12 +152,12 @@ pub fn Database.query(mut db: Database, sql: str, params: [Value]) -> Result<Vec
 }
 
 pub fn Database.all(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str>
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     db.query(sql, params)
 }
 
 pub fn Database.one(mut db: Database, sql: str, params: [Value]) -> Result<Option<Row>, str>
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let rows = db.query(sql, params)?
     if rows.len() > 1 { return .Err("Expected at most one PostgreSQL row") }
     .Ok((try rows.pop()).ok())

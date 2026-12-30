@@ -13,19 +13,6 @@ fn route_template(dir: str, basic: bool) -> str {
     else { "tutorial/route_map.blood.in" }
 }
 
-// A nearer invalid project must never select a parent for inspection or repair.
-fn inspect_root() -> Result<str, str> needs { std.sys.Fs } {
-    let dir = std.sys.Fs.resolve(".") catch { e => return .Err("$e") }
-    loop {
-        let file = std.path.join(dir, "plasma.json")
-        if std.sys.Fs.exists(file) catch { e => return .Err("$e") } { return .Ok(move dir) }
-        let parent = std.path.parent(dir) ?? { break }
-        if parent == dir || parent.is_empty() { break }
-        dir = move parent
-    }
-    .Err("No plasma.json found. Run this command in a generated Plasma project.")
-}
-
 fn inspect_file(path: str) -> Option<str> needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) ?? { return .None }
     let source = bytes.to_str() ?? { return .None }
@@ -39,7 +26,7 @@ fn inspect_flags(args: Vec<str>) -> Result<Set<str>, str> {
         let option = args[i]
         if option == "--no-color" { continue }
         let ok = if routes { option == "--table" || option == "--verbose" || option == "--no-headers" }
-            else { option == "--strict" || option == "--no-strict" || option == "--fix" }
+            else { option == "--strict" || option == "--no-strict" || option == "--fix" || option == "--compiler" }
         if option != "--json" && !ok { return .Err("Unknown option for ${args[0]}: $option") }
         let _ = flags.insert(option.clone())
     }
@@ -68,7 +55,8 @@ fn report_inspection(root: str, file: str, findings: Vec<Diagnostic>, fixes: Vec
     -> Result<u8, str> needs { std.sys.Stdio } {
     let suites: Vec<Inspection> = []
     let out = ""
-    for name in ["environment", "project", "actions"] {
+    for name in ["environment", "project", "actions", "compiler"] {
+        if name == "compiler" && !flags.contains("--compiler") { continue }
         let check = Inspection { name: name.clone(), status: "ok" }
         for finding in findings {
             if finding.suite == name {
@@ -78,6 +66,9 @@ fn report_inspection(root: str, file: str, findings: Vec<Diagnostic>, fixes: Vec
         }
         out.push("$name  ${check.status}\n")
         for issue in check.findings { out.push("  ${issue.code}  ${issue.message}\n") }
+        if name == "compiler" && check.status == "ok" {
+            out.push("  Blood $BLOOD_VERSION and the locked packages are available offline.\n")
+        }
         suites.push(move check)
     }
     for fix in fixes { out.push("Created ${fix.path}\n") }
@@ -94,8 +85,9 @@ fn report_inspection(root: str, file: str, findings: Vec<Diagnostic>, fixes: Vec
 fn project_command(args: Vec<str>) -> Result<u8, str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let flags = inspect_flags(args)?
-    let root = inspect_root()?
+    let root = project_root()?
     let info = project_at(root)?
+    if args[0] == "routes" { require_workspace(root)? }
     let dir = project_folder(info)
     let app = std.path.join(root, dir)
     real_folder(app)?
@@ -111,7 +103,8 @@ fn project_command(args: Vec<str>) -> Result<u8, str>
     let findings: Vec<Diagnostic> = []
     let fixes: Vec<AppliedFix> = []
     let workspace = inspect_file(std.path.join(root, "workspace.blood")) ?? ""
-    if !workspace.contains("toolchain: \"$BLOOD_VERSION\"") {
+    let pinned = workspace.contains("toolchain: \"$BLOOD_VERSION\"")
+    if !pinned {
         findings.push(Diagnostic { suite: "environment", code: "blood-version", message: "Expected Blood $BLOOD_VERSION in workspace.blood." })
     }
     let version = inspect_file(std.path.join(root, "PLASMA_VERSION")) ?? ""
@@ -122,11 +115,16 @@ fn project_command(args: Vec<str>) -> Result<u8, str>
     if real_folder(runtime).is_err() || inspect_file(std.path.join(runtime, "catalogue.blood")).is_none() {
         findings.push(Diagnostic { suite: "environment", code: "runtime-missing", message: "The project needs a runtime with route inspection support." })
     }
+    let ready = pinned
     for name in ["package.lock", "$dir/package.blood"] {
         let data = inspect_file(std.path.join(root, name)) ?? ""
         if data.trim().is_empty() {
+            ready = false
             findings.push(Diagnostic { suite: "environment", code: "package-file-missing", message: "Cannot read $name." })
         }
+    }
+    if flags.contains("--compiler") && check_compiler(root, ready) is .Some(finding) {
+        findings.push(move finding)
     }
     let main = inspect_file(std.path.join(app, "main.blood")) ?? ""
     if !main.contains("pub fn main(") {

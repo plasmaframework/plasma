@@ -10,7 +10,7 @@ pub struct Transaction {
 }
 
 priv fn control(mut db: Database, sql: str, tag: str, status: pg.TxStatus) -> Result<(), str>
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let result = db.raw.query(sql, [], 0, .None) catch { e => return .Err(failure(e)) }
     if result.command_tag != tag || db.raw.tx_status() != status {
         return .Err("Unexpected PostgreSQL transaction response")
@@ -19,7 +19,7 @@ priv fn control(mut db: Database, sql: str, tag: str, status: pg.TxStatus) -> Re
 }
 
 priv fn undo(mut db: Database, nested: bool, name: str) -> Result<(), str>
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     if db.raw.is_closed() { return .Err("PostgreSQL connection closed") }
     if nested {
         control(mut db, "ROLLBACK TO SAVEPOINT $name", "ROLLBACK", .InTx)?
@@ -32,14 +32,14 @@ priv fn undo(mut db: Database, nested: bool, name: str) -> Result<(), str>
 
 /// Commit only a successful callback. Nested scopes use savepoints.
 pub fn Database.transaction<T>(mut db: Database, work: |mut Database| -> Result<T, str>)
-    -> Result<T, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<T, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     db.transaction_with(Transaction {}, work)
 }
 
 /// Isolation and read_only apply at the outer transaction boundary.
 pub fn Database.transaction_with<T>(
     mut db: Database, options: Transaction, work: |mut Database| -> Result<T, str>,
-) -> Result<T, str> needs { std.sys.Net, std.sys.Poll } {
+) -> Result<T, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     ready(db)?
     if db.depth >= 32 { return .Err("PostgreSQL transaction nesting exceeds 32") }
     let nested = db.depth > 0

@@ -6,10 +6,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import HOST, ROOT, request, reset_on_close, serve, wait_for
 
 PARITY = ROOT / 'framework/parity'
@@ -20,8 +20,10 @@ def build(app, cli):
     shutil.copyfile(ROOT / 'tests/outbound.blood.in', app / 'app/main.blood')
     (app / 'client/local.blood').write_text('namespace plasma.client\npub bundle TestAdapter = { Adapter }\n')
     manifest = app / 'app/package.blood'
-    http, = (line for line in (app / 'client/package.blood').read_text().splitlines()
-             if 'Dep { name: "http"' in line)
+    deps = (app / 'client/package.blood').read_text().splitlines()
+    network = [line for line in deps if 'Dep { name: "http"' in line or 'Dep { name: "tls"' in line]
+    assert len(network) == 2
+    http = '\n'.join(network)
     manifest.write_text(manifest.read_text().replace('    deps: [\n', f'    deps: [\n{http}\n'))
     lock = (app / 'package.lock').read_bytes()
     subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=app, check=True)
@@ -130,7 +132,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--remix', action='store_true')
     options = parser.parse_args()
-    with TemporaryDirectory(prefix='plasma-outbound-') as tmp:
+    with temporary_project('plasma-outbound-') as tmp:
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', 'app', '--client'], cwd=tmp, check=True)
         app = Path(tmp) / 'app'

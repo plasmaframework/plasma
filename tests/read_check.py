@@ -8,9 +8,9 @@ from contextlib import ExitStack, closing
 from http.client import HTTPConnection
 from pathlib import Path
 from select import select
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import HOST, ROOT, reset_on_close, serve, wait_for
 from workers import raw
 
@@ -211,7 +211,7 @@ def check(app):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-checked-') as temp:
+    with temporary_project('plasma-checked-') as temp:
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', 'app'], cwd=temp, check=True)
         app = Path(temp) / 'app'

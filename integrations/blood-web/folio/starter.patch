@@ -34,15 +34,16 @@ diff --git baseline/app/package.blood edited/app/package.blood
 index 0d28968..8682b8e 100644
 --- baseline/app/package.blood
 +++ edited/app/package.blood
-@@ -2,6 +2,8 @@ Package {
+@@ -2,7 +2,9 @@ Package {
      name: "app"
      entry: "app.main"
      deps: [
 +        Dep { name: "web", caps: [] }
 +        Dep { name: "plasma_web", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+         Dep { name: "tls", source: .Blood, caps: [.Fs] }
          Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
          Dep { name: "plasma", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
-         Dep { name: "plasma.sqlite", caps: [.Clock, .Fs, .Stdio] }
+         Dep { name: "plasma.sqlite", caps: [.Clock, .Fs, .Random, .Stdio] }
 diff --git baseline/app/viewer.blood edited/app/viewer.blood
 index 8b29283..84ca077 100644
 --- baseline/app/viewer.blood
@@ -178,5 +179,5 @@ index a030752..12fc455 100644
 -    members: ["runtime", "sqlite", "app"]
 +    members: ["runtime", "sqlite", "web", "renderer", "app"]
      grants: [
-         Grant { via: ["http", "schedule"], caps: [.Clock] }
-         Grant { via: ["http", "tls"], caps: [.Fs] }
+         Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+         Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }

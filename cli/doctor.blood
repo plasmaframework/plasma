@@ -1,0 +1,42 @@
+namespace plasmac
+
+// Run the installed compiler in the inspected workspace only on request.
+// Suppress child diagnostics so text and JSON have the same stable findings.
+priv fn offline_probe(root: str, args: Vec<str>, version: bool) -> std.sys.Output
+    needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let cmd = plasma.build.compiler_command(true)
+    cmd.cwd = root.clone()
+    cmd.args = args.clone()
+    cmd.timeout_ns = if version { 5_000_000_000u64 } else { 30_000_000_000u64 }
+    cmd.stderr = .Null
+    if !version { cmd.stdout = .Null }
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn compiler_issue(code: str, message: str) -> Option<Diagnostic> {
+    .Some(Diagnostic { suite: "compiler", code: code.clone(), message: message.clone() })
+}
+
+fn check_compiler(root: str, ready: bool) -> Option<Diagnostic>
+    needs { std.sys.Env, std.sys.Process } {
+    if !ready {
+        return compiler_issue("compiler-skipped", "Check the workspace pin, package manifest and lockfile before probing Blood.")
+    }
+    let probe = offline_probe(root, ["--version"], true) catch { e => {
+        if e.kind is .NotFound {
+            return compiler_issue("compiler-missing", "Install Blood $BLOOD_VERSION and add blood to PATH.")
+        }
+        return compiler_issue("compiler-failed", "Cannot start Blood. Check permissions and run blood --version.")
+    } }
+    if !(probe.status is .Code(0)) {
+        return compiler_issue("compiler-failed", "Run blood --version in the project root and check the toolchain pin.")
+    }
+    let name = probe.stdout.trim()
+    let expected = "blood $BLOOD_VERSION"
+    if name != expected && !name.starts_with("$expected ") {
+        return compiler_issue("compiler-version", "Expected Blood $BLOOD_VERSION. Check blood --version and BLOOD_TOOLCHAIN.")
+    }
+    let packages = try offline_probe(root, ["pkg", "fetch", "--offline", "--frozen"], false)
+    if packages is .Ok(out) && out.status is .Code(0) { return .None }
+    compiler_issue("packages-unavailable", "Cannot verify the locked packages offline. Run blood pkg fetch in the project root.")
+}

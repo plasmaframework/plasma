@@ -23,6 +23,55 @@ test "hot modules resolve declarations, re-exports and literal lazy imports" {
     assert edges[5].path == "/leaf.js" && edges[6].path == "/app/parts/a.js"
 }
 
+test "hot modules recognise literal imports in compiler output" {
+    let paths: Set<str> = ["/app/leaf.js", "/leaf.js"]
+    let source = r#"
+        const plain = import(`./leaf.js`)
+        const group = import((( /* note */ './leaf.js' )) /* end */)
+        const options = import((`../leaf.js?v=two#top`), {})
+        const typed = `${await import((`./leaf.js`))}`
+    "#
+    let edges = hot_imports(source, "/app/main.js", paths)
+    assert edges.len() == 4
+    assert edges[0].path == "/app/leaf.js" && source[edges[0].at..].starts_with("`)")
+    assert edges[1].path == "/app/leaf.js" && source[edges[1].at..].starts_with("' ))")
+    assert edges[2].path == "/leaf.js" && edges[2].separator == "&"
+    assert source[edges[2].at..].starts_with("#top")
+    assert edges[3].path == "/app/leaf.js"
+    for incomplete in [r#"import((`./leaf.js`)"#, r#"import((("./leaf.js"))"#, r#"import(`./leaf.js"#] {
+        assert hot_imports(incomplete, "/app.js", paths).is_empty()
+    }
+}
+
+test "hot modules decode simple filename escapes and keep raw positions" {
+    let paths: Set<str> = ["/leaf.js", "/a-b_v2.mjs", "/app.js"]
+    let source = r#"
+        import '\u002E/\x6ceaf.js'
+        export * from './a\x2db\u005fv\u{32}.mjs'
+        const later = import(`./lea\u{0066}.\x6As?view=card#note`)
+    "#
+    let edges = hot_imports(source, "/app.js", paths)
+    assert edges.len() == 3
+    assert edges[0].path == "/leaf.js" && source[edges[0].at..].starts_with("'")
+    assert edges[1].path == "/a-b_v2.mjs" && edges[1].separator == "?"
+    assert edges[2].path == "/leaf.js" && edges[2].separator == "&"
+    assert source[edges[2].at..].starts_with("#note")
+    let unsupported = r#"
+        import './leaf.js\u003fpart'
+        import './leaf.js?view=\x31'
+        import './leaf.js#\u{20}'
+        import '.\x2fleaf.js'
+        import './\u12ef.js'
+        import './\u{}leaf.js'
+        import './\u{6cleaf.js'
+        import './\x6leaf.js'
+        import './\u{10000006c}eaf.js'
+        import './\u002e\x2e/leaf.js'
+        import './\u00252e/leaf.js'
+    "#
+    assert hot_imports(unsupported, "/app.js", paths).is_empty()
+}
+
 test "hot modules ignore comments, strings, expressions, other origins and unknown assets" {
     let paths: Set<str> = ["/leaf.js"]
     let source = r#"
@@ -35,7 +84,12 @@ test "hot modules ignore comments, strings, expressions, other origins and unkno
         class Example { #import(value) {} run() { this.#import('./leaf.js') } }
         const x = import('./leaf.js' + another)
         const y = import(variable)
-        const z = import(`./leaf.js`)
+        const z = import(`./${'leaf'}.js`)
+        const suffix = import(`./leaf.js#${part}`)
+        const maybe = import((`./leaf.js`) + another)
+        const sequence = import(('./leaf.js', other))
+        const inside = import(('./leaf.js' + other))
+        const property = import((`./leaf.js`).toLowerCase())
         import 'leaf.js'
         import 'https://example.org/leaf.js'
         import '//example.org/leaf.js'

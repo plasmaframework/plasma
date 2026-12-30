@@ -174,7 +174,7 @@ pub fn Response.gzip_public_json(move res: Response, req: Request) -> Response {
 // Only the built-in, request-independent JavaScript modules take this path.
 // Share the asset planner without exposing arbitrary response bodies to caches.
 fn script_resource(req: Request, source: str) -> Response {
-    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
+    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, GET_BIT) }
     let data: [u8] = source
     let fingerprint = std.hash.xxh64(data, 0)
     let options = FileOptions { cache_control: "no-cache", ranges: .Some(false) }
@@ -208,7 +208,7 @@ priv fn read_extent(fd: std.os.Fd, start: u64, end: u64) -> Option<Vec<u8>> need
 /// application control. Never concatenate a URL or capture into this path.
 pub fn file_response(req: Request, path: str, media: str, options: FileOptions = FileOptions {})
     -> Response needs { std.sys.Fs } {
-    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
+    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, GET_BIT) }
     if !valid_file_options(options, media) { return error(500, "Invalid file options") }
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? { return missing(req.path) }
     defer std.sys.Fs.close_quiet(move fd)
@@ -276,7 +276,7 @@ pub fn EmbeddedFile.read(file: EmbeddedFile) -> Option<Vec<u8>> {
 
 pub fn EmbeddedFile.serve(file: EmbeddedFile, req: Request, media: str, options: FileOptions = FileOptions {})
     -> Response {
-    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
+    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, GET_BIT) }
     if !valid_file_options(options, media) { return error(500, "Invalid file options") }
     if file.size > MAX_FILE_BYTES || file.size > options.max_bytes { return missing(req.path) }
     // A content fingerprint is a weak validator. Build timestamps would

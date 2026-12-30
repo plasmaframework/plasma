@@ -6,7 +6,7 @@ Plasma’s original code, templates and documentation text are covered by the [M
 
 ## Blood
 
-The [workspace](package.lock) and [tutorial](tutorial/package.lock) pin packages from [Blood 0.0.26](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d). The build fetches those dependencies. We include the upstream [MIT licence](licenses/blood/LICENSE), [third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md) and [Unicode licence](licenses/blood/UNICODE-LICENSE.txt) with the source and generated projects. The upstream inventory covers Blood as a whole. Individual builds use a subset.
+The [workspace](package.lock) and [tutorial](tutorial/package.lock) pin packages from [Blood 0.0.28](https://github.com/anomalyco/blood/tree/c3b7430d145ebedb7248e0b92a86780d14c8c211). The build fetches those dependencies. We include the upstream [MIT licence](licenses/blood/LICENSE), [third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md) and [Unicode licence](licenses/blood/UNICODE-LICENSE.txt) with the source and generated projects. The upstream inventory covers Blood as a whole. Individual builds use a subset.
 
 Keep the applicable notices with redistributed builds. The static site includes the texts in `notices.txt`. Its file references use paths from the source repository.
 

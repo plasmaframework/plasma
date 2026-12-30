@@ -12,10 +12,10 @@ import socket
 import socketserver
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 import mysql
 import postgres
 from s3 import certificates
@@ -26,8 +26,8 @@ DRIVERS = {
     'mysql': dict(source='plasma.mysql.Config', query='plasma.mysql.Native', open='plasma.mysql.Native',
                   identity='SELECT CONNECTION_ID()', encrypted="SHOW SESSION STATUS LIKE 'Ssl_cipher'",
                   tls='!(row.values[1].as_str() ?? "").is_empty()'),
-    'postgres': dict(source='str', query='std.sys.Net, std.sys.Poll',
-                     open='std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots',
+    'postgres': dict(source='str', query='tls.Tls, std.sys.Net, std.sys.Poll',
+                     open='crypto.Crypto, tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots',
                      identity='SELECT pg_backend_pid()',
                      encrypted='SELECT ssl FROM pg_stat_ssl WHERE pid = pg_backend_pid()',
                      tls='row.values[0].as_bool() ?? false'),
@@ -200,6 +200,6 @@ if __name__ == '__main__':
     parser.add_argument('--driver', choices=DRIVERS)
     args = parser.parse_args()
     for dialect in ([args.driver] if args.driver else DRIVERS):
-        with TemporaryDirectory(prefix=f'plasma-{dialect}-pool-') as root:
+        with temporary_project(f'plasma-{dialect}-pool-') as root:
             build(Path(root), dialect)
             exercise(Path(root), dialect)

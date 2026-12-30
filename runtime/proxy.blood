@@ -151,7 +151,7 @@ pub fn FetchProxy.receive(proxy: FetchProxy, move reply: http.ClientResponse, de
 
 /// Supply alongside std.tasks.PoolTasks. The default HTTP provider requires
 /// TLS and public addresses. Tests can supply a separate loopback provider.
-pub bundle ProxyTransport = { http.DnsLookup, http.Client.Live }
+pub bundle ProxyTransport = { tls.Unaudited, http.DnsLookup, http.Client.Live }
 
 /// Only the caller runs the cancellation check. Stop the child performing
 /// this exchange without cancelling other workers' traffic.

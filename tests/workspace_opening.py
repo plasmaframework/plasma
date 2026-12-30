@@ -7,7 +7,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from workspace import BROWSERS, generate, instance
+from workspace import BROWSERS, folio_project, instance
 from workspace_access import Workspace
 from workspace_store import block, page, read, save
 
@@ -148,5 +148,5 @@ def check(app, engines=BROWSERS, shots=None):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O')
-    with TemporaryDirectory(prefix='first-folio-') as tmp:
-        check(generate(Path(tmp).resolve()))
+    with folio_project() as app:
+        check(app)

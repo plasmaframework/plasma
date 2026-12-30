@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "nested relations keep projected order, aliases and predicates at both levels" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, parent INTEGER, related TEXT)", []))?
@@ -43,7 +43,7 @@ test "nested relations keep projected order, aliases and predicates at both leve
 }
 
 test "nested relations charge all source positions and both levels against one row limit" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, owner INTEGER)", []))?
@@ -77,7 +77,7 @@ test "nested relations charge all source positions and both levels against one r
 }
 
 test "nested relations charge repeated field and label bytes before copying at either level" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, p TEXT, q BLOB)", []))?
@@ -104,7 +104,7 @@ test "nested relations charge repeated field and label bytes before copying at e
 }
 
 test "nested relation failures close both reads and leave the outer transaction usable" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE docs(id INTEGER PRIMARY KEY, parent INTEGER, msg TEXT)", []))?

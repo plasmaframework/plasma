@@ -335,13 +335,50 @@ priv fn compare_all_rules(router: Router, method: str, path: str, search: str) {
         assert match_candidate(router.routes, i + 1, method, path, search, mut plain)
     }
     assert indexed.winner == plain.winner && indexed.fallback == plain.fallback
-    assert indexed.allowed.len() == plain.allowed.len()
-    for name in indexed.allowed { assert plain.allowed.contains(name) }
+    assert indexed.allowed == plain.allowed
     assert indexed.winning.size == plain.winning.size
     for i in 0..plain.winning.size {
         let a = if i < 4 { indexed.winning.local[i] } else { indexed.winning.extra[i - 4] }
         let b = if i < 4 { plain.winning.local[i] } else { plain.winning.extra[i - 4] }
         assert a.token == b.token && a.start == b.start && a.end == b.end && a.rest == b.rest
+    }
+}
+
+// A fixed index hit may skip the literal instructions, but it still owes
+// the same work as the independent matcher. Include rejected methods and
+// failed constraints in that charge, even after finding a winner.
+test "fixed chains retain the full scan budget, including search constraints" {
+    let router = Router.new()
+    router.add("GET", "/agenda/a\\/b", "first")
+    router.add("GET", "/agenda/a%2Fb", "later")
+    router.add("POST", "/agenda/a%2Fb?label=day&label=sun", "edit")
+    router.add("GET", "/agenda/a%2Fb?label=day&label=sun", "selected")
+    router.add("HEAD", "/agenda/a%2Fb", "metadata")
+    assert router.validate().is_ok() && router.index.fixed.len() == 1
+    let path = "/agenda/a%2Fb"
+    for method in ["GET", "HEAD", "POST", "DELETE"] {
+        for search in ["", "label=day", "l%61bel=day&label=sun", "label=sun&extra&label=day"] {
+            compare_all_rules(router, method, path, search)
+            let plain = Selection {}
+            let available = plain.remaining
+            for i in 0..router.routes.len() {
+                assert match_candidate(router.routes, i + 1, method, path, search, mut plain)
+            }
+            let needed = available - plain.remaining
+            assert needed > 0
+            let exact = Selection { remaining: needed }
+            assert scan_routes(router, method, path, search, mut exact) && exact.remaining == 0
+            let short = Selection { remaining: needed - 1 }
+            assert !scan_routes(router, method, path, search, mut short)
+        }
+    }
+    provide { std.sys.Fs.Empty, EchoRoute } {
+        expect_route(router, "GET", "/agenda/a%2fb", 200, "first")
+        expect_route(router, "GET", "/agenda/a%2Fb?label=sun&label=day", 200, "selected")
+        expect_route(router, "HEAD", "/agenda/a%2Fb", 200, "metadata")
+        expect_route(router, "DELETE", "/agenda/a%2Fb?label=day", 405, "Method Not Allowed: DELETE", "GET, HEAD")
+        expect_route(router, "DELETE", "/agenda/a%2Fb?label=sun&label=day", 405, "Method Not Allowed: DELETE", "GET, HEAD, POST")
+        expect_route(router, "GET", "/agenda/a/b", 404, "Not Found: /agenda/a/b")
     }
 }
 

@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "find many binds storage classes and uses literal table and column names" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE \"day.log\"(id INTEGER, \"read.at\" TEXT, sample BLOB, score REAL)", []))?
@@ -29,7 +29,7 @@ test "find many binds storage classes and uses literal table and column names" {
 }
 
 test "find many bounds pages and refuses unknown and repeated filters" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE tasks(id INTEGER PRIMARY KEY)", []))?
@@ -63,7 +63,7 @@ test "find many bounds pages and refuses unknown and repeated filters" {
 }
 
 test "find many sees current writes and rollback and refuses a dropped column" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY, colour TEXT)", []))?
@@ -82,5 +82,66 @@ test "find many sees current writes and rollback and refuses a dropped column" {
         let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY)", []))?
         assert db.find_many(table, page).is_err()
         assert first[0].values[1].as_str() == .Some("blue")
+    }
+}
+
+test "ordered pages own their bytes and reject late invalid text before returning any rows" {
+    provide { TestStorage } {
+        let (first, refreshed) = {
+            let db = expect(Database.open(":memory:"))?
+            defer Database.close(move db)
+            let _ = expect(db.execute("CREATE TABLE files(id INTEGER PRIMARY KEY, name TEXT, data BLOB)", []))?
+            let _ = expect(db.execute("INSERT INTO files VALUES(1, '雪', x'00FF'), (2, CAST(x'FF' AS TEXT), NULL)", []))?
+            let info = expect(db.inspect_table("files"))?.get()?
+            let page = FindMany { order_by: [("id", .Asc)], limit: 1 }
+            let first = expect(db.find_many(info, page))?
+            page.limit = 2
+            assert db.find_many(info, page) is .Err("Invalid SQLite text")
+            assert !db.is_in_transaction()
+            let fixed = expect(db.query("UPDATE files SET name = ? WHERE id = ? RETURNING id",
+                [.Text("repaired"), .Int(2)]))?
+            assert fixed.len() == 1 && fixed[0].values[0].as_i64() == .Some(2)
+            let refreshed = expect(db.find_many(info, page))?
+            assert refreshed.len() == 2 && refreshed[1].values[1].as_str() == .Some("repaired")
+            let _ = expect(db.execute("DELETE FROM files", []))?
+            assert expect(db.find_many(info, page))?.is_empty()
+            (move first, move refreshed)
+        }
+        assert first.len() == 1 && first[0].columns == ["id", "name", "data"]
+        assert first[0].values[1].as_str() == .Some("雪")
+        let .Blob(bytes) = first[0].values[2] else { assert false; return }
+        assert bytes == [0u8, 255u8] && refreshed[1].values[2] is .Null
+    }
+}
+
+test "ordered pages rebind keys and release the snapshot before another connection writes" {
+    provide { TestStorage } {
+        for path in ["/pages", "/pages-wal"] {
+            let writer = expect(Database.open_with(path, Options { busy_timeout_ms: 0 }))?
+            defer Database.close(move writer)
+            if path == "/pages-wal" { expect(writer.enable_wal())? }
+            let _ = expect(writer.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT)", []))?
+            let _ = expect(writer.execute("INSERT INTO items VALUES(1, 'one'), (2, 'two')", []))?
+            let reader = expect(Database.open_read_only(path, 0))?
+            defer Database.close(move reader)
+            let info = expect(reader.inspect_table("items"))?.get()?
+            let page = FindMany { filter: [("id", .Int(1))], order_by: [("id", .Asc)] }
+            let first = expect(reader.find_many(info, page))?
+            page.filter = [("id", .Int(2))]
+            assert expect(reader.find_many(info, page))?[0].values[1].as_str() == .Some("two")
+            assert !reader.is_in_transaction()
+            assert expect(writer.execute("UPDATE items SET label = 'new' WHERE id = 2", []))? == 1
+            assert expect(reader.find_many(info, page))?[0].values[1].as_str() == .Some("new")
+            assert expect(writer.execute("DELETE FROM items WHERE id = 2", []))? == 1
+            assert expect(reader.find_many(info, page))?.is_empty()
+            let _ = expect(writer.execute("ALTER TABLE items ADD COLUMN rank INTEGER DEFAULT 7", []))?
+            let current = expect(reader.inspect_table("items"))?.get()?
+            page.filter = [("id", .Int(1))]
+            let refreshed = expect(reader.find_many(current, page))?
+            assert refreshed[0].columns == ["id", "label", "rank"]
+            assert refreshed[0].values[2].as_i64() == .Some(7)
+            assert first[0].columns == ["id", "label"] && first[0].values[1].as_str() == .Some("one")
+            assert !reader.is_in_transaction()
+        }
     }
 }

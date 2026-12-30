@@ -6,11 +6,11 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 from server import ROOT, serve
+from fixture_cache import temporary_project
 
 
 def read(origin, path, data=None):
@@ -121,5 +121,5 @@ def check(root):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run with assertions enabled')
-    with TemporaryDirectory(prefix='plasma-editor-') as folder:
+    with temporary_project('plasma-editor-') as folder:
         check(Path(folder))

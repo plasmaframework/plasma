@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from fixture_cache import temporary_project
 from server import ROOT, serve
 from hot_schedule import scheduling
 
@@ -250,7 +251,8 @@ def browser_check(origin, public, files, browser, reference):
         assert live == [True, True, 2, 8, 'backward', 'before helper edit', True,
                         generation, generation - 1, peers, peers - 1, 1, failures, 1], (case, live)
         accepted = [path for path in modules if path in ('/board.js', '/peer.js')]
-        target = reference.get(case, '/board.js')
+        compiled = reference['generated'].get(case)
+        target = compiled['target'] if compiled else reference.get(case, '/board.js')
         assert sorted(accepted) == ([target, '/peer.js'] if both else [target]), (case, modules)
         assert '/stable.js' not in modules and '/plain.js' not in modules, (case, modules)
         assert len(modules) == len(set(modules)), (case, modules)
@@ -300,6 +302,15 @@ export const prefix = value.toUpperCase()
     check('literal import', 'lazy')
     save(public / 'lazy.js', "export const prefix = 'later '\n")
     check('lazy dependency', 'later')
+    previous = 'later'
+    for name, entry in reference['generated'].items():
+        if entry['target'] == 'reload':
+            continue
+        save(label_module, entry['source'])
+        check(f'load {name}', previous)
+        save(public / 'lazy.js', f"export const prefix = '{name} '\n")
+        check(name, name)
+        previous = name
     save(label_module, "export { heading as prefix } from '../shared.js'\n")
     check('new edge', 'local')
     save(public / 'shared.js', "export const heading = 'remote '\n")
@@ -350,6 +361,31 @@ document.body.dataset.caption = caption.trim()
     assert len(documents) == 3 and not faults, (documents, faults)
     print(f'{generation} mounts, {failures} recoverable errors, two owners, one deferred and one mixed reload')
     page.close()
+
+
+def generated_reload(origin, public, files, browser, reference):
+    """A computed expression has no static owner. Both servers require a new document."""
+    for name, entry in reference['generated'].items():
+        if entry['target'] != 'reload':
+            continue
+        for file, source in files.items():
+            (public / file).write_text(source)
+        save(public / 'parts/label.js', entry['source'])
+        assert state(origin)[1]['/parts/label.js']['imports'] == []
+        page = browser.new_page()
+        page.set_default_timeout(12000)
+        documents, faults = [], []
+        page.on('pageerror', lambda error: faults.append(str(error)))
+        page.on('request', lambda req: documents.append(req.url) if req.resource_type == 'document' else None)
+        page.goto(origin)
+        label = page.locator('label[for=draft]')
+        expect(label).to_have_text('lazy Manly')
+        with page.expect_event('framenavigated', predicate=lambda frame: frame == page.main_frame):
+            save(public / 'lazy.js', f"export const prefix = '{name} '\n")
+        expect(label).to_have_text(name + ' Manly')
+        assert len(documents) == 2 and not faults, (name, documents, faults)
+        page.close()
+    print('Generated literal dependencies updated in place and computed dependencies reloaded')
 
 
 def pending_navigation(origin, public, files, browser, reference):
@@ -538,11 +574,14 @@ def main():
     cli = ROOT / 'bin/plasma'
     reference = json.loads(subprocess.check_output(
         ['node', ROOT / 'framework/parity/blood-hot-graph.mjs'], timeout=30))
-    assert set(reference) == {'graph', 'direct', 'reexport', 'leaf', 'broken', 'repaired', 'plain', 'mixed'}, reference
+    assert set(reference) == {'graph', 'direct', 'reexport', 'leaf', 'broken', 'repaired', 'plain', 'mixed', 'generated'}, reference
+    assert set(reference['generated']) == {
+        'template', 'grouped', 'options', 'hex', 'unicode', 'braces', 'joined', 'computed'
+    }
     print('Remix', reference, flush=True)
-    with TemporaryDirectory(prefix='plasma-hot-') as temp:
+    with temporary_project('plasma-hot-') as temp:
         subprocess.run([cli, 'new', 'harbour', '--stream'], cwd=temp, check=True)
-        project = Path(temp) / 'harbour'
+        project = temp / 'harbour'
         files = prepare(project)
         public = project / 'public'
         for name, source in files.items():
@@ -553,6 +592,7 @@ def main():
                 with engine.launch() as browser:
                     print(engine.name, browser.version, flush=True)
                     browser_check(origin, public, files, browser, reference)
+                    generated_reload(origin, public, files, browser, reference)
                     pending_navigation(origin, public, files, browser, reference)
                     scheduling(origin, public, files, browser, save)
             if shell := os.environ.get('PLASMA_CHROMIUM_SHELL'):

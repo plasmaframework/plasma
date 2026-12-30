@@ -8,11 +8,11 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from fixture_cache import temporary_project
 from files import script
 from server import ROOT, serve
 
@@ -458,7 +458,7 @@ def check(app):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-frames-') as tmp:
+    with temporary_project('plasma-frames-') as tmp:
         cli = ROOT / 'bin/plasma'
         app = Path(tmp) / 'app'
         subprocess.run([cli, 'new', 'app'], cwd=tmp, check=True, timeout=90)

@@ -30,7 +30,7 @@ priv fn group_id(mut db: plasma.sqlite.Database) -> Result<str, str> needs { std
     .Ok(move id)
 }
 
-fn join_group(path: str, db_path: str) -> Result<Revocations, str> needs { std.sys.Fs, std.sys.Clock } {
+fn join_group(path: str, db_path: str) -> Result<Revocations, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let resolved = register_path(path)?
     if private_file(path, db_path)? != resolved { return .Err("Revocation database moved.") }
     let db = plasma.sqlite.Database.open_read_only(resolved)?
@@ -58,7 +58,7 @@ fn effective_permission(access: PrivateAccess, member: Account, grants: Membersh
     .Ok(.Some(move permit))
 }
 
-priv fn local_stamp(registry: Revocations, account: str) -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Clock } {
+priv fn local_stamp(registry: Revocations, account: str) -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if register_path(registry.path)? != registry.path { return .Err("Revocation database moved.") }
     let db = plasma.sqlite.Database.open_read_only(registry.path)?
     defer plasma.sqlite.Database.close(move db)

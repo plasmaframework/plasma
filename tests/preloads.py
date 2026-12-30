@@ -147,6 +147,107 @@ def queue(browser, legacy):
     print(browser.browser_type.name, '100 fetch slots, four queued hints and a live import matched in both modes')
 
 
+def overlapping_imports(browser):
+    # A callable "then" export runs once per native import. Resolve one
+    # caller while the other is held, without relying on browser timing.
+    sources = {
+        '/leaf.js': 'export const later = name => import(name)',
+        '/parent.js': """
+            import * as leaf from './leaf.js'
+            export { leaf }
+            globalThis.entered()
+            await globalThis.wait
+        """,
+        '/pending.js': """
+            globalThis.runs++
+            export function then(resolve, reject) {
+                const n = globalThis.pending.push({ resolve, reject })
+                if (n === 2) globalThis.started()
+                if (n === 3) resolve('again')
+            }
+            export const later = name => import(name)
+        """,
+    }
+    page = browser.new_page()
+    reads = []
+
+    def serve(route):
+        path = urlsplit(route.request.url).path
+        if path == '/':
+            return route.fulfill(content_type='text/html', body='<!doctype html>')
+        if path in ('/module-lexer.js', '/import-maps.js'):
+            return route.fulfill(content_type='text/javascript', path=Path('src') / path[1:])
+        if path in sources:
+            reads.append(path)
+            return route.fulfill(content_type='text/javascript', body=sources[path])
+        return route.fulfill(status=404)
+
+    try:
+        page.route('https://maps.invalid/**', serve)
+        page.goto('https://maps.invalid/')
+        result = page.evaluate("""async () => {
+            const api = await import('/import-maps.js')
+            await api.detectMultipleImportMapSupport()
+            globalThis.runs = 0
+            globalThis.pending = []
+            const started = new Promise(resolve => globalThis.started = resolve)
+            const created = [], revoked = []
+            const create = URL.createObjectURL, revoke = URL.revokeObjectURL
+            URL.createObjectURL = function(blob) {
+                const url = create.call(this, blob)
+                created.push(url)
+                return url
+            }
+            URL.revokeObjectURL = function(url) {
+                revoked.push(url)
+                return revoke.call(this, url)
+            }
+            const load = () => api.importShim('/pending.js')
+            const both = [load(), load()]
+            const results = Promise.allSettled(both)
+            async function ready(promise) {
+                let timer
+                try {
+                    return await Promise.race([promise, new Promise((_, reject) => {
+                        timer = setTimeout(() => reject(Error('Import did not reach its checkpoint')), 5000)
+                    })])
+                } finally { clearTimeout(timer) }
+            }
+            await ready(started)
+            pending[0].resolve('first')
+            const first = await Promise.race(both)
+            const early = revoked.length
+            const error = Error('second')
+            pending[1].reject(error)
+            const failed = (await results).some(item => item.reason === error)
+            const released = revoked.length === 1 && revoked[0] === created[0]
+            const again = await ready(load())
+            const single = { first, early, failed, released, again, runs,
+                             created: created.length, revoked: revoked.length }
+
+            // One import can finish while the other graph still needs a shared module.
+            created.length = revoked.length = 0
+            const entered = new Promise(resolve => globalThis.entered = resolve)
+            let release
+            globalThis.wait = new Promise(resolve => release = resolve)
+            const graph = api.importShim('/parent.js')
+            await ready(entered)
+            const leaf = await ready(api.importShim('/leaf.js'))
+            const during = revoked.length
+            release()
+            const same = (await graph).leaf === leaf
+            return { single, during, same, count: created.length,
+                     complete: revoked.length === 2 && created.every(url => revoked.includes(url)) }
+        }""")
+        single = dict(first='first', early=0, failed=True, released=True,
+                      again='again', runs=1, created=1, revoked=1)
+        assert result == dict(single=single, during=0, same=True, count=2, complete=True), result
+        assert reads == ['/pending.js', '/parent.js', '/leaf.js'], reads
+        print(browser.browser_type.name, 'overlapping native imports settled separately with one URL release')
+    finally:
+        page.close()
+
+
 def versioned(browser):
     # Start with a complete map. One version serves an out-of-date file.
     # Recover with a fresh URL and name without replacing the live editor.
@@ -259,6 +360,7 @@ if __name__ == '__main__':
                 for legacy in modes:
                     inputs(browser, legacy)
                     queue(browser, legacy)
+                overlapping_imports(browser)
                 versioned(browser)
                 races.network_preloads(browser, maps.bundle)
                 for legacy in modes:

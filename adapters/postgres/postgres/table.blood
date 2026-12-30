@@ -6,7 +6,7 @@ pub enum Key { Scalar(Value), Named(Vec<(str, Value)>) }
 // TableInfo is a public snapshot, not authority to construct a write predicate.
 // Hold a relation lock until transaction end and verify the catalogue again.
 priv fn checked(mut db: Database, info: TableInfo, writing: bool)
-    -> Result<str, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<str, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let source = qualified(info.schema, info.name)?
     let mode = if writing { "ROW EXCLUSIVE" } else { "ACCESS SHARE" }
     let _ = db.raw.exec("LOCK TABLE $source IN $mode MODE", [], 0, .None) catch {
@@ -70,7 +70,7 @@ priv fn predicate(info: TableInfo, key: Key, mut sql: str, mut params: Vec<Value
 
 /// Read the row returned by the insert itself, including a generated identity.
 pub fn Database.create(mut db: Database, info: TableInfo, values: [(str, Value)])
-    -> Result<Row, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<Row, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     if values.len > 128 { return .Err("Insert exceeds 128 columns") }
     db.transaction() { mut tx =>
         let source = checked(mut tx, info, true)?
@@ -96,7 +96,7 @@ pub fn Database.create(mut db: Database, info: TableInfo, values: [(str, Value)]
 }
 
 pub fn Database.find(mut db: Database, info: TableInfo, key: Key)
-    -> Result<Option<Row>, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<Option<Row>, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     db.transaction() { mut tx =>
         let source = checked(mut tx, info, false)?
         let sql = "SELECT * FROM $source"
@@ -107,7 +107,7 @@ pub fn Database.find(mut db: Database, info: TableInfo, key: Key)
 }
 
 pub fn Database.update_by_key(mut db: Database, info: TableInfo, key: Key, changes: [(str, Value)])
-    -> Result<Row, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<Row, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     if changes.len == 0 || changes.len > 128 { return .Err("Expected 1 to 128 update columns") }
     db.transaction() { mut tx =>
         let source = checked(mut tx, info, true)?
@@ -128,7 +128,7 @@ pub fn Database.update_by_key(mut db: Database, info: TableInfo, key: Key, chang
 }
 
 pub fn Database.delete_by_key(mut db: Database, info: TableInfo, key: Key)
-    -> Result<bool, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<bool, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     db.transaction() { mut tx =>
         let source = checked(mut tx, info, true)?
         let sql = "DELETE FROM $source"

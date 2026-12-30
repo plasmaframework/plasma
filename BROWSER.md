@@ -159,6 +159,8 @@ The [module resolver](tests/map_urls.py) looks up the spelling of a specifier be
 
 Use consistent spelling for a module with shared state. For example, `./a b.js` and `./a%20b.js` can reach the same file. When the shim rewrites the module to handle dynamic imports, each spelling gets its own execution, namespace, metadata and cached failure. A normal browser import can share one namespace. Integrity applies to the serialised address across all spellings. A change rechecks every pending import while already linked namespaces remain available.
 
+Overlapping imports of the same rewritten module share its source and evaluation. Each native import still settles independently. The loader keeps temporary blob URLs available until the last overlapping import finishes. The [browser checks](tests/preloads.py) include one caller resolving while a second rejects.
+
 When a script adds an import map, a synchronous `import.meta.resolve` in the same turn still sees the previous mappings. Await `importShim` to use the new entry. The shim reads the inline text when its turn arrives. If you edit a queued script, the shim sees the revised names while the native resolver retains the names it already observed. Add a separate script for consistent results. An edit can add an integrity requirement and cannot remove a requirement the loader has already observed.
 
 The fallback checks newly supplied integrity requirements before reusing earlier data. It rejects unsupported import attributes even when the underlying module is already available. A preload normally reuses a linked module.

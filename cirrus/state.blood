@@ -69,7 +69,7 @@ struct Weather {
     journal: plasma.CommitQueue<Waiting, Saved>,
 }
 
-fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let path = std.sys.Env.var("WEATHER_DB") ?? "weather.sqlite"
     let offline = std.sys.Env.var("WEATHER_OFFLINE") != .Some("0")
     let dev = std.sys.Env.var("PLASMA_DEV") == .Some("1")

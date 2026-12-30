@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "batch insert resolves each column once and binds missing fields as null" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let ddl = "CREATE TABLE items(id INTEGER PRIMARY KEY, title TEXT DEFAULT 'title', due TEXT DEFAULT 'due', mark BLOB DEFAULT x'FF')"
@@ -34,7 +34,7 @@ test "batch insert resolves each column once and binds missing fields as null" {
 }
 
 test "batch insert rejects malformed rows and stale or forged table descriptions" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT)", []))?
@@ -58,7 +58,7 @@ test "batch insert rejects malformed rows and stale or forged table descriptions
 }
 
 test "batch insert checks every key after defaults and rolls back a late null" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let ddl = "CREATE TABLE item(code TEXT, locale TEXT DEFAULT 'en', PRIMARY KEY(locale, code))"
@@ -76,7 +76,7 @@ test "batch insert checks every key after defaults and rolls back a late null" {
 }
 
 test "batch insert refuses conflicts without replacing a neighbour or retaining a prefix" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE item(id INTEGER PRIMARY KEY, tag TEXT UNIQUE)", []))?
@@ -92,7 +92,7 @@ test "batch insert refuses conflicts without replacing a neighbour or retaining 
 }
 
 test "batch insert undoes a shortened statement and its trigger inside an outer transaction" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, state TEXT)", []))?
@@ -122,7 +122,7 @@ test "batch insert undoes a shortened statement and its trigger inside an outer 
 }
 
 test "batch insert discards a deferred constraint failure and retries the same keys" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open_with(":memory:", Options { foreign_keys: true }))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE rooms(id INTEGER PRIMARY KEY)", []))?
@@ -141,7 +141,7 @@ test "batch insert discards a deferred constraint failure and retries the same k
 }
 
 test "batch insert rolls back undecodable defaults before returning any rows" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let ddl = "CREATE TABLE data(id INTEGER PRIMARY KEY, legacy TEXT DEFAULT (CAST(x'FF' AS TEXT)))"
@@ -155,7 +155,7 @@ test "batch insert rolls back undecodable defaults before returning any rows" {
 }
 
 test "batch insert caps all rows including empty rows and checks the union width" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE items(id INTEGER PRIMARY KEY, label TEXT)", []))?
@@ -190,7 +190,7 @@ test "batch insert caps all rows including empty rows and checks the union width
 }
 
 test "batch insert counts bound nulls at the 32766 parameter boundary" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let ddl = "CREATE TABLE wide(id INTEGER PRIMARY KEY"
@@ -214,7 +214,7 @@ test "batch insert counts bound nulls at the 32766 parameter boundary" {
 }
 
 test "batch insert bounds repeated labels before copying names into each row" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let label = std.text.repeat("a", 16800)
@@ -229,7 +229,7 @@ test "batch insert bounds repeated labels before copying names into each row" {
 }
 
 test "batch insert limits the decoded width even for sparse input" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let ddl = "CREATE TABLE items(id INTEGER PRIMARY KEY"
@@ -241,5 +241,42 @@ test "batch insert limits the decoded width even for sparse input" {
         for _ in 0..999u64 { rows.push([]) }
         assert db.create_many(info, rows) is .Err("Batch insert exceeds 128000 result fields")
         assert expect(db.query("SELECT id FROM items", []))?.is_empty() && !db.is_in_transaction()
+    }
+}
+
+test "batch insert keeps caller and returned text and blobs independent on reuse" {
+    provide { TestStorage } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let ddl = "CREATE TABLE jobs(id INTEGER PRIMARY KEY, name TEXT UNIQUE, code BLOB, kind TEXT DEFAULT 'active')"
+        let _ = expect(db.execute(ddl, []))?
+        let info = expect(db.inspect_table("jobs"))?.get()?
+        let text = std.text.repeat("🍊", 2048)
+        let bytes: Vec<u8> = []
+        for _ in 0..2048 { bytes.push(0); bytes.push(255) }
+        let rows: Vec<Vec<(str, Value)>> = [
+            [("name", .Text(text.clone())), ("code", .Blob(bytes.clone()))],
+            [("code", .Blob([])), ("name", .Text(""))],
+            [("name", .Text("end"))],
+        ]
+        let saved = expect(db.create_many(info, rows))?
+        assert saved.len() == 3 && saved[2].values[2] is .Null
+        assert saved[1].values[1].as_str() == .Some("") && saved[1].values[3].as_str() == .Some("active")
+        let .Blob(empty) = saved[1].values[2] else { assert false; return }
+        assert empty.is_empty()
+        assert db.create_many(info, rows).is_err() && expect(db.count(info))? == 3
+        let _ = expect(db.execute("DELETE FROM jobs", []))?
+        let again = expect(db.create_many(info, rows))?
+        rows[0][0] = ("name", .Null)
+        rows[0][1] = ("code", .Null)
+        saved[0].values[1] = .Null
+        saved[0].values[2] = .Null
+        assert again[0].values[1].as_str() == .Some(text.clone())
+        let .Blob(code) = again[0].values[2] else { assert false; return }
+        assert code == bytes
+        let stored = expect(db.one("SELECT name, code FROM jobs WHERE id = 1", []))?.get()?
+        assert stored.values[0].as_str() == .Some(text)
+        let .Blob(actual) = stored.values[1] else { assert false; return }
+        assert actual == bytes && !db.is_in_transaction()
     }
 }

@@ -158,7 +158,7 @@ priv fn snapshot_inventory(mut db: plasma.sqlite.Database) -> Result<Inventory, 
     .Ok(move report)
 }
 
-fn inventory() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+fn inventory() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.sys.Random } {
     let path = access_path(std.sys.Env.var("FOLIO_DB") ?? "")?
     let db = plasma.sqlite.Database.open_read_only(path)?
     defer plasma.sqlite.Database.close(move db)

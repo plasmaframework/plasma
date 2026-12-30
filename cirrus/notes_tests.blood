@@ -26,7 +26,7 @@ priv fn queued(day: str, version: i64, body: Option<str>) -> Waiting {
 }
 
 test "a shared commit orders edits, skips cancellations and isolates conflicts" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -64,7 +64,7 @@ test "a shared commit orders edits, skips cancellations and isolates conflicts" 
 }
 
 test "a readback error rolls back every provisional result in a shared commit" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -89,7 +89,7 @@ END;
 }
 
 test "edits arriving during a shared commit observe earlier revisions and check cancellation again" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -121,7 +121,7 @@ test "edits arriving during a shared commit observe earlier revisions and check 
 }
 
 test "a failed late readback rolls back earlier edits in the same durable commit" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -147,7 +147,7 @@ END;
 }
 
 test "a rejected edit rolls back its trigger writes without losing neighbouring saves" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -192,7 +192,7 @@ END;
 }
 
 test "a stopped group never takes new work or waits for a competing writer" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -252,7 +252,7 @@ priv fn cached_readers(reads: MixedReads) -> u64 {
 }
 
 test "mixed journal reads open lazily, preserve trigger results and see only committed rows" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -329,7 +329,7 @@ END;
 }
 
 test "mixed journal reads refuse a replacement file before a delayed open" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)

@@ -113,6 +113,7 @@ fn inspect_choices(prefix: str, command: str, tokens: Vec<str>) -> str {
         if table && !used.contains("--no-headers") { flags.push("--no-headers") }
         if !json && !verbose { flags.push("--verbose") }
     } else {
+        if !used.contains("--compiler") { flags.push("--compiler") }
         if !used.contains("--fix") { flags.push("--fix") }
         if !used.contains("--json") { flags.push("--json") }
         if !used.contains("--strict") && !used.contains("--no-strict") {
@@ -125,7 +126,7 @@ fn inspect_choices(prefix: str, command: str, tokens: Vec<str>) -> str {
 }
 
 fn complete_words(prefix: str, before: Vec<str>) -> str {
-    let names: Vec<str> = ["build", "completion", "dev", "doctor", "help", "lesson", "new", "routes", "skills", "test", "version"]
+    let names: Vec<str> = ["build", "completion", "dev", "doctor", "help", "lesson", "new", "routes", "skills", "test", "typecheck", "version"]
     if before.is_empty() {
         for option in ["-h", "--help", "-v", "--version"] { names.push(option.clone()) }
         return choices(prefix, names)
@@ -133,17 +134,25 @@ fn complete_words(prefix: str, before: Vec<str>) -> str {
     let command = before[0]
     let tokens: Vec<str> = []
     for i in 1..before.len() { tokens.push(before[i].clone()) }
+    if command == "dev" || command == "build" {
+        if command == "dev" && !tokens.is_empty() && tokens[tokens.len() - 1] == "--port" { return "mode:none\n" }
+        let .Ok(options) = build_options(command, tokens) else { return "mode:values\n" }
+        let flags: Vec<str> = []
+        if !options.frozen { flags.push("--frozen") }
+        if command == "dev" && options.port.is_none() { flags.push("--port") }
+        return choices(prefix, flags)
+    }
     if command == "new" { return starter_choices(prefix, tokens) }
+    if verification(command) is .Some(task) { return task.complete(prefix, tokens) }
     if command == "routes" || command == "doctor" { return inspect_choices(prefix, command, tokens) }
     if tokens.is_empty() {
+        if version_command(command) { return choices(prefix, ["--blood"]) }
         if command == "help" { return choices(prefix, names) }
         if command == "completion" { return choices(prefix, ["bash", "zsh"]) }
         if command == "skills" { return choices(prefix, ["install", "list", "show"]) }
-        if command == "dev" { return choices(prefix, ["--port"]) }
         if command == "lesson" { return "mode:none\n" }
     }
     if tokens.len() == 1 {
-        if command == "dev" && tokens[0] == "--port" { return "mode:none\n" }
         if command == "skills" && tokens[0] == "show" {
             let options: Vec<str> = []
             for (skill, _) in skills() { options.push(skill.clone()) }

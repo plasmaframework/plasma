@@ -18,13 +18,35 @@ priv const RELATED_BYTES: u64 = 16 * 1024 * 1024
 
 // The pinned adapter groups returned rows in memory by the exact value,
 // even when a column's collation or affinity matched additional candidates.
-priv fn link_key(value: Value) -> Result<str, str> {
+priv struct LinkKeys {
+    integers: Map<i64, u64> = Map.new(),
+    texts: Map<str, u64> = Map.new(),
+}
+
+priv fn link_id(keys: LinkKeys, value: Value) -> Result<Option<u64>, str> {
     match value {
-        .Int(n) => .Ok("i:$n"),
-        .Text(text) => .Ok("t:$text"),
-        .Null => .Ok(""),
+        .Int(n) => .Ok(keys.integers.lookup(n)),
+        .Text(text) => .Ok(keys.texts.lookup(text)),
+        .Null => .Ok(.None),
         _ => .Err("Expected an integer or text relation key"),
     }
+}
+
+// The source order determines each slot. SQL bindings are grouped by
+// storage class and can have a different order.
+priv fn register_link(mut keys: LinkKeys, value: Value, mut integers: Vec<Value>, mut texts: Vec<Value>)
+    -> Result<Option<u64>, str> {
+    if value is .Null { return .Ok(.None) }
+    if link_id(keys, value)? is .Some(id) { return .Ok(.Some(id)) }
+    let id = integers.len() + texts.len()
+    if value is .Int(n) {
+        let _ = keys.integers.put(n, id)
+        integers.push(.Int(n))
+    } else if value is .Text(text) {
+        let _ = keys.texts.put(text.clone(), id)
+        texts.push(.Text(text.clone()))
+    }
+    .Ok(.Some(id))
 }
 
 priv fn source_key(row: Row, field: str) -> Result<view Value, str> from { row } {
@@ -81,9 +103,63 @@ priv fn add_key_set(mut sql: str, column: str, kind: str, count: u64) {
     sql.push("))")
 }
 
+// Only pass distinct integer keys. Their order does not matter. A set
+// with n members fills the interval exactly when high - low equals n - 1.
+// Saturating subtraction keeps opposite signed extremes out of this path.
+priv fn integer_range(keys: Vec<Value>) -> Option<(i64, i64)> {
+    if keys.len() < 2 { return .None }
+    let .Int(initial) = keys[0] else { return .None }
+    let low = initial
+    let high = initial
+    for key in keys {
+        let .Int(n) = key else { return .None }
+        if n < low { low = n }
+        if n > high { high = n }
+    }
+    if high.saturating_sub(low) == keys.len().to_i64() - 1 { .Some((low, high)) } else { .None }
+}
+
+// Use a range only for a complete interval. For short, sparse integer
+// sets the driver can index VALUES once. Check storage class on every
+// path. Bind text and filter values after any endpoint substitution.
+priv fn link_membership(mut sql: str, column: str, mut keys: Vec<Value>, texts: u64) {
+    if texts != 0 {
+        if !keys.is_empty() {
+            add_key_set(mut sql, column, "integer", keys.len())
+            sql.push(" OR ")
+        }
+        add_key_set(mut sql, column, "text", texts)
+    } else if integer_range(keys) is .Some(pair) {
+        sql.push("($column BETWEEN ? AND ? AND typeof($column) = 'integer')")
+        keys.truncate(2)
+        keys[0] = .Int(pair.0)
+        keys[1] = .Int(pair.1)
+    } else if keys.len() >= 2 && keys.len() <= 64 {
+        sql.push("(typeof($column) = 'integer' AND $column COLLATE BINARY IN (VALUES (?)")
+        for _ in 1..keys.len() { sql.push(", (?)") }
+        sql.push("))")
+    } else {
+        add_key_set(mut sql, column, "integer", keys.len())
+    }
+}
+
 priv struct LinkGroup {
     copies: u64,
     rows: Vec<Row> = [],
+}
+
+priv struct LinkGroups {
+    keys: LinkKeys = LinkKeys {},
+    positional: bool = false,
+    items: Vec<LinkGroup> = [],
+}
+
+priv fn link_slot(groups: LinkGroups, key: Value) -> Result<Option<u64>, str> {
+    if !groups.positional { return link_id(groups.keys, key) }
+    // Tuple queries select the source position from the bound key table.
+    let .Int(n) = key else { return .Err("Expected a tuple position") }
+    if n < 0 || n.to_u64() >= groups.items.len() { return .Err("Invalid tuple position") }
+    .Ok(.Some(n.to_u64()))
 }
 
 // A nested read keeps one allowance while it moves from one page to
@@ -121,7 +197,7 @@ priv fn decode_link_row(plan: bsqlite.Statement, names: Vec<str>, labels: u64, c
 // Decode only the selected fields. The statement supplies one borrowed row
 // at a time, so the driver need not retain a second copy of the whole page.
 priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, params: [Value],
-    names: Vec<str>, mut groups: Map<str, LinkGroup>, mut allowance: LinkBudget)
+    names: Vec<str>, mut groups: LinkGroups, mut allowance: LinkBudget)
     -> Result<(), str> needs { std.sys.Fs } {
     bind_plan(mut plan, params)?
     let labels = 0u64
@@ -131,11 +207,9 @@ priv fn read_links(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, param
         if step is .Done { break }
         if plan.column_count().to_u64() != names.len() + 2 { return .Err("Unexpected relation row width") }
         let link = plan.column(names.len().to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
-        let key = link_key(decode(link)?)?
-        let .Some(group) = groups.remove(key) else { continue }
-        let row = decode_link_row(plan, names, labels, group.copies, mut allowance)?
-        group.rows.push(move row)
-        let _ = groups.put(move key, move group)
+        let .Some(id) = link_slot(groups, decode(link)?)? else { continue }
+        let row = decode_link_row(plan, names, labels, groups.items[id].copies, mut allowance)?
+        groups.items[id].rows.push(move row)
     }
     .Ok(())
 }
@@ -151,7 +225,7 @@ priv fn reset_relation(mut raw: bsqlite.Database, mut plan: bsqlite.Statement)
 // parameterised page that fits the same limits as a single-row lookup.
 // Rebind every key and consume all rows again on every execution.
 priv fn prepared_links(mut raw: bsqlite.Database, mut slot: Option<Prepared>, sql: str, params: [Value],
-    names: Vec<str>, mut groups: Map<str, LinkGroup>, mut allowance: LinkBudget) -> Result<(), str> needs { std.sys.Fs } {
+    names: Vec<str>, mut groups: LinkGroups, mut allowance: LinkBudget) -> Result<(), str> needs { std.sys.Fs } {
     let cached = match acquire(mut raw, move slot, sql) {
         .Ok(plan) => move plan,
         .Err(message) => { slot = .None; return .Err(message) },
@@ -164,7 +238,7 @@ priv fn prepared_links(mut raw: bsqlite.Database, mut slot: Option<Prepared>, sq
 }
 
 priv fn collect_links(mut db: Database, sql: str, params: [Value], names: Vec<str>,
-    mut groups: Map<str, LinkGroup>, mut allowance: LinkBudget) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    mut groups: LinkGroups, mut allowance: LinkBudget) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
     let _ = statement(mut db, sql)?
     if reusable(sql, params) {
         return prepared_links(mut db.raw, mut db.read, sql, params, names, mut groups, mut allowance)
@@ -230,8 +304,8 @@ priv struct IndexedPageSql {
     filters: str,
 }
 
-// Limit each key before ranking. The outer rank keeps selected rows in
-// the same order within each key. Visit equal ranks by ascending
+// Limit each key before combining the results. A single outer window
+// ranks those rows within each key. Visit equal ranks by ascending
 // integer key to keep decoder errors independent of the input order.
 priv fn indexed_pages(target: TableInfo, move parts: IndexedPageSql,
     keys: [Value], args: [Value], offset: i64, count: i64, mut bound: Vec<Value>) -> Result<str, str> {
@@ -240,21 +314,20 @@ priv fn indexed_pages(target: TableInfo, move parts: IndexedPageSql,
     for field in target.columns {
         if !fields.is_empty() { fields.push(", ") }
         let name = schema_identifier(field.name)?
-        fields.push("$table.$name AS $name")
+        fields.push("$table.$name")
     }
-    let arm = "SELECT $selection$column AS k, ROW_NUMBER() OVER ($order) AS rn FROM ("
-    arm.push("SELECT $fields FROM main.$table WHERE $column = ? AND typeof($column) = 'integer'")
-    arm.push("$filters $order LIMIT ? OFFSET ?) AS $table")
-    let sql = ""
+    let arm = "SELECT * FROM (SELECT $fields FROM main.$table WHERE $column = ? AND typeof($column) = 'integer'"
+    arm.push("$filters $order LIMIT ? OFFSET ?)")
+    let sql = "SELECT $selection$column AS k, ROW_NUMBER() OVER (PARTITION BY $column $order) AS rn FROM ("
     for key in keys {
-        if !sql.is_empty() { sql.push(" UNION ALL ") }
+        if !bound.is_empty() { sql.push(" UNION ALL ") }
         sql.push(arm)
         bound.push(key.clone())
         for value in args { bound.push(value.clone()) }
         bound.push(.Int(count))
         bound.push(.Int(offset))
     }
-    sql.push(" ORDER BY rn, k LIMIT 10001")
+    sql.push(") AS $table ORDER BY rn, k LIMIT 10001")
     .Ok(move sql)
 }
 
@@ -279,86 +352,77 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
     let order = list_order(target, table, relation.page)?
     let params: Vec<Value> = []
     let texts: Vec<Value> = []
-    let keys: Vec<str> = []
-    let groups: Map<str, LinkGroup> = Map.new()
+    let keys: Vec<Option<u64>> = Vec.with_capacity(rows.len)
+    let groups = LinkGroups {}
     for row in rows {
         let value = source_key(row, field)?
-        let key = link_key(value)?
-        if !key.is_empty() {
-            if groups.remove(key) is .Some(group) {
-                group.copies += 1
-                let _ = groups.put(key.clone(), move group)
-            } else {
-                if value is .Int(_) { params.push(value.to_owned()) }
-                else { texts.push(value.to_owned()) }
-                let _ = groups.put(key.clone(), LinkGroup { copies: 1 })
-            }
+        let key = register_link(mut groups.keys, value, mut params, mut texts)?
+        if key is .Some(id) {
+            if id == groups.items.len() { groups.items.push(LinkGroup { copies: 1 }) }
+            else { groups.items[id].copies += 1 }
         }
-        keys.push(move key)
+        keys.push(key)
     }
-    let distinct = params.len() + texts.len()
-    let integers = texts.is_empty()
-    // A single partition needs no window. Keep the same decoder shape,
-    // including the unused trailing rank slot, and exact key semantics.
-    let sql = if distinct == 1 {
-        "SELECT $selection$column AS k, NULL AS rn FROM main.$table WHERE ("
-    } else {
-        "SELECT * FROM (SELECT $selection$column AS k, ROW_NUMBER() OVER (PARTITION BY typeof($column), $column COLLATE BINARY $order) AS rn FROM main.$table WHERE ("
-    }
-    if distinct == 1 {
-        if !params.is_empty() {
-            sql.push("$column = ? AND typeof($column) = 'integer'")
-        } else {
-            sql.push("$column COLLATE BINARY = ? AND typeof($column) = 'text'")
-            for item in texts { params.push(item.clone()) }
-        }
-    } else if !params.is_empty() { add_key_set(mut sql, column, "integer", params.len()) }
-    if distinct != 1 && !texts.is_empty() {
-        if !params.is_empty() { sql.push(" OR ") }
-        add_key_set(mut sql, column, "text", texts.len())
-        for item in move texts { params.push(move item) }
-    }
-    let any = !params.is_empty()
-    sql.push(")")
-    let cut = sql.len()
+    let distinct = groups.items.len()
+    let filters = ""
+    let bindings: Vec<Value> = []
     list_filters(target, table, relation.page.filter, relation.page.predicates,
-                 relation.page.condition, mut sql, mut params, false)?
-    if any && relation.page.limit != 0 {
+                 relation.page.condition, mut filters, mut bindings, false)?
+    if distinct != 0 && relation.page.limit != 0 {
         let count = if relation.kind == .HasMany { relation.page.limit.to_i64() } else { 1i64 }
-        if distinct == 1 {
-            sql.push(" $order LIMIT ? OFFSET ?")
-            params.push(.Int(count))
-            params.push(.Int(relation.page.offset.to_i64()))
-        } else if integers && indexed_page(target, link, relation.page, distinct,
-                table.len() + selection.len() + column.len() + order.len() + sql.len() - cut) {
+        let offset = relation.page.offset.to_i64()
+        let sql = ""
+        if texts.is_empty() && indexed_page(target, link, relation.page, distinct,
+                table.len() + selection.len() + column.len() + order.len() + filters.len()) {
             let bound: Vec<Value> = []
             let parts = IndexedPageSql {
                 table: move table, column: move column, selection: move selection,
-                order: move order, filters: sql[cut..].clone(),
+                order: move order, filters: move filters,
             }
-            sql = indexed_pages(target, move parts, params.view_of()[0..distinct], params.view_of()[distinct..],
-                                relation.page.offset.to_i64(), count, mut bound)?
+            sql = indexed_pages(target, move parts, params, bindings, offset, count, mut bound)?
             params = move bound
         } else {
-            // Subtract the offset so the last page cannot overflow i64.
-            sql.push(") AS ranked WHERE rn > ? AND rn - ? <= ? ORDER BY rn LIMIT 10001")
-            params.push(.Int(relation.page.offset.to_i64()))
-            params.push(.Int(relation.page.offset.to_i64()))
-            params.push(.Int(count))
+            // A single partition needs no window. Keep the same decoder
+            // shape, including the unused trailing rank slot.
+            if distinct == 1 {
+                sql = "SELECT $selection$column AS k, NULL AS rn FROM main.$table WHERE ("
+                if !params.is_empty() { sql.push("$column = ? AND typeof($column) = 'integer'") }
+                else { sql.push("$column COLLATE BINARY = ? AND typeof($column) = 'text'") }
+            } else {
+                // Membership still checks typeof on every branch. Within a
+                // single storage class that value cannot split a partition.
+                // Keep bytewise text grouping even on a NOCASE column.
+                let partition = if texts.is_empty() { column.clone() }
+                    else if params.is_empty() { "$column COLLATE BINARY" }
+                    else { "typeof($column), $column COLLATE BINARY" }
+                sql = "SELECT * FROM (SELECT $selection$column AS k, ROW_NUMBER() OVER (PARTITION BY $partition $order) AS rn FROM main.$table WHERE ("
+                link_membership(mut sql, column, mut params, texts.len())
+            }
+            sql.push(")")
+            sql.push(filters)
+            for item in move texts { params.push(move item) }
+            for value in move bindings { params.push(move value) }
+            if distinct == 1 {
+                sql.push(" $order LIMIT ? OFFSET ?")
+                params.push(.Int(count))
+                params.push(.Int(offset))
+            } else {
+                // Subtract the offset so the last page cannot overflow i64.
+                sql.push(") AS ranked WHERE rn > ? AND rn - ? <= ? ORDER BY rn LIMIT 10001")
+                params.push(.Int(offset))
+                params.push(.Int(offset))
+                params.push(.Int(count))
+            }
         }
         collect_links(mut db, sql, params, names, mut groups, mut allowance)?
     }
     let out: Vec<Vec<Row>> = Vec.with_capacity(rows.len)
-    for key in move keys {
-        if key.is_empty() { out.push([]); continue }
-        let .Some(group) = groups.remove(key) else { return .Err("Missing relation group") }
-        if group.copies == 1 {
-            out.push(move group.rows)
-        } else {
-            group.copies -= 1
-            out.push(group.rows.clone())
-            let _ = groups.put(move key, move group)
-        }
+    for key in keys {
+        let .Some(id) = key else { out.push([]); continue }
+        groups.items[id].copies -= 1
+        if groups.items[id].copies == 0 {
+            out.push(std.mem.replace(mut groups.items[id].rows, []))
+        } else { out.push(groups.items[id].rows.clone()) }
     }
     .Ok(move out)
 }

@@ -44,7 +44,7 @@ fn note_error(req: plasma.Request) -> Option<str> {
 
 // Guard both sides of the only delayed open. A moved archive must never
 // make this application combine a new pathname with its original writer.
-priv fn open_spare(slot: ReadSlot) -> Option<plasma.sqlite.Database> needs { std.sys.Fs } {
+priv fn open_spare(slot: ReadSlot) -> Option<plasma.sqlite.Database> needs { std.sys.Fs, std.sys.Random } {
     if file_id(slot.path) != .Some(slot.id) { return .None }
     let .Ok(db) = plasma.sqlite.Database.open_read_only(slot.path, 0) else { return .None }
     if file_id(slot.path) != .Some(slot.id) {
@@ -63,7 +63,7 @@ priv fn permits_read(reads: MixedReads, epoch: u64) -> bool {
 // Take a new autocommit snapshot on every call. No row survives a call.
 // A busy reader or a failed read uses the primary under either policy.
 priv fn concurrent_note(reads: MixedReads, day: str, cancelled: || -> bool)
-    -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Clock } {
+    -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if reads.spare.is_empty() { return .None }
     let epoch = reads.epoch.load(.Acquire)
     if (!reads.independent && epoch % 2 == 0) || cancelled() { return .None }
@@ -96,7 +96,7 @@ priv fn concurrent_note(reads: MixedReads, day: str, cancelled: || -> bool)
 }
 
 fn notes(state: Weather, req: plasma.Request, ticket: plasma.Ticket, stopped: |plasma.Ticket| -> bool)
-    -> plasma.Response needs { std.sys.Fs, std.sys.Clock } {
+    -> plasma.Response needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if stopped(ticket) { return plasma.text("Cancelled", 503) }
     if req.method == "GET" || req.method == "HEAD" {
         let day = note_day(req) ?? { return plasma.error(400, BAD_DAY) }

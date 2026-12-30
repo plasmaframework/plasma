@@ -23,7 +23,7 @@ In a fresh `inventory` project, save this as `app/inventory_tests.blood` and run
 namespace app
 
 test "save a supplier's reply" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, plasma.client.Fake } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, plasma.client.Fake } {
         let url = "https://supplier.example.test/item"
         plasma.client.Stub.on(.Get, url, 200, "Kelly's umbrella")
         let .Ok(reply) = plasma.client.fetch(plasma.client.Request.get(url)) else {
@@ -70,7 +70,9 @@ The [loopback check](tests/outbound.py) disconnects a caller before headers and 
 
 ## Work with SQLite
 
-Open a file or `:memory:` with `plasma.sqlite.Database.open`. The connection has a single owner. Arrange to close it with `defer plasma.sqlite.Database.close(move db)` immediately after opening it. The database needs `std.sys.Fs` and statements use `std.sys.Clock` for SQL time, including `CURRENT_TIMESTAMP`.
+Open a file or `:memory:` with `plasma.sqlite.Database.open`. The connection has a single owner. Arrange to close it with `defer plasma.sqlite.Database.close(move db)` immediately after opening it. Opening a database requires `std.sys.Fs` and `std.sys.Random`. Statements use `std.sys.Clock` for SQL time, including `CURRENT_TIMESTAMP`.
+
+Plasma asks Blood to seed SQL `random()` and `randomblob(n)` once per connection. This includes in-memory databases, read-only files and replacements created by `wipe` or `reset`. If the random source fails or returns too few bytes, the open fails and the driver closes the handle. Provide `std.sys.Host` in a native application. For a repeatable test, use `std.sys.Random.Fixed` alongside `std.sys.MemFs` and `std.sys.Clock.Fixed` as above. Keep fixed providers in tests.
 
 Use `open_with` to pass `plasma.sqlite.Options`. The defaults are a 5,000 ms busy timeout, foreign keys off and full synchronisation. Enable foreign keys on every connection that needs them. `enable_wal()` explicitly changes a file’s journal mode. Cirrus [checks the schema first](cirrus/archive.blood).
 
@@ -133,6 +135,8 @@ The [SQLite adapter](sqlite/prepared.blood) keeps up to two parameterised plans 
 | `transaction_immediate()` | Same result with the write lock acquired before the outer callback |
 
 Each call takes one statement and positional values. Use `[]` for no parameters. Bind `.Int`, `.Real`, `.Text`, `.Blob` or `.Null`. A missing row and an SQL NULL are different. `row.get(name)` finds the first column of that name. `row.values` retains all columns in order. See [lesson five](tutorial/weather.md#explore-sydney-history) for a bound query.
+
+Rows retain their column names, text and binary data after a subsequent query or after you close the database. A complete result from `query`, `find_many` or `create_many` transfers its text and binary buffers into the rows. A prepared statement lends its current values to Plasma, which copies them before advancing. Both paths validate UTF-8. If a later column contains invalid text, the entire call fails. Use `.Blob` for arbitrary bytes.
 
 A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to roll back. A nested callback uses a savepoint so the parent can recover from a failed change. Use the callbacks for transaction control. Direct `BEGIN`, `COMMIT` and related commands are refused. The [database tests](sqlite/database_tests.blood) cover failed commits and subsequent writes.
 

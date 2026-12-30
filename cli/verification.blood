@@ -1,0 +1,138 @@
+namespace plasmac
+
+// Keep targets under Plasma's control. Blood owns matching, execution, output
+// and exit codes, including a refusal when a filter matches no tests.
+@derive(Copy)
+enum Verification { Tests, Types }
+
+fn verification(name: str) -> Option<Verification> {
+    match name {
+        "test" => .Some(.Tests),
+        "typecheck" => .Some(.Types),
+        _ => .None,
+    }
+}
+
+fn Verification.name(task: Verification) -> str {
+    if task is .Tests { "test" } else { "typecheck" }
+}
+
+fn Verification.switches(task: Verification) -> Vec<str> {
+    if task is .Types { return ["--all-errors", "--app", "--frozen", "--json", "--watch"] }
+    ["--app", "--fail-fast", "--frozen", "--json", "--list", "--release", "--watch"]
+}
+
+struct VerifyOptions {
+    flags: Set<str> = Set.new(),
+    filters: Vec<str> = [],
+}
+
+fn test_conflict(flags: Set<str>, option: str) -> bool {
+    if option == "--list" { return flags.contains("--fail-fast") || flags.contains("--release") }
+    flags.contains("--list") && (option == "--fail-fast" || option == "--release")
+}
+
+fn Verification.options(task: Verification, tokens: Vec<str>) -> Result<VerifyOptions, str> {
+    let options = VerifyOptions {}
+    let name = task.name()
+    let switches = task.switches()
+    let i = 0
+    while i < tokens.len() {
+        let word = tokens[i]
+        i += 1
+        if task is .Tests && word == "-k" {
+            if i == tokens.len() || tokens[i].trim().is_empty() || tokens[i].starts_with("-") {
+                return .Err("Use plasma test -k TEXT to match a test name.")
+            }
+            options.filters.push(tokens[i].clone())
+            i += 1
+            continue
+        }
+        let known = for flag in switches {
+            if word == flag { break true }
+        } else { false }
+        if !known { return .Err("Unknown option for plasma $name. Run plasma $name --help.") }
+        if options.flags.contains(word) { return .Err("Use $word only once with plasma $name.") }
+        if test_conflict(options.flags, word) {
+            return .Err("Use plasma test --list without --fail-fast or --release.")
+        }
+        let _ = options.flags.insert(word.clone())
+    }
+    .Ok(move options)
+}
+
+fn Verification.arguments(task: Verification, project: Project, options: VerifyOptions) -> Vec<str> {
+    let args: Vec<str> = [if task is .Tests { "test" } else { "check" }]
+    if options.flags.contains("--app") { args.push(project_folder(project)) }
+    for flag in task.switches() {
+        if flag != "--app" && flag != "--watch" && options.flags.contains(flag) { args.push(flag.clone()) }
+    }
+    for filter in options.filters {
+        args.push("-k")
+        args.push(filter.clone())
+    }
+    move args
+}
+
+fn Verification.complete(task: Verification, prefix: str, tokens: Vec<str>) -> str {
+    if task is .Tests && !tokens.is_empty() && tokens[tokens.len() - 1] == "-k" { return "mode:none\n" }
+    let .Ok(options) = task.options(tokens) else { return "mode:values\n" }
+    let flags: Vec<str> = []
+    for flag in task.switches() {
+        if !options.flags.contains(flag) && !test_conflict(options.flags, flag) { flags.push(flag.clone()) }
+    }
+    if task is .Tests { flags.push("-k") }
+    choices(prefix, flags)
+}
+
+fn Verification.watch(task: Verification, root: str, app: Project, args: Vec<str>, workspace: bool) -> Result<u8, str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Signals, std.os.Libc } {
+    let project = DevProject {
+        root: root.clone(), entry: app.entry.clone(), app: project_folder(app), workspace,
+    }
+    let watch = std.sys.Signals.open([.Int, .Term]) catch { e => return .Err("Cannot watch project sources ($e)") }
+    defer { let _ = try watch.close() }
+    let code = watch_project(project, .Verify(task, args.clone()), watch) catch {
+        e => return .Err("Source watcher failed ($e)")
+    }
+    .Ok(code)
+}
+
+// Keep Blood's stdout intact, including a JSON report for each invocation.
+// Each run owns one process group. Recheck the bytes when it finishes so
+// edits arriving during a run collapse into one follow-up for the latest save.
+fn Verification.rerun(task: Verification, project: DevProject, args: Vec<str>,
+                      watch: std.sys.SignalWatcher, next: |Vec<str>| -> SourceEvent) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Signals }
+    fails { std.sys.IoError } {
+    let name = task.name()
+    let state = SourceLoop {}
+    std.sys.Stdio.eprintln("Plasma $name · watching project sources. Press Ctrl+C to stop.")
+    loop {
+        let revision = next_revision(project, mut state, watch, next)?
+        if revision is .Stopped { return 0 }
+        let .Ready(sources) = move revision else { continue }
+        let cmd = plasma.build.compiler_command()
+        cmd.cwd = project.root.clone()
+        cmd.args = args.clone()
+        let result = run_build(cmd, watch)?
+        if result is .Unavailable { return 1 }
+        if result is .Interrupted(_) { return 0 }
+        if result is .Finished(code) {
+            // Test refusals and failed assertions have distinct exits. The
+            // checker uses 1 for both missing packages and invalid code.
+            // Probe its first failure only, never on each broken save.
+            if (task is .Tests && code == 2) || (task is .Types && state.seen.is_none() && code != 0) {
+                match await_packages(project.root, watch)? {
+                    .Stopped => return 0,
+                    .Retry => { state.seen = .None; continue },
+                    .Unrelated => (),
+                }
+            }
+            if code != 0 { report_change(state, sources) }
+            std.sys.Stdio.eprintln("Plasma $name · exit $code. Waiting for edits.")
+        }
+        state.seen = .Some(move sources)
+        state.retry = true
+    }
+}

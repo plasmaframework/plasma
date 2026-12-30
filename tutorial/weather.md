@@ -8,7 +8,7 @@ Turn a single Sydney page into a weather app for 20 cities. Explore two decades 
 
 ## Getting started
 
-Use [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), a supported compiler and linker, and the Blood edition of `plasma`. The app runs from its project directory. With a clean package cache the first compilation needs Git and access to Blood’s pinned packages. All the forecasts, observations and artwork for the lessons are included.
+Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), a supported compiler and linker, and the Blood edition of `plasma`. The app runs from its project directory. With a clean package cache the first compilation needs Git and access to Blood’s pinned packages. All the forecasts, observations and artwork for the lessons are included.
 
 Starting from the [Plasma source](https://github.com/plasmaframework/plasma), build the CLI and put `bin/` first on your path for this terminal.
 
@@ -21,7 +21,7 @@ export PATH="$PWD/bin:$PATH"
 plasma --help
 ```
 
-If you already have the compiled CLI on your path, skip that build. The help text should say **Blood 0.0.26**. Choose a working directory outside the checkout. To run the finished example straight away, use the following commands.
+If you already have the compiled CLI on your path, skip that build. The help text should say **Blood 0.0.28**. Choose a working directory outside the checkout. To run the finished example straight away, use the following commands.
 
 ```sh
 plasma new finished --weather
@@ -176,7 +176,7 @@ Try a parameterised query in `cirrus/archive_tests.blood`. Run `plasma test` and
 
 ```blood
 test "one wet day in a scratch database" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let result = db.one("SELECT ? >= 1 AS wet", [.Real(1.4)])

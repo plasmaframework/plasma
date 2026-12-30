@@ -9,9 +9,9 @@ import re
 import secrets
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 import time
 
+from fixture_cache import temporary_project
 from disposable_docker import fixture_image
 
 
@@ -321,7 +321,7 @@ def readback(sql, database):
 
 
 def main():
-    with TemporaryDirectory(prefix='plasma-postgres-') as tmp:
+    with temporary_project('plasma-postgres-') as tmp:
         directory = Path(tmp)
         (directory / '.plasma-postgres-test').touch()
         build(directory)

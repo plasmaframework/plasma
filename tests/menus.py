@@ -8,11 +8,11 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from fixture_cache import require_source, temporary_project
 from controls import ENGINES, HOST, LIBRARY, PARITY, locked, reference
 from files import script
 from server import ROOT, serve
@@ -364,12 +364,12 @@ def touch_guide(browser, origin):
 
 @contextmanager
 def serve_menus():
-    with TemporaryDirectory(prefix='plasma-menus-') as tmp:
+    with temporary_project('plasma-menus-') as tmp:
         cli = ROOT / 'bin/plasma'
         app = Path(tmp) / 'app'
         subprocess.run([cli, 'new', 'app'], cwd=tmp, check=True, timeout=90)
         for filename in ('runtime/menus.blood', 'runtime/menus_tests.blood'):
-            assert (app / filename).read_bytes() == (ROOT / filename).read_bytes()
+            require_source(app, filename)
         shutil.copyfile(ROOT / 'tests/menus.blood.in', app / 'app/main.blood')
         subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=app, check=True, timeout=180)
         subprocess.run([cli, 'build'], cwd=app, check=True, timeout=600)

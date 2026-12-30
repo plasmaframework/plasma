@@ -56,6 +56,42 @@ priv fn hot_path(owner: str, url: str) -> str {
     "/$joined"
 }
 
+// Match the browser's filename, but keep insertion offsets in the original
+// source. Escapes can only contribute unreserved ASCII. All URL delimiters
+// must be literal, including the query and fragment separators.
+priv fn hot_literal_path(owner: str, url: str, query: u64) -> str {
+    let name = url[0..query]
+    if !url.contains("\\") { return hot_path(owner, name) }
+    if url[query..].contains("\\") { return "" }
+    let raw: [u8] = name
+    let decoded = ""
+    let start = 0u64
+    while start < raw.len() {
+        let slash = std.text.find_byte_in(name, start, raw.len(), '\\')
+        decoded.push(name[start..slash])
+        if slash == raw.len() { break }
+        if slash + 2 >= raw.len() { return "" }
+        let kind = raw[slash + 1]
+        if kind != 'x' && kind != 'u' { return "" }
+        let braces = kind == 'u' && raw[slash + 2] == '{'
+        let digits = slash + (if braces { 3 } else { 2 })
+        let end = if braces { std.text.find_byte_in(name, digits, raw.len(), '}') }
+            else if kind == 'x' { digits + 2 } else { digits + 4 }
+        if end == digits || end > raw.len() || (braces && end == raw.len()) { return "" }
+        let value = 0u32
+        for i in digits..end {
+            let half = std.enc.hex_nibble(raw[i]) ?? { return "" }
+            value = value * 16 + half.to_u32()
+            if value > 127 { return "" }
+        }
+        let c = value.to_u8()
+        if c == '$' || !(identifier_tail(c) || c == '-' || c == '.' || c == '~') { return "" }
+        decoded.push_char(std.text.Char(value))
+        start = if braces { end + 1 } else { end }
+    }
+    hot_path(owner, decoded)
+}
+
 // Skip comments even between declaration tokens. The browser remains the
 // syntax checker, including for an incomplete module during a save.
 priv fn hot_space(raw: [u8], start: u64) -> u64 {
@@ -95,6 +131,7 @@ priv fn hot_end(raw: [u8], start: u64) -> u64 {
         let c = raw[i]
         if c == '\\' { i += 2; continue }
         if c == delimiter && !inside { return i }
+        if delimiter == '`' && c == '$' && i + 1 < raw.len() && raw[i + 1] == '{' { return raw.len() }
         if c == '\n' || c == '\r' { return raw.len() }
         if delimiter == '/' {
             if c == '[' { inside = true }
@@ -114,10 +151,22 @@ priv fn hot_specifier(source: str, start: u64, import_word: bool, top: bool) -> 
     if i == n { return n }
     if import_word && raw[i] == '(' {
         i = hot_space(raw, i + 1)
-        if i == n || !hot_quote(raw[i]) { return n }
+        // Compilers can preserve parentheses and no-substitution templates.
+        // A comma is an options separator only outside every grouping pair.
+        let groups = 0u64
+        while i < n && raw[i] == '(' {
+            groups += 1
+            i = hot_space(raw, i + 1)
+        }
+        if i == n || (!hot_quote(raw[i]) && raw[i] != '`') { return n }
         let end = hot_end(raw, i)
         if end == n { return n }
         let after = hot_space(raw, end + 1)
+        while groups > 0 {
+            if after == n || raw[after] != ')' { return n }
+            after = hot_space(raw, after + 1)
+            groups -= 1
+        }
         if after < n && (raw[after] == ')' || raw[after] == ',') { return i }
         return n
     }
@@ -191,8 +240,8 @@ priv fn hot_imports(source: str, owner: str, paths: Set<str>) -> Vec<HotImport> 
                         let url = source[quote + 1..close]
                         let fragment = url.find("#") ?? url.len()
                         let query = url[0..fragment].find("?") ?? fragment
-                        let path = hot_path(owner, url[0..query])
-                        if !url.contains("\\") && paths.contains(path) {
+                        let path = hot_literal_path(owner, url, query)
+                        if !path.is_empty() && paths.contains(path) {
                             if edges.len() == 4096 { return [] }
                             edges.push(HotImport {
                                 path: move path, at: quote + 1 + fragment,

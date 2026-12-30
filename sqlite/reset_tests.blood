@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "migration reset replaces memory state and calls the seed after the journal commits" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE old(id INT)", []))?
@@ -22,7 +22,7 @@ test "migration reset replaces memory state and calls the seed after the journal
 }
 
 test "migration reset refuses a transaction and a non-file companion" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open_with("work.db", Options { foreign_keys: true }))?
         defer Database.close(move db)
         let old = first_migration()
@@ -46,7 +46,7 @@ test "migration reset refuses a transaction and a non-file companion" {
 }
 
 test "migration reset refuses read-only and newly occupied paths" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         {
             let db = expect(Database.open("existing.db"))?
             defer Database.close(move db)
@@ -65,7 +65,7 @@ test "migration reset refuses read-only and newly occupied paths" {
 }
 
 test "migration descriptor overrides the up directive for both directions" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let item = first_migration()
         item.up = "-- data-table/transaction: none\n${item.up}"
         item.down = .Some("-- data-table/transaction: none\nDROP TABLE notes; SELECT * FROM missing")

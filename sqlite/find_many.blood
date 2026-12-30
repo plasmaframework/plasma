@@ -107,5 +107,6 @@ pub fn Database.find_many(mut db: Database, table: TableInfo, options: FindMany,
     sql.push(" LIMIT ? OFFSET ?")
     params.push(.Int(options.limit.to_i64()))
     params.push(.Int(options.offset.to_i64()))
-    db.query(sql, params)
+    let _ = statement(mut db, sql)?
+    query_checked(mut db, sql, params, .OrderedPage)
 }

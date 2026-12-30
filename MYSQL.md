@@ -1,6 +1,6 @@
 # MySQL in Blood
 
-[The optional MySQL workspace](adapters/mysql/workspace.blood) targets Blood 0.0.26. It has its own [lockfile](adapters/mysql/package.lock). The default Plasma runtime, SQLite applications and generated starter have no Connector/C dependency. This developer alpha is for disposable development databases.
+[The optional MySQL workspace](adapters/mysql/workspace.blood) targets Blood 0.0.28. It has its own [lockfile](adapters/mysql/package.lock). The default Plasma runtime, SQLite applications and generated starter have no Connector/C dependency. This developer alpha is for disposable development databases.
 
 ## Try the notebook
 

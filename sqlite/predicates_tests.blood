@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "ordered predicates preserve values, aliases, counts and transaction snapshots" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let create = "CREATE TABLE \"day.log\"(id INTEGER PRIMARY KEY, team TEXT COLLATE NOCASE, \"due.day\" INT, \"label\"\"raw\" TEXT)"
@@ -41,7 +41,7 @@ test "ordered predicates preserve values, aliases, counts and transaction snapsh
 }
 
 test "membership and comparisons keep SQLite's null and empty set semantics" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE item(id INTEGER, score REAL, note TEXT)", []))?
@@ -66,7 +66,7 @@ test "membership and comparisons keep SQLite's null and empty set semantics" {
 }
 
 test "predicate limits apply to the complete input including repeated columns" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE labels(id INTEGER PRIMARY KEY, ref INT)", []))?
@@ -95,7 +95,7 @@ test "predicate limits apply to the complete input including repeated columns" {
 }
 
 test "a cached catalogue cannot turn a removed predicate column into a string" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE messages(id INTEGER, label TEXT)", []))?
@@ -116,7 +116,7 @@ test "a cached catalogue cannot turn a removed predicate column into a string" {
 }
 
 test "wide equality and operator filters stay within SQLite's expression depth" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let schema = "CREATE TABLE wide(id INTEGER PRIMARY KEY, owner INTEGER"

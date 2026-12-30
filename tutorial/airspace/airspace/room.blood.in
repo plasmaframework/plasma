@@ -138,7 +138,7 @@ priv fn initialise_room(mut db: plasma.sqlite.Database) -> Result<(), str> needs
     .Ok(())
 }
 
-pub fn open_room(path: str) -> Result<std.sync.Mutex<plasma.sqlite.Database>, str> needs { std.sys.Clock, std.sys.Fs } {
+pub fn open_room(path: str) -> Result<std.sync.Mutex<plasma.sqlite.Database>, str> needs { std.sys.Clock, std.sys.Fs, std.sys.Random } {
     let db = plasma.sqlite.Database.open(path)?
     let result = db.transaction_immediate() { mut tx => initialise_room(mut tx) }
     if result is .Err(message) {

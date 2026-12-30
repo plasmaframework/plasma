@@ -86,7 +86,8 @@ export function openAssetHost(config,watch){
     subscriptions.set(file,after)
     if(add.length||remove.length)watch({add,remove})
   }
-  const requests=new Set()
+  const requests=new Map()
+  const settled=()=>{}
   let done=false
 
   async function convert(file,chain,version,read){
@@ -365,15 +366,27 @@ export function openAssetHost(config,watch){
       if(done)throw closed()
       if(context.getStore()===requests)throw Error('Cannot re-enter the asset server from its callbacks')
       if(Buffer.byteLength(JSON.stringify(command))>4<<20)throw RangeError('Asset control frame exceeds the size limit')
+      // A transform can create a file. Wait for earlier work only, without
+      // retaining response bodies or passing a failed read on to the listing.
+      const listing=command.op==='list'
+      if(listing&&requests.size){
+        const earlier=[]
+        for(const work of requests.values())if(work)earlier.push(work.then(settled,settled))
+        if(earlier.length)await Promise.all(earlier)
+        if(done)throw closed()
+      }
       let reject
       const stop=new Promise((_,fail)=>{reject=fail})
-      requests.add(reject)
-      try{return await Promise.race([stop,context.run(requests,()=>execute(command))])}
-      finally{requests.delete(reject)}
+      requests.set(reject,null)
+      try{
+        const work=Promise.race([stop,context.run(requests,()=>execute(command))])
+        if(!listing)requests.set(reject,work)
+        return await work
+      }finally{requests.delete(reject)}
     },
     close(){
       done=true
-      for(const fail of requests)fail(closed())
+      for(const fail of requests.keys())fail(closed())
       watched.clear()
       subscriptions.clear()
       counts.clear()

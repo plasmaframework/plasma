@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "revisions return the winner on conflicts without committing stale changes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_revisions())?
@@ -30,7 +30,7 @@ test "revisions return the winner on conflicts without committing stale changes"
 }
 
 test "document info follows only the current committed head in its own collection" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_revisions())?
@@ -57,7 +57,7 @@ test "document info follows only the current committed head in its own collectio
 }
 
 test "revisions list only the requested collection and advance a stable id cursor" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_revisions())?
@@ -86,7 +86,7 @@ test "revisions list only the requested collection and advance a stable id curso
 }
 
 test "revisions retain thirty snapshots by default and restore content as a new revision" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_revisions())?
@@ -113,7 +113,7 @@ test "revisions retain thirty snapshots by default and restore content as a new 
 }
 
 test "revisions restore the head and pruned history when a surrounding write rolls back" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_revisions())?
@@ -138,7 +138,7 @@ test "revisions restore the head and pruned history when a surrounding write rol
 }
 
 test "revisions reject invalid inputs and bound text by UTF-8 byte length" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_revisions())?
@@ -180,7 +180,7 @@ test "revisions reject invalid inputs and bound text by UTF-8 byte length" {
 }
 
 test "revisions reopen with their current and historical contents" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let _ = {
             let db = expect(Database.open("/workspace"))?
             defer Database.close(move db)
@@ -202,7 +202,7 @@ test "revisions reopen with their current and historical contents" {
 }
 
 test "revisions leave an incomplete or conflicting schema untouched" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         for path in ["/partial", "/bad"] {
             let db = expect(Database.open(path))?
             defer Database.close(move db)
@@ -221,7 +221,7 @@ test "revisions leave an incomplete or conflicting schema untouched" {
 }
 
 test "revisions discard the provisional snapshot when the head update fails" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_revisions())?
@@ -241,7 +241,7 @@ test "revisions discard the provisional snapshot when the head update fails" {
 }
 
 test "revisions preserve whitespace and exact number lexemes and stop at a safe revision" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_revisions())?

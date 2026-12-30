@@ -49,6 +49,26 @@ def same(project, name, source):
     assert (project / name).read_bytes() == source.read_bytes(), (project.name, name, source)
 
 
+def expected_workspace(members):
+    source_workspace = (ROOT / 'workspace.blood').read_bytes().decode()
+    source_workspace, skipped = re.subn(r'^ +Grant \{ via: \["watch", "walk"\].*\n', '', source_workspace, flags=re.M)
+    assert skipped == 1 and 'allow_ffi' not in source_workspace
+    workspace = re.sub(r'members: \[.*?\]', 'members: ' + json.dumps(members), source_workspace)
+    return workspace.encode()
+
+
+def expected_lock(members):
+    lock = (ROOT / 'package.lock').read_bytes().decode()
+    for package, dependency in (('sqlite', 'bsqlite'), ('s3', 'xml'),
+                                ('cli', 'watch'), ('cli', 'walk'), ('cli', 'git.config')):
+        if package not in members:
+            pin = r'    LockedDep \{\n      name: "' + re.escape(dependency) + r'"\n.*?\n    \}\n'
+            lock, n = re.subn(pin, '', lock, flags=re.DOTALL)
+            assert n == 1
+    assert 'allow_ffi' not in lock
+    return lock.encode()
+
+
 def common(project, version, members):
     assert (project / 'PLASMA_VERSION').read_text() == version + '\n'
     assert not (project / 'LICENSE').exists()
@@ -63,17 +83,9 @@ def common(project, version, members):
             assert inventory(project / path) == inventory(ROOT / path) != {}, path
         else:
             assert not (project / path).exists(), path
-    source_workspace = (ROOT / 'workspace.blood').read_text()
-    workspace = re.sub(r'members: \[.*?\]', 'members: ' + json.dumps(members), source_workspace)
-    assert (project / 'workspace.blood').read_text() == workspace, project.name
+    assert (project / 'workspace.blood').read_bytes() == expected_workspace(members), project.name
     assert sorted(p.parent.name for p in project.glob('*/package.blood')) == sorted(members)
-    lock = (ROOT / 'package.lock').read_text()
-    for package, dependency in (('sqlite', 'bsqlite'), ('s3', 'xml')):
-        if package not in members:
-            pin = r'    LockedDep \{\n      name: "' + dependency + r'"\n.*?\n    \}\n'
-            lock, n = re.subn(pin, '', lock, flags=re.DOTALL)
-            assert n == 1
-    assert (project / 'package.lock').read_text() == lock
+    assert (project / 'package.lock').read_bytes() == expected_lock(members)
     entry = (project / members[-1] / 'package.blood').read_text()
     assert ('"plasma.s3"' in entry) == ('s3' in members)
 
@@ -124,6 +136,7 @@ def folio(project, guides):
     manifest = (project / 'app/package.blood').read_text()
     assert '"plasma.sqlite"' in manifest and '"plasma.client"' not in manifest
     assert 'Dep { name: "http", source: .Blood,' in manifest
+    assert 'Dep { name: "tls", source: .Blood, caps: [.Fs] }' in manifest
     catalogue = (project / 'app/assets.blood').read_text()
     paths = re.findall(r'"([^"]+)"', catalogue)
     public = inventory(project / 'public')

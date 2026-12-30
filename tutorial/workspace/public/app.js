@@ -466,7 +466,7 @@ class Workspace {
     this.events = null
   }
   connect() {
-    if (this.switched) return
+    if (this.switched || this.departure || this.background.signal.aborted) return
     this.disconnect()
     const stream = events()
     this.events = stream
@@ -959,7 +959,31 @@ class Workspace {
       const path = pageId(pathOf(location)) || this.index.home?.id || ''
       return this.go(path, { pop: true })
     }))
+    // A replacement document may take time to arrive. WebKit can refuse
+    // new reads after beforeunload, well before pagehide. Pause just the
+    // event stream and its scheduled reads. The editor still owns writes.
+    const resume = () => {
+      const attempt = this.departure
+      if (!attempt) return
+      // WebKit keeps timers running while it waits for the next document,
+      // but it suspends rendering. Reconnect only if this page paints again.
+      requestAnimationFrame(() => {
+        if (this.departure !== attempt) return
+        clearTimeout(attempt)
+        this.departure = null
+        if (this.space) this.connect()
+      })
+    }
+    window.navigation?.addEventListener('navigateerror', resume)
+    window.addEventListener('pointerdown', resume, true)
+    window.addEventListener('keydown', resume, true)
     window.addEventListener('beforeunload', event => {
+      this.disconnect()
+      this.repeat = false
+      clearTimeout(this.departure)
+      // A dismissed prompt or a 204 can leave this document active without
+      // a pageshow or navigateerror. Recover even in an untouched tab.
+      this.departure = setTimeout(resume, 5000)
       if (this.session && this.session.status !== 'saved') {
         event.preventDefault()
         event.returnValue = true
@@ -977,6 +1001,8 @@ class Workspace {
     window.addEventListener('online', () => { if (this.space) this.connect() })
     if (networked) window.addEventListener('offline', () => this.connection(false))
     window.addEventListener('pagehide', () => {
+      clearTimeout(this.departure)
+      this.departure = null
       this.disconnect()
       this.background.abort()
       this.syncing = null

@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "filtered writes refuse empty conditions, tautologies, missing columns and empty edits" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE tasks(id INTEGER PRIMARY KEY, state TEXT)", []))?
@@ -39,7 +39,7 @@ test "filtered writes refuse empty conditions, tautologies, missing columns and 
 }
 
 test "filtered writes keep earlier work on a refused count and restore the outer transaction on cancellation" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE posts(id INTEGER PRIMARY KEY, state TEXT)", []))?
@@ -71,7 +71,7 @@ test "filtered writes keep earlier work on a refused count and restore the outer
 }
 
 test "filtered writes recheck the main table and never follow a stale primary key" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE task(id INTEGER PRIMARY KEY, label)", []))?
@@ -96,7 +96,7 @@ test "filtered writes recheck the main table and never follow a stale primary ke
 }
 
 test "paged writes retain distinct key spellings and never match a null key" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let sql = "CREATE TABLE cards(code TEXT COLLATE NOCASE, rank INT, PRIMARY KEY(code COLLATE BINARY))"
@@ -114,7 +114,7 @@ test "paged writes retain distinct key spellings and never match a null key" {
 }
 
 test "the entire selected key fits or the paged write fails without changing any rows" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE pairs(x INT, y INT, flag INT, PRIMARY KEY(y,x)) WITHOUT ROWID", []))?
@@ -140,7 +140,7 @@ test "the entire selected key fits or the paged write fails without changing any
 }
 
 test "write predicates retain the read operand budget and reject invalid fields even for zero rows" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE labels(id INTEGER PRIMARY KEY, title TEXT)", []))?
@@ -158,5 +158,30 @@ test "write predicates retain the read operand budget and reject invalid fields 
         scope.order_by = [("id", .Asc)]
         assert db.update_many(t, [("title", .Text("ok")), ("bad", .Int(1))], scope).is_err()
         assert expect(db.count(t, [("title", .Text("do not edit"))]))? == 1
+    }
+}
+
+test "paged writes retain each composite text and blob key and reject a late null" {
+    provide { TestStorage } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let sql = "CREATE TABLE jobs(rank INTEGER, label TEXT, key_bytes BLOB, done INTEGER DEFAULT 0, PRIMARY KEY(label, key_bytes))"
+        let _ = expect(db.execute(sql, []))?
+        let text = std.text.repeat("🧡", 1024)
+        let seed = "INSERT INTO jobs(rank,label,key_bytes) VALUES (0,?,x'00'),(1,?,x'00FF'),(2,?,x''),(3,?,NULL)"
+        let _ = expect(db.execute(seed, [.Text(text.clone()), .Text(text.clone()), .Text(text.clone()), .Text(text.clone())]))?
+        let info = expect(db.inspect_table("jobs"))?.get()?
+        let scope = WriteScope { filter: [("label", .Text(text.clone()))], order_by: [("rank", .Asc)], limit: .Some(3), offset: 1 }
+        assert db.update_many(info, [("done", .Int(1))], scope) is .Err("Cannot write with a null key")
+        assert db.delete_many(info, scope) is .Err("Cannot write with a null key")
+        assert expect(db.count(info, [("done", .Int(0))]))? == 4 && !db.is_in_transaction()
+        scope.limit = .Some(2)
+        assert expect(db.update_many(info, [("done", .Int(1))], scope))? == 2
+        let saved = expect(db.query("SELECT rank FROM jobs WHERE done = 1 ORDER BY rank", []))?
+        assert saved.len() == 2 && saved[0].values[0] is .Int(1) && saved[1].values[0] is .Int(2)
+        assert expect(db.delete_many(info, scope))? == 2
+        let kept = expect(db.query("SELECT rank FROM jobs ORDER BY rank", []))?
+        assert kept.len() == 2 && kept[0].values[0] is .Int(0) && kept[1].values[0] is .Int(3)
+        assert scope.filter[0].1.as_str() == .Some(text) && !db.is_in_transaction()
     }
 }

@@ -7,7 +7,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
+
+from fixture_cache import require_source, temporary_project
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/plasma'
@@ -145,7 +146,7 @@ def build(folder):
     subprocess.run([CLI, 'new', 'catalogue', '--sqlite'], cwd=folder, check=True)
     app = folder / 'catalogue'
     for source in (ROOT / 'sqlite').glob('*.blood'):
-        assert (app / 'sqlite' / source.name).read_bytes() == source.read_bytes()
+        require_source(app, source.relative_to(ROOT))
     lock = (app / 'package.lock').read_bytes()
     examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'SCHEMA.md').read_text(), re.DOTALL)
     assert len(examples) == 1
@@ -160,6 +161,6 @@ def build(folder):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O')
-    with TemporaryDirectory(prefix='plasma-schema-') as tmp:
+    with temporary_project('plasma-schema-') as tmp:
         root = Path(tmp).resolve()
         compare(root, build(root))

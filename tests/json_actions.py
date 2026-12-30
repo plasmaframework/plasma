@@ -5,9 +5,9 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from typed_values import same_json
 from server import ROOT, serve
 
@@ -118,7 +118,7 @@ def check(app, binary):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Enable assertions for the JSON comparisons')
-    with TemporaryDirectory(prefix='plasma-json-') as folder:
+    with temporary_project('plasma-json-') as folder:
         app = Path(folder).resolve() / 'notes'
         subprocess.run([CLI, 'new', app.name], cwd=app.parent, check=True)
         shutil.copyfile(ROOT / 'tests/json_actions.blood.in', app / 'app/main.blood')

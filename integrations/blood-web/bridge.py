@@ -54,7 +54,7 @@ def initialise(args):
                     shutil.copyfile(source, root / folder / source.name)
         members = ', '.join(f'"{name}"' for name in PACKAGES)
         (root / 'workspace.blood').write_text(
-            'Workspace {\n    members: [' + members + ']\n    toolchain: "0.0.26"\n}\n')
+            'Workspace {\n    members: [' + members + ']\n    toolchain: "0.0.28"\n}\n')
         (root / 'BLOOD-WEB').write_text(REVISION + '\n')
         (root / '.gitignore').write_text('.blood/\ntarget/\ndist/\nworker/handler.wasm\nworker/.cloudflare/\nnode_modules/\n')
         root.rename(args.workspace)

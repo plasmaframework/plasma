@@ -15,7 +15,7 @@ priv fn second_migration() -> Migration {
 }
 
 test "migration status and dry run do not create the journal or run SQL" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let list = [second_migration(), first_migration()]
@@ -38,7 +38,7 @@ test "migration status and dry run do not create the journal or run SQL" {
 }
 
 test "migration directives require a complete keyword and preserve the transaction boundary" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         for prefix in ["-- data-table/transaction: NoNe\r\n",
@@ -55,7 +55,7 @@ test "migration directives require a complete keyword and preserve the transacti
 }
 
 test "migration batches survive a WAL reopen with drift and missing scripts visible" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let list = [second_migration(), first_migration()]
         let _ = {
             let db = expect(Database.open("/migrations"))?
@@ -90,7 +90,7 @@ test "migration batches survive a WAL reopen with drift and missing scripts visi
 }
 
 test "migration script failure rolls back only its own schema and rows" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let failure = Migration { id: "03", name: "duplicate",
@@ -109,7 +109,7 @@ test "migration script failure rolls back only its own schema and rows" {
 }
 
 test "migration cannot take over transaction control or change connection durability" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let nested: Result<(), str> = db.transaction() { mut tx =>
@@ -134,7 +134,7 @@ test "migration cannot take over transaction control or change connection durabi
 }
 
 test "migration trigger bodies, comments and blank statements retain statement boundaries" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let seed = Migration { id: "02", name: "logs", up: """
@@ -154,7 +154,7 @@ test "migration trigger bodies, comments and blank statements retain statement b
 }
 
 test "migration failed commit and damaged journal readback leave the schema intact" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open_with(":memory:", Options { foreign_keys: true }))?
         defer Database.close(move db)
         let child = Migration { id: "02", name: "references", up: """

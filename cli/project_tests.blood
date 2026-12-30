@@ -22,6 +22,25 @@ test "the portable compiler, workspaces and their package tags agree" {
     }
 }
 
+test "the native watcher and its grant stay out of applications" {
+    provide { std.sys.SystemFs } {
+        let .Ok(native) = scoped_workspace(true) else { assert false; return }
+        let .Ok(app) = scoped_workspace(false) else { assert false; return }
+        assert native.contains("members: [\".\", \"tools/build\"]") && !native.contains("\"http\"")
+        assert native.contains("allow_ffi: true") && native.contains("\"watch\", \"walk\"")
+        assert app.contains("\"http\", \"tls.io\"") && !app.contains("allow_ffi")
+        assert !app.contains("\"http\", \"tls\"")
+        let .Ok(pins) = scoped_lock(true) else { assert false; return }
+        let .Ok(deps) = scoped_lock(false) else { assert false; return }
+        for name in ["git.config", "walk", "watch"] {
+            assert pins.contains("name: \"$name\"") && !deps.contains("name: \"$name\"")
+        }
+        for name in ["brotli", "bsqlite", "html", "http", "schedule", "tls", "tls.io", "xml"] {
+            assert !pins.contains("name: \"$name\"") && deps.contains("name: \"$name\"")
+        }
+    }
+}
+
 test "new requires a recognised starter and a complete lesson number" {
     assert new_starter(["new", "example"]) == .Ok(starter(0))
     assert new_starter(["new", "example", "--weather"]) == .Ok(starter(7))
@@ -239,6 +258,57 @@ test "route inspection rejects incompatible flags before entering a project" {
     assert inspect_flags(["doctor", "--strict", "--no-strict"]).is_err()
     assert inspect_flags(["doctor", "--fix", "--strict", "--json"]).is_ok()
     assert inspect_flags(["routes", "--fix"]).is_err()
+    assert inspect_flags(["doctor", "--compiler", "--json", "--strict"]).is_ok()
+    assert inspect_flags(["routes", "--compiler"]).is_err()
     assert inspect_flags(["doctor", "--run"]).is_err()
     assert inspect_flags(["routes", "--"]).is_err()
+}
+
+test "every command offered by help completion has usage and an example" {
+    let topics = complete_words("", ["help"])
+    assert topics.starts_with("mode:values\n")
+    for word in topics.split_views("\n") {
+        if word == "mode:values" || word.is_empty() { continue }
+        let .Ok(text) = command_help(word) else { assert false; return }
+        assert text.contains("plasma $word")
+    }
+    assert help_request(["unknown", "--help"]) is .Err(_)
+    assert help_request(["completion", "--", "1", "plasma", "--help"]) == .Ok(.None)
+    assert help_request(["new", "help"]) == .Ok(.None)
+}
+
+test "test scope adds only the recognised app target and preserves filter words" {
+    let task: Verification = .Tests
+    let .Ok(all) = task.options([]) else { assert false; return }
+    assert task.arguments(project(0), all) == ["test"]
+    let .Ok(local) = task.options(["-k", "read & write", "--app", "-k", "one more", "--frozen", "--json", "--release", "--fail-fast"]) else { assert false; return }
+    assert task.arguments(airspace_project(8), local) == [
+        "test", "airspace", "--fail-fast", "--frozen", "--json", "--release",
+        "-k", "read & write", "-k", "one more",
+    ]
+    let .Ok(follow) = task.options(["--watch", "--app", "-k", "ferry", "--frozen"]) else { assert false; return }
+    assert follow.flags.contains("--watch")
+    assert task.arguments(project(0), follow) == ["test", "app", "--frozen", "-k", "ferry"]
+    assert task.complete("--w", []) == "mode:values\n--watch\n"
+    assert task.complete("--w", ["--watch"]) == "mode:values\n"
+    for flag in ["--release", "--fail-fast"] {
+        assert task.options([flag.clone(), "--list"]).is_err()
+        assert task.options(["--list", flag.clone()]).is_err()
+    }
+    for flag in task.switches() { assert task.options([flag.clone(), flag.clone()]).is_err() }
+    for word in ["--update", "--db", "--", "app", "-k"] { assert task.options([word.clone()]).is_err() }
+    for word in ["", "   ", "-k", "--app"] { assert task.options(["-k", word.clone()]).is_err() }
+}
+
+test "typecheck selects the app without forwarding test or watcher options" {
+    let task: Verification = .Types
+    let .Ok(full) = task.options([]) else { assert false; return }
+    assert task.arguments(project(0), full) == ["check"]
+    let .Ok(scoped) = task.options(["--json", "--watch", "--app", "--frozen", "--all-errors"]) else { assert false; return }
+    assert task.arguments(project(7), scoped) == ["check", "cirrus", "--all-errors", "--frozen", "--json"]
+    assert task.arguments(airspace_project(8), scoped)[1] == "airspace"
+    assert task.complete("--a", []) == "mode:values\n--all-errors\n--app\n"
+    assert task.complete("--", ["-k"]) == "mode:values\n"
+    for flag in task.switches() { assert task.options([flag.clone(), flag.clone()]).is_err() }
+    for flag in ["--db", "--list", "-k", "--fail-fast", "app", "--release"] { assert task.options([flag.clone()]).is_err() }
 }

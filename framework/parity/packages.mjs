@@ -63,31 +63,21 @@ try {
   const rows = (await db.exec('SELECT id, name FROM items ORDER BY id')).rows
   const orders = (await db.exec('SELECT id FROM purchases')).rows
   const blob = new Uint8Array([0, 255, 39])
-  const [typed] = (await db.exec(sql`SELECT ${blob} AS data, ${-3.75} AS price, ${null} AS empty`))
-    .rows
+  const [typed] = (await db.exec(sql`SELECT ${blob} AS data, ${-3.75} AS price, ${null} AS empty`)).rows
+  // Check the SQLite types and lengths. The actual values vary between calls.
+  const [sample] = (await db.exec(sql`SELECT typeof(random()) AS kind, length(randomblob(${17})) AS bytes,
+    length(randomblob(0)) AS minimum`)).rows
+  assert.deepEqual(sample, { kind: 'integer', bytes: 17, minimum: 1 })
   const [clock] = (await db.exec('SELECT CURRENT_TIMESTAMP AS stamp')).rows
   assert.deepEqual(rows, [item, { id: 3, name: 'last' }])
-  assert.deepEqual(orders, [{ id: 3 }])
-  assert.deepEqual(typed, { data: blob, price: -3.75, empty: null })
-  console.log(
-    JSON.stringify({
-      status: response.status,
-      ok: response.ok,
-      missing: missing.status,
-      missingOk: missing.ok,
-      content: request.headers.get('content-type'),
-      group: request.headers.get('x-group'),
-      foreign_keys,
-      timeout,
-      report,
-      rows,
-      purchase: orders[0].id,
-      data: [...typed.data],
-      price: typed.price,
-      isNull: typed.empty === null,
-      stamp: clock.stamp,
-    }),
-  )
+  assert.deepEqual(orders, [{id: 3}])
+  assert.deepEqual(typed, {data: blob, price: -3.75, empty: null})
+  console.log(JSON.stringify({
+    status: response.status, ok: response.ok, missing: missing.status, missingOk: missing.ok,
+    content: request.headers.get('content-type'), group: request.headers.get('x-group'),
+    foreign_keys, timeout, report, rows, purchase: orders[0].id, data: [...typed.data],
+    price: typed.price, isNull: typed.empty === null, stamp: clock.stamp, sample,
+  }))
 } finally {
   await db.close()
 }

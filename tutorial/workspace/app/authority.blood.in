@@ -39,7 +39,7 @@ priv layer ServiceRoots(path: str): std.sys.TlsRoots needs { std.sys.Fs } {
 priv fn deliver(request: http.ClientRequest, local: bool) -> Result<http.ClientResponse, str>
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let config = http.ClientFetchConfig { allow_http: local, allow_private_ips: true }
-    provide { http.DnsLookup, http.ClientFetch(config) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(config) } {
         let reply = http.Client.execute(request) catch { _ => return .Err("Private service unavailable.") }
         .Ok(move reply)
     }
@@ -111,7 +111,7 @@ priv fn authority_keys(path: str) -> Result<Map<str, str>, str> needs { std.sys.
 // No grants, session data or shared mutation commands are exposed here.
 priv fn decide(registry: Revocations, roles: str, keys: str, counters: std.sync.Mutex<str>, limited: bool,
                req: plasma.Request)
-    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let .Ok(query) = req.read_json<Lookup>(512) else { return .Ok(plasma.error(400, "Invalid request.")) }
     if req.original_method() != "POST" || !page_key(query.workspace) || !service_key(query.nonce) ||
         (!query.account.is_empty() && !page_key(query.account)) { return .Ok(plasma.error(400, "Invalid request.")) }
@@ -139,7 +139,7 @@ priv fn decide(registry: Revocations, roles: str, keys: str, counters: std.sync.
 }
 
 priv layer Authority(move registry: Revocations, roles: str, keys: str, move counters: std.sync.Mutex<str>, limited: bool)
-    : plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock } {
+    : plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     defer drop_counters(move counters)
 
     fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
@@ -157,7 +157,7 @@ priv fn drop_counters(move counters: std.sync.Mutex<str>) {
 }
 
 fn serve_authority() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock,
-    std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } {
+    std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.sys.Random } {
     let options = plasma.ServerOptions.from_env()?
     if options.host != "127.0.0.1" { return .Err("The authority must listen on 127.0.0.1.") }
     let path = register_path(std.sys.Env.var("FOLIO_REVOCATIONS_DB") ?? "")?
@@ -189,7 +189,7 @@ fn serve_authority() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys
 // Optional admission counters have their own private file. A workspace
 // requests a slot before checking a local secret. It cannot clear slots
 // for another workspace by reporting a success.
-fn init_limits() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+fn init_limits() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let path = register_path(std.sys.Env.var("FOLIO_REVOCATIONS_DB") ?? "")?
     let db = plasma.sqlite.Database.open_read_only(path)?
     defer plasma.sqlite.Database.close(move db)
@@ -218,7 +218,7 @@ priv fn verify_limits(mut db: plasma.sqlite.Database, group: str) -> Result<(), 
 }
 
 priv fn reserve_attempt(path: str, group: str, query: Lookup)
-    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if register_path(path)? != path { return .Err("Authority counters moved.") }
     let db = plasma.sqlite.Database.open_with(path, plasma.sqlite.Options { busy_timeout_ms: 250 })?
     defer plasma.sqlite.Database.close(move db)

@@ -238,3 +238,8 @@ def admission(app, folder):
     with authority(app, registry, roles, keys) as origin:
         coast.refuse(FOLIO_AUTHORITY=origin)
     print('Private Folio • shared admission race, separate code allowance, expiry, outage and restart passed.')
+
+
+if __name__ == '__main__':
+    from workspace_access import main
+    main('authority')

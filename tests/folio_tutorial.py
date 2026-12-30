@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from playwright.sync_api import expect, sync_playwright
 
+from fixture_cache import temporary_project
 from server import ROOT, serve
 from workspace import BROWSERS, instance
 from workspace_store import read, save
@@ -217,7 +218,7 @@ def main():
     parser.add_argument('--engine', choices=BROWSERS, action='append')
     opts = parser.parse_args()
     cli = opts.cli.resolve(strict=True)
-    with TemporaryDirectory(prefix='folio-tutorial-') as tmp:
+    with temporary_project('folio-tutorial-') as tmp:
         app = Path(tmp) / 'folio'
         subprocess.run([cli, 'new', 'folio', '--workspace'], cwd=tmp, env={'PATH': ''}, check=True)
         sample = apply_lessons(app)

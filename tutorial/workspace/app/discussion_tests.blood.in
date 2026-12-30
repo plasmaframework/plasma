@@ -35,7 +35,7 @@ priv fn discussion_new(body: str, parent: str = "") -> str {
 }
 
 test "discussion orders replies after roots and rejects stale resolutions" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
         defer plasma.sqlite.Database.close(move db)
         discussion_ok(setup_extras(mut db))?
@@ -77,7 +77,7 @@ test "discussion orders replies after roots and rejects stale resolutions" {
 }
 
 test "discussion isolates pages and validates input before writing anything" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
         defer plasma.sqlite.Database.close(move db)
         discussion_ok(setup_extras(mut db))?
@@ -109,7 +109,7 @@ test "discussion isolates pages and validates input before writing anything" {
 }
 
 test "discussion respects the page bound and an outer rollback, then reopens" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let _ = {
             let db = discussion_ok(plasma.sqlite.Database.open("/shared"))?
             defer plasma.sqlite.Database.close(move db)
@@ -142,7 +142,7 @@ test "discussion respects the page bound and an outer rollback, then reopens" {
 }
 
 test "Folio cancellation checks apply before the writer, after the lock and before commit" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
         defer plasma.sqlite.Database.close(move db)
         let _ = discussion_ok(db.execute("CREATE TABLE visible(n INTEGER)", []))?

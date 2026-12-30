@@ -8,6 +8,7 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from fixture_cache import compiler_batch, require_source
 from server import ROOT
 
 PARITY = ROOT / 'framework/parity'
@@ -30,11 +31,11 @@ def browser_inputs():
 def generated(name, modules=(), flags=(), guides=(), *, http=False, native_directory=False):
     """Keep all source and run data in the disposable project."""
     cli = ROOT / 'bin/plasma'
-    with TemporaryDirectory(prefix='plasma-' + name + '-') as temp:
+    with compiler_batch() as batch, TemporaryDirectory(prefix='plasma-' + name + '-') as temp:
         app = Path(temp).resolve() / 'probe'
         subprocess.run([cli, 'new', app.name, *flags], cwd=temp, check=True, timeout=90)
         for module in modules:
-            assert (app / module).read_bytes() == (ROOT / module).read_bytes(), module
+            require_source(app, module)
         shutil.copyfile(ROOT / f'tests/{name}.blood.in', app / 'app/main.blood')
         for guide, count in guides:
             blocks = re.findall(r'```blood\n(.*?)\n```', (ROOT / guide).read_text(), re.S)
@@ -44,8 +45,10 @@ def generated(name, modules=(), flags=(), guides=(), *, http=False, native_direc
         if http:
             # Reuse the generated runtime's exact HTTP dependency and grants
             # for fixtures that configure their own loopback-only provider.
-            dependency, = (line for line in (app / 'runtime/package.blood').read_text().splitlines()
-                           if 'Dep { name: "http"' in line)
+            deps = (app / 'runtime/package.blood').read_text().splitlines()
+            network = [line for line in deps if 'Dep { name: "http"' in line or 'Dep { name: "tls"' in line]
+            assert len(network) == 2
+            dependency = '\n'.join(network)
             manifest = app / 'app/package.blood'
             manifest.write_text(manifest.read_text().replace('    deps: [\n', '    deps: [\n' + dependency + '\n'))
         if native_directory:
@@ -57,8 +60,11 @@ def generated(name, modules=(), flags=(), guides=(), *, http=False, native_direc
             assert body.startswith('Package {') and 'ffi:' not in body
             manifest.write_text(body.replace('Package {', 'Package {\n    ffi: Ffi {}', 1))
         lock = (app / 'package.lock').read_bytes()
-        subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=app, check=True, timeout=180)
-        subprocess.run([cli, 'build'], cwd=app, check=True, timeout=600)
+        # TMPDIR can be inside a checkout. Keep this private store under
+        # Blood's cache, apart from the source and any caller-owned BLOOD_DB.
+        env = dict(os.environ, BLOOD_DB=str(batch / 'store'))
+        subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=app, env=env, check=True, timeout=180)
+        subprocess.run([cli, 'build'], cwd=app, env=env, check=True, timeout=600)
         assert lock == (app / 'package.lock').read_bytes()
         yield app
 

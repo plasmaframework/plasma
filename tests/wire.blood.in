@@ -10,7 +10,7 @@ pub fn main() -> u8 {
         if port == 0 || port > 65535 { return 2 }
         let base = "http://127.0.0.1:$port"
         let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
-        provide { http.Client.Reactor(config), Adapter } {
+        provide { tls.Disabled, http.Client.Reactor(config), Adapter } {
             let slow = Request.get("$base/first")
             slow.timeout_ms = 5000
             let post = Request.new(.Post, "$base/second")

@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "projection reads only selected values and keeps literal names" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let create = "CREATE TABLE \"a.b\"(id INTEGER PRIMARY KEY, \"note.text\" TEXT, raw TEXT, cost REAL)"
@@ -29,7 +29,7 @@ test "projection reads only selected values and keeps literal names" {
 }
 
 test "projection refuses invalid, repeated or excessive output names" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE mail(id INTEGER PRIMARY KEY, title TEXT)", []))?
@@ -57,7 +57,7 @@ test "projection refuses invalid, repeated or excessive output names" {
 }
 
 test "projection query mode keeps property order, alias precedence and scalar null semantics" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE note(id TEXT PRIMARY KEY, title TEXT)", []))?

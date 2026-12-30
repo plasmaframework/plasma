@@ -8,7 +8,7 @@ The native server shows the start of a page while the editor loads. Follow **Rea
 
 ## Start a new workspace
 
-With the Plasma CLI from this checkout and Blood 0.0.26 on your path, run these commands from a directory for new projects. If you already have a generated project, start with the third command inside it.
+With the Plasma CLI from this checkout and Blood 0.0.28 on your path, run these commands from a directory for new projects. If you already have a generated project, start with the third command inside it.
 
 ```sh
 plasma new folio --workspace

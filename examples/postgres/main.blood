@@ -9,7 +9,7 @@ struct Notes {
 }
 
 fn save(mut db: plasma.postgres.Database, notes: Notes, cancelled: || -> bool)
-    -> Result<(), str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<(), str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     db.transaction() { mut tx =>
         let insert = r#"INSERT INTO public.notes (title) VALUES ($1)"#
         let _ = tx.execute(insert, [.Text(notes.title.clone())])?
@@ -19,7 +19,7 @@ fn save(mut db: plasma.postgres.Database, notes: Notes, cancelled: || -> bool)
     }
 }
 
-fn titles(mut db: plasma.postgres.Database) -> Result<Vec<str>, str> needs { std.sys.Net, std.sys.Poll } {
+fn titles(mut db: plasma.postgres.Database) -> Result<Vec<str>, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let result: Vec<str> = []
     for row in db.all("SELECT title FROM public.notes ORDER BY id LIMIT 100", [])? {
         let .Some(.Text(title)) = row.get("title") else { return .Err("Expected a title") }
@@ -30,12 +30,12 @@ fn titles(mut db: plasma.postgres.Database) -> Result<Vec<str>, str> needs { std
 
 fn valid(title: str) -> bool { !title.trim().is_empty() && title.len() <= 120 && !title.contains("\0") }
 
-fn close(move shared: std.sync.Mutex<plasma.postgres.Database>) needs { std.sys.Net, std.sys.Poll } {
+fn close(move shared: std.sync.Mutex<plasma.postgres.Database>) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     plasma.postgres.Database.close(std.sync.Mutex.into_inner<plasma.postgres.Database>(move shared))
 }
 
 // One connection shared across requests. Hold the lock for a whole transaction.
-layer Notebook(move shared: std.sync.Mutex<plasma.postgres.Database>): plasma.WorkerApp needs { std.sys.Net, std.sys.Poll } {
+layer Notebook(move shared: std.sync.Mutex<plasma.postgres.Database>): plasma.WorkerApp needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     defer close(move shared)
 
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
@@ -67,7 +67,7 @@ layer Notebook(move shared: std.sync.Mutex<plasma.postgres.Database>): plasma.Wo
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, tls.Unaudited, crypto.Unaudited, std.tasks.PoolTasks } {
         let .Ok(options) = plasma.ServerOptions.from_env() else { return 1 }
         let .Some(url) = std.sys.Env.var("PLASMA_POSTGRES_URL") else {
             std.sys.Stdio.eprintln("Set PLASMA_POSTGRES_URL")

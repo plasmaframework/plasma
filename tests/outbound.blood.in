@@ -33,7 +33,7 @@ pub fn main() -> u8 {
         let port = std.num.parse_u64(args[0]) ?? 0
         if port == 0 || port > 65535 { return 2 }
         let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
-        provide { http.Client.Reactor(config), plasma.client.TestAdapter, Proxy("http://127.0.0.1:$port") } {
+        provide { tls.Disabled, http.Client.Reactor(config), plasma.client.TestAdapter, Proxy("http://127.0.0.1:$port") } {
             let router = plasma.Router.new()
             router.add("GET", "/pass", "pass")
             router.add("GET", "/again", "again")

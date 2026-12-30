@@ -13,16 +13,16 @@ priv fn local_name(name: str) -> bool {
 
 // Stage only the four packages from the generated project. The compiler sees
 // the learner's edits, with one private replacement for the development reader.
-priv fn stage_packages(root: str) -> Result<(), str> needs { std.sys.Fs } {
+priv fn stage_packages(base: str, root: str) -> Result<(), str> needs { std.sys.Fs } {
     for path in ["workspace.blood", "package.lock"] {
-        let _ = std.sys.Fs.copy_file(path, "$root/$path") catch { e => return .Err("Cannot copy $path ($e)") }
+        let _ = std.sys.Fs.copy_file(std.path.join(base, path), "$root/$path") catch { e => return .Err("Cannot copy $path ($e)") }
     }
     let dirs: Vec<str> = ["runtime", "client", "sqlite", "airspace"]
     let reader = false
     while (try dirs.pop()) is .Ok(dir) {
-        real_folder(dir)?
+        real_folder(std.path.join(base, dir))?
         std.sys.Fs.make_dir_all("$root/$dir") catch { e => return .Err("Cannot stage $dir ($e)") }
-        let entries = std.sys.Fs.list(dir) catch { e => return .Err("Cannot list $dir ($e)") }
+        let entries = std.sys.Fs.list(std.path.join(base, dir)) catch { e => return .Err("Cannot list $dir ($e)") }
         for item in entries {
             if item.name.starts_with(".") { continue }
             let path = "$dir/${item.name}"
@@ -32,7 +32,7 @@ priv fn stage_packages(root: str) -> Result<(), str> needs { std.sys.Fs } {
             } else if item.name.ends_with(".blood") {
                 if item.kind != .File { return .Err("Expected a regular source file at $path") }
                 if path == "airspace/assets.blood" { reader = true; continue }
-                let _ = std.sys.Fs.copy_file(path, "$root/$path") catch { e => return .Err("Cannot copy $path ($e)") }
+                let _ = std.sys.Fs.copy_file(std.path.join(base, path), "$root/$path") catch { e => return .Err("Cannot copy $path ($e)") }
             }
         }
     }
@@ -40,18 +40,18 @@ priv fn stage_packages(root: str) -> Result<(), str> needs { std.sys.Fs } {
     .Ok(())
 }
 
-priv fn read_build_asset(path: str) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
+priv fn read_build_asset(base: str, path: str) -> Result<std.bytes.Bytes, str> needs { std.sys.Fs } {
     if !path.starts_with("public/") && !path.starts_with("data/") { return .Err("Unknown asset root") }
     let parent = ""
     for part in path.split_views("/") {
         if !local_name(part) { return .Err("Invalid asset name") }
         if !parent.is_empty() {
-            real_folder(parent)?
+            real_folder(std.path.join(base, parent))?
             parent.push("/")
         }
         parent.push(part)
     }
-    let raw = std.sys.Fs.read_regular_bounded_nofollow(path, 4_194_304) catch {
+    let raw = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(base, path), 4_194_304) catch {
         e => return .Err("Expected a regular asset of at most 4 MiB at $path ($e)")
     }
     .Ok(move raw)
@@ -60,8 +60,8 @@ priv fn read_build_asset(path: str) -> Result<std.bytes.Bytes, str> needs { std.
 // Both keys and values use a fixed ASCII alphabet. No file name or byte from
 // the project is interpreted as Blood source. Keep each large replay segment
 // in its own function and never recompress the supplied gzip bytes.
-priv fn embedded_reader(root: str) -> Result<str, str> needs { std.sys.Fs } {
-    let paths = airspace_assets(8)
+priv fn embedded_reader(base: str, root: str) -> Result<str, str> needs { std.sys.Fs } {
+    let paths = plasma.build.airspace_assets(8)
     let src = """
     namespace airspace
 
@@ -84,7 +84,7 @@ priv fn embedded_reader(root: str) -> Result<str, str> needs { std.sys.Fs } {
     for i in 0..paths.len() {
         let path = paths[i].clone()
         let key = std.enc.base64_str(path, .Standard)
-        let raw = read_build_asset(path)?
+        let raw = read_build_asset(base, path)?
         let fingerprint = std.hash.xxh64(raw.view_of(), 0)
         let gzip_size = 0u64
         let unit = "namespace airspace\n\nfn embedded_asset_${i}() -> str {\n    \""
@@ -107,20 +107,11 @@ priv fn embedded_reader(root: str) -> Result<str, str> needs { std.sys.Fs } {
     .Ok(move src)
 }
 
-fn build_airspace() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
-    let dir = std.r#test.TempDir.with_prefix("plasma-airspace") catch { e => return .Err("$e") }
-    defer std.r#test.TempDir.close_quiet(move dir)
-    let root = dir.path()
-    stage_packages(root)?
-    std.sys.write_text("$root/airspace/assets.blood", embedded_reader(root)?) catch { e => return .Err("$e") }
-    let status = compiler(["build", "airspace.main", "--release", "-o", "bin/airspace"], root)
-    if status != 0 { return .Ok(status) }
-    // copy_file preserves executable permissions and replaces atomically, so
-    // even a failed rebuild on a different volume leaves the previous app.
-    std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
-    real_folder("bin")?
-    let _ = std.sys.Fs.copy_file("$root/bin/airspace", "bin/airspace") catch {
-        e => return .Err("Cannot install bin/airspace ($e)")
+fn build_airspace(base: str) -> Result<u8, str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    staged_executable("airspace.main", std.path.join(base, "bin/airspace")) { root =>
+        stage_packages(base, root)?
+        std.sys.write_text("$root/airspace/assets.blood", embedded_reader(base, root)?) catch { e => return .Err("$e") }
+        .Ok(())
     }
-    .Ok(0)
 }

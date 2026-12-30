@@ -2,11 +2,15 @@
 
 Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker has known gaps. Its cryptography and TLS are unaudited. Do not use in production.
 
-Run `blood pkg fetch` first. Run `plasma dev` and visit the address it prints. Change the greeting in `app/main.blood`. A successful rebuild reloads the page. A failed one leaves the last working server running. The named routes share a handler between HTTP requests and the in-memory test. Keep untrusted data escaped with `plasma.escape_html`.
+Run `blood pkg fetch` first. Run `plasma dev` and visit the address it prints. Open `app/main.blood` and change `Hello` inside `greeting`. The browser reloads when the replacement server is ready. With scripting disabled, refresh manually. The named routes share a handler between HTTP requests and the in-memory test. Keep untrusted data escaped with `plasma.escape_html`.
+
+The `Welcome` layer supplies a `plasma.WorkerApp`. Its `respond` method forwards the request to `greeting`. Keep code you edit often in ordinary functions. Blood 0.0.28 can reuse more of its previous build when you change a function body. The server can run several calls to `respond` at once. Keep request data local and protect shared mutable state. For a long operation, rename `_cancelled` to `cancelled` and check `cancelled()` before starting work and after waiting. The test supplies `plasma.Local` to run the same handler without a server.
+
+`plasma.serve_concurrent` accepts an optional fifth argument such as `plasma.Workers { count: 2, max_in_flight: 8 }`. By default Blood chooses up to four workers and Plasma admits 32 requests across the pool. A full pool returns HTTP 503 with a one-second retry hint.
 
 Run `plasma routes --table` to see the routes defined by `build()` in `app/route_map.blood`. This executes project code. Use it only in a trusted checkout. `plasma doctor --strict` inspects the project files without executing them. `plasma doctor --fix` can restore a missing route entry from the starter, so recover any custom routes from version control first.
 
-Run `plasma test`, then `plasma build` and `./bin/app`. Alternatively, use Blood 0.0.26 directly with `blood test` and `blood run app.main`. The first build needs access to the pinned Blood packages or a warm Blood package cache.
+Run `plasma test`, then `plasma build` and `./bin/app`. Alternatively, use Blood 0.0.28 directly with `blood test` and `blood run app.main`. The first build needs access to the pinned Blood packages or a warm Blood package cache.
 
 Working with a coding agent? Start with [AGENTS.md](AGENTS.md). The bundled skills cover project setup, routes, forms, HTTP and SQLite. Run `plasma skills list` to see them.
 

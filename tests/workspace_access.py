@@ -1,4 +1,5 @@
 """Exercise Folio's private mode with generated keys, a temporary database and real browsers."""
+import argparse
 from base64 import b64decode
 from contextlib import closing, contextmanager, ExitStack
 from http.client import HTTPConnection
@@ -18,7 +19,7 @@ from urllib.parse import urlencode, urlsplit
 from playwright.sync_api import expect, sync_playwright
 
 from server import serve
-from workspace import BROWSERS, generate
+from workspace import BROWSERS, folio_project
 from workspace_cancellation import pending_readers
 from workspace_controls import status_button
 from workspace_import import batch, item
@@ -715,7 +716,10 @@ def reader_flow(browser, space):
         expect(tab.get_by_label('Access key', exact=True)).to_be_visible()
 
 
-def check(app, engines=BROWSERS):
+SUITES = ('access', 'authority', 'recovery', 'notices', 'inventory', 'quota', 'browser')
+
+
+def check(app, engines=BROWSERS, selected=SUITES):
     import workspace_recovery
     import workspace_quota
     import workspace_authority
@@ -725,35 +729,44 @@ def check(app, engines=BROWSERS):
         for name in list(os.environ):
             if name.startswith('FOLIO_'):
                 del os.environ[name]
-        with TemporaryDirectory(prefix='folio-prepared-') as tmp:
-            prepared(Workspace(app, Path(tmp)))
-        with TemporaryDirectory(prefix='folio-private-') as tmp:
-            space = Workspace(app, Path(tmp))
-            configuration_errors(space)
-            wire(space)
-            persistence(space)
-        with TemporaryDirectory(prefix='folio-roles-') as tmp:
-            coordinated_roles(app, Path(tmp))
-        with TemporaryDirectory(prefix='folio-writer-') as tmp:
-            waiting_writer(app, Path(tmp))
-        with TemporaryDirectory(prefix='folio-recovery-') as tmp:
-            recovery(app, Path(tmp))
-        with TemporaryDirectory(prefix='folio-revoke-') as tmp:
-            shared_revocations(app, Path(tmp))
-        with TemporaryDirectory(prefix="folio-authority-") as tmp:
-            workspace_authority.check(app, Path(tmp))
-        with TemporaryDirectory(prefix="folio-admission-") as tmp:
-            workspace_authority.admission(app, Path(tmp))
-        with TemporaryDirectory(prefix='folio-self-') as tmp:
-            workspace_recovery.check(Workspace(app, Path(tmp)))
-        with TemporaryDirectory(prefix="folio-notices-") as tmp:
-            workspace_notices.check(app, Path(tmp))
-        with TemporaryDirectory(prefix="folio-throttle-") as tmp:
-            workspace_recovery.throttle(Workspace(app, Path(tmp)))
-        with TemporaryDirectory(prefix="folio-inventory-") as tmp:
-            workspace_inventory.check(app, Path(tmp))
-        with TemporaryDirectory(prefix="folio-quota-") as tmp:
-            workspace_quota.check(Workspace(app, Path(tmp)))
+        if 'access' in selected:
+            with TemporaryDirectory(prefix='folio-prepared-') as tmp:
+                prepared(Workspace(app, Path(tmp)))
+            with TemporaryDirectory(prefix='folio-private-') as tmp:
+                space = Workspace(app, Path(tmp))
+                configuration_errors(space)
+                wire(space)
+                persistence(space)
+            with TemporaryDirectory(prefix='folio-roles-') as tmp:
+                coordinated_roles(app, Path(tmp))
+            with TemporaryDirectory(prefix='folio-writer-') as tmp:
+                waiting_writer(app, Path(tmp))
+            with TemporaryDirectory(prefix='folio-recovery-') as tmp:
+                recovery(app, Path(tmp))
+            with TemporaryDirectory(prefix='folio-revoke-') as tmp:
+                shared_revocations(app, Path(tmp))
+        if 'authority' in selected:
+            with TemporaryDirectory(prefix="folio-authority-") as tmp:
+                workspace_authority.check(app, Path(tmp))
+            with TemporaryDirectory(prefix="folio-admission-") as tmp:
+                workspace_authority.admission(app, Path(tmp))
+        if 'recovery' in selected:
+            with TemporaryDirectory(prefix='folio-self-') as tmp:
+                workspace_recovery.check(Workspace(app, Path(tmp)))
+        if 'notices' in selected:
+            with TemporaryDirectory(prefix="folio-notices-") as tmp:
+                workspace_notices.check(app, Path(tmp))
+        if 'recovery' in selected:
+            with TemporaryDirectory(prefix="folio-throttle-") as tmp:
+                workspace_recovery.throttle(Workspace(app, Path(tmp)))
+        if 'inventory' in selected:
+            with TemporaryDirectory(prefix="folio-inventory-") as tmp:
+                workspace_inventory.check(app, Path(tmp))
+        if 'quota' in selected:
+            with TemporaryDirectory(prefix="folio-quota-") as tmp:
+                workspace_quota.check(Workspace(app, Path(tmp)))
+        if 'browser' not in selected:
+            return
         with sync_playwright() as pw:
             for engine in engines:
                 with getattr(pw, engine).launch() as browser, TemporaryDirectory(prefix='folio-browser-') as tmp:
@@ -769,8 +782,25 @@ def check(app, engines=BROWSERS):
                     print(engine, '• private edits, phone status update, two-workspace role changes, sign-out, live revocation and no-script reading passed.')
 
 
-if __name__ == '__main__':
+def main(suite=None):
     if not __debug__:
         raise SystemExit('Enable assertions for private workspace checks.')
-    with TemporaryDirectory(prefix='private-folio-') as tmp:
-        check(generate(Path(tmp).resolve()))
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument('--app', type=Path, help='Reuse a disposable Folio build with fresh test databases')
+    if suite is None:
+        parser.add_argument('--only', action='append', choices=SUITES, help='Run one group. Repeat for several.')
+        parser.add_argument('--engine', action='append', choices=BROWSERS, help='Limit the browser group')
+    else:
+        parser.set_defaults(only=[suite], engine=None)
+    args = parser.parse_args()
+    selected = args.only or SUITES
+    if args.engine and 'browser' not in selected:
+        parser.error('--engine requires the browser group')
+    if args.app and not all((args.app / f).is_file() for f in ('bin/app', 'app/authority.blood')):
+        parser.error('--app requires a built Folio starter')
+    with folio_project(args.app) as app:
+        check(app, args.engine or BROWSERS, selected)
+
+
+if __name__ == '__main__':
+    main()

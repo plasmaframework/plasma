@@ -7,8 +7,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
 
+from fixture_cache import require_source, temporary_project
 from typed_values import check_rows, same_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -200,7 +200,7 @@ def build(root):
     for name in ['relations', 'nested', 'through']:
         for suffix in ['', '_tests']:
             file = f'sqlite/{name}{suffix}.blood'
-            assert (ROOT / file).read_bytes() == (app / file).read_bytes()
+            require_source(app, file)
     lock = (app / 'package.lock').read_bytes()
     guide, = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'THROUGH.md').read_text(), re.DOTALL)
     (app / 'app/guide_tests.blood').write_text(guide + '\n')
@@ -214,6 +214,6 @@ def build(root):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O')
-    with TemporaryDirectory(prefix='plasma-through-') as tmp:
+    with temporary_project('plasma-through-') as tmp:
         home = Path(tmp).resolve()
         compare(home, build(home))

@@ -5,6 +5,9 @@ namespace app
 struct Item { id: i64, name: str }
 
 @derive(std.Json)
+struct Sample { kind: str, bytes: i64, minimum: i64 }
+
+@derive(std.Json)
 struct Report {
     status: u16,
     ok: bool,
@@ -21,6 +24,7 @@ struct Report {
     price: f64,
     isNull: bool,
     stamp: str,
+    sample: Sample,
 }
 
 fn first(mut db: plasma.sqlite.Database, sql: str) -> Result<plasma.sqlite.Row, str>
@@ -30,7 +34,7 @@ fn first(mut db: plasma.sqlite.Database, sql: str) -> Result<plasma.sqlite.Row, 
 }
 
 fn inventory() -> Result<Report, str>
-    needs { std.sys.Fs, std.sys.Clock, plasma.client.Client, plasma.client.Stub } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.client.Client, plasma.client.Stub } {
     let url = "https://inventory.example.test/items"
     let item = Item { id: 1, name: "Kelly's ☁" }
     let request = plasma.client.Request.new(.Post, url)
@@ -86,6 +90,8 @@ fn inventory() -> Result<Report, str>
     let .Some(typed) = db.one("SELECT ? AS data, ? AS price, ? AS empty",
         [.Blob([0, 255, 39]), .Real(-3.75), .Null])? else { return .Err("Missing typed values") }
     let .Blob(blob) = typed.values[0] else { return .Err("Invalid blob") }
+    let sql = "SELECT typeof(random()), length(randomblob(?)), length(randomblob(0))"
+    let .Some(sample) = db.one(sql, [.Int(17)])? else { return .Err("Missing random sample") }
     let clock = first(mut db, "SELECT CURRENT_TIMESTAMP AS stamp")?
     .Ok(Report {
         status: reply.status, ok: reply.ok(), missing: missing.status, missingOk: missing.ok(),
@@ -94,6 +100,10 @@ fn inventory() -> Result<Report, str>
         report: result, rows, purchase: order.values[0].as_i64() ?? 0,
         data: blob.clone(), price: typed.values[1].as_f64() ?? 0.0, isNull: typed.values[2] is .Null,
         stamp: clock.values[0].as_str() ?? "",
+        sample: Sample {
+            kind: sample.values[0].as_str() ?? "", bytes: sample.values[1].as_i64() ?? 0,
+            minimum: sample.values[2].as_i64() ?? 0,
+        },
     })
 }
 

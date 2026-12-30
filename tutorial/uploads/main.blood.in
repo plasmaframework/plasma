@@ -136,34 +136,38 @@ layer Forms: plasma.Pipeline {
     }
 }
 
+fn parcel(req: plasma.Request, cancelled: || -> bool) -> plasma.Response needs { std.sys.Fs, std.sys.Clock } {
+    if req.route == "home" { return picker() }
+    if req.route == "store" { return storage_page() }
+    if req.route == "publish" { return store_file(req, cancelled) }
+    if req.route == "clear" { return clear_file(req, cancelled) }
+    let title = (req.form.get("title") ?? "").trim()
+    if title.len() > 320 || req.form.get_all("title").len() > 1 {
+        return picker("Enter one short batch name.", 422)
+    }
+    let heading = if title.is_empty() { "File details" } else { plasma.escape_html(title) }
+    let rows = ""
+    let total: u64 = 0
+    for file in req.form.files {
+        if cancelled() { return plasma.text("Cancelled", 503) }
+        if file.field != "files" || file.name.is_empty() { continue }
+        let name = plasma.escape_html(file.name)
+        let media = plasma.escape_html(file.media_type)
+        let size = file.bytes.len()
+        total += size
+        rows.push("<li><div><bdi>$name</bdi><small>$media</small></div><strong>$size bytes</strong></li>")
+    }
+    if rows.is_empty() { return picker("Choose at least one file.", 422) }
+    page("""
+        <h1>$heading</h1><p>File types are reported by your browser.</p>
+        <ul>$rows</ul><p class="total">Total file size <strong>$total bytes</strong></p>
+        <a class="back" href="/">Inspect another batch <span aria-hidden="true">→</span></a>
+        """)
+}
+
 layer Parcel: plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock } {
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
-        if req.route == "home" { return picker() }
-        if req.route == "store" { return storage_page() }
-        if req.route == "publish" { return store_file(req, cancelled) }
-        if req.route == "clear" { return clear_file(req, cancelled) }
-        let title = (req.form.get("title") ?? "").trim()
-        if title.len() > 320 || req.form.get_all("title").len() > 1 {
-            return picker("Enter one short batch name.", 422)
-        }
-        let heading = if title.is_empty() { "File details" } else { plasma.escape_html(title) }
-        let rows = ""
-        let total: u64 = 0
-        for file in req.form.files {
-            if cancelled() { return plasma.text("Cancelled", 503) }
-            if file.field != "files" || file.name.is_empty() { continue }
-            let name = plasma.escape_html(file.name)
-            let media = plasma.escape_html(file.media_type)
-            let size = file.bytes.len()
-            total += size
-            rows.push("<li><div><bdi>$name</bdi><small>$media</small></div><strong>$size bytes</strong></li>")
-        }
-        if rows.is_empty() { return picker("Choose at least one file.", 422) }
-        page("""
-            <h1>$heading</h1><p>File types are reported by your browser.</p>
-            <ul>$rows</ul><p class="total">Total file size <strong>$total bytes</strong></p>
-            <a class="back" href="/">Inspect another batch <span aria-hidden="true">→</span></a>
-            """)
+        parcel(req, cancelled)
     }
 }
 

@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 import shutil
 import sys
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from mysql import ADAPTER, environment, fixture, installed, invoke
 from server import ROOT, serve
 
@@ -91,7 +91,7 @@ def exercise(app, binary, sql):
 
 
 def main():
-    with TemporaryDirectory(prefix='plasma-mysql-app-') as tmp:
+    with temporary_project('plasma-mysql-app-') as tmp:
         app, binary = build(Path(tmp))
         with fixture() as (db, sql):
             sql(TABLE, 'plasma_candidate')

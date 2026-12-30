@@ -30,6 +30,7 @@ pub struct Router {
     priv snapshots: Vec<PreparedFile> = [],
     priv templates: Vec<str> = [],
     priv dev: str = "",
+    priv dev_marker: str = "",
     priv problem: str = "",
     priv base: str = "",
     priv scope: str = "",
@@ -39,12 +40,24 @@ pub struct Router {
 
 pub fn Router.new() -> Router { Router {} }
 
-priv fn valid_method(method: str) -> bool {
-    for m in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "ANY"] {
-        if method == m { return true }
+// Keep the possible Allow header on the stack. A successful route may
+// share its path with many other methods and never need an Allow string.
+priv const GET_BIT: u8 = 1
+
+priv fn method_bit(method: str) -> u8 {
+    match method {
+        "GET" => GET_BIT,
+        "HEAD" => 2,
+        "POST" => 4,
+        "PUT" => 8,
+        "PATCH" => 16,
+        "DELETE" => 32,
+        "OPTIONS" => 64,
+        _ => 0,
     }
-    false
 }
+
+priv fn valid_method(method: str) -> bool { method == "ANY" || method_bit(method) != 0 }
 
 /// Register a nested route map. A child "/" uses the group's own URL.
 /// Both path and name prefixes are restored before the next sibling.
@@ -268,15 +281,16 @@ pub fn Router.redirect(router: Router, name: str, params: [Param], status: u16 =
 
 priv fn missing(path: str) -> Response { text("Not Found: $path", 404) }
 
-priv fn denied(method: str, allowed: Vec<str>) -> Response {
-    let methods: Vec<str> = []
+priv fn denied(method: str, allowed: u8) -> Response {
+    let methods = ""
     for m in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
-        if allowed.contains(m) || (m == "HEAD" && allowed.contains("GET")) {
-            methods.push(m.clone())
+        if (allowed & method_bit(m)) != 0 || (m == "HEAD" && (allowed & GET_BIT) != 0) {
+            if !methods.is_empty() { methods.push(", ") }
+            methods.push(m)
         }
     }
     let res = text("Method Not Allowed: $method", 405)
-    let _ = res.set_header("Allow", std.text.join(methods, ", "))
+    let _ = res.set_header("Allow", methods)
     res
 }
 
@@ -297,14 +311,16 @@ priv fn unmatched(router: Router, mut req: Request) -> Option<Response> {
 // Otherwise the matched route and captures are in the request.
 priv fn resolve(router: Router, mut req: Request, mut strip: bool, chain: Chain = Chain {}) -> Option<Response> needs { std.sys.Fs } {
     if !router.dev.is_empty() && (req.path == DEV_SCRIPT || req.path == DEV_STATE) {
-        if req.method != "GET" && req.method != "HEAD" { return .Some(denied(req.method, ["GET"])) }
+        if req.method != "GET" && req.method != "HEAD" { return .Some(denied(req.method, GET_BIT)) }
         strip = req.method == "HEAD"
         return .Some(development_response(router, req))
     }
     if !req.path.starts_with("/") { return unmatched(router, mut req) }
     if req.path.len() + req.query_string.len() > 65_536 { return .Some(text("URI Too Long", 414)) }
     if !router.scheme.is_empty() { return select_url(router, chain, mut req, mut strip) }
-    let .Some(path) = normal_route_path(req.path) else { return unmatched(router, mut req) }
+    let rewritten = ""
+    if !rewrite_route_path(req.path, mut rewritten) { return unmatched(router, mut req) }
+    let path: view str = if rewritten.is_empty() { req.path } else { rewritten }
     let selection = Selection {}
     if !scan_routes(router, req.method, path, req.query_string, mut selection) {
         return .Some(text("Route match limit exceeded", 400))
@@ -316,7 +332,7 @@ priv fn resolve(router: Router, mut req: Request, mut strip: bool, chain: Chain 
         strip = selection.fallback
         return .None
     }
-    if !selection.allowed.is_empty() { return .Some(denied(req.method, selection.allowed)) }
+    if selection.allowed != 0 { return .Some(denied(req.method, selection.allowed)) }
     asset_or_miss(router, mut req, mut strip)
 }
 

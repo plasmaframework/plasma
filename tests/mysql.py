@@ -11,9 +11,9 @@ import re
 import secrets
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 import time
 
+from fixture_cache import temporary_project
 from disposable_docker import fixture_image
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -344,7 +344,7 @@ def failed_rollback(directory, env, sql):
 
 def main():
     _, library = installed()
-    with TemporaryDirectory(prefix='plasma-mysql-') as tmp:
+    with temporary_project('plasma-mysql-') as tmp:
         directory = Path(tmp)
         (directory / '.plasma-mysql-test').touch()
         build(directory)

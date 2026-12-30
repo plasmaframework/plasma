@@ -207,7 +207,7 @@ fn s3_transport(store: Store) -> http.ClientFetchConfig {
 fn s3_send(store: Store, move call: S3Call) -> Result<http.ClientResponse, Error>
     needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
     let request = s3_request(store, move call, std.sys.Clock.wall())?
-    provide { http.DnsLookup, http.ClientFetch(s3_transport(store)) } {
+    provide { tls.Unaudited, http.DnsLookup, http.ClientFetch(s3_transport(store)) } {
         let reply = http.Client.execute(request) catch {
             http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => return .Err(.TooLarge),
             _ => return .Err(.Transport),

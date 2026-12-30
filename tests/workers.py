@@ -1,14 +1,13 @@
 """Bounded worker dispatch, pipelining, cooperative disconnect and shutdown."""
 from contextlib import ExitStack, closing
 from http.client import HTTPConnection, HTTPResponse
-from pathlib import Path
 from select import select
 import shutil
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import ROOT, request, wait_for, reset_on_close, serve
 
 
@@ -139,10 +138,10 @@ def check(app, binary):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-worker-pool-') as temp:
+    with temporary_project('plasma-worker-pool-') as temp:
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', 'app'], cwd=temp, check=True)
-        app = Path(temp) / 'app'
+        app = temp / 'app'
         shutil.copyfile(ROOT / 'tests/workers.blood.in', app / 'app/main.blood')
         subprocess.run([cli, 'build'], cwd=app, check=True, timeout=600)
         check(app, app / 'bin/app')

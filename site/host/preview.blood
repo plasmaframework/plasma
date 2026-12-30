@@ -10,7 +10,7 @@ priv fn description(path: str) -> Result<str, str> {
         "/intro/" => "Watch the Plasma ’88 intro, from the first route to a native build.",
         "/guide/" => "Explore Plasma’s routes, form actions, middleware, HTTP client and SQLite packages.",
         "/framework/" => "Follow a request through Plasma. Try the check-in desk and inspect the HTML, JSON and HTTP responses.",
-        "/start/" => "Download Plasma v0.1.0-alpha.5 for Apple silicon or Linux on ARM64 or x86_64, or build from source with Blood 0.0.26. Run your first route on port 8055.",
+        "/start/" => "Download Plasma v0.1.0-alpha.6 for Apple silicon or Linux on ARM64 or x86_64, or build from source with Blood 0.0.28. Run your first route on port 8055.",
         "/examples/" => "Edit linked pages in Folio, filter projects with Blood Web or track flights in Airspace. Try a ferry board, inspect uploads and follow the Cirrus and Sleeve tutorials.",
         "/docs/" => "Learn how to build a Plasma app in Blood, from your first handler to a tested native server.",
         "/docs/create-a-project/" => "Create a Plasma project, run the development server and find the files that define your app.",

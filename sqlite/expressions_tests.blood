@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "SQL expressions keep nested bindings ordered and never treat a value as a fragment" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let create = expect(Sql.raw("CREATE TABLE cards(id INTEGER PRIMARY KEY, title TEXT)"))?
@@ -25,7 +25,7 @@ test "SQL expressions keep nested bindings ordered and never treat a value as a 
 }
 
 test "SQL expressions reject ambiguous joins and fields outside the visible tables" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE teams(id INTEGER PRIMARY KEY)", []))?

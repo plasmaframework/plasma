@@ -66,7 +66,7 @@ priv fn remove_database_file(path: str) -> Result<(), str> needs { std.sys.Fs, s
 
 /// Destructive. Refuse read-only, replaced, linked or transaction-owned
 /// files. If replacement fails after close, only close the failed handle.
-pub fn Database.wipe(mut db: Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+pub fn Database.wipe(mut db: Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     ready(db)?
     if db.depth != 0 || db.is_in_transaction() { return .Err("Cannot wipe during a transaction") }
     match db.reset_source.clone() {
@@ -96,7 +96,7 @@ pub fn Database.wipe(mut db: Database) -> Result<(), str> needs { std.sys.Fs, st
 /// if its writes must succeed together.
 pub fn Database.reset_with(mut db: Database, entries: [Migration], journal_table: str,
                            seed: |mut Database| -> Result<(), str>)
-    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let options = MigrationOptions { journal_table: journal_table.clone() }
     let _ = register(entries, options)?
     db.wipe()?
@@ -105,6 +105,6 @@ pub fn Database.reset_with(mut db: Database, entries: [Migration], journal_table
 }
 
 pub fn Database.reset(mut db: Database, entries: [Migration], journal_table: str = "data_table_migrations")
-    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     db.reset_with(entries, journal_table) { mut _tx => .Ok(()) }
 }

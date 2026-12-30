@@ -141,7 +141,7 @@ test "concurrency bounds live dials and queued time counts towards the batch dea
         let req = Request.get("http://127.0.0.1:$port/")
         req.timeout_ms = 80
         let config = http.ClientReactorConfig.default().with_allow_http(true).with_allow_private_ips(true)
-        provide { http.Client.Reactor(config), Adapter } {
+        provide { tls.Disabled, http.Client.Reactor(config), Adapter } {
             let results = fetch_all([req.clone(), req.clone(), move req], 2)
             assert results.len() == 3
             for result in results { assert result is .Err(.Timeout) }

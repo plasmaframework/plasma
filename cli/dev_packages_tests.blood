@@ -1,0 +1,132 @@
+namespace plasmac
+
+test "dev discovers local dependencies by package name, once per reachable member" {
+    let data = r#"{"ok":true,"name":"app","source":{"kind":"workspace","path":"app"},"deps":["labels","shared"],"entry":"app.main"}"#
+    let info = std.json.decode<DevPackage>(data)?
+    assert info.deps == ["labels", "shared"] && info.src.is_none()
+    let .Some(dirs) = package_dirs("app", |name: str| -> Option<DevPackage> {
+        let body = match name {
+            "app" => data.clone(),
+            "labels" => r#"{"source":{"kind":"workspace","path":"lib/words"},"deps":["shared","http"]}"#,
+            "shared" => r#"{"source":{"kind":"workspace","path":"."},"src":"parts","deps":[]}"#,
+            "http" => r#"{"source":{"kind":"git","path":"pkg/http"},"deps":["tls"]}"#,
+            _ => return .None,
+        }
+        try std.json.decode<DevPackage>(body)
+    }) else { assert false; return }
+    assert dirs == ["app", "lib/words", ".", "parts"]
+}
+
+test "workspace test discovery includes siblings and skips implicit and remote packages" {
+    let names: Vec<str> = ["std", "app", "extra", "http"]
+    let .Some(dirs) = collect_dirs(names, false, |name: str| -> Option<DevPackage> {
+        let body = match name {
+            "app" => r#"{"source":{"kind":"workspace","path":"app"},"deps":["ignored"]}"#,
+            "extra" => r#"{"source":{"kind":"workspace","path":"extras/other"},"deps":[]}"#,
+            "http" => r#"{"source":{"kind":"git","path":"pkg/http"},"deps":[]}"#,
+            _ => return .None,
+        }
+        try std.json.decode<DevPackage>(body)
+    }) else { assert false; return }
+    assert dirs == ["app", "extras/other"]
+    let app: Vec<SourceStamp> = [SourceStamp { path: "app/package.blood", digest: 1 }]
+    assert manifest_stamp(app) != "" && manifest_stamp(app, true) == ""
+}
+
+test "dev rejects non-local package directories" {
+    assert package_folder("modules/extra tools")
+    for dir in ["", ".", "./", "..", "a/../b", "/root", "a/.tool", "a//b", "a/", "a\\b", "C:/root"] {
+        assert !package_folder(dir)
+    }
+}
+
+test "ordinary generated workspaces need no compiler query" {
+    let fields = starter_members("app", true, false, true)
+    assert fields == "members: [\"runtime\", \"client\", \"s3\", \"app\"]"
+    assert stock_members("Workspace {\n    $fields\n}", "app")
+    assert !stock_members("Workspace {\n    $fields\n}", "cirrus")
+    assert !stock_members("Workspace {\n    // $fields\n    members: [\"app\", \"lib\"]\n}", "app")
+    assert !stock_members("Workspace {\n    members: [\"runtime\", \"lib/*\", \"app\"]\n}", "app")
+    assert !stock_members("Workspace {\n    members: [", "app")
+}
+
+test "watch rules keep package directory names literal" {
+    provide { std.sys.MemFs } {
+        let core = watch.Core.new(watch_config("app", ["lib dir/tools", "code[old]/blog", "code*/words", "kit{a,b}"]))
+        let id = core.alloc_root_id()
+        core.add_root_ignore(id, ".")
+        for file in ["lib dir/tools/in.blood", "code[old]/blog/lib.blood", "code*/words/greet.blood", "kit{a,b}/entry.blood"] {
+            let raw: [u8] = file
+            assert !core.is_ignored_ancestors(id, raw, false)
+        }
+        for file in ["codeo/lib.blood", "codeX/in.blood", "kita/entry.blood", "kitb/entry.blood", "other/blob.blood"] {
+            let raw: [u8] = file
+            assert core.is_ignored_ancestors(id, raw, false)
+        }
+    }
+}
+
+test "dev scans nested members once, without following linked ancestors or siblings" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("lib/core/inner")?
+        std.sys.Fs.make_dir_all("lib/other")?
+        std.sys.Fs.make_dir_all("unrelated/sub")?
+        std.sys.Fs.symlink("unrelated", "alias")?
+        std.sys.write_text("unrelated/sub/private.blood", "unused")?
+        std.sys.write_text("lib/core/main.blood", "a")?
+        std.sys.write_text("lib/core/inner/lib.blood", "b")?
+        std.sys.write_text("lib/other/lib.blood", "c")?
+        std.sys.write_text("package.blood", "manifest")?
+        let members: Vec<str> = ["lib/core/inner", ".", "lib/core", "alias/sub"]
+        let files = dev_sources("app", ".", members)?
+        assert files.len() == 3
+        std.sys.write_text("lib/other/lib.blood", "ignored")?
+        assert files == dev_sources("app", ".", members)?
+        std.sys.write_text("lib/core/inner/lib.blood", "updated")?
+        let changed = dev_sources("app", ".", members)?
+        assert files != changed && manifest_stamp(files) == manifest_stamp(changed)
+        std.sys.write_text("package.blood", "revised")?
+        assert manifest_stamp(files) != manifest_stamp(dev_sources("app", ".", members)?)
+    }
+}
+
+test "only a missing locked package starts cold build retries" {
+    let missing = r#"{"ok":false,"command":"fetch","frozen":true,"error":"cannot fetch or update with --frozen: package.lock: official dependency brotli is not cached (missing or invalid workspace receipt); run blood pkg fetch"}"#
+    assert missing_receipt(missing)
+    assert !missing_receipt(missing.replace("not cached", "not current"))
+    assert !missing_receipt(missing.replace("true", "false"))
+    assert !missing_receipt(missing.replace("false", "true"))
+    assert !missing_receipt(missing.replace("fetch", "info"))
+    assert !missing_receipt(r#"{"ok":true,"command":"fetch","frozen":true,"count":6,"deps":[]}"#)
+    assert !missing_receipt("invalid output")
+}
+
+test "workspace test wildcards detect new manifests without following links or reading source" {
+    provide { std.sys.MemFs } {
+        let workspace = r#"Workspace {
+            // members: ["private/**"]
+            members: ["one level/*", "more/**", "fixed", "../bad/*", "/bad/**", ".lock/*", "alias/**"]
+            grants: [Grant { via: ["irrelevant/*"] }]
+        }"#
+        let scopes = member_scopes(workspace)
+        assert scopes.len() == 3
+        for dir in ["one level/a", "one level/a/b", "more/nested/c", "more/.hidden/d", "private/s"] {
+            std.sys.Fs.make_dir_all(dir)?
+            std.sys.write_text("$dir/package.blood", "")?
+        }
+        std.sys.Fs.symlink("private", "alias")?
+        std.sys.Fs.symlink("../private", "more/link")?
+        let inventory = member_markers(".", scopes)?
+        assert inventory == ["one level/a", "more/nested/c"]
+        std.sys.Fs.make_dir_all("more/new")?
+        std.sys.write_text("more/new/ignored.txt", "x")?
+        assert member_markers(".", scopes)? == inventory
+        std.sys.write_text("more/new/package.blood", "")?
+        let updated = member_markers(".", scopes)?
+        assert updated.len() == 3 && updated.contains("more/new")
+        let direct = member_scopes(r#"Workspace { members: ["*"] }"#)
+        let deep = member_scopes(r#"Workspace { members: ["**"] }"#)
+        assert member_markers(".", direct)?.is_empty()
+        assert member_markers(".", deep)?.len() == 5
+    }
+}

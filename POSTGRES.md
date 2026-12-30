@@ -1,6 +1,6 @@
 # PostgreSQL in Blood
 
-[The optional PostgreSQL workspace](adapters/postgres/workspace.blood) uses Blood 0.0.26 and its `pg` package. The [separate lockfile](adapters/postgres/package.lock) pins `pg`, `tls` and `tls.io`. The adapter adds `pg` only to workspaces that use it. A normal Plasma starter already uses the two TLS packages through HTTP.
+[The optional PostgreSQL workspace](adapters/postgres/workspace.blood) uses Blood 0.0.28 and its `pg` package. The [separate lockfile](adapters/postgres/package.lock) pins `pg`, `crypto`, `tls` and `tls.io`. The adapter adds `pg` only to workspaces that use it. A normal Plasma starter already uses the two TLS packages through HTTP.
 
 **Use a disposable development database.** Plasma is a developer alpha. Blood's cryptography and TLS, including the cryptography used by SCRAM, are pre-alpha and unaudited. Do not use this adapter in production.
 
@@ -18,7 +18,9 @@ blood run notebook.main
 
 The [example](adapters/postgres/example/main.blood) opens one connection, starts a transaction and creates a temporary table with a generated integer identity. It inserts a bound title, commits and closes the connection before reading the owned row. The expected output is `1. Field notes`. The table disappears on commit.
 
-To use this package in a Blood application, copy [the postgres member](adapters/postgres/postgres/) into your workspace and add it to `members`. Blood identifies each grant by the package at the end of its path. A Plasma starter already grants access to `tls` and `tls.io` through `http`. Keep those two grants once. In a workspace without them, use the corresponding `pg` grants from the [adapter workspace](adapters/postgres/workspace.blood). Add `Dep { name: "plasma.postgres", caps: [.Clock, .Fs, .Net, .Random] }` to the entry package. Keep the capabilities your entry point uses, such as `.Env` and `.Stdio` in [the example package](adapters/postgres/example/package.blood). Run `blood pkg lock`, inspect the changes to your lockfile and run `blood pkg fetch`. Supply `std.sys.Host` at the application boundary.
+Copy the [postgres member](adapters/postgres/postgres/) into your workspace and add it to `members`. Use the three dependencies and capabilities in the [example package](adapters/postgres/example/package.blood). They cover `plasma.postgres`, `crypto` and `tls`. A Plasma starter already grants `tls.io` access through `http`. Keep that grant once. In a workspace without it use the `pg` grant from the [adapter workspace](adapters/postgres/workspace.blood). Run `blood pkg lock`, inspect the changes and run `blood pkg fetch`.
+
+Supply `std.sys.Host`, `tls.Tls` and `crypto.Crypto` at the application boundary. The [notebook](adapters/postgres/example/main.blood) explicitly selects `tls.Unaudited` and `crypto.Unaudited` for development. Keep one TLS provider scope around opening, using and closing connections, including any time they spend in a pool. The provider owns the sessions. Opening a second scope for each query would lose them.
 
 ## Run a generated Plasma app
 
@@ -70,7 +72,7 @@ Keep SQL in application code. Write PostgreSQL `$1`, `$2` placeholders and pass 
 
 ```blood
 fn page_title(mut db: plasma.postgres.Database, id: i64)
-    -> Result<Option<plasma.postgres.Row>, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<Option<plasma.postgres.Row>, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     db.one(r#"SELECT title FROM public.pages WHERE id = $1"#, [.Int(id)])
 }
 ```
@@ -90,7 +92,7 @@ Pass the resulting `TableInfo` to `create`, `find`, `update_by_key` or `delete_b
 
 ```blood
 fn add_page(mut db: plasma.postgres.Database, title: str)
-    -> Result<plasma.postgres.Row, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<plasma.postgres.Row, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let .Some(pages) = db.inspect_table("pages", "public")? else {
         return .Err("Missing pages table")
     }

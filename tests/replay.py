@@ -1,6 +1,6 @@
 """Plan or replay Blood comparisons by public name or guide, from blood/."""
 import argparse
-from hashlib import sha256
+from hashlib import file_digest
 import shlex
 import subprocess
 import sys
@@ -109,17 +109,46 @@ def command(job):
     return [sys.executable, '-Bu', f'tests/{driver}.py', *args]
 
 
+def cli_stamp(binary):
+    try:
+        st = binary.stat()
+    except OSError as e:
+        raise SystemExit(f'Cannot inspect the CLI during replay. Check {binary} and restart the replay. {e}')
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def cli_digest(binary):
+    try:
+        with binary.open('rb') as stream:
+            return file_digest(stream, 'sha256').hexdigest()
+    except OSError as e:
+        raise SystemExit(f'Cannot read the CLI during replay. Check {binary} and restart the replay. {e}')
+
+
 def run(jobs):
     """Give each driver its own workspace cache, reusing packages and object files."""
+    binary = ROOT / 'bin/plasma'
+    original = cli_stamp(binary)
+    digest = cli_digest(binary)
+    print('Local CLI SHA-256', digest, flush=True)
+
+    def check_cli(final=False):
+        # Check each job boundary cheaply. Read the bytes again at the end
+        # even on filesystems with coarse timestamps or no useful inode.
+        if cli_stamp(binary) != original or (final and cli_digest(binary) != digest):
+            raise SystemExit('The local CLI changed during replay. Keep bin/plasma unchanged and restart the replay.')
+
     with compiler_batch() as batch:
         for i, job in enumerate(jobs, 1):
             start = monotonic()
             with workspace(batch) as (_, env):
                 print(f'[{i}/{len(jobs)}]', shlex.join(command(job)), flush=True)
                 env['PLASMA_ASSET_BROWSERS'] = '1'
+                check_cli()
                 result = subprocess.run(command(job), cwd=ROOT, env=env)
             if result.returncode:
                 raise SystemExit(f'Failed {shlex.join(job)} with exit status {result.returncode}')
+            check_cli(final=i == len(jobs))
             print(f'Passed {job[0]} in {monotonic() - start:.1f}s', flush=True)
 
 
@@ -157,7 +186,6 @@ def main():
         binary = ROOT / 'bin/plasma'
         if not binary.is_file():
             parser.error('build the local CLI first with blood run plasmac.main -- bundle')
-        print('Local CLI SHA-256', sha256(binary.read_bytes()).hexdigest(), flush=True)
         run(jobs)
         print(f'Passed {len(jobs)} of {len(jobs)} commands. Register states are unchanged.')
         for name in differences:

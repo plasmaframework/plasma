@@ -119,3 +119,8 @@ def check(app, folder):
         deliver()
     space.refuse()
     print('Private Folio • recovery notices, rollback, operator changes, private HTTPS, retries and acknowledgement passed.')
+
+
+if __name__ == '__main__':
+    from workspace_access import main
+    main('notices')

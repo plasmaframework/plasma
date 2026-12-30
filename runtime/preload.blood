@@ -90,7 +90,7 @@ priv fn prepared_router(router: Router) -> Result<Router, str> needs { std.sys.E
 }
 
 priv fn snapshot_response(asset: Asset, file: PreparedFile, req: Request) -> Response {
-    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, ["GET"]) }
+    if req.method != "GET" && req.method != "HEAD" { return denied(req.method, GET_BIT) }
     let plan = plan_file(req, file.meta, asset.media, asset.options)
     match move plan {
         .Done(res) => move res,

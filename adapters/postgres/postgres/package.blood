@@ -2,6 +2,8 @@ Package {
     name: "plasma.postgres"
     caps: [.Clock, .Fs, .Net, .Random]
     deps: [
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "crypto", source: .Blood }
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
     ]
 }

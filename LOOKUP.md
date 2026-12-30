@@ -8,7 +8,7 @@ Create a project with `plasma new journal --sqlite`. Save this test in `app/guid
 namespace app
 
 test "read one workspace's journal" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let create = "CREATE TABLE notes(day TEXT, space TEXT, body TEXT, PRIMARY KEY(space,day)) WITHOUT ROWID"

@@ -227,10 +227,13 @@ layer StreamQueue(limit: u64, options: EventOptions, move table: std.sync.Mutex<
 priv fn stream_head(status: u16, fields: http.HeaderBuf) -> http.ResponseHead fails { http.InvalidHeader } {
     let head = http.ResponseHead.new(status)
     if fields.content_type() is .Some(media) { head.headers.set("Content-Type", media)? }
-    let lines = fields.as_str().to_owned()
-    for line in lines.split_views("\r\n") {
-        let .Ok(at) = (try line.find(":")) else { continue }
-        head.headers.append(line[0..at].clone(), line[at + 2..].clone())?
+    let lines = fields.as_str()
+    let bytes: [u8] = lines
+    let start = 0u64
+    while start < lines.len() {
+        let (colon, end) = response_field_bounds(lines, start)
+        head.headers.append_bytes(lines[start..colon].clone(), bytes[colon + 2..end])?
+        start = end + 2
     }
     head
 }

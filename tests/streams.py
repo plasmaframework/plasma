@@ -1,15 +1,15 @@
 """Real HTTP pulls and independent frame completion against the locked renderer."""
 from http.client import parse_headers
 import json
-from pathlib import Path
 import re
 import shutil
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright, expect
+
+from fixture_cache import require_source, temporary_project
 from files import script
 
 from server import ROOT, request, wait_for, reset_on_close, serve
@@ -87,6 +87,10 @@ def wire(app, origin, port):
         data = raw(port, f'GET /bytes/data HTTP/{version}\r\nHost: local\r\n\r\n'.encode())
         head, body = data.split(b'\r\n\r\n', 1)
         assert head.count(b'Set-Cookie: ') == 2 and b'Content-Length' not in head
+        lines = head.split(b'\r\n')
+        assert [x for x in lines if x.startswith(b'Set-Cookie:')] == [b'Set-Cookie: one=1', b'Set-Cookie: two=2']
+        assert b'X-Empty: ' in lines, lines
+        assert [x for x in lines if x.startswith(b'X-Detail:')] == [b'X-Detail: \tone:two \t', b'X-Detail: caf\xc3\xa9'], lines
         assert b'Content-Type: application/octet-stream' in head and b'Cache-Control: no-store' in head
         if version == '1.1':
             assert b'Transfer-Encoding: chunked' in head
@@ -358,15 +362,17 @@ def harbour(app):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-streams-') as temp:
+    with temporary_project('plasma-streams-') as temp:
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', 'app'], cwd=temp, check=True)
-        app = Path(temp) / 'app'
+        app = temp / 'app'
+        for module in ('runtime/exchange.blood', 'runtime/streams.blood'):
+            require_source(app, module)
         shutil.copyfile(ROOT / 'tests/streams.blood.in', app / 'app/main.blood')
         subprocess.run([cli, 'build'], cwd=app, check=True, timeout=600)
         check(app, app / 'bin/app')
         subprocess.run([cli, 'new', 'harbour', '--stream'], cwd=temp, check=True)
-        demo = Path(temp) / 'harbour'
+        demo = temp / 'harbour'
         for command in ['test', 'build']:
             subprocess.run([cli, command], cwd=demo, check=True, timeout=600)
         harbour(demo)

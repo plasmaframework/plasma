@@ -52,7 +52,7 @@ fn output(row: plasma.postgres.Row) -> Vec<Field> {
 }
 
 fn transactions(mut db: plasma.postgres.Database, kind: str) -> Result<Vec<plasma.postgres.Row>, str>
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let insert = r#"INSERT INTO events(label) VALUES ($1)"#
     let options = plasma.postgres.Transaction { isolation: .Serializable, read_only: kind == "readonly" }
     db.transaction_with(options) { mut tx =>
@@ -120,7 +120,7 @@ fn report(entries: [plasma.postgres.MigrationStatus]) -> Vec<Row> {
     move rows
 }
 
-fn run(mut db: plasma.postgres.Database, input: Input) -> Result<str, str> needs { std.sys.Net, std.sys.Poll } {
+fn run(mut db: plasma.postgres.Database, input: Input) -> Result<str, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let entries: Vec<plasma.postgres.Migration> = []
     for spec in input.entries {
         entries.push(plasma.postgres.Migration {
@@ -141,7 +141,7 @@ fn run(mut db: plasma.postgres.Database, input: Input) -> Result<str, str> needs
 }
 
 fn exercise(mut db: plasma.postgres.Database, item: Probe)
-    -> Result<Answer, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<Answer, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let out = Answer {}
     match item.kind {
         "migration" => {
@@ -185,7 +185,7 @@ fn exercise(mut db: plasma.postgres.Database, item: Probe)
 }
 
 fn guards(url: str) -> Result<(), str>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } {
     let limits = plasma.postgres.Options {
         max_rows: 2, max_result_bytes: 128, max_cached_statements: 2, lock_timeout_ms: 100,
     }
@@ -284,7 +284,7 @@ fn guards(url: str) -> Result<(), str>
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, tls.Unaudited, crypto.Unaudited } {
         if !(std.sys.Fs.exists(".plasma-postgres-test") ?? false) { return 2 }
         let url = std.sys.Env.var("PLASMA_PG_FIXTURE") ?? { return 2 }
         if !url.starts_with("postgresql://plasma_fixture:") || !url.contains("@127.0.0.1:") ||

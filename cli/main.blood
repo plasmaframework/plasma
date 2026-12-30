@@ -1,7 +1,10 @@
 namespace plasmac
 
 const HELP: str = """
+  plasma -h, --help                      List all commands
+  plasma help COMMAND                    Show usage and examples for one command
   plasma -v, --version                   Print the Plasma version
+  plasma version --blood                 Print the required Blood version
   plasma new DIR [--client] [--sqlite] [--s3]
                                          Create an app with optional HTTP, SQLite and S3
   plasma new DIR --albums                Create a server-rendered SQLite album editor
@@ -13,17 +16,22 @@ const HELP: str = """
   plasma new DIR --weather               Create the complete Cirrus app
   plasma new DIR --weather --lesson N    Start at weather lesson 1 to 7
   plasma lesson N                        Apply the next lesson from the app directory
-  plasma dev [--port PORT]               Run locally on 127.0.0.1:8055 by default
+  plasma dev [--port PORT] [--frozen]    Run locally on 127.0.0.1:8055 by default
   plasma skills list                     List the bundled agent skills
   plasma skills show NAME                Read one skill without creating a project
   plasma skills install                  Add missing skills to an existing app
   plasma routes [--json | --table]       Run the route entry of a trusted app offline
                [--no-headers] [--verbose]
   plasma doctor [--json] [--strict]      Check the local project without running it
+                [--compiler]             Verify Blood and the locked packages offline
                 [--fix]                  Restore a missing route entry
   plasma completion bash | zsh           Print the shell completion script
-  plasma test                            Run the app and framework tests
-  plasma build                           Build the standalone server under bin/
+  plasma typecheck [--app] [--all-errors] Check types and ownership without building
+                   [--json] [--frozen] [--watch]
+  plasma test [--app] [-k TEXT]...       Run app or workspace tests
+              [--json] [--frozen] [--watch]
+              [--list | [--fail-fast] [--release]]
+  plasma build [--frozen]                Build the standalone server under bin/
 """
 
 fn parse_lesson(text: str, limit: u64 = 7) -> Result<u64, str> {
@@ -65,14 +73,19 @@ fn new_starter(args: Vec<str>) -> Result<Starter, str> {
     .Ok(plan)
 }
 
+fn version_command(name: str) -> bool { name == "version" || name == "--version" || name == "-v" }
+
 fn invoke(args: Vec<str>) -> Result<u8, str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Signals } {
-    if args.len() == 1 && (args[0] == "--version" || args[0] == "-v" || args[0] == "version") {
-        std.sys.Stdio.write_out("$PLASMA_VERSION\n") catch { e => return .Err("$e") }
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Signals, std.os.Libc } {
+    if help_request(args)? is .Some(message) {
+        std.sys.Stdio.write_out(message) catch { e => return .Err("$e") }
         return .Ok(0)
     }
-    if args.is_empty() || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
-        std.sys.Stdio.write_out("Plasma · Blood $BLOOD_VERSION\nPlasma $PLASMA_VERSION · developer alpha\n\n$HELP\n\n$WARNING\n") catch { e => return .Err("$e") }
+    if version_command(args[0]) {
+        let version = if args.len() == 1 { PLASMA_VERSION }
+        else if args.len() == 2 && args[1] == "--blood" { BLOOD_VERSION }
+        else { return .Err("Unknown command or options. Use plasma version [--blood].") }
+        std.sys.Stdio.write_out("$version\n") catch { e => return .Err("$e") }
         return .Ok(0)
     }
     if args[0] == "completion" {
@@ -121,30 +134,31 @@ fn invoke(args: Vec<str>) -> Result<u8, str>
         std.sys.Stdio.write_out("Cirrus · lesson $n of 7\n$fetch") catch { e => return .Err("$e") }
         return .Ok(0)
     }
-    if args[0] == "dev" && (args.len() == 1 || (args.len() == 3 && args[1] == "--port")) {
-        let p = load_project()?
-        let port: Option<u16> = if args.len() == 3 {
-            let n = std.num.parse_u64(args[2]) ?? 65536
-            if n > 65535 { return .Err("Invalid port") }
-            .Some(n.to_u16())
-        } else { .None }
-        return .Ok(develop(p.entry, port))
+    let tokens: Vec<str> = []
+    for i in 1..args.len() { tokens.push(args[i].clone()) }
+    if args[0] == "dev" || args[0] == "build" {
+        let options = build_options(args[0], tokens)?
+        let (root, p) = project_for_build()?
+        project_bin(root)?
+        if args[0] == "dev" { return .Ok(develop(root, p.entry, options)) }
+        // Standalone Airspace already builds in a frozen temporary workspace.
+        if p == airspace_project(8) { return build_airspace(root) }
+        return .Ok(compiler(options.arguments(p.entry, "bin/${p.binary}"), root))
     }
-    if args[0] == "test" && args.len() == 1 {
-        let _ = load_project()?
-        return .Ok(compiler(["test"], ""))
-    }
-    if args[0] == "build" && args.len() == 1 {
-        let p = load_project()?
-        if p == airspace_project(8) { return build_airspace() }
-        std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
-        return .Ok(compiler(["build", p.entry.clone(), "-o", "bin/${p.binary}"], ""))
+    if verification(args[0]) is .Some(task) {
+        let selection = task.options(tokens)?
+        let (root, p) = project_for_build()?
+        let command = task.arguments(p, selection)
+        if selection.flags.contains("--watch") {
+            return task.watch(root, p, command, !selection.flags.contains("--app"))
+        }
+        return .Ok(compiler(command, root))
     }
     .Err("Unknown command or options. Run plasma --help.")
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         match invoke(std.os.args()) {
             .Ok(code) => code,
             .Err(message) => {

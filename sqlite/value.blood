@@ -44,6 +44,8 @@ priv fn bindings(values: [Value]) -> Vec<bsqlite.OwnedVal> {
     out
 }
 
+// A stepping statement owns the current row until the next step. Copy
+// any borrowed text or bytes before the statement advances.
 priv fn decode(value: bsqlite.OwnedVal) -> Result<Value, str> {
     .Ok(match value {
         .Null => .Null
@@ -52,6 +54,29 @@ priv fn decode(value: bsqlite.OwnedVal) -> Result<Value, str> {
         .Text(bytes) => .Text(std.text.from_utf8(bytes) catch { _ => return .Err("Invalid SQLite text") })
         .Blob(bytes) => .Blob(bytes.clone())
     })
+}
+
+// A materialised result transfers each cell. Validate its text in place.
+priv fn take_cell(move value: bsqlite.OwnedVal) -> Result<Value, str> {
+    .Ok(match move value {
+        .Null => .Null
+        .Int(n) => .Int(n)
+        .Real(n) => .Real(n)
+        .Text(bytes) => {
+            let data = std.bytes.Bytes.from_vec(move bytes)
+            .Text(data.into_str() catch { _ => return .Err("Invalid SQLite text") })
+        }
+        .Blob(bytes) => .Blob(move bytes)
+    })
+}
+
+// Each row must own its labels. Give the last (often only) row the
+// original vector after the caller has checked every column and key.
+priv fn append_row(mut rows: Vec<Row>, total: u64, mut columns: Vec<str>, move values: Vec<Value>) {
+    let labels = if rows.len() + 1 == total {
+        std.mem.replace<Vec<str>>(mut columns, [])
+    } else { columns.clone() }
+    rows.push(Row { columns: move labels, values: move values })
 }
 
 /// SQLite uses integer bindings for booleans.

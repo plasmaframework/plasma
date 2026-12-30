@@ -2,7 +2,7 @@
 
 This checkout compares the native Blood framework, its browser modules and its optional installed packages with `remix@3.5.0` and `@remix-run/ui@0.16.0`. The pinned packages are development fixtures. Compiled apps and production servers run independently of them. Where a native policy is stricter, check the individual path for the tested behaviour and deployment guidance.
 
-The original alpha.4 comparisons used Blood 0.0.24. Current work uses Blood 0.0.26. The recorded comparisons retain their original revisions and toolchains. See [the release notes](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.5) for the checks repeated on Linux x86_64.
+The original alpha.4 comparisons used Blood 0.0.24. Current work uses Blood 0.0.28. The recorded comparisons retain their original revisions and toolchains. See [the release notes](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.6) for the checks repeated on Linux x86_64.
 
 The [Blood compatibility register](COMPATIBILITY.md) tracks the scope and gaps for every public path and guide. The [fixture import index](IMPORTS.md) links package paths to the development comparisons that reference them.
 

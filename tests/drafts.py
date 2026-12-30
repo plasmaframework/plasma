@@ -3,11 +3,11 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from fixture_cache import temporary_project
 from server import ROOT, request, serve, unfollowed_redirect
 
 
@@ -147,7 +147,7 @@ def check(project):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-drafts-') as directory:
+    with temporary_project('plasma-drafts-') as directory:
         root = Path(directory).resolve()
         cli, project = ROOT / 'bin/plasma', root / 'notes'
         subprocess.run([cli, 'new', project], cwd=root, check=True)

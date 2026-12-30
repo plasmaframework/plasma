@@ -30,7 +30,8 @@ fn page(state: Weather, req: plasma.Request, editor: bool, cancelled: || -> bool
         return plasma.error(500, "Cannot read weather history")
     }
     model.push("cities", state.forecasts.cities)
-    model.push("places", state.forecasts.places(ids, state.templates.prepared()))
+    let selected = state.templates.select(state.forecasts, ids, req.route == "weather")
+    model.push("places", selected.places)
     if cancelled() { return plasma.text("Cancelled", 503) }
     model.push("from", .Str(from))
     model.push("to", .Str(to))
@@ -43,5 +44,5 @@ fn page(state: Weather, req: plasma.Request, editor: bool, cancelled: || -> bool
         for key in ["day", "low", "high", "rain"] { record.push(key, row.get(key) ?? .Null) }
         model.push("record", std.json.ObjectBuilder.finish(move record))
     }
-    show_page(req, std.json.ObjectBuilder.finish(move model), state.templates, state.dev)
+    show_page(req, std.json.ObjectBuilder.finish(move model), state.templates, state.dev, selected.live)
 }

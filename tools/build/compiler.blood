@@ -1,0 +1,36 @@
+namespace plasma.build
+
+/// A Blood launcher that switched toolchains sets a recursion guard. A new
+/// invocation through PATH needs to resolve its own workspace pin again.
+pub fn compiler_command(offline: bool = false) -> std.sys.Command needs { std.sys.Env } {
+    let command = std.sys.command("blood")
+    if offline || std.sys.Env.var("BLOOD_TOOLCHAIN_ACTIVE") == .Some("1") {
+        let env: Vec<str> = []
+        for (key, value) in std.sys.Env.vars() {
+            if key == "BLOOD_TOOLCHAIN_ACTIVE" || (offline && (key == "BLOOD_OFFLINE" || key == "BLOOD_DB")) { continue }
+            env.push("$key=$value")
+        }
+        if offline { env.push("BLOOD_OFFLINE=1") }
+        command.env = .Some(move env)
+    }
+    command
+}
+
+pub fn compiler_status(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code(code) => code,
+        .Signal(n) => 128 + n,
+        .Unknown => 1,
+    }
+}
+
+/// Pass argv directly. Blood owns compiler output and reports its own diagnostics.
+pub fn compiler(args: Vec<str>, cwd: str) -> u8 needs { std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let command = compiler_command()
+    command.args = args.clone()
+    command.stdout = .Inherit
+    command.stderr = .Inherit
+    command.cwd = cwd.clone()
+    let result = std.sys.Process.run_status(command)?
+    compiler_status(result.status)
+}

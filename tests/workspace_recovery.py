@@ -197,3 +197,8 @@ def throttle(space):
         with closing(sqlite3.connect(space.environment['FOLIO_DB'])) as db:
             assert not db.execute("SELECT 1 FROM folio_attempts WHERE account='editor'").fetchone()
     print('Private Folio • independent key and recovery throttles, restart, expiry and retry passed.')
+
+
+if __name__ == '__main__':
+    from workspace_access import main
+    main('recovery')

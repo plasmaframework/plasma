@@ -96,3 +96,8 @@ def browser_flow(browser, space):
         for width in (320, 390, 1100):
             view.set_viewport_size({'width': width, 'height': 700})
             assert view.evaluate('document.body.scrollWidth <= innerWidth')
+
+
+if __name__ == '__main__':
+    from workspace_access import main
+    main('quota')

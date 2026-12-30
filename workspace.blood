@@ -1,9 +1,9 @@
 Workspace {
-    members: ["runtime", "client", "sqlite", "s3", "cirrus", ".", "site/host", "site/effect", "modules"]
+    members: ["runtime", "client", "sqlite", "s3", "cirrus", ".", "tools/build", "site/host", "site/effect", "modules"]
     grants: [
-        Grant { via: ["http", "schedule"], caps: [.Clock] }
-        Grant { via: ["http", "tls"], caps: [.Fs] }
-        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["watch", "walk"], source: .Blood, caps: [.Env, .Fs], allow_ffi: true }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
 }

@@ -9,9 +9,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import serve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,7 +78,7 @@ def dispatch(app, binary, declarations, links, cases):
 @contextmanager
 def generated(guides=False):
     """All three comparisons can share one independently generated application."""
-    with TemporaryDirectory(prefix='plasma-routing-') as tmp:
+    with temporary_project('plasma-routing-') as tmp:
         app = Path(tmp).resolve() / 'probe'
         subprocess.run([CLI, 'new', app.name], cwd=tmp, check=True)
         for name in ('routes', 'route_pattern', 'route_match', 'resources', 'resources_tests'):
@@ -121,6 +121,15 @@ def check(app, binary):
     for pattern, rejected in zip(invalid, observe(app, binary, routes, 'reject', invalid), strict=True):
         assert rejected, pattern
     dispatch(app, binary, routes, links, cases)
+    # Replay an independent subset without a single dynamic declaration.
+    # Each expected response still comes from the same installed Remix router.
+    names = {'search', 'query', 'jet', 'aircraft', 'map', 'post', 'flag', 'time', 'index', 'home'}
+    literals = [row for row in routes if row['name'] in names]
+    targets = {'/search', '/flag', '/time/12:30', '/time/12%3A30', '/'}
+    requests = [row for row in cases if row['target'].split('?', 1)[0] in targets]
+    assert len(literals) == len(names) and {row['status'] for row in requests} == {200, 404, 405}
+    assert all(row['action'] in names or not row['action'] for row in requests)
+    dispatch(app, binary, literals, [row for row in links if row['name'] in names], requests)
     print(f'Remix 3.5.0 compared {len(invalid)} invalid declarations. '
           'Both servers refused the malformed escape. The worker also refused the trailing dot.')
 
@@ -163,7 +172,7 @@ if __name__ == '__main__':
     group.add_argument('--all', action='store_true', help='include joined patterns and resources')
     args = parser.parse_args()
     if args.alloc:
-        with TemporaryDirectory(prefix='plasma-routing-') as tmp:
+        with temporary_project('plasma-routing-') as tmp:
             app = Path(tmp).resolve() / 'probe'
             subprocess.run([CLI, 'new', app.name], cwd=tmp, check=True)
             shutil.copyfile(ROOT / 'tests/routing_alloc.blood.in', app / 'app/main.blood')

@@ -2,6 +2,8 @@
 
 Run `blood pkg fetch` once to verify the locked packages. Run `plasma dev` and open the printed address. Use disposable files with this demo. Anyone who can reach the server can replace or remove the saved file and see its metadata.
 
+To change the inspection page, open `app/main.blood` and edit `parcel`. The `Parcel` layer passes the request and cancellation check into this function. Keep the cancellation checks around file operations and when processing a batch.
+
 ## Inspect a small batch
 
 The home page accepts up to three files, 128 KiB each and 256 KiB of combined content including the optional batch name. Try an empty file, repeated names and a file just over the limit. The inspector discards each batch after the request. It never displays the file contents.

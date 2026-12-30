@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import serve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,5 +61,5 @@ def check(root):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-actions-') as tmp:
+    with temporary_project('plasma-actions-') as tmp:
         check(Path(tmp).resolve())

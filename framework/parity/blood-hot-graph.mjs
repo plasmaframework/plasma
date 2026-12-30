@@ -1,6 +1,7 @@
 // Compare browser update decisions from the pinned Remix asset server.
 // A private channel sends explicit watcher batches without racing a real editor.
 import { createAssetServer } from 'remix/assets'
+import ts from 'typescript'
 import { mkdtemp, realpath, mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,18 @@ import assert from 'node:assert/strict'
 for (const [name, version] of [['remix', '3.5.0'], ['@remix-run/assets', '1.0.5']]) {
   const url = new URL('./node_modules/' + name + '/package.json', import.meta.url)
   assert.equal(JSON.parse(await readFile(url, 'utf8')).version, version)
+}
+
+assert.equal(ts.version, '6.0.3')
+
+function compile(argument) {
+  const input = 'export const { prefix }: { prefix: string } = await import(' + argument + ')'
+  const result = ts.transpileModule(input, {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    reportDiagnostics: true
+  })
+  assert.deepEqual(result.diagnostics, [])
+  return result.outputText
 }
 
 const rootDir = await mkdtemp(join(await realpath(tmpdir()), 'plasma-remix-hot-'))
@@ -76,6 +89,33 @@ try {
   assert.equal((await fetchFile('plain.js')).status, 200)
   results.mixed = await edit('leaf.js', "export const prefix = 'mixed'\n")
   assert.equal(results.mixed, 'reload')
+  // Give each emitted module its own entry. A shared lazy dependency would
+  // hide the difference between a known owner and a computed expression.
+  results.generated = {}
+  for (const [name, argument, literal] of [
+    ['template', '`../lazy.js`', true],
+    ['grouped', "((/* lazy */ '../lazy.js'))", true],
+    ['options', "(`../lazy.js`), {}", true],
+    ['hex', String.raw`'../la\x7Ay.js'`, true],
+    ['unicode', String.raw`'\u002e./lazy.\u006as'`, true],
+    ['braces', String.raw`'../\u{6c}azy.js'`, true],
+    ['joined', "'../la' + 'zy.js'", false],
+    ['computed', "`../${'lazy'}.js`", false]
+  ]) {
+    const dir = join(app, name)
+    const source = compile(argument)
+    await mkdir(join(dir, 'parts'), { recursive: true })
+    await writeFile(join(dir, 'board.js'), sources['board.js'])
+    await writeFile(join(dir, 'parts/label.js'), source)
+    await writeFile(join(dir, 'lazy.js'), sources['leaf.js'])
+    await server.getScriptEntry('app/' + name + '/board.js')
+    for (const file of ['board.js', 'parts/label.js', 'lazy.js']) {
+      assert.equal((await fetchFile(name + '/' + file)).status, 200)
+    }
+    const target = await edit(name + '/lazy.js', "export const prefix = 'edited'\n")
+    assert.equal(target, literal ? '/' + name + '/board.js' : 'reload', source)
+    results.generated[name] = { source, target: target.replace('/' + name + '/', '/') }
+  }
   console.log(JSON.stringify(results))
 } finally {
   server?.close()

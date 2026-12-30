@@ -166,3 +166,25 @@ test "route catalogue uses the compiled group and form, never the private file n
     router.add("GET", "invalid", "bad")
     assert router.catalogue().is_err()
 }
+
+test "allow lists deduplicate methods in HTTP order and include only matching constraints" {
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let router = Router.new()
+        for method in ["OPTIONS", "PUT", "DELETE", "POST", "PATCH", "GET", "POST", "HEAD"] {
+            router.add(method, "/forms?edit", "form")
+        }
+        router.add("HEAD", "/forms", "metadata")
+        router.add("GET", "/files/:id", "read")
+        router.add("POST", "/files/fixed", "write")
+        router.add("POST", "/files/:id", "submit")
+        router.add("ANY", "/any", "serve")
+        assert router.validate().is_ok()
+        expect_route(router, "TRACE", "/forms?edit=1", 405, "Method Not Allowed: TRACE",
+                     "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
+        expect_route(router, "GET", "/forms", 405, "Method Not Allowed: GET", "HEAD")
+        expect_route(router, "PATCH", "/files/fixed", 405, "Method Not Allowed: PATCH", "GET, HEAD, POST")
+        expect_route(router, "HEAD", "/files/fixed", 200, "")
+        expect_route(router, "POST", "/files/fixed", 200, "write")
+        expect_route(router, "TRACE", "/any", 200, "serve")
+    }
+}

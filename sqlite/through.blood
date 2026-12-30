@@ -8,7 +8,7 @@ priv struct ThroughPage {
 }
 
 priv struct ThroughMembers {
-    by_key: Map<str, u64> = Map.new(),
+    keys: LinkKeys = LinkKeys {},
     positions: Vec<Vec<u64>> = [],
 }
 
@@ -20,15 +20,8 @@ priv fn through_members(links: [Vec<Row>], field: str, mut integers: Vec<Value>,
     for i in 0..links.len {
         for row in links[i] {
             let value = source_key(row, field)?
-            let key = link_key(value)?
-            if key.is_empty() { continue }
-            let id = members.by_key.lookup(key) ?? members.positions.len()
-            if id == members.positions.len() {
-                let _ = members.by_key.put(move key, id)
-                members.positions.push([])
-                if value is .Int(_) { integers.push(value.to_owned()) }
-                else { texts.push(value.to_owned()) }
-            }
+            let .Some(id) = register_link(mut members.keys, value, mut integers, mut texts)? else { continue }
+            if id == members.positions.len() { members.positions.push([]) }
             let count = members.positions[id].len()
             if count == 0 || members.positions[id][count - 1] != i { members.positions[id].push(i) }
         }
@@ -75,8 +68,7 @@ priv fn through_targets(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, 
         if step is .Done { break }
         if plan.column_count().to_u64() != names.len() + 2 { return .Err("Unexpected through row width") }
         let link = plan.column(names.len().to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
-        let key = link_key(decode(link)?)?
-        let .Some(id) = members.by_key.lookup(key) else { return .Err("Unexpected through key") }
+        let .Some(id) = link_id(members.keys, decode(link)?)? else { return .Err("Unexpected through key") }
         // Still step to Done so a later SQLite error fails the whole read.
         if members.positions[id].is_empty() { continue }
         let missing = plan.column((names.len() + 1).to_u32()) catch { e => return .Err(bsqlite.error_text(e)) }
@@ -125,21 +117,9 @@ pub fn Database.related_through(mut db: Database, source: TableInfo, rows: [Row]
     let texts: Vec<Value> = []
     let members = through_members(links, inner.target_key, mut params, mut texts)?
     let sql = "SELECT $selection$column AS k, ($primary IS NULL) AS absent FROM main.$table WHERE ("
-    // A short table of bound integers lets the driver index membership
-    // once for all targets. Keep the storage class and bytewise checks.
-    if texts.is_empty() && params.len() >= 2 && params.len() <= 64 {
-        sql.push("(typeof($column) = 'integer' AND $column COLLATE BINARY IN (VALUES (?)")
-        for _ in 1..params.len() { sql.push(", (?)") }
-        sql.push("))")
-    } else if !params.is_empty() {
-        add_key_set(mut sql, column, "integer", params.len())
-    }
-    if !texts.is_empty() {
-        if !params.is_empty() { sql.push(" OR ") }
-        add_key_set(mut sql, column, "text", texts.len())
-        for item in move texts { params.push(move item) }
-    }
-    let any = !params.is_empty()
+    let any = !params.is_empty() || !texts.is_empty()
+    if any { link_membership(mut sql, column, mut params, texts.len()) }
+    for item in move texts { params.push(move item) }
     if !any { sql.push("0") }
     sql.push(")")
     list_filters(target, table, inner.page.filter, inner.page.predicates,

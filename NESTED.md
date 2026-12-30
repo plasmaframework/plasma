@@ -8,7 +8,7 @@ Create a project with `plasma new boards --sqlite`. Put this example in `app/gui
 namespace app
 
 test "nested inbox shows a card even when nobody replied" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         assert db.execute("CREATE TABLE teams(id INTEGER PRIMARY KEY)", []).is_ok()

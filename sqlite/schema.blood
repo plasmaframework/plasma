@@ -119,7 +119,10 @@ priv fn declaration_keys(declaration: str, table: str, query: str)
         return .Err("Expected a SQLite table declaration")
     }
     provide { std.sys.MemFs } {
-        let memory = Database.open(":memory:")?
+        // This private scratch handle only parses the declaration and reads
+        // metadata. Keep SQL randomness unavailable to catalogue expressions.
+        let raw = bsqlite.Database.open_memory_rw() catch { e => return .Err(bsqlite.error_text(e)) }
+        let memory = Database { raw: move raw }
         defer Database.close(move memory)
         let _ = memory.execute(declaration, [])?
         if !memory.has_table(table)? { return .Err("Mismatched SQLite table declaration") }

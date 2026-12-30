@@ -15,10 +15,10 @@ import time
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Barrier, Event, Thread
 
 from dev import session
+from fixture_cache import temporary_project
 
 BLOOD = Path(__file__).resolve().parents[1]
 PARITY = BLOOD / 'framework/parity'
@@ -74,7 +74,8 @@ def consume(app, cli, remix):
     shutil.copyfile(BLOOD / 'tests/inventory.blood.in', app / 'app/main.blood')
     run(app, cli, 'build')
     result = snapshot(app, app / 'bin/app', env=EMPTY)
-    assert result['rows'] == [{'id': 1, 'name': "Kelly's ☁"}, {'id': 3, 'name': 'last'}]
+    assert result['sample'] == dict(kind='integer', bytes=17, minimum=1)
+    assert result['rows'] == [dict(id=1, name="Kelly's ☁"), dict(id=3, name='last')]
     assert result['data'] == [0, 255, 39] and result['price'] == -3.75 and result['isNull']
     assert result['purchase'] == 3 and result['timeout'] == 5000 and result['foreign_keys'] == 1
     assert (
@@ -86,7 +87,7 @@ def consume(app, cli, remix):
     if remix:
         expected = snapshot(PARITY, 'node', 'packages.mjs')
         assert result == expected, (result, expected)
-        print('Fetch and Remix 3.5.0 matched, including rollback, retry and a current UTC clock')
+        print('Fetch and Remix 3.5.0 matched, including rollback, retry, SQL random functions and a current UTC clock')
     print('Standalone inventory app passed with only Plasma dependencies and an empty PATH')
 
 
@@ -201,5 +202,5 @@ if __name__ == '__main__':
     parser.add_argument('--cli', type=Path, default=BLOOD / 'bin/plasma')
     parser.add_argument('--remix', action='store_true')
     args = parser.parse_args()
-    with TemporaryDirectory(prefix='plasma packages ') as folder:
-        check(Path(folder).resolve(), args.cli.resolve(strict=True), args.remix)
+    with temporary_project('plasma packages ') as folder:
+        check(folder.resolve(), args.cli.resolve(strict=True), args.remix)

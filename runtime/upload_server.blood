@@ -11,14 +11,14 @@ priv struct UploadWire {
     complete: bool = false,
 }
 
-priv fn UploadWire.close(move wire: UploadWire) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+priv fn UploadWire.close(move wire: UploadWire) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     wire.socket.close()
 }
 
 // Poll in slices to observe shutdown even with a completely idle peer.
 // Neither the total deadline nor the progress deadline moves on a timeout.
 priv fn UploadWire.receive(mut wire: UploadWire, cancelled: || -> bool) -> Result<(), u16>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let until = std.num.min<u64>(wire.until, http.read_deadline(std.sys.Clock.now(), wire.config.read_progress_ms))
     loop {
         if cancelled() { return .Err(503) }
@@ -32,7 +32,7 @@ priv fn UploadWire.receive(mut wire: UploadWire, cancelled: || -> bool) -> Resul
 }
 
 priv fn UploadWire.head(mut wire: UploadWire, cancelled: || -> bool) -> Result<(http.RequestHead, u64), u16>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let scan = 0u64
     loop {
         match http.next_head(wire.conn.rx.view_of(), mut scan) {
@@ -44,7 +44,7 @@ priv fn UploadWire.head(mut wire: UploadWire, cancelled: || -> bool) -> Result<(
 }
 
 priv fn UploadWire.pull(mut wire: UploadWire, mut buffer: std.bytes.Bytes, cancelled: || -> bool)
-    -> Result<bool, u16> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    -> Result<bool, u16> needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     loop {
         let now = std.sys.Clock.now()
         if now >= wire.until { return .Err(408) }
@@ -96,7 +96,7 @@ priv fn upload_limits(chain: Chain, route: UploadRoute) -> UploadLimits {
 }
 
 priv fn UploadWire.start(mut wire: UploadWire, head: http.RequestHead, end: u64) -> Result<bool, u16>
-    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls } {
     let now = std.sys.Clock.now()
     match wire.conn.begin_body_stream(wire.config, head, end, now / 1_000_000) {
         .Refused { status } => .Err(status),
@@ -137,7 +137,7 @@ priv fn invalid_upload(router: Router, chain: Chain, action: str, move req: Requ
 
 priv fn stream_upload(mut wire: UploadWire, router: Router, route: UploadRoute, chain: Chain, move req: Request,
                       head: http.RequestHead, end: u64, cancelled: || -> bool)
-    -> Response needs { Staging, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    -> Response needs { Staging, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, std.sys.Fs, std.sys.Stdio } {
     let parser = IncomingForm.start(route, req.header("Content-Type") ?? "") catch {
         problem => return invalid_upload(router, chain, route.action, move req, problem, cancelled),
     }
@@ -166,7 +166,7 @@ priv fn stream_upload(mut wire: UploadWire, router: Router, route: UploadRoute, 
 
 priv fn dispatch_incoming(mut wire: UploadWire, router: Router, route: UploadRoute, head: http.RequestHead,
                        end: u64, cancelled: || -> bool)
-    -> Response needs { Staging, Pipeline, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    -> Response needs { Staging, Pipeline, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, std.sys.Fs, std.sys.Stdio } {
     let empty = std.bytes.Span { off: 0, len: 0 }
     let req = from_wire(http.WireRequest { head, body: empty }, wire.conn.rx.view_of())
     if req.invalid || head.authority.len > 0 { return upload_failure(400) }
@@ -192,7 +192,7 @@ priv fn dispatch_incoming(mut wire: UploadWire, router: Router, route: UploadRou
 }
 
 priv fn upload_connection(move fd: std.os.Fd, router: Router, route: UploadRoute, cancelled: || -> bool)
-    needs { Staging, Pipeline, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    needs { Staging, Pipeline, WorkerApp, std.sys.Net, std.sys.Poll, std.sys.Clock, tls.Tls, std.sys.Fs, std.sys.Stdio } {
     let .Ok(socket) = (try http.Socket.from_fd(move fd)) else { return }
     let now = std.sys.Clock.now()
     let config = http.Config { max_body: router.max_body, idle_ms: route.timeout_ms, read_progress_ms: route.progress_ms }
@@ -254,10 +254,13 @@ priv fn monitor_upload(move fd: std.os.Fd, router: Router, route: UploadRoute, j
     }
     let events: Vec<std.sys.PollEvent> = []
     let stopped = false
-    upload_connection(move fd, router, route, || -> bool {
-        if !stopped { stopped = jobs.is_closed() || std.tasks.scope_cancelled() || peer_stopped(mut poll, mut events) }
-        stopped
-    })
+    // Upload listeners accept a plain file descriptor. Reject TLS operations here.
+    provide { tls.Disabled } {
+        upload_connection(move fd, router, route, || -> bool {
+            if !stopped { stopped = jobs.is_closed() || std.tasks.scope_cancelled() || peer_stopped(mut poll, mut events) }
+            stopped
+        })
+    }
 }
 
 priv fn run_uploads(router: Router, route: UploadRoute, jobs: std.sync.Channel<std.os.Fd>)

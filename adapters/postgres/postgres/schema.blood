@@ -33,20 +33,20 @@ fn qualified(schema: str, name: str) -> Result<str, str> {
 }
 
 priv fn check_existence(mut db: Database, sql: str, values: [Value]) -> Result<bool, str>
-    needs { std.sys.Net, std.sys.Poll } {
+    needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let .Some(row) = db.one(sql, values)? else { return .Err("No PostgreSQL catalogue result") }
     let .Bool(found) = row.values[0] else { return .Err("Invalid PostgreSQL catalogue result") }
     .Ok(found)
 }
 
 pub fn Database.has_table(mut db: Database, table: str, schema: str = "public")
-    -> Result<bool, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<bool, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let source = qualified(schema, table)?
     check_existence(mut db, r#"SELECT pg_catalog.to_regclass($1) IS NOT NULL"#, [.Text(move source)])
 }
 
 pub fn Database.has_column(mut db: Database, table: str, column: str, schema: str = "public")
-    -> Result<bool, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<bool, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let source = qualified(schema, table)?
     let _ = identifier(column)?
     let sql = r#"SELECT EXISTS (
@@ -59,7 +59,7 @@ pub fn Database.has_column(mut db: Database, table: str, column: str, schema: st
 /// Inspect ordinary and partitioned tables. Keep the declared order of
 /// primary key columns and omit non-key INCLUDE columns and dropped columns.
 pub fn Database.inspect_table(mut db: Database, table: str, schema: str = "public")
-    -> Result<Option<TableInfo>, str> needs { std.sys.Net, std.sys.Poll } {
+    -> Result<Option<TableInfo>, str> needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let _ = qualified(schema, table)?
     let sql = r#"SELECT c.oid, a.attname, pg_catalog.format_type(a.atttypid, a.atttypmod),
         a.attnotnull, (a.attidentity <> ''), (a.attgenerated <> '' OR a.attidentity = 'a'),

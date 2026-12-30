@@ -4,9 +4,11 @@ A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](ht
 
 [Try Folio](https://plasmaweb.dev/studio/) · [Build Folio](https://plasmaweb.dev/folio/) · [Play the Airspace tour](https://plasmaweb.dev/globe/#tour) · [Airspace tutorial](https://plasmaweb.dev/airspace/) · [Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/)
 
-> **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.26/.github/SECURITY.md). Use disposable data and keep this out of production.
+> **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.28/.github/SECURITY.md). Use disposable data and keep this out of production.
 
-**Plasma v0.1.0-alpha.5** adds [native URL patterns](URLS.md), [streamed rendering](RENDERING.md), [typed browser packages](MODULES.md), [database pools](POSTGRES.md) and [Folio recovery](tutorial/workspace/README.md#notify-members-about-recovery). In a generated project, try `plasma routes --table` and `plasma doctor --strict`.
+**Plasma v0.1.0-alpha.6** uses Blood 0.0.28. Check your setup with `plasma doctor --compiler --strict`, then run `plasma typecheck --app --watch` or `plasma test --app --watch`. [Upgrading an alpha.5 project](CONTRIBUTING.md#moving-to-blood-0028) also requires updating its package grants and lockfile.
+
+**Plasma v0.1.0-alpha.5** added [native URL patterns](URLS.md), [streamed rendering](RENDERING.md), [typed browser packages](MODULES.md), [database pools](POSTGRES.md) and [Folio recovery](tutorial/workspace/README.md#notify-members-about-recovery). In a generated project, try `plasma routes --table` and `plasma doctor --strict`.
 
 **Plasma v0.1.0-alpha.4** added [seven UI controls](FOLIO.md#shared-controls), [typed views](VIEWS.md), [streaming uploads](UPLOADS.md), [authentication](AUTH.md) and optional [PostgreSQL](POSTGRES.md), [MySQL](MYSQL.md) and [S3](S3.md) support. See [the comparison with Remix](PARITY.md) for tested behaviour and remaining differences.
 
@@ -24,9 +26,9 @@ Explore [route patterns and reverse links](ROUTING.md), [conditional file respon
 
 Try `plasma new harbour --stream` to change a fare without losing a trip note. The [comparison with Remix 3.5](PARITY.md) records which requests and browser interactions we checked, including the differences.
 
-To develop apps, install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
+To develop apps, install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
 
-For Apple silicon or Linux with glibc on ARM64 or x86_64, [download Plasma v0.1.0-alpha.5](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.5) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.5`, then [start a small app](#start-a-small-app).
+For Apple silicon or Linux with glibc on ARM64 or x86_64, [download Plasma v0.1.0-alpha.6](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.6) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.6`, then [start a small app](#start-a-small-app).
 
 ### Build from source
 
@@ -34,7 +36,7 @@ To build the CLI yourself, start in a new directory.
 
 ```sh
 blood --version
-git clone --branch v0.1.0-alpha.5 https://github.com/plasmaframework/plasma.git
+git clone --branch v0.1.0-alpha.6 https://github.com/plasmaframework/plasma.git
 cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
@@ -43,7 +45,7 @@ export PATH="$PWD/bin:$PATH"
 plasma --version
 ```
 
-Expect `0.1.0-alpha.5`. This builds a native CLI and three illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
+Expect `0.1.0-alpha.6`. This builds a native CLI and three illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
 
 ### Start a small app
 
@@ -64,6 +66,28 @@ The [framework guide](site/docs.md) includes runnable examples for routes, forms
 
 ### Inspect a project
 
+Use `plasma --version` to identify Plasma and `plasma version --blood` to print the required Blood version. Both commands work without a project or compiler.
+
+If you started `plasma dev` before fetching packages and it prompts you to fetch them, leave it running. In another terminal, run `blood pkg fetch` in the project root. The local CLI checks the locked packages offline, initially after one second and then at intervals of up to five seconds. It retries the first build with your latest files once the packages are available. Ctrl+C stops the wait. A source error still waits for a corrected edit.
+
+Use `plasma help dev` or `plasma dev --help` for the syntax and an example. Help works outside a project, even without Blood.
+
+Run `plasma dev`, `plasma typecheck`, `plasma test`, `plasma build`, `plasma routes` and `plasma doctor` from the project root or a subdirectory. The nearest `plasma.json` selects the project. A broken descriptor stops the search. The compiler and development server run in the selected root, so the app still finds its data and public files. Outputs go under that root’s `bin/`. Run `plasma lesson` and `plasma skills install` in the root itself.
+
+After `blood pkg fetch`, use `plasma dev --frozen --port 8056` to require the existing lock and cached packages on startup and after every edit. The same flag works with `plasma typecheck`, `plasma test` and `plasma build`. If you remove `package.lock`, Blood refuses the build. Restore the lock to resume. An already running server keeps the last working version. The flag applies to dependency resolution during compilation. The app can still make network requests.
+
+For feedback on each save, run `plasma typecheck --app --watch --frozen`. Plasma asks Blood to check types and ownership, without starting a server, linking an executable or running the tests. Omit `--watch` for a single check, or `--app` to include unrelated workspace members. Add `--all-errors` to request all diagnostics. `--json` sends Blood’s report to standard output for each run. Watcher messages go to standard error. Press Ctrl+C to stop.
+
+During an edit, run `plasma test --app` to select the app package (`app`, `cirrus` or `airspace`). Try `plasma test --app -k "dynamic route" --list` in a new hello app, then remove `--list` to run the match. Repeat `-k` to include several names. Keep `plasma test --frozen` as the full workspace check before sharing changes.
+
+Keep the same selection running with `plasma test --app --watch -k "dynamic route" --frozen`. The first run starts immediately. Save a Blood source or test to run it again. If you save several times while tests run, Plasma finishes the current run and checks the latest contents once. An assertion failure or a filter that currently matches nothing leaves the watcher running. Press Ctrl+C to stop.
+
+When a watched build, type check or test fails, look just above the final status line in the terminal. For example, `Edited since last run · "app/title.blood"` identifies the one file that changed. A syntax error in that file can also produce errors in callers. The hint compares the inputs of consecutive runs. It stays out of the JSON reports and the browser. There is no hint on the first run, after a rename or when several files changed.
+
+Use `plasma test --watch` to run the whole workspace. For example, `plasma test --watch --list` follows the test inventory without executing it. New projects use the same file notifications and polling fallback as `plasma dev`. For a customised workspace, the whole-workspace watch asks Blood to list members offline, including test-only packages outside the app’s dependency graph. For workspace member patterns such as `libraries/*` and `plugins/**`, Plasma checks for new and removed package manifests. An ordinary source edit reuses the existing member list. A failed discovery keeps the last known locations and retries.
+
+Add `--json` for Blood’s report. An assertion failure exits with 1. A name filter with no matches exits with 2. Use `--fail-fast` or `--release` when running tests. Neither applies to `--list`. With `--watch --json`, standard output contains a separate Blood report for each run. Watcher messages and the latest exit code go to standard error.
+
 Use `source <(plasma completion bash)` in Bash or `source <(plasma completion zsh)` in Zsh after `compinit`. Press Tab to complete a command, starter, lesson number or flag. Completion works without Blood or a project. No files are installed in your shell profile.
 
 In a trusted generated app, run `plasma routes` to print the named actions as a tree. Use `--table --verbose` to include each method, pattern, full name and owner, optionally with `--no-headers`. Use `--json` on its own for the root, entry path and tree. The CLI finds the nearest `plasma.json` and runs the project's route entry with Blood offline and frozen. Fetch the dependencies first. The generated entry builds the router without starting the server. Like any build, it can execute project code.
@@ -72,13 +96,15 @@ Change the default starter’s routes in `app/route_map.blood` and the handler i
 
 `plasma doctor` reads the structure and version markers without running Blood. Add `--strict` for a failing exit status on findings and `--json` for a machine-readable report. Run `plasma test` separately to check the actual program. With a current generated project and its other files intact, `plasma doctor --fix` can recreate a missing route entry from the starter. Recover any customised routes from version control first. The command leaves existing files alone.
 
+Run `plasma doctor --compiler --strict` in a project you trust to verify the installed Blood version and cached packages. It runs `blood --version` and `blood pkg fetch --offline --frozen` at the project root. It does not build or run the app. If the dependencies are missing, use `blood pkg fetch` there and repeat the check. Add `--json` to include the `compiler` suite in a script. The plain `doctor` command remains available without Blood.
+
 ### Run Folio
 
 [Open the browser demo](https://plasmaweb.dev/studio/) and try moving a project from **In progress** to **In review**. The demo saves to this browser. To share changes across devices, run the native app on a trusted network.
 
 [![Folio with the Tide Studio projects grouped by status](tutorial/folio/screens/studio.jpg)](https://plasmaweb.dev/studio/)
 
-[Build a launch checklist and progress report](https://plasmaweb.dev/folio/) in eight lessons. Start from the CLI below or [download the Folio project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.5/folio-project.zip) and extract it with `unzip folio-project.zip -d folio` in place of `plasma new`.
+[Build a launch checklist and progress report](https://plasmaweb.dev/folio/) in eight lessons. Start from the CLI below or [download the Folio project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.6/folio-project.zip) and extract it with `unzip folio-project.zip -d folio` in place of `plasma new`.
 
 ```sh
 cd "$(mktemp -d)"
@@ -102,7 +128,7 @@ The [track files](tutorial/airspace/data/README.md) now total 7.31 MB, down from
 
 [![Airspace tracking a flight across North America on a globe of daily air traffic](tutorial/airspace/screens/world.jpg)](https://plasmaweb.dev/globe/)
 
-For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.5/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
+For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.6/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
 
 ```sh
 cd "$(mktemp -d)"

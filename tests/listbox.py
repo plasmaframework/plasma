@@ -6,11 +6,11 @@ import re
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from fixture_cache import require_source, temporary_project
 from controls import ENGINES, HOST, LIBRARY, MOUNT, PARITY, locked, reference
 from files import script
 from server import ROOT, serve
@@ -238,12 +238,12 @@ if __name__ == '__main__':
     parser.add_argument('--engine', choices=ENGINES)
     args = parser.parse_args()
     check_pin()
-    with TemporaryDirectory(prefix='plasma-listbox-') as tmp:
+    with temporary_project('plasma-listbox-') as tmp:
         cli = ROOT / 'bin/plasma'
         app = Path(tmp) / 'app'
         subprocess.run([cli, 'new', 'app'], cwd=tmp, check=True, timeout=90)
         for filename in ('runtime/listbox.blood', 'runtime/listbox_tests.blood'):
-            assert (app / filename).read_bytes() == (ROOT / filename).read_bytes()
+            require_source(app, filename)
         shutil.copyfile(ROOT / 'tests/listbox.blood.in', app / 'app/main.blood')
         subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=app, check=True, timeout=180)
         subprocess.run([cli, 'build'], cwd=app, check=True, timeout=600)

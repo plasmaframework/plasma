@@ -44,7 +44,7 @@ priv fn initialise_feed(mut db: plasma.sqlite.Database) -> Result<(), str> needs
     .Ok(())
 }
 
-pub fn open_feed(path: str) -> Result<plasma.sqlite.Database, str> needs { std.sys.Fs, std.sys.Clock } {
+pub fn open_feed(path: str) -> Result<plasma.sqlite.Database, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let db = plasma.sqlite.Database.open(path)?
     let setup: Result<(), str> = db.transaction_immediate() { mut tx => initialise_feed(mut tx) }
     if setup is .Err(message) {

@@ -1,0 +1,146 @@
+namespace plasmac
+
+// Let Blood resolve workspace globs, package names and renamed directories.
+// External package caches never become part of the development watch.
+@derive(std.Json)
+priv struct DevSource {
+    kind: str,
+    path: Option<str>,
+}
+
+@derive(std.Json)
+priv struct DevPackage {
+    source: DevSource,
+    deps: Vec<str>,
+    src: Option<str>,
+}
+
+priv fn stock_members(workspace: str, app: str) -> bool {
+    let header = "Workspace {\n    "
+    if !workspace.starts_with(header) { return false }
+    let end = workspace.find("]") ?? { return false }
+    let members = workspace[header.len()..(end + 1)]
+    members == starter_members(app, members.contains("\"client\""), members.contains("\"sqlite\""),
+                               members.contains("\"s3\""))
+}
+
+priv fn package_info(root: str, name: str) -> Option<DevPackage>
+    needs { std.sys.Env, std.sys.Process } {
+    if name.is_empty() || name.starts_with("-") { return .None }
+    let cmd = plasma.build.compiler_command(true)
+    cmd.cwd = root.clone()
+    cmd.args = ["pkg", "info", name.clone(), "--frozen", "--json"]
+    cmd.timeout_ns = 2_000_000_000
+    cmd.stderr = .Null
+    let out = std.sys.Process.run_status(cmd) ?? { return .None }
+    if !(out.status is .Code(0)) { return .None }
+    try std.json.decode<DevPackage>(out.stdout)
+}
+
+priv fn package_folder(dir: str) -> bool {
+    if dir.contains("\r") || dir.contains("\n") { return false }
+    for part in dir.split_views("/") {
+        if !local_name(part.to_owned()) { return false }
+    }
+    !dir.is_empty() && !dir.ends_with("/")
+}
+
+priv fn package_dirs(app: str, read: |str| -> Option<DevPackage>) -> Option<Vec<str>> {
+    collect_dirs([app.clone()], true, read)
+}
+
+// A workspace check or test covers even unrelated packages. A stage lists
+// their real package names, including empty members and test-only folders.
+// A module outline can omit those. The generated layout needs neither call.
+@derive(std.Json)
+priv struct StagedPackages {
+    ok: bool,
+    packages: Vec<str>,
+}
+
+priv fn workspace_dirs(root: str) -> Option<Vec<str>>
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    // An unchecked stage cannot replace a checked compiler revision. Give
+    // this one inventory a private store, while reusing the package cache.
+    let stage = std.r#test.TempDir.with_prefix("plasma-members") ?? { return .None }
+    let base = stage.path()
+    defer close_stage(move stage)
+    let cmd = plasma.build.compiler_command(true)
+    cmd.cwd = root.clone()
+    cmd.args = ["load", "--stage-only", ".", "--db", "$base/store", "--frozen", "--json"]
+    cmd.timeout_ns = 10_000_000_000
+    cmd.stderr = .Null
+    let out = std.sys.Process.run_status(cmd) ?? { return .None }
+    if !(out.status is .Code(0)) { return .None }
+    let loaded = std.json.decode<StagedPackages>(out.stdout) ?? { return .None }
+    if !loaded.ok || loaded.packages.is_empty() { return .None }
+    collect_dirs(loaded.packages, false, |name: str| -> Option<DevPackage> { package_info(root, name) })
+}
+
+priv fn collect_dirs(names: Vec<str>, follow: bool, read: |str| -> Option<DevPackage>) -> Option<Vec<str>> {
+    let pending = names.clone()
+    let dirs: Vec<str> = []
+    let at: u64 = 0
+    while at < pending.len() {
+        let name = pending[at]
+        at += 1
+        if name == "std" { continue }
+        let info = read(name) ?? { return .None }
+        if info.source.kind != "workspace" { continue }
+        let dir = info.source.path ?? { return .None }
+        if dir != "." && !package_folder(dir) { return .None }
+        if !dirs.contains(dir) { dirs.push(dir.clone()) }
+        if dir == "." && info.src is .Some(src) {
+            if !package_folder(src) { return .None }
+            if !dirs.contains(src) { dirs.push(src.clone()) }
+        }
+        if !follow { continue }
+        for name in info.deps {
+            if !pending.contains(name) { pending.push(name.clone()) }
+        }
+    }
+    .Some(move dirs)
+}
+
+// A package fetch can repair the cache without changing a single watched
+// byte. Only Blood's specific cache error warrants polling after a failed
+// first build. Syntax, lock and compiler errors still wait for an edit.
+@derive(std.Json)
+priv struct FetchStatus {
+    ok: bool,
+    command: str,
+    frozen: bool,
+    error: Option<str>,
+}
+
+priv fn missing_receipt(output: str) -> bool {
+    let .Ok(report) = (try std.json.decode<FetchStatus>(output)) else { return false }
+    if report.ok || report.command != "fetch" || !report.frozen { return false }
+    let .Some(message) = report.error else { return false }
+    message.contains(" is not cached") && message.contains("run blood pkg fetch")
+}
+
+priv fn missing_packages(root: str) -> bool needs { std.sys.Env, std.sys.Process } {
+    let cmd = plasma.build.compiler_command(true)
+    cmd.cwd = root.clone()
+    cmd.args = ["pkg", "fetch", "--offline", "--frozen", "--json"]
+    cmd.timeout_ns = 2_000_000_000
+    cmd.stderr = .Null
+    let out = std.sys.Process.run_status(cmd) ?? { return false }
+    out.status is .Code(1) && missing_receipt(out.stdout)
+}
+
+@derive(Copy)
+priv enum PackageWait { Unrelated, Retry, Stopped }
+
+priv fn await_packages(root: str, watch: std.sys.SignalWatcher) -> PackageWait
+    needs { std.sys.Process, std.sys.Env, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    if !missing_packages(root) { return .Unrelated }
+    std.sys.Stdio.eprintln("Build failed. Run blood pkg fetch in the project root. Plasma will retry automatically.")
+    let delay = 1_000_000_000u64
+    loop {
+        if std.sys.Signals.wait(watch, .Some(delay))? is .Some(_) { return .Stopped }
+        if !missing_packages(root) { return .Retry }
+        delay = std.num.min<u64>(delay * 2, 5_000_000_000)
+    }
+}

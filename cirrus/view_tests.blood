@@ -75,6 +75,9 @@ test "the saved forecast renders in selection order before history and notes are
         assert html.split("class=\"hour\"").len() == 49
         assert html.split("class=\"day\"").len() == 15
         assert !html.contains("id=\"history\"") && !html.contains("href=\"#history\"")
+        assert html.starts_with("<!DOCTYPE html><html lang=\"en-AU\">")
+        assert html.split("<!DOCTYPE html>").len() == 2
+        assert html.split("<!-- rmx:flush document -->").len() == 2
         assert html.ends_with("</html><!-- rmx:flush document -->")
         assert plasma.client.Stub.request_count() == 0
     }
@@ -163,6 +166,70 @@ test "prepared forecasts preserve order, live refresh, fallback and escaping" {
             assert prepared.json(compact).body == plasma.json(full).body
             assert prepared.render(compact) == original.render(full)
             assert plasma.client.Stub.request_count() == 2
+        }
+    }
+}
+
+test "live card and JSON fragments follow one validated refresh without changing an earlier response" {
+    provide { std.sys.SystemFs, std.sys.Clock.Test } {
+        let .Ok(f) = Forecasts.load(false) else { assert false; return }
+        defer Forecasts.close(move f)
+        let .Ok(original) = cirrus.cards.Templates.load() else { assert false; return }
+        let .Ok(templates) = cirrus.cards.Templates.load() else { assert false; return }
+        templates.prepare(f)
+        let ids: Vec<str> = ["melbourne", "sydney"]
+        let sydney = f.forecasts[0].url
+        let melbourne = f.forecasts[1].url
+        let reading = f.forecasts[0].saved.encode().replace("22.5", "18.7")
+        let (earlier, encoded) = provide { plasma.client.Fake } {
+            plasma.client.Stub.on(.Get, sydney, 200, reading)
+            plasma.client.Stub.on(.Get, melbourne, 200, f.forecasts[1].saved.encode())
+            let first = templates.select(f, ids, false)
+            assert first.live.len() == 2
+            assert first.places.encode() == "[\"melbourne\",\"sydney\"]"
+            let compact = projection_model(first.places, f)
+            let full = projection_model(f.places(ids), f)
+            let data = templates.select(f, ids, true)
+            assert templates.json(compact, data.live).body == plasma.json(full).body
+            assert templates.json(compact, first.live).status == 500
+            assert templates.render_current(compact, data.live) is .Err(_)
+            assert templates.render_current(compact, first.live) == original.render(full)
+            let raw = original.select(f, ids, false)
+            assert raw.live.is_empty() && raw.places == f.places(ids)
+            std.sys.Clock.Test.advance(std.time.seconds(599))
+            let reversed = templates.select(f, ["sydney", "melbourne"], true)
+            assert reversed.places.encode() == "[\"sydney\",\"melbourne\"]"
+            assert reversed.live.len() == 2 && plasma.client.Stub.request_count() == 2
+            (move first, move data)
+        }
+        std.sys.Clock.Test.advance(std.time.seconds(1))
+        provide { plasma.client.Fake } {
+            plasma.client.Stub.on(.Get, sydney, 200, "{}")
+            plasma.client.Stub.on(.Get, melbourne, 200, f.forecasts[1].saved.encode())
+            let current = templates.select(f, ids, false)
+            assert current.live.len() == 1 && !current.live.contains("sydney")
+            let compact = projection_model(current.places, f)
+            let full = projection_model(f.places(ids), f)
+            assert templates.json(compact, templates.select(f, ids, true).live).body == plasma.json(full).body
+            assert templates.render_current(compact, current.live) == original.render(full)
+            let .Ok(after) = templates.render_current(compact, current.live) else { assert false; return }
+            assert after.contains("Live data unavailable")
+            let before = projection_model(earlier.places, f)
+            let .Ok(previous) = templates.render_current(before, earlier.live) else { assert false; return }
+            assert previous.contains("<strong>19°</strong>") && !previous.contains("Live data unavailable")
+            assert templates.json(before, encoded.live).body_text().contains("18.7")
+            assert plasma.client.Stub.request_count() == 2
+        }
+        std.sys.Clock.Test.advance(std.time.seconds(60))
+        provide { plasma.client.Fake } {
+            plasma.client.Stub.on(.Get, sydney, 200, reading.replace("18.7", "24.2"))
+            let fixed = templates.select(f, ids, false)
+            assert fixed.live.len() == 2 && plasma.client.Stub.request_count() == 1
+            let compact = projection_model(fixed.places, f)
+            let full = projection_model(f.places(ids), f)
+            assert templates.json(compact, templates.select(f, ids, true).live).body == plasma.json(full).body
+            let .Ok(html) = templates.render_current(compact, fixed.live) else { assert false; return }
+            assert html.contains("<strong>24°</strong>") && original.render(full) == .Ok(html)
         }
     }
 }

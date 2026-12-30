@@ -27,7 +27,12 @@ pub fn HtmlFields.trusted(mut fields: HtmlFields, name: str, move markup: str) {
 /// as template code. Invalid edits return an error and leave bindings reusable.
 pub fn HtmlFields.render(fields: HtmlFields, template: str) -> Result<str, str> {
     let used = Vec.filled(fields.entries.len(), false)
-    let out = std.text.with_capacity(template.len)
+    // Every binding must appear at least once. Reserving those values up
+    // front avoids regrowing the output for large cards and page sections.
+    // Repeated references can still grow the buffer normally.
+    let capacity = template.len
+    for entry in fields.entries { capacity += entry.1.len() }
+    let out = std.text.with_capacity(capacity)
     let start: u64 = 0
     while start < template.len {
         let open = template.find_from("@@", start) ?? template.len

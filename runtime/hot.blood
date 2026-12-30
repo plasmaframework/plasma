@@ -15,6 +15,41 @@ priv fn hot_source() -> str {
   // Retry the reload only after every failed asset has a working replacement.
   let reload = false
   const failed = new Set()
+  // Keep the application's focus and pending edits intact. Read only
+  // the fixed status signal. Diagnostic details stay in the terminal.
+  let notice
+  function buildStatus(response) {
+    if (response.headers.get('X-Plasma-Build') !== 'failed') {
+      notice?.remove()
+      notice = undefined
+      return
+    }
+    if (notice?.isConnected || !document.body) return
+    const panel = document.createElement('div')
+    panel.setAttribute('data-plasma-build', 'failed')
+    Object.assign(panel.style, {
+      position: 'fixed', left: '12px', bottom: 'max(12px, env(safe-area-inset-bottom))',
+      zIndex: '2147483647', display: 'flex', alignItems: 'center', gap: '12px',
+      boxSizing: 'border-box', maxWidth: 'min(440px, calc(100% - 24px))',
+      padding: '10px 12px', borderLeft: '4px solid #ff9c46', borderRadius: '6px',
+      background: '#102b4c', color: '#fff', font: '14px/1.4 system-ui, sans-serif',
+      boxShadow: '0 3px 16px #00163242'
+    })
+    const message = document.createElement('div')
+    message.setAttribute('role', 'status')
+    const dismiss = document.createElement('button')
+    dismiss.type = 'button'
+    dismiss.textContent = 'Dismiss'
+    Object.assign(dismiss.style, {
+      background: 'transparent', color: '#ffb26f', border: '1px solid currentColor',
+      borderRadius: '4px', cursor: 'pointer', font: 'inherit', padding: '8px'
+    })
+    dismiss.onclick = () => { panel.style.display = 'none' }
+    panel.append(message, dismiss)
+    document.body.append(panel)
+    message.textContent = 'Build failed. Showing the last working version. Check the Plasma terminal.'
+    notice = panel
+  }
   function stylesheet(old, revision) {
     return new Promise((resolve, reject) => {
       const link = old.cloneNode()
@@ -156,10 +191,10 @@ priv fn hot_source() -> str {
     if (reload && !failed.size && running) location.reload()
   }
   let validator = document.currentScript.dataset.plasmaValidator
-  let unchanged = 0
+  let unchanged = 0, backoff = 0
   function schedule(delay) {
     clearTimeout(timer)
-    timer = setTimeout(poll, delay)
+    if (!document.hidden) timer = setTimeout(poll, delay)
   }
   // A poll can still be importing a replacement. Never let a return from
   // the editor or the back-forward cache start a concurrent update.
@@ -174,7 +209,8 @@ priv fn hot_source() -> str {
     recheck()
   }
   async function poll() {
-    if (!running || request) return
+    if (!running || document.hidden || request) return
+    let received = false
     request = new AbortController()
     const timeout = setTimeout(() => request?.abort(), 5000)
     try {
@@ -186,6 +222,8 @@ priv fn hot_source() -> str {
         })
         if (request.signal.aborted) return
         if (response.status === 304) {
+          received = true
+          buildStatus(response)
           // Reconcile occasionally on filesystems with coarse timestamps.
           if (++unchanged >= 20) validator = undefined
           return
@@ -193,6 +231,7 @@ priv fn hot_source() -> str {
         quick = 0
         if (!response.ok || !response.headers.get('content-type')?.startsWith('application/json')) return
         next = await response.json()
+        if (running && !request.signal.aborted) buildStatus(response)
         tag = response.headers.get('etag')
       } catch {
         quick = 0
@@ -200,6 +239,7 @@ priv fn hot_source() -> str {
         return
       }
       if (running && !request.signal.aborted && typeof next?.build === 'string' && Array.isArray(next.files)) {
+        received = true
         await update(next)
         validator = tag
         unchanged = 0
@@ -208,8 +248,11 @@ priv fn hot_source() -> str {
       clearTimeout(timeout)
       request = undefined
       if (running) {
-        if (!validator || document.hidden) quick = 0
-        schedule(pending ? 0 : quick ? 150 : 600)
+        // Give a short restart the normal idle delay, then reduce traffic
+        // while the development server is down. Focus always wins.
+        if (!received || !validator || document.hidden) quick = 0
+        backoff = received || document.hidden ? 0 : Math.min(5000, backoff * 2 || 600)
+        schedule(pending ? 0 : backoff || (quick ? 150 : 600))
         if (quick) quick--
         pending = false
       }
@@ -222,7 +265,8 @@ priv fn hot_source() -> str {
     away = true
     quick = 0
     pending = false
-    if (running && !request) schedule(600)
+    clearTimeout(timer)
+    request?.abort()
   })
   window.addEventListener('pagehide', () => {
     running = false

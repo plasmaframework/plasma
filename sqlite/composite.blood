@@ -115,8 +115,8 @@ priv fn tuple_page(mut db: Database, target: TableInfo, relation: Relation, coun
         mut sql, mut params, true)?
     if through { sql.push(") WHERE first_match = 1") }
     sql.push(") WHERE rn > ? AND rn - ? <= ? ORDER BY rn, k LIMIT 10001")
-    let groups: Map<str, LinkGroup> = Map.new()
-    for i in 0..count { let _ = groups.put("i:$i", LinkGroup { copies: 1 }) }
+    let groups = LinkGroups { positional: true, items: Vec.with_capacity(count) }
+    for _ in 0..count { groups.items.push(LinkGroup { copies: 1 }) }
     if any && relation.page.limit != 0 {
         let limit = if relation.kind == .HasMany { relation.page.limit.to_i64() } else { 1i64 }
         params.push(.Int(relation.page.offset.to_i64()))
@@ -125,9 +125,6 @@ priv fn tuple_page(mut db: Database, target: TableInfo, relation: Relation, coun
         collect_links(mut db, sql, params, names, mut groups, mut allowance)?
     }
     let out: Vec<Vec<Row>> = Vec.with_capacity(count)
-    for i in 0..count {
-        let .Some(bucket) = groups.remove("i:$i") else { return .Err("Missing tuple group") }
-        out.push(move bucket.rows)
-    }
+    for bucket in move groups.items { out.push(move bucket.rows) }
     .Ok(move out)
 }

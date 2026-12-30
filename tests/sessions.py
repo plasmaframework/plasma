@@ -12,7 +12,6 @@ import shutil
 import socket
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
 from threading import Barrier
 import time
 from unittest.mock import patch
@@ -20,6 +19,7 @@ from urllib.parse import urlencode, urlsplit
 
 from playwright.sync_api import sync_playwright
 
+from fixture_cache import temporary_project
 from server import ROOT, serve
 
 PUBLIC = 'https://notes.example'
@@ -409,7 +409,7 @@ def check(app, folder):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Enable assertions for the session comparison')
-    with TemporaryDirectory(prefix='plasma-portal-') as tmp:
+    with temporary_project('plasma-portal-') as tmp:
         root = Path(tmp).resolve()
         app = root / 'portal'
         subprocess.run([CLI, 'new', app.name, '--sqlite'], cwd=root, check=True)

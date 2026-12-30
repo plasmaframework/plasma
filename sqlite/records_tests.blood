@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "record hooks preserve failure order and explicit transaction ownership" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY, title TEXT, updated_at TEXT)", []))?
@@ -37,7 +37,7 @@ test "record hooks preserve failure order and explicit transaction ownership" {
 }
 
 test "record hooks cannot authorise unknown fields or widen deletion predicates" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY, title TEXT)", []))?

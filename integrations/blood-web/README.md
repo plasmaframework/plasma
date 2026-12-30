@@ -14,7 +14,7 @@ This is a developer preview. Use disposable data. The native server, static expo
 
 ## Prepare a workspace
 
-Start in the directory containing Plasma’s `cli/` and `workspace.blood`. Put Blood 0.0.26, a native toolchain, LLVM’s `wasm-ld`, Python 3.10+ and Git on PATH. On macOS, Homebrew's `lld` provides the WebAssembly linker. Choose new directories outside the source tree.
+Start in the directory containing Plasma’s `cli/` and `workspace.blood`. Put Blood 0.0.28, a native toolchain, LLVM’s `wasm-ld`, Python 3.10+ and Git on PATH. On macOS, Homebrew's `lld` provides the WebAssembly linker. Choose new directories outside the source tree.
 
 ```sh
 plasma="$PWD/bin/plasma"

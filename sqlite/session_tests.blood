@@ -8,7 +8,7 @@ priv const TEST_E: str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 priv const TEST_F: str = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
 
 test "sessions persist, rotate once and stay scoped to each identity" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let _ = {
             let db = expect(Database.open("/auth"))?
             defer Database.close(move db)
@@ -43,7 +43,7 @@ test "sessions persist, rotate once and stay scoped to each identity" {
 }
 
 test "sessions expire at the exact lifetime and are collected on the next creation" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_sessions())?
@@ -63,7 +63,7 @@ test "sessions expire at the exact lifetime and are collected on the next creati
 }
 
 test "session collisions and aborted transactions preserve the previous state" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_sessions())?
@@ -89,7 +89,7 @@ test "session collisions and aborted transactions preserve the previous state" {
 }
 
 test "sessions fail closed on bad identity, lifetime, token, schema and row contents" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         assert db.session(TEST_A).is_err()
@@ -118,7 +118,7 @@ test "sessions fail closed on bad identity, lifetime, token, schema and row cont
 }
 
 test "session logout reports failed revocation instead of leaving a replayable ID" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         expect(db.install_sessions())?
@@ -131,7 +131,7 @@ test "session logout reports failed revocation instead of leaving a replayable I
 }
 
 test "request sessions deliver a pending notice once, including rollback and expiry" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         assert db.request_session(TEST_A).is_err()
@@ -160,7 +160,7 @@ test "request sessions deliver a pending notice once, including rollback and exp
 }
 
 test "request sessions do not acquire a write lock when the incoming notice is empty" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open("/requests"))?
         defer Database.close(move db)
         expect(db.install_sessions())?

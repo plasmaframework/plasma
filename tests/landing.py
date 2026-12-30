@@ -28,8 +28,8 @@ REPO = 'https://github.com/plasmaframework/plasma'
 VERSIONS = dict(re.findall(r'^const (\w+)_VERSION: str = "([^"]+)"',
                            (BLOOD / 'cli/compiler.blood').read_text(), re.M))
 TAG = 'v' + VERSIONS['PLASMA']
-PUBLIC_TAG = 'v0.1.0-alpha.5'
-PUBLIC_BLOOD = '0.0.26'
+PUBLIC_TAG = 'v0.1.0-alpha.6'
+PUBLIC_BLOOD = '0.0.28'
 RELEASE = f'{REPO}/releases/tag/{PUBLIC_TAG}'
 SKY_PROJECT = f'{REPO}/releases/download/{PUBLIC_TAG}/airspace-project.zip'
 FOLIO_PROJECT = f'{REPO}/releases/download/{PUBLIC_TAG}/folio-project.zip'
@@ -275,7 +275,7 @@ def assets():
         assert VERSIONS['PLASMA'] in page and 'Blood ' + PUBLIC_BLOOD in page, name
     for path in [OUT / page / 'index.html' for page in PAGES] + [OUT / 'llms.txt']:
         page = path.read_text()
-        for stale in ('v0.1.0-alpha.1', 'v0.1.0-alpha.2', '0.1.0-alpha.3', '0.1.0-alpha.4', 'Blood 0.0.24', 'Blood 0.0.22', 'Blood 0.0.23', 'alpha.3+workspace', 'unpublished', 'local alpha.2 preview'):
+        for stale in ('v0.1.0-alpha.1', 'v0.1.0-alpha.2', '0.1.0-alpha.3', '0.1.0-alpha.4', '0.1.0-alpha.5', 'Blood 0.0.26', 'Blood 0.0.27', 'Blood 0.0.24', 'Blood 0.0.22', 'Blood 0.0.23', 'alpha.3+workspace', 'unpublished', 'local alpha.2 preview'):
             assert stale not in page, (path, stale)
     assert PUBLIC_TAG == TAG and PUBLIC_BLOOD == VERSIONS['BLOOD']
     for name in ('index.html', 'start/index.html', 'docs/index.html',

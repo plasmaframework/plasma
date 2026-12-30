@@ -9,12 +9,12 @@ import os
 import shutil
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
 from threading import Thread
 import time
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import HOST, ROOT, reset_on_close, serve
 from workers import raw
 
@@ -276,7 +276,7 @@ def check(app, binary):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-events-') as temp:
+    with temporary_project('plasma-events-') as temp:
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', 'app'], cwd=temp, check=True)
         app = Path(temp) / 'app'

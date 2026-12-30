@@ -6,9 +6,9 @@ import subprocess
 from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import serve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,5 +69,5 @@ def compare(tmp):
 
 
 if __name__ == '__main__':
-    with TemporaryDirectory(prefix='plasma-forms-') as folder:
+    with temporary_project('plasma-forms-') as folder:
         compare(Path(folder))

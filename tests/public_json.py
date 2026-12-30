@@ -2,14 +2,13 @@
 from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 import argparse
 import gzip
 import json
 import subprocess
 
-from workspace import generate, instance
+from workspace import folio_project, instance
 
 ROOT = Path(__file__).resolve().parents[1]
 ORACLE = ROOT / 'framework/parity/blood-public-json.mjs'
@@ -57,5 +56,5 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--app', type=Path, help='Reuse a disposable Folio build')
     args = parser.parse_args()
-    with TemporaryDirectory(prefix='public-json-') as tmp:
-        check(args.app.resolve() if args.app else generate(Path(tmp).resolve()))
+    with folio_project(args.app) as app:
+        check(app)

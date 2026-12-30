@@ -3,11 +3,11 @@ from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
+from fixture_cache import temporary_project
 from server import serve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,7 +102,7 @@ def check(app, screenshots=None):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-albums-') as root:
+    with temporary_project('plasma-albums-') as root:
         app = Path(root).resolve() / 'library'
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', app, '--albums'], cwd=root, check=True)

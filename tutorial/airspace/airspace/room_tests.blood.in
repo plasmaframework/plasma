@@ -21,7 +21,7 @@ priv fn room_read() -> plasma.Response needs { Room } {
 priv struct RoomError { message: str }
 
 priv fn test_store(path: str) -> std.sync.Mutex<plasma.sqlite.Database>
-    needs { std.sys.Clock, std.sys.Fs } fails { RoomError } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { RoomError } {
     match open_room(path) {
         .Ok(store) => move store,
         .Err(message) => fail RoomError { message },
@@ -29,7 +29,7 @@ priv fn test_store(path: str) -> std.sync.Mutex<plasma.sqlite.Database>
 }
 
 test "only committed playback changes advance the clock and notify listeners" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.Events.Memory(plasma.EventOptions {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
         let store = test_store(":memory:")?
         provide { SharedRoom(move store) } {
             let cursor = plasma.Events.cursor("airspace")
@@ -61,7 +61,7 @@ test "only committed playback changes advance the clock and notify listeners" {
 }
 
 test "malformed controls neither persist nor broadcast" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
         let store = test_store(":memory:")?
         provide { SharedRoom(move store) } {
             let first = room_read().body_text()
@@ -98,7 +98,7 @@ test "malformed controls neither persist nor broadcast" {
 }
 
 test "playback journal is bounded, durable and never reuses trimmed revisions" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
         let path = "playback.sqlite"
         let store = test_store(path)?
         provide { SharedRoom(move store) } {
@@ -121,7 +121,7 @@ test "playback journal is bounded, durable and never reuses trimmed revisions" {
 }
 
 test "failed playback writes never reach the event stream" {
-    provide { std.sys.MemFs, std.sys.Clock.Test, plasma.Events.Memory(plasma.EventOptions {}) } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed, plasma.Events.Memory(plasma.EventOptions {}) } {
         let store = test_store(":memory:")?
         let sql = "CREATE TRIGGER reject_write BEFORE INSERT ON airspace_playback BEGIN SELECT RAISE(ABORT, 'read only'); END"
         let installed = std.sync.Mutex.with<plasma.sqlite.Database, bool>(store) { mut db =>
@@ -139,7 +139,7 @@ test "failed playback writes never reach the event stream" {
 }
 
 test "a damaged journal never gets overwritten on startup" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let path = "broken.sqlite"
         let store = test_store(path)?
         let db = std.sync.Mutex.into_inner<plasma.sqlite.Database>(move store)

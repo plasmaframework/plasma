@@ -39,7 +39,7 @@ test "every Airspace source, public asset and replay input is listed" {
             }
         }
         for i in 1..9 {
-            let paths = airspace_assets(i)
+            let paths = plasma.build.airspace_assets(i)
             assert paths.contains("public/day.jpg") && paths.contains("public/tutorial.html")
             assert paths.contains("data/day.json") == (i >= 2)
             assert paths.contains("public/feed.js") == (i >= 3)

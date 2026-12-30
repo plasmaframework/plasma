@@ -118,7 +118,7 @@ layer Library(move store: std.sync.Mutex<plasma.sqlite.Database>): plasma.Worker
 }
 
 fn run() -> Result<(), str> needs { std.sys.Env, std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Poll,
-                                   std.sys.Signals, std.sys.Stdio, std.tasks.Tasks } {
+                                   std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, std.sys.Random } {
     let options = plasma.ServerOptions.from_env()?
     let db = plasma.sqlite.Database.open("albums.sqlite")?
     if prepare(mut db) is .Err(e) {
@@ -140,7 +140,7 @@ pub fn main() -> u8 {
 }
 
 test "a native form saves once and a stale form preserves the first edit" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         let ready = prepare(mut db)
         provide { Forms, Library(std.sync.Mutex.new<plasma.sqlite.Database>(move db)), plasma.Local } {

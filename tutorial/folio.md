@@ -8,15 +8,15 @@ Start with Folio, a shared notebook built with Plasma. Add a launch checklist to
 
 ![Folio showing Tide Studio’s home page with four projects grouped by status](folio/screens/studio.jpg)
 
-> **Developer alpha.** Use [Plasma v0.1.0-alpha.5](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.5) and [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26). Blood is pre-alpha. Its ownership checker has known gaps and its cryptography and TLS are unaudited. Do not use in production. By default, anyone who reaches the server can read and edit the whole workspace. Use disposable data on a trusted network.
+> **Developer alpha.** Use [Plasma v0.1.0-alpha.6](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.6) and [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). Blood is pre-alpha. Its ownership checker has known gaps and its cryptography and TLS are unaudited. Do not use in production. By default, anyone who reaches the server can read and edit the whole workspace. Use disposable data on a trusted network.
 
 ## Start the studio
 
-You’ll extend the native Folio starter with a launch checklist and a progress report. Keep it on a trusted network with sample data. These lessons use the default shared workspace. For member accounts and permissions, see the [private workspace guide](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/tutorial/workspace/README.md#private-workspace-on-the-native-server).
+You’ll extend the native Folio starter with a launch checklist and a progress report. Keep it on a trusted network with sample data. These lessons use the default shared workspace. For member accounts and permissions, see the [private workspace guide](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.6/tutorial/workspace/README.md#private-workspace-on-the-native-server).
 
-Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Git and a native C toolchain. On Apple silicon or Linux with glibc on ARM64 or x86_64, download the matching CLI from [Plasma v0.1.0-alpha.5](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.5). Check the unsigned archive against `SHA256SUMS`, extract it and add the directory containing `plasma` to your `PATH`. The [installation guide](https://plasmaweb.dev/start/) also covers building from source.
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28), Git and a native C toolchain. On Apple silicon or Linux with glibc on ARM64 or x86_64, download the matching CLI from [Plasma v0.1.0-alpha.6](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.6). Check the unsigned archive against `SHA256SUMS`, extract it and add the directory containing `plasma` to your `PATH`. The [installation guide](https://plasmaweb.dev/start/) also covers building from source.
 
-Check that `plasma --version` prints `0.1.0-alpha.5`. In a directory outside the framework checkout, choose a folder name that doesn’t exist yet.
+Check that `plasma --version` prints `0.1.0-alpha.6` and `plasma --help` names your Blood version. In a directory outside the framework checkout, choose a folder name that doesn’t exist yet.
 
 ```sh
 plasma new folio --workspace
@@ -25,7 +25,7 @@ blood pkg fetch
 plasma dev
 ```
 
-You can also download [the finished starter](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.5/folio-project.zip) and replace the first command with `unzip folio-project.zip -d folio`. Both paths give you the complete workspace. You’ll add the checklist and report yourself, in the same project throughout these eight lessons. Keep your edits under version control.
+You can also download [the finished starter](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.6/folio-project.zip) and replace the first command with `unzip folio-project.zip -d folio`. Both paths give you the complete workspace. You’ll add the checklist and report yourself, in the same project throughout these eight lessons. Keep your edits under version control.
 
 Open the printed address, usually `http://127.0.0.1:8055/`. Open `/tutorial` in another tab to keep this guide beside the editor. The first start loads the sample studio from `data/seed.json` into `folio.sqlite`. Later starts use the same saved workspace. Keep the database outside `public/`.
 

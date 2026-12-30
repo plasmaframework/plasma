@@ -8,7 +8,7 @@ Run `plasma new bookings --sqlite`. Save this test in `app/guide_tests.blood` an
 namespace app
 
 test "reschedule one booking" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let create = "CREATE TABLE bookings(day TEXT, room TEXT, start TEXT DEFAULT '10am', PRIMARY KEY(room,day)) WITHOUT ROWID"

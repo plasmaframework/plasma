@@ -127,7 +127,7 @@ priv fn configure_archive(mut db: plasma.sqlite.Database, data_path: str) -> Res
     .Ok(data)
 }
 
-pub fn open_archive(path: str, data_path: str) -> Result<Archive, str> needs { std.sys.Fs, std.sys.Clock } {
+pub fn open_archive(path: str, data_path: str) -> Result<Archive, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     if path == "" || path == ":memory:" || path.starts_with("file:") {
         return .Err("Choose a private SQLite file for the weather archive")
     }

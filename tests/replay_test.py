@@ -84,7 +84,106 @@ class Selection(unittest.TestCase):
             run.assert_not_called()
 
 
+class Executable(unittest.TestCase):
+    def exercise(self, change, error, count=2):
+        with TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            binary = base / 'bin/plasma'
+            binary.parent.mkdir()
+            binary.write_bytes(b'before')
+            shared = base / 'cache'
+            shared.mkdir()
+            touched = []
+            paths = []
+            log = StringIO()
+
+            def execute(argv, cwd, env):
+                paths.extend(Path(env[k]) for k in ('TMPDIR', 'BLOOD_CACHE_DIR'))
+                if not touched:
+                    change(binary)
+                touched.append(argv)
+                return SimpleNamespace(returncode=0)
+
+            with patch('replay.ROOT', base), patch.dict(os.environ, {'BLOOD_CACHE_DIR': str(shared)}, clear=True), \
+                    patch('replay.subprocess.run', execute), redirect_stdout(log):
+                jobs = [('metadata',)] * count
+                if error:
+                    with self.assertRaisesRegex(SystemExit, 'CLI.*replay'):
+                        replay.run(jobs)
+                else:
+                    replay.run(jobs)
+            self.assertEqual(len(touched), 1 if error else count)
+            self.assertEqual(log.getvalue().count('Passed metadata'), 0 if error else count)
+            self.assertFalse(any(p.exists() for p in paths))
+            self.assertEqual(list(shared.iterdir()), [])
+
+    def test_read_only_use_and_unrelated_output(self):
+        self.exercise(lambda p: p.with_name('other').write_bytes(p.read_bytes()), False)
+
+    def test_replacement_with_same_size_and_restored_time(self):
+        def replace(p):
+            stamp = p.stat()
+            candidate = p.with_name('replacement')
+            candidate.write_bytes(b'edited')
+            os.utime(candidate, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            candidate.replace(p)
+        self.exercise(replace, True)
+
+    def test_rewrite_and_removal(self):
+        self.exercise(lambda p: p.write_bytes(b'updated'), True)
+        self.exercise(lambda p: p.unlink(), True)
+
+    def test_last_driver_checks_bytes_even_on_a_coarse_filesystem(self):
+        with patch('replay.cli_stamp', return_value=0):
+            self.exercise(lambda p: p.write_bytes(b'edited'), True, count=1)
+
+
 class Storage(unittest.TestCase):
+    def test_standalone_project(self):
+        with TemporaryDirectory() as directory:
+            shared = Path(directory)
+            for folder in ('caller', 'objects', 'packages'):
+                (shared / folder).mkdir()
+                (shared / folder / 'keep').touch()
+            options = dict(BLOOD_CACHE_DIR=directory, BLOOD_DB=str(shared / 'caller'),
+                           BLOOD_OBJ_CACHE=str(shared / 'objects'), BLOOD_PKG_CACHE=str(shared / 'packages'))
+            with patch.dict(os.environ, options):
+                before = dict(os.environ)
+                with self.assertRaisesRegex(RuntimeError, 'stopped'):
+                    with fixture_cache.temporary_project('demo ') as root:
+                        self.assertTrue(root.is_dir())
+                        self.assertNotIn('BLOOD_DB', os.environ)
+                        cache = Path(os.environ['BLOOD_CACHE_DIR'])
+                        self.assertEqual(cache.parent.parent, shared)
+                        self.assertEqual(os.environ['BLOOD_PKG_CACHE'], options['BLOOD_PKG_CACHE'])
+                        self.assertEqual(os.environ['BLOOD_OBJ_CACHE'], options['BLOOD_OBJ_CACHE'])
+                        (cache / 'store').mkdir()
+                        (root / 'app').mkdir()
+                        raise RuntimeError('stopped')
+                self.assertEqual(before, dict(os.environ))
+                self.assertFalse(root.exists() or cache.exists())
+                self.assertEqual(sorted(p.name for p in shared.iterdir()), ['caller', 'objects', 'packages'])
+                self.assertTrue(all((p / 'keep').exists() for p in shared.iterdir()))
+
+    def test_cache_permissions(self):
+        # A permissive umask must not make our new root unusable by Blood.
+        # Existing roots (including shared ones) stay exactly as supplied.
+        with TemporaryDirectory() as directory:
+            root = Path(directory) / 'new root'
+            with patch.dict(os.environ, BLOOD_CACHE_DIR=str(root)):
+                prior = os.umask(0o002)
+                try:
+                    with fixture_cache.compiler_batch() as batch:
+                        self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+                        self.assertEqual(batch.stat().st_mode & 0o777, 0o700)
+                    self.assertEqual(list(root.iterdir()), [])
+                    root.chmod(0o750)
+                    with fixture_cache.compiler_batch():
+                        self.assertEqual(root.stat().st_mode & 0o777, 0o750)
+                    self.assertEqual(root.stat().st_mode & 0o777, 0o750)
+                finally:
+                    os.umask(prior)
+
     def test_external_packages_borrow_only_the_blood_mirror(self):
         import fcntl
         from installed import private_packages
@@ -205,7 +304,11 @@ class Storage(unittest.TestCase):
                 objects[-1].mkdir(exist_ok=True)
                 return SimpleNamespace(returncode=0 if len(roots) == 1 else 12)
 
-            with patch.dict(os.environ, {'BLOOD_CACHE_DIR': str(shared), 'BLOOD_DB': str(shared)}, clear=True), \
+            binary = Path(base) / 'bin/plasma'
+            binary.parent.mkdir()
+            binary.write_bytes(b'test')
+            with patch('replay.ROOT', Path(base)), \
+                    patch.dict(os.environ, {'BLOOD_CACHE_DIR': str(shared), 'BLOOD_DB': str(shared)}, clear=True), \
                     patch('replay.subprocess.run', execute), redirect_stdout(StringIO()), \
                     self.assertRaisesRegex(SystemExit, 'status 12'):
                 replay.run([('metadata',)] * 3)

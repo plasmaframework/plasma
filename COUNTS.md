@@ -8,7 +8,7 @@ Start with `plasma new inbox --sqlite`. Save the example in `app/guide_tests.blo
 namespace app
 
 test "show the unread count above one page of messages" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         assert db.execute("CREATE TABLE mail(id INTEGER PRIMARY KEY, team TEXT, opened TEXT)", []).is_ok()

@@ -8,8 +8,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
 
+from fixture_cache import require_source, temporary_project
 from key_writes import CREATE, KEYS, PATTERNS, ORACLE as KEY_ORACLE, field, quote, snapshot
 from typed_values import check_rows, same_json
 
@@ -173,7 +173,7 @@ def build(root):
     subprocess.run([CLI, 'new', 'importer', '--sqlite'], cwd=root, check=True)
     app = root / 'importer'
     for name in ('create_many.blood', 'create_many_tests.blood'):
-        assert (app / 'sqlite' / name).read_bytes() == (ROOT / 'sqlite' / name).read_bytes()
+        require_source(app, f'sqlite/{name}')
     lock = (app / 'package.lock').read_bytes()
     examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'CREATE-MANY.md').read_text(), re.DOTALL)
     assert len(examples) == 1
@@ -188,6 +188,6 @@ def build(root):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O')
-    with TemporaryDirectory(prefix='plasma-create-many-') as tmp:
+    with temporary_project('plasma-create-many-') as tmp:
         folder = Path(tmp).resolve()
         compare(folder, build(folder))

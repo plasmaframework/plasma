@@ -1,10 +1,14 @@
 namespace app
 
+fn greeting(req: plasma.Request) -> plasma.Response {
+    let name = plasma.escape_html(req.param("name") ?? "Plasma")
+    let page = "<!DOCTYPE html><html lang=\"en-AU\"><meta charset=\"utf-8\"><title>Plasma</title><h1>Hello, $name</h1><a href=\"/hello/Sydney\">Say hello to Sydney</a></html>"
+    plasma.html(plasma.render_document(move page))
+}
+
 layer Welcome: plasma.WorkerApp {
     fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
-        let name = plasma.escape_html(req.param("name") ?? "Plasma")
-        let page = "<!DOCTYPE html><html lang=\"en-AU\"><meta charset=\"utf-8\"><title>Plasma</title><h1>Hello, $name</h1><a href=\"/hello/Sydney\">Say hello to Sydney</a></html>"
-        plasma.html(plasma.render_document(move page))
+        greeting(req)
     }
 }
 

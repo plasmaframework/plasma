@@ -21,7 +21,7 @@ priv fn media_lookup(id: str) -> plasma.Request {
 }
 
 test "media stores by content, ignores filenames and recovers exact bytes after reopen" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let png = media_sample()
         let req = media_request(png)
         let .Some(file) = req.form.file("file") else { assert false; return }
@@ -54,7 +54,7 @@ test "media stores by content, ignores filenames and recovers exact bytes after 
 }
 
 test "media rejects malformed and oversized pictures, enforces quotas and honours rollback" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
         defer plasma.sqlite.Database.close(move db)
         discussion_ok(setup_extras(mut db))?
@@ -125,7 +125,7 @@ test "media middleware publishes exactly one file and returns JSON on a malforme
 }
 
 test "earlier images survive migration without assigning a new owner" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
         defer plasma.sqlite.Database.close(move db)
         let png = media_sample()

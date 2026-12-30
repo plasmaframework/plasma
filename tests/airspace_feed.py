@@ -12,12 +12,12 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 from threading import Barrier
 import time
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from airspace import CLI, run
 from server import serve, request, HOST
 
@@ -229,7 +229,7 @@ if __name__ == '__main__':
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--browsers', action='store_true')
     args=parser.parse_args()
-    with TemporaryDirectory(prefix='airspace-feed-') as tmp, ExitStack() as stack:
+    with temporary_project('airspace-feed-') as tmp, ExitStack() as stack:
         app=build(Path(tmp))
         shared(app)
         pw=None

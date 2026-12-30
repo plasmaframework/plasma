@@ -8,6 +8,18 @@ pub fn Router.watch_template(mut router: Router, path: str) {
     router.templates.push(path.clone())
 }
 
+// Only recognise the supervisor's generated directory name. The path
+// is always relative to this project's bin directory.
+priv fn build_marker(session: str) -> str {
+    if session.len() > 53 { return "" }
+    let parts = session.split("-")
+    if parts.len() != 4 || parts[0] != ".plasma" || parts[1] != "dev" { return "" }
+    let pid = std.num.parse_u64(parts[2]) ?? { return "" }
+    let stamp = std.num.parse_u64(parts[3]) ?? { return "" }
+    if session != ".plasma-dev-$pid-$stamp" { return "" }
+    "bin/$session/failed"
+}
+
 // Read the supervisor's build identity once, before starting any workers.
 // Plain binaries and in-memory dispatch do not install development routes.
 priv fn server_router(router: Router) -> Router needs { std.sys.Env } {
@@ -20,6 +32,7 @@ priv fn server_router(router: Router) -> Router needs { std.sys.Env } {
             if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return copy }
         }
         copy.dev = move id
+        copy.dev_marker = build_marker(std.sys.Env.var("PLASMA_DEV_SESSION") ?? "")
     }
     copy
 }
@@ -118,6 +131,17 @@ priv fn development_response(router: Router, req: Request) -> Response needs { s
     if req.path == DEV_SCRIPT {
         return bytes(std.bytes.of_str(hot_source()), "text/javascript; charset=utf-8")
     }
+    let res = development_state(router, req)
+    // A failed build leaves every asset and its validator untouched.
+    // Signal it on conditional polls as well as full snapshots.
+    if !router.dev_marker.is_empty() && (res.status == 200 || res.status == 304) &&
+        (try std.sys.Fs.stat(router.dev_marker)) is .Ok(marker) && marker.kind is .File {
+        let _ = res.set_header("X-Plasma-Build", "failed")
+    }
+    move res
+}
+
+priv fn development_state(router: Router, req: Request) -> Response needs { std.sys.Fs } {
     let tag = hot_validator(router)
     if !tag.is_empty() {
         if Validators.new(tag) is .Ok(validators) {

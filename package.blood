@@ -2,4 +2,9 @@ Package {
     name: "plasmac"
     src: "cli"
     entry: "plasmac.main"
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "plasma.build", caps: [.Env, .Process] }
+        Dep { name: "watch", source: .Blood, caps: [.Clock, .Env, .Fs], allow_ffi: true }
+    ]
 }

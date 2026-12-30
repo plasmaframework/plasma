@@ -24,6 +24,8 @@ from urllib.parse import urlsplit
 from lessons import STEPS, checkpoint
 from observations import read_history, seed
 from responses import issue, main_fragment, verify_note
+from fixture_cache import temporary_project
+from portable import expected_lock, expected_workspace
 from server import serve
 
 BLOOD = Path(__file__).resolve().parents[1]
@@ -344,18 +346,12 @@ def package_check(files, stage):
     assert files['licenses/Plasma.txt'] == (BLOOD / 'LICENSE').read_bytes()
     for path in (BLOOD / 'licenses/blood').iterdir():
         assert files[path.relative_to(BLOOD).as_posix()] == path.read_bytes()
-    full_lock, xml_pins = re.subn(
-        rb'    LockedDep \{\n      name: "xml"\n.*?\n    \}\n', b'', (BLOOD / 'package.lock').read_bytes(), flags=re.S
-    )
-    assert xml_pins == 1
+    members = ['runtime'] + (['client'] if stage >= 2 else []) + (['sqlite'] if stage >= 5 else []) + ['cirrus']
+    assert files['workspace.blood'] == expected_workspace(members)
+    assert files['package.lock'] == expected_lock(members)
     assert b'"s3"' not in files['workspace.blood']
     assert b'"plasma.s3"' not in files['cirrus/package.blood']
     assert not any(path.startswith('s3/') for path in files)
-    http_lock, count = re.subn(
-        rb'    LockedDep \{\n      name: "bsqlite"\n.*?\n    \}\n', b'', full_lock, flags=re.DOTALL
-    )
-    assert count == 1
-    assert files['package.lock'] == (full_lock if stage >= 5 else http_lock)
     manifest = files['cirrus/package.blood'].decode()
     assert 'source: .Blood' not in manifest
     for name, first in [('client', 2), ('sqlite', 5)]:
@@ -489,7 +485,8 @@ if __name__ == '__main__':
     )
     args = parser.parse_args()
     rust = args.reference.resolve(strict=True) if args.reference else None
-    with TemporaryDirectory(prefix='plasma weather ') as temp:
+    directory = TemporaryDirectory if args.binary else temporary_project
+    with directory(prefix='plasma weather ') as temp:
         root = Path(temp).resolve()
         if args.binary:
             deploy(BLOOD, args.binary.resolve(strict=True), root, rust, args.remix)

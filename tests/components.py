@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 from playwright.sync_api import sync_playwright, expect
 from server import ROOT, serve
+
+from fixture_cache import temporary_project
 
 
 def reference(browser):
@@ -211,7 +212,7 @@ def check(app, binary, engines=('chromium', 'firefox', 'webkit')):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-components-') as temp:
+    with temporary_project('plasma-components-') as temp:
         cli = ROOT / 'bin/plasma'
         subprocess.run([cli, 'new', 'board', '--stream'], cwd=temp, check=True)
         app = Path(temp) / 'board'

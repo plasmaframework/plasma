@@ -128,7 +128,7 @@ priv fn select_url(router: Router, chain: Chain, mut req: Request, mut strip: bo
         .Ok(values) => move values,
         .Err(_) => return .Some(error(400, "Route match limit exceeded")),
     }
-    let allowed: Vec<str> = []
+    let allowed = 0u8
     let fallback = hits.len()
     for i in 0..hits.len() {
         let hit = hits[i]
@@ -142,7 +142,7 @@ priv fn select_url(router: Router, chain: Chain, mut req: Request, mut strip: bo
         }
         if rule.method == "GET" && req.method == "HEAD" {
             if fallback == hits.len() { fallback = i }
-        } else if !allowed.contains(rule.method) { allowed.push(rule.method.clone()) }
+        } else { allowed |= method_bit(rule.method) }
     }
     if fallback < hits.len() {
         let hit = hits[fallback]
@@ -151,7 +151,7 @@ priv fn select_url(router: Router, chain: Chain, mut req: Request, mut strip: bo
         capture_url_fields(mut req, router, hit)
         return .None
     }
-    if !allowed.is_empty() { return .Some(denied(req.method, allowed)) }
+    if allowed != 0 { return .Some(denied(req.method, allowed)) }
     asset_or_miss(router, mut req, mut strip)
 }
 

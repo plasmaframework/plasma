@@ -8,7 +8,7 @@ Start with `plasma new summary --sqlite`. Save this example in `app/guide_tests.
 namespace app
 
 test "read the inbox and one message heading" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let create = "CREATE TABLE mail(id INTEGER PRIMARY KEY, subject TEXT, body TEXT, opened TEXT)"

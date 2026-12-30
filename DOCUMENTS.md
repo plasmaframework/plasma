@@ -2,6 +2,8 @@
 
 Choose `plasma.html(markup)` for fragments. It leaves the supplied markup alone. Use `plasma.html_response` for a whole document. It supplies the doctype when needed and defaults to status 200 and `text/html; charset=UTF-8`.
 
+If a handler finishes with a large trusted string, use `plasma.html_owned(move markup, 200)`. It has the same defaults and output as `plasma.html(markup)` and transfers the owned heap buffer into the response. Both leave the bytes alone. Neither helper escapes the markup or adds a document wrapper. [Cirrus](cirrus/pages.blood) prepares its wrapper with the [template](cirrus/view.blood), then sends each rendered page this way. Keep the borrowing helper when the string is still needed.
+
 ## Keep text separate from markup
 
 `plasma.SafeHtml.template(parts, values)` alternates trusted template fragments with values. There must be one more fragment than value. The [consumer](tests/documents.blood.in) builds an italic label with `plasma.SafeHtml.template(["<i>", "</i>"], [.Text(row.value.clone())])`. If the value is `<note>`, the result is `<i>&lt;note&gt;</i>`.

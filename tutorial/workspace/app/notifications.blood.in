@@ -38,7 +38,7 @@ priv struct RecoveryNotice { id: str, workspace: str, account: str, event: str, 
 
 // One scheduled sender per workspace. If the receiver accepted a message
 // but the acknowledgement or DELETE failed, retry with the very same ID.
-fn deliver_notices() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Delivery } {
+fn deliver_notices() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Delivery, std.sys.Random } {
     let path = access_path(std.sys.Env.var("FOLIO_DB") ?? "")?
     if !(std.sys.Fs.exists(path) ?? false) { return .Err("Set FOLIO_DB to an existing database.") }
     let workspace = std.sys.Env.var("FOLIO_NOTICE_WORKSPACE") ?? ""

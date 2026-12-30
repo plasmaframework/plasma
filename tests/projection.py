@@ -7,8 +7,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
 
+from fixture_cache import require_source, temporary_project
 from typed_values import check_rows, same_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -175,7 +175,7 @@ def build(root):
     subprocess.run([CLI, 'new', 'summary', '--sqlite'], cwd=root, check=True)
     app = root / 'summary'
     for file in ['sqlite/projection.blood', 'sqlite/projection_tests.blood']:
-        assert (app / file).read_bytes() == (ROOT / file).read_bytes()
+        require_source(app, file)
     lock = (app / 'package.lock').read_bytes()
     examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'PROJECTION.md').read_text(), re.DOTALL)
     assert len(examples) == 1
@@ -190,6 +190,6 @@ def build(root):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O')
-    with TemporaryDirectory(prefix='plasma-projection-') as tmp:
+    with temporary_project('plasma-projection-') as tmp:
         root = Path(tmp).resolve()
         compare(root, build(root))

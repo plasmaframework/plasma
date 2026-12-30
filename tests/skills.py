@@ -5,9 +5,9 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 
+from fixture_cache import temporary_project
 from server import serve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,7 +125,10 @@ def check_examples(cli, tmp):
     add, handle = additions
     catalogue = app / 'app/route_map.blood'
     catalogue.write_text(catalogue.read_text().replace('    routes\n}', f'    {add}\n    routes\n}}'))
-    source.write_text(source.read_text().replace('        let name = ', f'        {handle}\n        let name = '))
+    entry = 'fn greeting(req: plasma.Request) -> plasma.Response {'
+    body = source.read_text()
+    assert body.count(entry) == 1 and 'start of `greeting`' in routes
+    source.write_text(body.replace(entry, f'{entry}\n    {handle}'))
     command(cli, app, 'test')
     command(cli, app, 'build')
     with serve(app, app / 'bin/app', name='Plasma', clean_path=True) as origin:
@@ -136,8 +139,7 @@ def check_examples(cli, tmp):
 
 
 if __name__ == '__main__':
-    with TemporaryDirectory(prefix='plasma-skills-') as scratch:
-        directory = Path(scratch)
+    with temporary_project('plasma-skills-') as directory:
         executable = Path(shutil.copy2(ROOT / 'bin/plasma', directory))
         check_bundle(executable, directory)
         check_install(executable, directory)

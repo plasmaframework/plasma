@@ -3,13 +3,12 @@ import argparse
 from contextlib import closing
 from http.client import HTTPConnection
 import json
-from pathlib import Path
 import shutil
 import socket
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import ROOT, request, wait_for, reset_on_close, serve
 
 CLI = ROOT / 'bin/plasma'
@@ -158,14 +157,14 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--http-only', action='store_true', help='Run the native and HTTP checks without Playwright')
     args = parser.parse_args()
-    with TemporaryDirectory(prefix='plasma-uploads-') as temp:
+    with temporary_project('plasma-uploads-') as temp:
         subprocess.run([CLI, 'new', 'app'], cwd=temp, check=True)
-        app = Path(temp) / 'app'
+        app = temp / 'app'
         shutil.copyfile(ROOT / 'tests/uploads.blood.in', app / 'app/main.blood')
         subprocess.run([CLI, 'build'], cwd=app, check=True, timeout=600)
         check(app, app / 'bin/app')
         subprocess.run([CLI, 'new', 'parcel', '--uploads'], cwd=temp, check=True)
-        demo = Path(temp) / 'parcel'
+        demo = temp / 'parcel'
         for command in ['test', 'build']:
             subprocess.run([CLI, command], cwd=demo, check=True, timeout=600)
         if args.http_only:

@@ -16,6 +16,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
 
+from fixture_cache import require_source, temporary_project
 from server import ROOT, serve
 
 ORACLE = ROOT / 'framework/parity/blood-auth.mjs'
@@ -267,7 +268,7 @@ def build(tmp):
     subprocess.run([CLI, 'new', app.name, '--sqlite'], cwd=tmp, check=True, timeout=90)
     for module in MODULES:
         name = 'runtime/' + module + '.blood'
-        assert (app / name).read_bytes() == (ROOT / name).read_bytes()
+        require_source(app, name)
     shutil.copyfile(ROOT / 'tests/auth.blood.in', app / 'app/main.blood')
     assert (app / 'app/session_store.blood').read_bytes() == (ROOT / 'tutorial/session_store.blood.in').read_bytes()
     subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=app, check=True, timeout=180)
@@ -284,7 +285,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     guide()
     reference = oracle()
-    with TemporaryDirectory(prefix='plasma-auth-') as tmp:
+    with temporary_project('plasma-auth-') as tmp:
         application = build(tmp)
         lifecycle(application, reference)
         if args.browsers:

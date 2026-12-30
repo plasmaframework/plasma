@@ -1,5 +1,8 @@
 namespace plasma.sqlite
 
+// All operations in these fixtures use a fresh, deterministic environment.
+bundle TestStorage = { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed }
+
 @derive(std.Show)
 priv struct UnexpectedError { message: str }
 
@@ -11,7 +14,7 @@ priv fn expect<T: ?Discard>(move result: Result<T, str>) -> T fails { Unexpected
 }
 
 test "bound storage classes survive close including binary bytes, quotes and SQL null" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         let text = "Sydney's notes ☁"
         let results = db.one("SELECT ? AS t, ? AS b, ? AS i, ? AS f, ? AS n",
@@ -30,7 +33,7 @@ test "bound storage classes survive close including binary bytes, quotes and SQL
 }
 
 test "bound writes, affected rows, RETURNING and lookup cardinality" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         assert expect(db.execute("CREATE TABLE facts(id INTEGER PRIMARY KEY, detail TEXT)", []))? == 0
@@ -56,7 +59,7 @@ test "bound writes, affected rows, RETURNING and lookup cardinality" {
 }
 
 test "connection settings and durable writes survive a file round trip" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let _ = {
             let db = expect(Database.open_with("/notes", Options { foreign_keys: true }))?
             defer Database.close(move db)
@@ -78,7 +81,7 @@ test "connection settings and durable writes survive a file round trip" {
 }
 
 test "failed savepoint undoes nested writes and DDL while the outer callback continues" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE audit(id INTEGER PRIMARY KEY, marker TEXT UNIQUE)", []))?
@@ -110,7 +113,7 @@ test "failed savepoint undoes nested writes and DDL while the outer callback con
 }
 
 test "failed deferred foreign key commit rolls back and allows a new transaction" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open_with(":memory:", Options { foreign_keys: true }))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE audit(id INTEGER PRIMARY KEY)", []))?
@@ -129,7 +132,7 @@ test "failed deferred foreign key commit rolls back and allows a new transaction
 }
 
 test "callback owns transaction control and propagated SQL failures roll back earlier writes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE entries(id INTEGER PRIMARY KEY)", []))?
@@ -149,7 +152,7 @@ test "callback owns transaction control and propagated SQL failures roll back ea
 }
 
 test "automatic rollback prevents subsequent callback statements from leaking into autocommit" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE entries(id INTEGER PRIMARY KEY)", []))?
@@ -167,7 +170,7 @@ test "automatic rollback prevents subsequent callback statements from leaking in
 }
 
 test "SQL time follows the provided wall clock on each statement, including defaults" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE stamps(id INTEGER PRIMARY KEY, stamp TEXT DEFAULT CURRENT_TIMESTAMP)", []))?
@@ -183,7 +186,7 @@ test "SQL time follows the provided wall clock on each statement, including defa
 }
 
 test "prepared transaction calls rebind typed values, enforce arity and discard failures" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE picks(id INTEGER PRIMARY KEY, data)", []))?
@@ -216,7 +219,7 @@ test "prepared transaction calls rebind typed values, enforce arity and discard 
 }
 
 test "prepared writes see trigger changes and point reads follow savepoint schema rollback" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE work(id INTEGER PRIMARY KEY, data TEXT, copy TEXT)", []))?
@@ -247,7 +250,7 @@ test "prepared writes see trigger changes and point reads follow savepoint schem
 }
 
 test "the same prepared statement reads a fresh application clock for every call" {
-    provide { std.sys.MemFs, std.sys.Clock.Test } {
+    provide { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Fixed } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE stamps(id INTEGER PRIMARY KEY, at TEXT DEFAULT CURRENT_TIMESTAMP)", []))?
@@ -267,7 +270,7 @@ test "the same prepared statement reads a fresh application clock for every call
 }
 
 test "prepared autocommit reads see peer schema changes and release each read lock" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         for path in ["/rollback", "/wal"] {
             let options = Options { busy_timeout_ms: 0 }
             let db = expect(Database.open_with(path, options))?
@@ -303,7 +306,7 @@ test "prepared autocommit reads see peer schema changes and release each read lo
 }
 
 test "prepared reads own names and values after rebinding and reject malformed text" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         let sql = "SELECT ? AS \"météo\", ? AS \"météo\", ? AS \"details for a very long column name\""
         let text = std.text.repeat("雨 and ☁ ", 14)
@@ -324,7 +327,7 @@ test "prepared reads own names and values after rebinding and reject malformed t
 }
 
 test "read-only SQLite handles never create a missing file and follow committed WAL changes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         for path in ["/missing", "", ":memory:", "file:/db", "/db\0wrong"] {
             match Database.open_read_only(path) {
                 .Ok(unexpected) => { Database.close(move unexpected); assert false },
@@ -360,7 +363,7 @@ test "read-only SQLite handles never create a missing file and follow committed 
 }
 
 test "savepoint reuse preserves nested ownership across errors and automatic rollback" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE actions (id INTEGER PRIMARY KEY, body TEXT)", []))?
@@ -408,6 +411,107 @@ test "savepoint reuse preserves nested ownership across errors and automatic rol
                 assert expect(db.query("SELECT id FROM actions", []))?.is_empty()
             }
             assert !db.is_in_transaction()
+        }
+    }
+}
+
+test "paged text and blobs retain their own bytes through reuse and a late decode error" {
+    provide { TestStorage } {
+        let db = expect(Database.open(":memory:"))?
+        let text = std.text.repeat("🚉\0Sydney", 8192)
+        let bytes: Vec<u8> = [0x00, 0xff, 0x80, 0x41]
+        let sql = "SELECT ? AS title, ? AS photo UNION ALL SELECT ?, ?"
+        let first = db.query(sql, [.Text(text.clone()), .Blob(bytes.clone()), .Text(""), .Blob([])])
+        let bad = db.query("SELECT 'early' AS value UNION ALL SELECT CAST(? AS TEXT)", [.Blob([0xf0, 0x9f, 0x9a])])
+        let next = db.one("SELECT ? AS title, ? AS photo", [.Text("resumed"), .Blob([0])])
+        Database.close(move db)
+        assert bad is .Err("Invalid SQLite text")
+        let rows = expect(first)?
+        assert rows.len() == 2
+        assert rows[0].columns == ["title", "photo"] && rows[1].columns == rows[0].columns
+        let .Text(title) = rows[0].values[0] else { assert false; return }
+        let .Blob(photo) = rows[0].values[1] else { assert false; return }
+        assert title == text && photo == bytes
+        assert rows[1].values[0] is .Text("")
+        let .Blob(empty) = rows[1].values[1] else { assert false; return }
+        assert empty.is_empty()
+        let after = expect(next)?.get()?
+        assert after.values[0] is .Text("resumed")
+    }
+}
+
+test "SQL randomness is available to freshly opened Plasma databases" {
+    provide { TestStorage } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let row = expect(db.one("SELECT random() AS n, randomblob(?) AS b", [.Int(17)]))?.get()?
+        assert row.values[0] is .Int(_)
+        let .Blob(bytes) = row.values[1] else { assert false; return }
+        assert bytes.len() == 17
+    }
+}
+
+priv layer NoDatabaseRandom: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: std.os.EIO } }
+}
+
+priv layer ShortDatabaseRandom: std.sys.Random {
+    fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { [1] }
+}
+
+priv fn refused_seed(move result: Result<Database, str>) -> bool needs { std.sys.Fs } {
+    match move result {
+        .Err(message) => message.starts_with("Cannot seed SQLite randomness"),
+        .Ok(db) => { Database.close(move db); false },
+    }
+}
+
+test "SQL random functions run on writers, transaction statements, replacements and read-only handles" {
+    provide { TestStorage } {
+        {
+            let db = expect(Database.open_with("sample.db", Options { foreign_keys: true }))?
+            defer Database.close(move db)
+            let _ = expect(db.execute("CREATE TABLE old(id INTEGER)", []))?
+            expect(db.wipe())?
+            let _ = expect(db.execute("CREATE TABLE samples(n INTEGER, bytes BLOB)", []))?
+            let count = db.transaction() { mut tx =>
+                tx.execute("INSERT INTO samples VALUES(random(), randomblob(?))", [.Int(7)])
+            }
+            assert expect(count)? == 1
+        }
+        let reader = expect(Database.open_read_only("sample.db"))?
+        defer Database.close(move reader)
+        let rows = expect(reader.query("SELECT n, length(bytes), random(), length(randomblob(4)) FROM samples", []))?
+        assert rows.len() == 1
+        assert rows[0].values[0] is .Int(_) && rows[0].values[1] is .Int(7)
+        assert rows[0].values[2] is .Int(_) && rows[0].values[3] is .Int(4)
+        assert reader.execute("DELETE FROM samples", []).is_err()
+    }
+}
+
+test "an unavailable or short random source fails open and preserves the existing file" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        provide { std.sys.Random.Fixed } {
+            let db = expect(Database.open("sample.db"))?
+            defer Database.close(move db)
+            let _ = expect(db.execute("CREATE TABLE existing(id INTEGER)", []))?
+            provide { NoDatabaseRandom } { assert db.wipe().is_err() }
+            assert db.has_table("existing") is .Ok(true)
+        }
+        provide { NoDatabaseRandom } {
+            assert refused_seed(Database.open(":memory:"))
+            assert refused_seed(Database.open("sample.db"))
+            assert refused_seed(Database.open_read_only("sample.db"))
+        }
+        provide { ShortDatabaseRandom } {
+            assert refused_seed(Database.open(":memory:"))
+            assert refused_seed(Database.open_read_only("sample.db"))
+        }
+        provide { std.sys.Random.Fixed } {
+            let db = expect(Database.open("sample.db"))?
+            defer Database.close(move db)
+            assert db.has_table("existing") is .Ok(true)
+            let _ = expect(db.execute("INSERT INTO existing VALUES(random())", []))?
         }
     }
 }

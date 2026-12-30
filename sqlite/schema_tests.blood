@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "SQLite schema predicates distinguish catalogue spelling, views and hidden columns" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         assert !expect(db.has_table("Page"))? && !expect(db.has_column("Page", "Title"))?
@@ -21,7 +21,7 @@ test "SQLite schema predicates distinguish catalogue spelling, views and hidden 
 }
 
 test "SQLite schema inspection quotes a single identifier and keeps default SQL distinct from no default" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let table = "notes.\"☁"
@@ -41,7 +41,7 @@ test "SQLite schema inspection quotes a single identifier and keeps default SQL 
 }
 
 test "SQLite schema inspection sees uncommitted changes and follows rollback" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE items(key INTEGER, tenant TEXT, PRIMARY KEY(tenant, key))", []))?

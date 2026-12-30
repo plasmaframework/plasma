@@ -9,7 +9,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
+
+from fixture_cache import require_source, temporary_project
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/plasma'
@@ -303,7 +304,7 @@ def build(root):
     app = root / 'cards'
     for file in ('predicates', 'predicates_tests', 'find_many', 'counts', 'relations'):
         path = f'sqlite/{file}.blood'
-        assert (app / path).read_bytes() == (ROOT / path).read_bytes()
+        require_source(app, path)
     lock = (app / 'package.lock').read_bytes()
     examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'PREDICATES.md').read_text(), re.DOTALL)
     assert len(examples) == 1
@@ -321,6 +322,6 @@ if __name__ == '__main__':
         raise SystemExit('Run without -O')
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference', action='store_true')
-    with TemporaryDirectory(prefix='plasma-predicates-') as tmp:
+    with temporary_project('plasma-predicates-') as tmp:
         root = Path(tmp).resolve()
         compare(root, None if parser.parse_args().reference else build(root))

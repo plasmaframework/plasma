@@ -31,14 +31,14 @@ pub fn Pool.new(source: str, options: PoolOptions = PoolOptions {}) -> Result<Po
 /// Includes slots that have not opened their first connection yet.
 pub fn Pool.available(pool: Pool) -> u64 { pool.permits.available_permits() }
 
-pub fn Pool.close(move pool: Pool) needs { std.sys.Net, std.sys.Poll } {
+pub fn Pool.close(move pool: Pool) needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     let Pool { idle, .. } = move pool
     let handles = std.sync.Mutex.into_inner<Vec<Database>>(move idle)
     for db in move handles { Database.close(move db) }
 }
 
 priv fn acquire_connection(pool: Pool) -> Result<Database, str>
-    needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } {
     // Replace a stale idle socket only before entering application code.
     // A failed request is never a reason to replay that callback.
     let spare = std.sync.Mutex.with<Vec<Database>, Option<Database>>(pool.idle) { mut handles =>
@@ -54,7 +54,7 @@ priv fn acquire_connection(pool: Pool) -> Result<Database, str>
     Database.open_with(pool.source, pool.options.connection)
 }
 
-priv fn recycle(mut db: Database) -> bool needs { std.sys.Net, std.sys.Poll } {
+priv fn recycle(mut db: Database) -> bool needs { tls.Tls, std.sys.Net, std.sys.Poll } {
     if db.migration_lock || db.is_in_transaction() || ready(db).is_err() { return false }
     // Flush pending Close messages on the same extended query that resets
     // server state. No cached name can survive DISCARD ALL.
@@ -66,7 +66,7 @@ priv fn recycle(mut db: Database) -> bool needs { std.sys.Net, std.sys.Poll } {
 /// A failed reset retires the connection without changing the operation
 /// result. A transaction and all its savepoints use this one connection.
 pub fn Pool.with_connection<T>(pool: Pool, work: |mut Database| -> Result<T, str>)
-    -> Result<T, str> needs { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    -> Result<T, str> needs { tls.Tls, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, crypto.Crypto } {
     let wait = pool.options.wait_ms
     let permit = if wait == 0 { pool.permits.try_acquire_one() }
         else { pool.permits.acquire_timeout(1, std.time.millis(wait.to_i64())) }

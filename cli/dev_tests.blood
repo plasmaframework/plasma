@@ -1,15 +1,35 @@
 namespace plasmac
 
+test "build and dev support frozen dependencies without changing the output or the default mode" {
+    let .Ok(build) = build_options("build", ["--frozen"]) else { assert false; return }
+    assert build.arguments("app.main", "bin/app") == ["build", "app.main", "--frozen", "-o", "bin/app"]
+    assert BuildOptions {}.arguments("app.main", "bin/app") == ["build", "app.main", "-o", "bin/app"]
+    let orders: Vec<Vec<str>> = [["--port", "0", "--frozen"], ["--frozen", "--port", "0"]]
+    for flags in orders {
+        let .Ok(dev) = build_options("dev", flags) else { assert false; return }
+        assert dev.port == .Some(0) && dev.frozen
+        assert dev.arguments("cirrus.main", "my dir/one", true) ==
+            ["build", "cirrus.main", "--dev", "--frozen", "-o", "my dir/one"]
+    }
+    let .Ok(last) = build_options("dev", ["--port", "65535"]) else { assert false; return }
+    assert last.port == .Some(65535) && !last.frozen
+    assert last.arguments("app.main", "one", true) == ["build", "app.main", "--dev", "-o", "one"]
+    assert build_options("build", ["--port", "0"]).is_err()
+    assert build_options("dev", ["--port", "--frozen"]).is_err()
+    assert build_options("dev", ["--port", "0", "--port", "0"]).is_err()
+    assert build_options("build", ["--frozen", "--frozen"]).is_err()
+}
+
 test "a child compiler resolves its workspace without losing explicit overrides" {
     let plain = std.sys.EnvMap.from([("PATH", "/tools")])?
     provide { std.sys.Env.Fixed(move plain) } {
-        assert compiler_command().env is .None
+        assert plasma.build.compiler_command().env is .None
     }
     let dispatched = std.sys.EnvMap.from([
         ("BLOOD_TOOLCHAIN_ACTIVE", "1"), ("BLOOD_TOOLCHAIN", "local"), ("CUSTOM", "a=b")
     ])?
     provide { std.sys.Env.Fixed(move dispatched) } {
-        let .Some(env) = compiler_command().env else { assert false; return }
+        let .Some(env) = plasma.build.compiler_command().env else { assert false; return }
         assert env.len() == 2
         assert env.contains("BLOOD_TOOLCHAIN=local") && env.contains("CUSTOM=a=b")
         assert std.sys.Env.var("BLOOD_TOOLCHAIN_ACTIVE") == .Some("1")
@@ -19,18 +39,67 @@ test "a child compiler resolves its workspace without losing explicit overrides"
 test "dev inherits application settings and replaces only controlled fields" {
     let settings = std.sys.EnvMap.from([
         ("PORT", "8111"), ("HOST", "127.0.0.1"), ("PLASMA_DEV", "0"), ("CUSTOM", "a=b"),
-        ("PLASMA_DEV_BUILD", "old")
+        ("PLASMA_DEV_BUILD", "old"), ("PLASMA_DEV_SESSION", "other")
     ])?
     provide { std.sys.Env.Fixed(move settings) } {
-        let inherited = dev_env(.None)
+        let inherited = dev_env(.None, ".plasma-dev-1-2")
         assert inherited.contains("PORT=8111")
         assert inherited.contains("HOST=127.0.0.1")
         assert inherited.contains("CUSTOM=a=b")
         assert inherited.contains("PLASMA_DEV=1")
         assert !inherited.contains("PLASMA_DEV=0")
-        let override = dev_env(.Some(0))
+        assert inherited.contains("PLASMA_DEV_SESSION=.plasma-dev-1-2")
+        assert !inherited.contains("PLASMA_DEV_SESSION=other")
+        let override = dev_env(.Some(0), ".plasma-dev-1-2")
         assert override.contains("PORT=0") && !override.contains("PORT=8111")
-        assert override.len() == 4
+        assert override.len() == 5 && !override.contains("PLASMA_DEV_BUILD=old")
+    }
+}
+
+test "only a single source change gets a failure hint" {
+    let a = SourceStamp { path: "app/a.blood", digest: 1 }
+    let b = SourceStamp { path: "app/b.blood", digest: 2 }
+    let c = SourceStamp { path: "app/b.blood", digest: 3 }
+    let odd = SourceStamp { path: "foo\nbar.blood", digest: 4 }
+    let empty: Vec<SourceStamp> = []
+    assert source_change(empty, empty).is_none()
+    assert source_change([a.clone()], [a.clone()]).is_none()
+    assert source_change([a.clone()], [b.clone()]).is_none()
+    assert source_change([a.clone(), b.clone()], [c.clone(), a.clone()]).is_none()
+    assert source_change([a.clone(), b.clone()], [c.clone()]).is_none()
+    assert source_change(empty, [a.clone(), b.clone()]).is_none()
+    assert source_change([a.clone(), b.clone()], empty).is_none()
+    assert source_change([a.clone(), b.clone()], [a.clone(), move c]) ==
+        .Some("Edited since last run · \"app/b.blood\"")
+    assert source_change([b.clone()], [a.clone(), b.clone()]) == .Some("Added since last run · \"app/a.blood\"")
+    assert source_change([a.clone(), b.clone()], [b.clone()]) == .Some("Removed since last run · \"app/a.blood\"")
+    assert source_change([a.clone(), b.clone()], [a.clone(), move odd, move b]) ==
+        .Some("Added since last run · \"foo\\nbar.blood\"")
+    assert source_change([a.clone()], empty) == .Some("Removed since last run · \"app/a.blood\"")
+    assert source_change(empty, [move a]) == .Some("Added since last run · \"app/a.blood\"")
+}
+
+test "a file notification can seed a snapshot but a second edit still invalidates it" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("book/app/sub")?
+        std.sys.write_text("book/app/package.blood", "manifest")?
+        std.sys.write_text("book/app/sub/title.blood", "old")?
+        std.sys.write_text("book/app/main.blood", "main")?
+        let before = dev_sources("app", "book")?
+        let path = "book/app/sub/title.blood"
+        assert edit_snapshot("book", before, path) is .Unchanged
+        std.sys.write_text(path, "new")?
+        assert edit_snapshot("book", before, "other/book/app/sub/title.blood") is .Rescan
+        let .Tentative(hint) = edit_snapshot("book", before, path) else { assert false; return }
+        assert hint != before && hint == dev_sources("app", "book")?
+        std.sys.write_text("book/app/main.blood", "edit")?
+        assert hint != dev_sources("app", "book")?
+        std.sys.write_text("book/app/package.blood", "other")?
+        assert edit_snapshot("book", before, "book/app/package.blood") is .Rescan
+        std.sys.write_text("book/app/added.blood", "added")?
+        assert edit_snapshot("book", before, "book/app/added.blood") is .Rescan
+        std.sys.Fs.remove(path)?
+        assert edit_snapshot("book", before, path) is .Rescan
     }
 }
 
@@ -95,5 +164,53 @@ test "public assets, data, cache files and other apps never restart the server" 
         std.sys.write_text("public/weather.js", "ignored")?
         std.sys.write_text("app/main.blood", "ignored")?
         assert initial == dev_sources("cirrus")?
+    }
+}
+
+test "the project path never participates in a development build ID" {
+    provide { std.sys.MemFs } {
+        for dir in ["one", "two"] {
+            std.sys.Fs.make_dir_all("$dir/app")?
+            std.sys.write_text("$dir/workspace.blood", "pinned")?
+            std.sys.write_text("$dir/app/main.blood", "main")?
+        }
+        let first = dev_sources("app", "one")?
+        let second = dev_sources("app", "two")?
+        assert first.len() == 2 && first == second
+        assert build_id(first) == build_id(second)
+        std.sys.write_text("two/app/main.blood", "edit")?
+        assert first != dev_sources("app", "two")?
+        assert first == dev_sources("app", "one")?
+    }
+}
+
+test "watch only project inputs without consulting application ignore files" {
+    provide { std.sys.MemFs } {
+        let config = watch_config("cirrus")
+        assert !config.gitignore
+        let core = watch.Core.new(move config)
+        let id = core.alloc_root_id()
+        core.add_root_ignore(id, ".")
+        for dir in ["cirrus", "cirrus/views", "cirrus/views/session.log", "runtime", "sqlite", "client", "s3"] {
+            let raw: [u8] = dir
+            assert !core.is_ignored_ancestors(id, raw, true)
+        }
+        for file in ["workspace.blood", "package.lock", "runtime/deep/file.blood", "cirrus/view.blood",
+                     "cirrus/views/session.log/entry.blood"] {
+            let raw: [u8] = file
+            assert !core.is_ignored_ancestors(id, raw, false)
+        }
+        if std.os.target_os() == 0u8 {
+            for file in ["cirrus/session.log", "cirrus/views/session.log", "cirrus/data.json", "cirrus/bin",
+                         "sqlite/query.tmp", "runtime/deep/site.html", "client/x/package.lock"] {
+                let raw: [u8] = file
+                assert core.is_ignored_ancestors(id, raw, false)
+            }
+        }
+        for file in ["app/main.blood", "bin/one", "data/example.blood", "public/a.js", "cirrus/.old.blood",
+                     "runtime/.cache/one.blood", ".git/info/exclude", "weather.sqlite", "other.blood"] {
+            let raw: [u8] = file
+            assert core.is_ignored_ancestors(id, raw, false)
+        }
     }
 }

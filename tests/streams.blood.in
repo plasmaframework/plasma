@@ -80,6 +80,9 @@ layer TestApp: plasma.WorkerApp needs { std.sys.Fs } {
             let status: u16 = if src == "empty" { 204 } else { 200 }
             let res = plasma.stream(src, "application/octet-stream", status)
             let _ = res.append_header("Set-Cookie", "one=1")
+            let _ = res.append_header("X-Empty", "")
+            let _ = res.append_header("X-Detail", "\tone:two \t")
+            let _ = res.append_header("X-Detail", "café")
             let _ = res.append_header("Set-Cookie", "two=2")
             return res
         }

@@ -5,9 +5,9 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
+from fixture_cache import temporary_project
 from postgres import ADAPTER, ROOT, fixture
 from server import request, serve
 
@@ -22,21 +22,26 @@ def build(root):
     subprocess.run([CLI, 'new', app.name], cwd=root, check=True, timeout=60)
     shutil.copytree(ADAPTER / 'postgres', app / 'postgres')
     workspace = app / 'workspace.blood'
-    # Blood keys grants by the final package. Both TLS grants are already
-    # present via http, and adding a second path to either target is invalid.
+    # Blood keys grants by the final package. The tls.io grant is already
+    # present via http, and adding a second path to that target is invalid.
     grants = [line for line in (ADAPTER / 'workspace.blood').read_text().splitlines() if 'via: ["pg",' in line]
-    assert len(grants) == 2 and all(line.replace('["pg",', '["http",') in workspace.read_text() for line in grants)
+    assert len(grants) == 1 and all(line.replace('["pg",', '["http",') in workspace.read_text() for line in grants)
     workspace.write_text(workspace.read_text().replace('"app"]', '"postgres", "app"]'))
     package = app / 'app/package.blood'
-    dep = 'Dep { name: "plasma.postgres", caps: [.Clock, .Fs, .Net, .Random] }'
-    package.write_text(package.read_text().replace('deps: [', 'deps: [\n        ' + dep))
+    deps = [line for line in (ADAPTER / 'example/package.blood').read_text().splitlines() if 'Dep {' in line]
+    assert len(deps) == 3
+    package.write_text(package.read_text().replace('deps: [', 'deps: [\n' + '\n'.join(deps)))
     shutil.copyfile(ROOT / 'examples/postgres/main.blood', app / 'app/main.blood')
     lock = app / 'package.lock'
     original = lock.read_text()
     run('blood', 'pkg', 'lock', '--offline')
-    pin = re.search(r'    LockedDep \{\n      name: "pg"\n.*?\n    \}\n',
-                    (ADAPTER / 'package.lock').read_text(), re.DOTALL).group()
-    assert lock.read_text().count(pin) == 1 and lock.read_text().replace(pin, '') == original
+    merged = lock.read_text()
+    for name in ('crypto', 'pg'):
+        pin = re.search(r'    LockedDep \{\n      name: "' + name + r'"\n.*?\n    \}\n',
+                        (ADAPTER / 'package.lock').read_text(), re.DOTALL).group()
+        assert merged.count(pin) == 1
+        merged = merged.replace(pin, '')
+    assert merged == original
     run('blood', 'pkg', 'fetch', '--offline')
     run('blood', 'check', '--frozen')
     run('blood', 'lint', 'app/')
@@ -79,5 +84,5 @@ def check(app):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-pg-http-') as tmp:
+    with temporary_project('plasma-pg-http-') as tmp:
         check(build(Path(tmp)))

@@ -4,7 +4,7 @@ The site introduces the Plasma web framework. The 30-second **Plasma — In Bloo
 
 ## Play the intro
 
-For Plasma v0.1.0-alpha.5, use [Blood 0.0.26](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
+For Plasma v0.1.0-alpha.6, use [Blood 0.0.28](../README.md#get-started) with `wasm-ld` on your path. On macOS, `brew install lld` supplies the linker. Start in the checkout root.
 
 ```sh
 blood pkg fetch

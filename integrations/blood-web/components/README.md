@@ -47,7 +47,7 @@ alert with no controls or links.
 
 ## Check a prepared workspace
 
-Use Blood 0.0.26 and `wasm-ld`. Run these commands at the workspace root.
+Use Blood 0.0.28 and `wasm-ld`. Run these commands at the workspace root.
 
 ```sh
 blood check components/ site/

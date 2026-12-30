@@ -19,13 +19,13 @@ PACKAGES = {'plasma': 'runtime', 'plasma.client': 'client', 'plasma.sqlite': 'sq
 WORKSPACE = """Workspace {
     members: ["cirrus"]
     grants: [
-        Grant { via: ["plasma.sqlite", "bsqlite"], caps: [.Clock, .Fs, .Stdio] }
-        Grant { via: ["plasma", "http"], caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["plasma", "http", "schedule"], caps: [.Clock] }
-        Grant { via: ["plasma", "http", "tls"], caps: [.Fs] }
-        Grant { via: ["plasma", "http", "tls.io"], caps: [.Fs, .Net] }
+        Grant { via: ["plasma.sqlite", "bsqlite"], source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+        Grant { via: ["plasma", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["plasma", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["plasma", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["plasma", "http", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.26"
+    toolchain: "0.0.28"
 }
 """
 
@@ -82,6 +82,8 @@ def check(folder, env, *, workspace_lock=False, directory_host=False):
         copy_package(repo, name)
     # The downloaded S3 package resolves its runtime by workspace name.
     workspace = (ROOT / 'workspace.blood').read_text()
+    workspace = ''.join(line for line in workspace.splitlines(True) if 'via: ["watch", "walk"]' not in line)
+    assert 'allow_ffi' not in workspace
     selected = ', '.join(f'"{name}"' for name in members)
     (repo / 'workspace.blood').write_text(re.sub(r'members: \[.*?\]', f'members: [{selected}]', workspace))
     run(repo, 'git', 'init', '-q')

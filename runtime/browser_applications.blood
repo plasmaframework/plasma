@@ -644,29 +644,39 @@ async function evaluate(url){
     if(revision===integrityRevision)break
   }
   const root=nodes.get(url)
-  const namespace=await import(link(root,nodes,new Set()))
-  // A cycle imported directly refreshes its back edge on each import
-  // until a static importer has published the namespace.
-  if(root.forward&&!root.forwarded){
-    const bindings=await import(root.forward)
-    bindings[root.setter](namespace)
-  }
-  // The browser module map owns evaluated modules. A subsequent import
-  // uses that map, including for modules shared with a later graph.
-  for(const node of nodes.values()){
-    if(node.rewrite&&!node.released){
+  const href=link(root,nodes,new Set())
+  // WebKit can still be loading a blob when another import of that URL
+  // resolves. Track overlapping graphs, including their shared dependencies.
+  // Each native import must settle independently for modules exporting then.
+  for(const node of nodes.values())node.readers=(node.readers??0)+1
+  let loaded=false
+  try{
+    const namespace=await import(href)
+    // A cycle imported directly refreshes its back edge on each import
+    // until a static importer has published the namespace.
+    if(root.forward&&!root.forwarded){
+      const bindings=await import(root.forward)
+      bindings[root.setter](namespace)
+    }
+    loaded=true
+    return namespace
+  }finally{
+    for(const node of nodes.values()){
+      if(loaded&&!node.loaded){
+        node.loaded=true
+        sources.delete(node.url)
+        node.source=undefined
+        node.edges=[]
+        node.refs=[]
+      }
+      if(--node.readers||!node.loaded||!node.rewrite||node.released)continue
+      node.released=true
       URL.revokeObjectURL(node.href)
       if(node.forward)URL.revokeObjectURL(node.forward)
       node.initializers?.forEach(href=>URL.revokeObjectURL(href))
       node.initializers=undefined
-      node.released=true
     }
-    sources.delete(node.url)
-    node.source=undefined
-    node.edges=[]
-    node.refs=[]
   }
-  return namespace
 }
 export async function importShim(name,base=document.baseURI){
   if(!supported())throw TypeError('The multiple import map polyfill requires native import map support.')

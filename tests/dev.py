@@ -17,6 +17,7 @@ from http.client import HTTPConnection, parse_headers
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from fixture_cache import temporary_project
 from server import serve
 
 HOST = '127.0.0.1'
@@ -81,14 +82,36 @@ def save(path, text):
     temporary.replace(path)
 
 
+def build_state(port, failed=False):
+    path = '/__plasma/state'
+    body, headers = request(port, path)
+    # The build marker is out of band. Do not change file validators,
+    # publish compiler messages or force a document reload.
+    expected = 'failed' if failed else None
+    assert headers.get('X-Plasma-Build') == expected, (expected, headers.items())
+    assert b'private_diagnostic' not in body
+    tag = headers['ETag']
+    assert tag
+    with closing(HTTPConnection(HOST, port, timeout=5)) as client:
+        client.request('GET', path, headers={'If-None-Match': tag})
+        reply = client.getresponse()
+        assert reply.status == 304 and reply.read() == b''
+        assert reply.getheader('X-Plasma-Build') == expected
+        assert reply.getheader('Cache-Control') == 'no-store'
+    return tag, body
+
+
 def check_edits(app, child, log, port, ready, original):
     source = app / 'app/main.blood'
     starter = source.read_text()
     assert starter.count('Hello, $name') == 1
     offset = log.stat().st_size
-    save(source, starter + '\ninvalid syntax !!!\n')
-    expect_log(child, log, offset, 'Build failed.')
+    initial = build_state(port)
+    save(source, starter + '\ninvalid syntax !!! private_diagnostic\n')
+    failed = expect_log(child, log, offset, 'Build failed.')
+    assert 'Edited since last run · "app/main.blood"' in failed
     assert request(port)[0] == original
+    assert initial == build_state(port, failed=True)
 
     # Simulate an editor replacing a file and changing only five bytes.
     offset = log.stat().st_size
@@ -97,28 +120,46 @@ def check_edits(app, child, log, port, ready, original):
     expect_log(child, log, offset, ready)
     current = original.replace(b'Hello, Plasma', b'Howdy, Plasma')
     assert request(port)[0] == current
+    edited_state = build_state(port)
+    assert edited_state != initial
 
     offset = log.stat().st_size
     moved = source.with_suffix('.saving')
     source.rename(moved)
-    expect_log(child, log, offset, 'Build failed.')
+    failed = expect_log(child, log, offset, 'Build failed.')
+    assert 'Removed since last run · "app/main.blood"' in failed
     assert request(port)[0] == current
     offset = log.stat().st_size
+
+    def binaries():
+        return {p: (p.stat().st_ino, p.stat().st_mtime_ns) for p in (app / 'bin').glob('.plasma-dev-*/*')}
+
+    live = binaries()
+    [marker] = [p for p in live if p.name == 'failed']
+    assert marker.is_file() and marker.read_bytes() == b''
+    del live[marker]
+    assert live and all(p.name in {'one', 'two'} for p in live)
+    assert build_state(port, failed=True) == edited_state
     moved.replace(source)
-    expect_log(child, log, offset, ready)
+    output = expect_log(child, log, offset, 'Sources match the running build.')
+    assert 'built app.main' not in output and ready not in output and binaries() == live, output
     assert request(port)[0] == current
+
+    assert build_state(port) == edited_state
 
     # A successful compile can still fail before binding the port.
     offset = log.stat().st_size
     save(source, 'namespace app\npub fn main() -> u8 { 3 }\n')
     output = expect_log(child, log, offset, ready)
     assert 'Restoring the previous build.' in output
+    assert build_state(port, failed=True) == edited_state
     assert request(port)[0] == current
     offset = log.stat().st_size
     save(source, starter)
     expect_log(child, log, offset, ready)
     assert request(port)[0] == original
 
+    assert build_state(port) == initial
     runtime = app / 'runtime/html.blood'
     contents = runtime.read_text()
     flush = '<!-- rmx:flush document -->'
@@ -148,13 +189,13 @@ def check_package_edits(app, child, log, port, ready, page):
     print('Both optional framework packages restarted the development server')
 
 
-def session(command, app, shutdown, *, optional=False):
+def session(command, app, shutdown, *, optional=False, on_ready=None):
     with socket.socket() as sock:
         sock.bind((HOST, 0))
         port = sock.getsockname()[1]
     ready = f'Plasma · http://{HOST}:{port}\n'
     # The explicit flag must take precedence over this inherited port.
-    env = dict(os.environ, HOST=HOST, PORT='0', PLASMA_DEV='0')
+    env = dict(os.environ, HOST=HOST, PORT='0', PLASMA_DEV='0', PLASMA_DEV_SESSION='inherited')
     log = app.parent / 'dev.log'
     with (
         log.open('wb') as stream,
@@ -172,7 +213,9 @@ def session(command, app, shutdown, *, optional=False):
             assert 'Plasma is a developer alpha and Blood is pre-alpha.' in output
             assert 'Do not use in production.' in output
             page = check_routes(port)
-            if optional:
+            if on_ready:
+                on_ready(app, child, log, port, ready, page)
+            elif optional:
                 check_package_edits(app, child, log, port, ready, page)
             elif shutdown == signal.SIGINT:
                 check_edits(app, child, log, port, ready, page)
@@ -225,7 +268,7 @@ def check(cli, root, defaults):
     app = root / 'hello'
     help_text = subprocess.check_output([command, '--help'], cwd=root, text=True, timeout=30)
     assert '127.0.0.1:8055' in help_text and '[--client] [--sqlite]' in help_text
-    release = '0.1.0-alpha.5'
+    release = '0.1.0-alpha.6'
     assert f'Plasma {release} · developer alpha' in help_text and 'Blood is pre-alpha' in help_text
     assert 'Plasma and Blood are early pre-alpha' not in help_text
     assert 'Do not use in production.' in help_text
@@ -270,5 +313,5 @@ if __name__ == '__main__':
         '--default-port', action='store_true', help='Also use port 8055, which must be free'
     )
     args = parser.parse_args()
-    with TemporaryDirectory(prefix='plasma dev ') as temp:
-        check(args.cli.resolve(strict=True), Path(temp).resolve(), args.default_port)
+    with temporary_project('plasma dev ') as temp:
+        check(args.cli.resolve(strict=True), temp.resolve(), args.default_port)

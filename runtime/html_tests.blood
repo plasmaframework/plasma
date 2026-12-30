@@ -26,6 +26,33 @@ test "empty fields, adjacent references and surrounding UTF-8" {
     assert fields.render("«@@one@@@@two@@»") == .Ok("«two»")
 }
 
+test "large repeated fields stay literal after invalid edits and render into owned responses" {
+    let fields = HtmlFields.new()
+    let value = std.text.repeat("☁<&@@page@@", 4096)
+    fields.text("caption", value)
+    fields.trusted("page", "<br>")
+    assert fields.render("@@caption@@") == .Err("Missing template field page")
+    assert fields.render("@@caption@@@@") == .Err("Unclosed template token")
+    assert fields.render("@@caption@@@@missing@@") == .Err("Unknown template field missing")
+    let template = "@@caption@@@@page@@@@caption@@"
+    let .Ok(markup) = fields.render(template) else { assert false; return }
+    let escaped = std.text.repeat("☁&lt;&amp;@@page@@", 4096)
+    let wanted = "$escaped<br>$escaped"
+    let res = html_owned(move markup, 202)
+    assert res.status == 202 && res.body_text() == wanted
+    assert res.header("Content-Type") == .Some("text/html; charset=utf-8")
+    assert fields.render(template) == .Ok(wanted)
+}
+
+test "owned markup preserves the fragment bytes and the borrowed helper's defaults" {
+    for raw in ["", "<b>", "\u{feff}<!DOCTYPE html>☁", "\u{0}<a>&", std.text.repeat("é", 4096)] {
+        let expected = html(raw)
+        let got = html_owned(raw.clone())
+        assert got.status == expected.status && got.body == expected.body
+        assert got.headers("Content-Type") == expected.headers("Content-Type")
+    }
+}
+
 test "a complete document has one final flush marker" {
     assert render_document("<html></html>") == "<html></html><!-- rmx:flush document -->"
 }

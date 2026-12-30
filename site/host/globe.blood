@@ -4,7 +4,7 @@ namespace showcase
 
 fn globe_files() -> Vec<(str, str, str)> {
     let files: Vec<(str, str, str)> = []
-    for path in plasmac.airspace_replay_assets() {
+    for path in plasma.build.airspace_replay_assets() {
         let file = if path == "public/index.html" { "globe/index.html" } else { "globe/$path" }
         let media = if path.ends_with(".js") { SCRIPT }
             else if path.ends_with(".html") { HTML }

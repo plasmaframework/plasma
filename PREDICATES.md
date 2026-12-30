@@ -8,7 +8,7 @@ Run `plasma new board --sqlite`. Save this as `app/guide_tests.blood` and run `p
 namespace app
 
 test "count the matching cards and open the first page" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let schema = "CREATE TABLE cards(id INTEGER PRIMARY KEY, project TEXT, state TEXT, points INT)"

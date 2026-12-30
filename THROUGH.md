@@ -8,7 +8,7 @@ Create a project with `plasma new playlists --sqlite`. Save this example as `app
 namespace app
 
 test "the latest three picks yield two distinct songs in score order" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         assert db.execute("CREATE TABLE playlists(id INTEGER PRIMARY KEY)", []).is_ok()
@@ -67,7 +67,7 @@ Keep the source key unchanged in the supplied rows. A [projection](PROJECTION.md
 
 Plasma uses at most two additional SELECTs. Use a [transaction](PACKAGES.md#statement-results) around all three reads for one snapshot. A small target page still allows SQLite to scan and sort all matching targets. Index the link columns, narrow the filters and keep the first page small. These budgets bound the returned data and middle page. They do not cap SQLite’s work or temporary storage.
 
-With two to 64 distinct integer keys on the middle page, Plasma supplies the keys to SQLite as a table of bound values. The driver can check membership against this set for each target row. Text, mixed and larger sets keep the ordinary parameter list. Both forms check the stored type, order the combined matches and read the statement to completion. An error on a later row can still fail the read after a page fills.
+After removing duplicate links on the middle page, Plasma can bind just the endpoints of a complete interval of two or more integers. A gap keeps the exact keys. For two to 64 sparse integer keys, Plasma supplies a table of bound values. Other sets use an ordinary parameter list. Every form checks the stored type, orders the combined matches and reads the statement to completion. An error on a later row can still fail the read after a page fills.
 
 ## Compare with Remix
 

@@ -137,18 +137,29 @@ pub fn Response.header(res: Response, name: str) -> Option<str> {
     }
 }
 
+// HeaderBuf writes a validated name, ": ", value and CRLF for every
+// field except Content-Type. Colon and newline offsets stay on UTF-8
+// boundaries, even when a value contains another colon.
+fn response_field_bounds(lines: view str, start: u64) -> (u64, u64) {
+    let colon = std.text.find_byte_in(lines, start, lines.len(), ':')
+    let end = std.text.find_byte_in(lines, colon + 2, lines.len(), '\r')
+    (colon, end)
+}
+
 /// Preserve field order and boundaries, including multiple Set-Cookie lines.
 pub fn Response.headers(res: Response, name: str) -> Vec<str> {
     let values: Vec<str> = []
     if name.eq_ignore_ascii_case("Content-Type") {
         if res.header(name) is .Some(value) { values.push(move value) }
     } else {
-        let lines = res.fields.as_str().to_owned()
-        for line in lines.split_views("\r\n") {
-            let i = line.find(":") ?? { continue }
-            if line[0..i].eq_ignore_ascii_case(name) {
-                values.push(line[i + 1..].trim())
+        let lines = res.fields.as_str()
+        let start = 0u64
+        while start < lines.len() {
+            let (colon, end) = response_field_bounds(lines, start)
+            if lines[start..colon].eq_ignore_ascii_case(name) {
+                values.push(lines[colon + 2..end].trim())
             }
+            start = end + 2
         }
     }
     values
@@ -183,6 +194,12 @@ pub fn text(value: str, status: u16 = 200) -> Response {
 pub fn html(value: str, status: u16 = 200) -> Response {
     let raw: [u8] = value
     bytes(raw.to_vec(), "text/html; charset=utf-8", status)
+}
+
+/// Send a finished HTML string without keeping a second copy. Like html(),
+/// this passes trusted markup through unchanged, including fragments.
+pub fn html_owned(move value: str, status: u16 = 200) -> Response {
+    bytes(std.text.into_bytes(move value).into_vec(), "text/html; charset=utf-8", status)
 }
 
 pub fn json<T: std.Json>(value: T, status: u16 = 200) -> Response {

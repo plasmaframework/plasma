@@ -56,9 +56,10 @@ priv fn route_encode(mut out: str, input: str, dots: bool, literal: bool = false
 
 // Structural dots and slashes remain raw. Encoded separators are data and
 // never introduce another path boundary, even when adjacent to UTF-8 bytes.
-priv fn normal_route_path(raw: str) -> Option<str> {
+// Leave the buffer empty when the caller can use the original path.
+// Rewriting a non-empty segment always produces at least one byte.
+priv fn rewrite_route_path(raw: str, mut out: str) -> bool {
     let data: [u8] = raw
-    let out = ""
     let start: u64 = 0
     let touched = false
     let copy_from: u64 = 0
@@ -72,15 +73,21 @@ priv fn normal_route_path(raw: str) -> Option<str> {
         if touched {
             out.push(raw[copy_from..start])
             let decoded = ""
-            if (try std.url.decode_segment(raw[start..i], mut decoded)) is .Err(_) { return .None }
+            if (try std.url.decode_segment(raw[start..i], mut decoded)) is .Err(_) { return false }
             route_encode(mut out, decoded, true, true)
             copy_from = i
             touched = false
         }
         start = i + 1
     }
-    out.push(raw[copy_from..])
-    .Some(move out)
+    if copy_from > 0 { out.push(raw[copy_from..]) }
+    true
+}
+
+priv fn normal_route_path(raw: str) -> Option<str> {
+    let out = ""
+    if !rewrite_route_path(raw, mut out) { return .None }
+    if out.is_empty() { .Some(raw.clone()) } else { .Some(move out) }
 }
 
 priv fn unsafe_route_segment(s: str) -> bool {

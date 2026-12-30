@@ -32,28 +32,57 @@ fn starter(lesson: u64) -> Starter {
     Starter { lesson, client: lesson >= 2, sqlite: lesson >= 5 }
 }
 
+// A nearer invalid descriptor must never select a parent for a build,
+// inspection or repair. stat sees dangling links. project_at refuses them.
+fn project_root() -> Result<str, str> needs { std.sys.Fs } {
+    let dir = std.sys.Fs.resolve(".") catch { e => return .Err("$e") }
+    loop {
+        let file = std.path.join(dir, "plasma.json")
+        match (try std.sys.Fs.stat(file)) {
+            .Ok(_) => return .Ok(move dir),
+            .Err(e) => if !(e.kind is .NotFound) { return .Err("Cannot inspect $file ($e)") },
+        }
+        let parent = std.path.parent(dir) ?? { break }
+        if parent == dir || parent.is_empty() { break }
+        dir = move parent
+    }
+    .Err("No plasma.json found. Run this command in a generated Plasma project.")
+}
+
+// Blood searches upwards too. Do not let a missing workspace move a build
+// into an enclosing project.
+fn require_workspace(root: str) -> Result<(), str> needs { std.sys.Fs } {
+    let file = std.path.join(root, "workspace.blood")
+    let info = std.sys.Fs.stat(file) catch { e => return .Err("Cannot inspect $file ($e)") }
+    if info.kind != .File { return .Err("Expected a regular workspace.blood at $root.") }
+    .Ok(())
+}
+
+fn project_for_build() -> Result<(str, Project), str> needs { std.sys.Fs } {
+    let root = project_root()?
+    let app = project_at(root)?
+    require_workspace(root)?
+    .Ok((move root, move app))
+}
+
+fn project_bin(root: str) -> Result<(), str> needs { std.sys.Fs } {
+    let dir = std.path.join(root, "bin")
+    std.sys.Fs.make_dir_all(dir) catch { e => return .Err("Cannot create $dir ($e)") }
+    real_folder(dir)
+}
+
 fn load_project() -> Result<Project, str> needs { std.sys.Fs } {
     project_at(".")
 }
 
 fn project_at(root: str) -> Result<Project, str> needs { std.sys.Fs } {
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(root, "plasma.json"), 4096) catch {
-        _ => return .Err("Run this command in a generated Plasma project.")
+        _ => return .Err("Cannot read plasma.json. Run this command in a generated Plasma project.")
     }
     let p = std.json.decode_bytes<Project>(bytes.view_of()) catch { _ => return .Err("Invalid plasma.json") }
     if p.lesson >= 1 && p.lesson <= 8 && p == airspace_project(p.lesson) { return .Ok(p) }
     if p.lesson > 7 || p != project(p.lesson) { return .Err("Unrecognised Plasma project") }
     .Ok(p)
-}
-
-/// Public UI shared by the native project and the browser demo.
-pub fn workspace_assets() -> Vec<str> {
-    [
-        "index.html", "app.js", "editor.js", "blocks.js", "tables.js", "ui.js", "transfers.js", "transport.js",
-        "merge.js", "model.js", "dialogs.js", "style.css", "blocks.css", "reader.css", "editor-engine.js", "markdown-engine.js",
-        "engine.css", "inter.woff2", "symbols.svg", "folio.svg", "coast.svg", "dusk.svg", "ridge.svg", "grove.svg",
-        "third-party.txt",
-    ]
 }
 
 /// Use the same paths to pack the CLI and write Folio projects. Only the app
@@ -67,7 +96,7 @@ fn workspace_files() -> Vec<(str, str)> {
     for name in ["access", "access_tests", "assets", "authority", "changes", "discussion", "discussion_tests", "imports", "inventory", "main", "media", "media_tests", "model", "notifications", "opening", "recovery", "revocations", "store", "viewer"] {
         files.push(("app/$name.blood", "tutorial/workspace/app/$name.blood.in"))
     }
-    for name in workspace_assets() {
+    for name in plasma.build.workspace_assets() {
         files.push(("public/$name", "tutorial/workspace/public/$name"))
     }
     files
@@ -295,6 +324,17 @@ fn weather_files(mut files: Vec<File>, n: u64) -> Result<(), str> needs { std.sy
     .Ok(())
 }
 
+// The development supervisor can recognise a generated member list without
+// asking Blood to resolve the graph of a project with no extra packages.
+priv fn starter_members(app: str, client: bool, sqlite: bool, s3: bool) -> str {
+    let line = "members: [\"runtime\", "
+    if client { line.push("\"client\", ") }
+    if sqlite { line.push("\"sqlite\", ") }
+    if s3 { line.push("\"s3\", ") }
+    line.push("\"$app\"]")
+    line
+}
+
 /// Derive each starter from the same capability declarations as its app.
 fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std.sys.Fs } {
     let app = if plan.example is .Airspace { "airspace" } else if plan.lesson == 0 { "app" } else { "cirrus" }
@@ -302,12 +342,8 @@ fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std
     let start = source_workspace.find("members: [") ?? { return .Err("Missing workspace members") }
     let end = source_workspace.find_from("]", start) ?? { return .Err("Invalid workspace members") }
     let workspace = source_workspace[0..start].clone()
-    workspace.push("members: [\"runtime\", ")
-    if plan.client { workspace.push("\"client\", ") }
-    if plan.sqlite { workspace.push("\"sqlite\", ") }
-    if plan.s3 { workspace.push("\"s3\", ") }
-    workspace.push("\"$app\"")
-    workspace.push(source_workspace[end..])
+    workspace.push(starter_members(app, plan.client, plan.sqlite, plan.s3))
+    workspace.push(source_workspace[(end + 1)..])
     add_text(mut files, "workspace.blood", workspace)
     let source = if plan.example is .Airspace {
         text_input("tutorial/airspace/airspace/package.blood.in")?
@@ -322,7 +358,7 @@ fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std
         // Folio uses Blood HTTP directly for private, single-hop services.
         if plan.example is .Workspace && line.contains("deps: [") {
             for dep in std.text.lines(text_input("client/package.blood")?) {
-                if dep.contains("\"http\"") { manifest.push(dep); manifest.push("\n") }
+                if dep.contains("\"http\"") || dep.contains("\"tls\"") { manifest.push(dep); manifest.push("\n") }
             }
         }
         if plan.s3 && line.contains("\"plasma\"") {

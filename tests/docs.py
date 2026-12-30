@@ -4,7 +4,8 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
+
+from fixture_cache import temporary_project
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/plasma'
@@ -34,5 +35,5 @@ def check(tmp):
 
 
 if __name__ == '__main__':
-    with TemporaryDirectory(prefix='plasma-docs-') as directory:
+    with temporary_project('plasma-docs-') as directory:
         check(Path(directory))

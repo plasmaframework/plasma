@@ -1,6 +1,6 @@
 # Export a public Folio example
 
-From the directory containing Plasma’s `workspace.blood` and `cli/`, use the optional Blood Web bridge with Blood 0.0.26 and `wasm-ld`. Choose an unused workspace path. The first command downloads the pinned Blood Web source and checks the archive. For an offline copy, replace `--download` with `--archive PATH`.
+From the directory containing Plasma’s `workspace.blood` and `cli/`, use the optional Blood Web bridge with Blood 0.0.28 and `wasm-ld`. Choose an unused workspace path. The first command downloads the pinned Blood Web source and checks the archive. For an offline copy, replace `--download` with `--archive PATH`.
 
 ```sh
 cd integrations/blood-web

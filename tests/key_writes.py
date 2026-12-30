@@ -8,8 +8,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
 
+from fixture_cache import require_source, temporary_project
 from lookup import ORACLE as LOOKUP_ORACLE, field as lookup_field
 from typed_values import check_rows, same_json
 
@@ -331,7 +331,7 @@ def build(root):
     subprocess.run([CLI, 'new', 'tasks', '--sqlite'], cwd=root, check=True)
     app = root / 'tasks'
     for name in ('key_writes.blood', 'key_writes_tests.blood'):
-        assert (app / 'sqlite' / name).read_bytes() == (ROOT / 'sqlite' / name).read_bytes()
+        require_source(app, f'sqlite/{name}')
     lock = (app / 'package.lock').read_bytes()
     examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'KEY-WRITES.md').read_text(), re.DOTALL)
     assert len(examples) == 1
@@ -346,6 +346,6 @@ def build(root):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O')
-    with TemporaryDirectory(prefix='plasma-key-writes-') as tmp:
+    with temporary_project('plasma-key-writes-') as tmp:
         root = Path(tmp).resolve()
         compare(root, build(root))

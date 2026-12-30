@@ -32,6 +32,25 @@ test "query search skips unrelated values without skipping decoded names" {
     }
 }
 
+test "response lookup owns repeated fields and skips unrelated values" {
+    let res = text("ok")
+    assert res.headers("X-Later").is_empty()
+    assert res.append_header("X-Later", "")
+    let long = std.text.repeat("value:more:", 1024)
+    assert res.append_header("X-Other", long)
+    assert res.append_header("x-later", " \t first:second\t ")
+    assert res.append_header("X-LATER", "café")
+    assert res.append_header("CONTENT-type", "application/json")
+    assert !res.append_header("X-Later", "a\r\nX-Other: injected")
+    assert res.headers("Content-Type") == ["application/json"]
+    assert res.headers("X-Other") == [long.clone()]
+    assert res.headers("X-Late").is_empty() && res.headers("").is_empty()
+    let saved = res.headers("x-later")
+    assert res.set_header("X-Later", "replacement")
+    assert saved == ["", "first:second", "café"]
+    assert res.headers("x-later") == ["replacement"]
+}
+
 test "response headers validate and JSON escapes user data" {
     let res = error(409, "changed \"one\"\n")
     assert res.status == 409

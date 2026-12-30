@@ -28,7 +28,7 @@ priv fn expect_archive<T: ?Discard>(move result: Result<T, str>) -> T fails { Un
     }
 }
 
-priv fn expect_open_error(path: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+priv fn expect_open_error(path: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     match open_archive(path, "/history.gz") {
         .Err(message) => message
         .Ok(archive) => {
@@ -40,7 +40,7 @@ priv fn expect_open_error(path: str) -> str needs { std.sys.Fs, std.sys.Clock } 
 }
 
 test "a failed import rolls back both tables before a corrected retry" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         assert expect_open_error("/db") == "Cannot open /history.gz"
         std.sys.Fs.write("/history.gz", [1, 2, 3])?
         assert expect_open_error("/db") == "Invalid compressed history"
@@ -73,7 +73,7 @@ test "a failed import rolls back both tables before a corrected retry" {
 }
 
 test "a shared observation range stays readable after its owner closes and the database changes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let original = expect_archive(open_archive("/daily", "/history.gz"))?
         let saved = original.observations.share()
@@ -98,7 +98,7 @@ test "a shared observation range stays readable after its owner closes and the d
 }
 
 test "a partial archive is rejected without altering existing records" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let _ = {
             let db = expect_archive(plasma.sqlite.Database.open("/partial"))?
             defer plasma.sqlite.Database.close(move db)
@@ -136,7 +136,7 @@ priv fn edit_journal(mut archive: Archive, day: str) needs { std.sys.Fs, std.sys
 }
 
 test "stale writes roll back and the revision survives deletion, recreation and restart" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let day = "2024-02-29"
         let _ = {
@@ -157,7 +157,7 @@ test "stale writes roll back and the revision survives deletion, recreation and 
 }
 
 test "a failed readback rolls back the note before the next operation" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -183,7 +183,7 @@ FROM weather WHERE day BETWEEN ? AND ?
 """
 
 test "history windows preserve SQL bounds, rounding and wet day counts after corrections" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,-3,-1.25,0.99")?))?
         let _ = {
             let initial = expect_archive(open_archive("/history.sqlite", "/history.gz"))?
@@ -218,7 +218,7 @@ test "history windows preserve SQL bounds, rounding and wet day counts after cor
 }
 
 test "an invalid observation in an existing archive fails before serving" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let _ = {
             let a = expect_archive(open_archive("/invalid.sqlite", "/history.gz"))?
@@ -230,7 +230,7 @@ test "an invalid observation in an existing archive fails before serving" {
 }
 
 test "Cirrus reads trigger-adjusted notes and weather and rejects missing days on a warm archive" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         std.sys.Fs.write("/history.gz", std.compress.gzip.compress(test_csv("2006-01-02,21,27,0.7")?))?
         let archive = expect_archive(open_archive("/test.sqlite", "/history.gz"))?
         defer Archive.close(move archive)
@@ -255,7 +255,7 @@ END;
 }
 
 test "weather records preserve column order and text after the next read" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let query = "SELECT ? AS day, 4.5 AS low, ? AS body, 34 AS version"
@@ -274,7 +274,7 @@ test "weather records preserve column order and text after the next read" {
 }
 
 test "weather record conversion keeps ordered duplicate names and recovers from field errors" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let db = expect_archive(plasma.sqlite.Database.open(":memory:"))?
         defer plasma.sqlite.Database.close(move db)
         let sql = "SELECT ? AS \"météo\", ? AS \"météo\", ? AS version, ? AS rain"

@@ -4,11 +4,11 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit, urlencode
 
 from playwright.sync_api import expect, sync_playwright
 
+from fixture_cache import require_source, temporary_project
 from files import script
 from server import ROOT, serve
 
@@ -203,12 +203,12 @@ def check(app):
 if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Run without -O')
-    with TemporaryDirectory(prefix='plasma-shelf-') as tmp:
+    with temporary_project('plasma-shelf-') as tmp:
         cli = ROOT / 'bin/plasma'
         app = Path(tmp) / 'shelf'
         subprocess.run([cli, 'new', 'shelf'], cwd=tmp, check=True, env={'PATH': ''})
         for file in ('runtime/views.blood', 'runtime/views_tests.blood'):
-            assert (app / file).read_bytes() == (ROOT / file).read_bytes()
+            require_source(app, file)
         shutil.copyfile(SAMPLE / 'main.blood', app / 'app/main.blood')
         (app / 'public').mkdir(exist_ok=True)
         for file in ('shelf.js', 'shelf.css'):

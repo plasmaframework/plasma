@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "composite relation keys keep each tenant and repeated source position separate" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE shelf(team TEXT, id INTEGER, PRIMARY KEY(team, id))", []))?
@@ -28,7 +28,7 @@ test "composite relation keys keep each tenant and repeated source position sepa
 
 
 test "composite target identities survive a single-column bridge and a repeated link" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE sets(id INTEGER PRIMARY KEY)", []))?

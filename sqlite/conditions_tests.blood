@@ -10,7 +10,7 @@ test "logical conditions keep operand order and identity" {
 }
 
 test "logical conditions share bounds across projections, totals and guarded writes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY, rank INT, memo TEXT)", []))?

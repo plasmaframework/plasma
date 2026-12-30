@@ -2,7 +2,7 @@
 /// HTTP or in a test with a chosen database, clock and forecast provider.
 namespace cirrus
 
-layer Application(move state: Weather): plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock, plasma.client.Client } {
+layer Application(move state: Weather): plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock, plasma.client.Client, std.sys.Random } {
     defer close(move state)
 
     fn read_check(route: str) -> Option<fn(plasma.Request) -> Option<str>> { cirrus.read_check(route) }
@@ -29,7 +29,7 @@ layer Application(move state: Weather): plasma.WorkerApp needs { std.sys.Fs, std
 }
 
 fn run() -> Result<(), str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, plasma.client.Client } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.tasks.Tasks, plasma.client.Client, std.sys.Random } {
     let options = plasma.ServerOptions.from_env()?
     let state = Weather.load()?
     provide { Application(move state) } {

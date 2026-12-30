@@ -1,0 +1,37 @@
+namespace plasma.build
+
+/// The router and the standalone compiler use exactly the same allow-list.
+/// No recursive asset walk can accidentally publish a recording or a secret.
+pub fn airspace_assets(n: u64) -> Vec<str> {
+    let paths = [
+        "public/index.html", "public/tutorial.html", "public/mark.svg", "public/theme.css",
+        "public/earth.js", "public/sky.js", "public/controls.js", "public/hud.js",
+        "public/space.woff", "public/bold.woff", "public/mono.woff",
+        "public/day.jpg", "public/night.jpg", "public/credits.txt",
+        "public/OFL-dm-mono.txt", "public/OFL-space-grotesk.txt",
+        "data/README.md", "data/LICENSE-ODbL.txt",
+    ]
+    if n >= 2 {
+        for path in ["data/day.json", "data/airports.json", "data/links.json",
+                     "public/replay.js", "public/planes.js", "public/orbit.js"] { paths.push(path.clone()) }
+    }
+    if n >= 3 { paths.push("public/feed.js") }
+    if n >= 4 {
+        paths.push("public/exposure.js")
+        paths.push("public/parts.js")
+        for i in 0..12 { paths.push("data/tracks-$i.gz") }
+    }
+    if n >= 5 { paths.push("public/flight.js") }
+    if n >= 6 { paths.push("public/recordings.js") }
+    if n >= 7 { paths.push("public/pair.js"); paths.push("public/qr.js") }
+    paths
+}
+
+/// The static globe displays lesson five without a server or API adapter.
+pub fn airspace_replay_assets() -> Vec<str> {
+    let files: Vec<str> = []
+    for path in airspace_assets(5) {
+        if path != "public/tutorial.html" && path != "public/feed.js" { files.push(path.clone()) }
+    }
+    files
+}

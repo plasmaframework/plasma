@@ -1,0 +1,129 @@
+namespace plasmac
+
+// Notifications save work while idle. They are hints only. The supervisor
+// still checks the complete content before and after each candidate build.
+enum SourceEvent { Changed, Edit(str, bool), Quiet, Poll }
+
+fn watch_config(app: str, members: Vec<str> = []) -> watch.Config {
+    // Keep writes to bin/, public assets, app data and other projects out of
+    // the kernel subscription. A local .gitignore cannot hide compiler inputs.
+    // Inotify marks directories even on removal. Keep every directory in
+    // scope for subtree moves but suppress writes to non-source files.
+    // Some other backends can deliver a rename without directory metadata.
+    let rules: Vec<str> = if std.os.target_os() == 0u8 { ["*", "!*/", "!*.blood"] } else { [] }
+    for rule in ["/*", "!/workspace.blood", "!/package.lock", "!/runtime", "!/client",
+                 "!/sqlite", "!/s3", "!/$app"] {
+        rules.push(rule.clone())
+    }
+    for dir in members {
+        if dir == "." {
+            rules.push("!/*.blood")
+        } else if package_folder(dir) {
+            let top = dir[0..(dir.find("/") ?? dir.len())].clone()
+            // A literal workspace name must never act as a glob.
+            let literal = top.replace("*", "\\*").replace("?", "\\?").replace("[", "\\[")
+                .replace("]", "\\]").replace("{", "\\{").replace("}", "\\}").replace(" ", "\\ ")
+            let rule = "!/$literal"
+            if !rules.contains(rule) { rules.push(move rule) }
+        }
+    }
+    rules.push(".*")
+    watch.Config { ignore: move rules, gitignore: false, coalesce_ms: 15 }
+}
+
+priv fn notification(mut listener: watch.Watch) -> SourceEvent
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Stdio } {
+    let events: Vec<watch.Event> = []
+    let lost: Vec<watch.Overflow> = []
+    // Keep shutdown and early server exit responsive even with no edits.
+    let count = listener.next_batch(mut events, 150) catch { e => {
+        std.sys.Stdio.eprintln("File notifications stopped ($e).")
+        return .Poll
+    } }
+    let overflow = listener.take_overflow(mut lost) > 0
+    if overflow { let _ = listener.rescan() }
+    if listener.count() == 0 || listener.watch_errors() > 0 { return .Poll }
+    if overflow { return .Changed }
+    if count == 0 { return .Quiet }
+    // Atomic saves can also remove a temporary file. Multiple Blood
+    // paths, deletions and lockfile changes always use the full scan.
+    let path = ""
+    for event in events {
+        if event.path.ends_with("/package.lock") { return .Changed }
+        if !event.path.ends_with(".blood") { continue }
+        if !path.is_empty() || event.kind is .Delete { return .Changed }
+        path = event.path.clone()
+    }
+    if path.is_empty() { .Changed } else { .Edit(move path, count == 1) }
+}
+
+priv fn close_listener(move listener: Option<watch.Watch>) needs { std.sys.Fs } {
+    if move listener is .Some(w) { watch.Watch.close(move w) }
+}
+
+priv fn subscribe(project: DevProject, dirs: Vec<str>) -> Option<watch.Watch>
+    needs { std.sys.Fs, std.sys.Stdio } {
+    let fresh = watch.Watch.open(watch_config(project.app, dirs)) catch { e => {
+        std.sys.Stdio.eprintln("Cannot start file notifications ($e).")
+        return .None
+    } }
+    if fresh.attach(project.root).is_none() || fresh.watch_errors() > 0 {
+        watch.Watch.close(move fresh)
+        return .None
+    }
+    .Some(move fresh)
+}
+
+priv fn watch_members(project: DevProject, dirs: Vec<str>, mut watched: Vec<str>,
+                      mut listener: Option<watch.Watch>) -> SourceEvent
+    needs { std.sys.Fs, std.sys.Clock, std.os.Libc, std.sys.Stdio } {
+    if listener.is_none() || dirs != watched {
+        let starting = listener.is_none()
+        close_listener(move listener)
+        listener = subscribe(project, dirs)
+        if listener.is_none() { return .Poll }
+        if starting { std.sys.Stdio.eprintln("Plasma · native file notifications enabled.") }
+        watched = dirs.clone()
+        // Close the interval between the source scan and subscribing.
+        return .Changed
+    }
+    if move listener is .Some(current) {
+        let event = notification(mut current)
+        if event is .Poll {
+            watch.Watch.close(move current)
+            listener = .None
+        } else {
+            listener = .Some(move current)
+        }
+        event
+    } else {
+        listener = .None
+        .Poll
+    }
+}
+
+enum WatchAction { Serve(str, BuildOptions), Verify(Verification, Vec<str>) }
+
+priv fn observe(project: DevProject, action: WatchAction, signals: std.sys.SignalWatcher,
+                next: |Vec<str>| -> SourceEvent) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Env, std.sys.Clock, std.sys.Signals }
+    fails { std.sys.IoError } {
+    match action {
+        .Serve(dir, options) => supervise(project, dir, options, signals, next)?,
+        .Verify(task, args) => task.rerun(project, args, signals, next)?,
+    }
+}
+
+fn watch_project(project: DevProject, action: WatchAction, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Env, std.sys.Signals, std.os.Libc }
+    fails { std.sys.IoError } {
+    if std.sys.Env.var("PLASMA_DEV_POLL") == .Some("1") {
+        return observe(project, action, signals, |_dirs: Vec<str>| -> SourceEvent { .Poll })?
+    }
+    let listener: Option<watch.Watch> = .None
+    defer close_listener(move listener)
+    let watched: Vec<str> = []
+    observe(project, action, signals, |dirs: Vec<str>| -> SourceEvent {
+        watch_members(project, dirs, mut watched, mut listener)
+    })?
+}

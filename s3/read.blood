@@ -86,7 +86,7 @@ pub fn Store.download(store: Store, key: str, limit: u64, consume: |[u8]| -> boo
         allow_http: policy.allow_http, allow_private_ips: policy.allow_private_ips,
         max_idle_per_host: 0, max_idle_total: 0,
     }
-    provide { http.DnsLookup, http.Client.Reactor(config) } {
+    provide { tls.Unaudited, http.DnsLookup, http.Client.Reactor(config) } {
         let opened = http.Client.open(request) catch {
             http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => return .Err(.TooLarge),
             _ => return .Err(.Transport),

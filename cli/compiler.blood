@@ -1,38 +1,131 @@
 namespace plasmac
 
-const PLASMA_VERSION: str = "0.1.0-alpha.5"
-const BLOOD_VERSION: str = "0.0.26"
+const PLASMA_VERSION: str = "0.1.0-alpha.6"
+const BLOOD_VERSION: str = "0.0.28"
 
-/// A Blood launcher that switched toolchains sets a recursion guard. A new
-/// invocation through PATH needs to resolve its own workspace pin again.
-fn compiler_command() -> std.sys.Command needs { std.sys.Env } {
-    let command = std.sys.command("blood")
-    if std.sys.Env.var("BLOOD_TOOLCHAIN_ACTIVE") == .Some("1") {
-        let env: Vec<str> = []
-        for (key, value) in std.sys.Env.vars() {
-            if key != "BLOOD_TOOLCHAIN_ACTIVE" { env.push("$key=$value") }
-        }
-        command.env = .Some(move env)
-    }
-    command
+@derive(Copy)
+struct BuildOptions {
+    port: Option<u16> = .None,
+    frozen: bool = false,
 }
 
-/// Pass argv directly. Blood owns compiler output and reports its own diagnostics.
-pub fn compiler(args: Vec<str>, cwd: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
-    let command = compiler_command()
-    command.args = args.clone()
-    command.stdout = .Inherit
-    command.stderr = .Inherit
-    command.cwd = cwd.clone()
-    match (try std.sys.Process.run_status(command)) {
-        .Ok(out) => match out.status {
-            .Code(code) => code,
-            .Signal(n) => 128 + n,
-            .Unknown => 1,
-        },
-        .Err(e) => {
-            std.sys.Stdio.eprintln("Cannot run blood ($e). Check your PATH and install Blood $BLOOD_VERSION.")
-            1
-        },
+// Share validation with shell completion. Only the server accepts a port.
+fn build_options(command: str, tokens: Vec<str>) -> Result<BuildOptions, str> {
+    let options = BuildOptions {}
+    let i = 0
+    while i < tokens.len() {
+        let word = tokens[i]
+        i += 1
+        if word == "--frozen" {
+            if options.frozen { return .Err("Use --frozen only once with plasma $command.") }
+            options.frozen = true
+        } else if command == "dev" && word == "--port" {
+            if options.port.is_some() { return .Err("Use --port only once with plasma dev.") }
+            let n = if i < tokens.len() { std.num.parse_u64(tokens[i]) ?? 65536 } else { 65536 }
+            if n > 65535 { return .Err("Invalid port. Choose 0 to 65535, for example plasma dev --port 8056.") }
+            options.port = .Some(n.to_u16())
+            i += 1
+        } else {
+            return .Err("Unknown option for plasma $command. Run plasma $command --help.")
+        }
     }
+    .Ok(options)
+}
+
+fn BuildOptions.arguments(options: BuildOptions, entry: str, output: str, dev: bool = false) -> Vec<str> {
+    let args: Vec<str> = ["build", entry.clone()]
+    if dev { args.push("--dev") }
+    if options.frozen { args.push("--frozen") }
+    args.push("-o")
+    args.push(output.clone())
+    move args
+}
+
+fn compiler_error(e: std.sys.IoError) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("Cannot run blood ($e). Check your PATH and install Blood $BLOOD_VERSION.")
+}
+
+pub fn compiler(args: Vec<str>, cwd: str) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    plasma.build.compiler(args, cwd) catch { e => {
+        compiler_error(e)
+        1
+    } }
+}
+
+fn managed_child(cmd: std.sys.Command) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let opts = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+    }
+    std.sys.spawn_io(cmd, opts)?
+}
+
+@derive(Copy)
+enum Build { Finished(u8), Interrupted(u8), Unavailable }
+
+priv fn interrupted(signal: std.sys.Signal) -> Build {
+    .Interrupted(if signal is .Int { 130 } else { 143 })
+}
+
+// Own the compiler process group until the last child has stopped. Finish
+// reaping it before removing any of the source, store or output directories.
+fn run_build(cmd: std.sys.Command, watch: std.sys.SignalWatcher) -> Build
+    needs { std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { std.sys.IoError } {
+    if std.sys.Signals.try_recv(watch)? is .Some(signal) {
+        return interrupted(signal)
+    }
+    let job = managed_child(cmd) catch { e => {
+        compiler_error(e)
+        return .Unavailable
+    } }
+    defer job.abort()
+    // Blood can wake on child exit (pidfd on Linux and kqueue on macOS).
+    // Bound the wait so a signal can still interrupt a stalled compiler.
+    loop {
+        let status = job.wait_within(40_000_000)?
+        if std.sys.Signals.try_recv(watch)? is .Some(signal) {
+            return interrupted(signal)
+        }
+        if status is .Some(exit) { return .Finished(plasma.build.compiler_status(exit)) }
+    }
+}
+
+priv fn close_stage(move dir: std.r#test.TempDir) needs { std.sys.Fs, std.sys.Stdio } {
+    let base = dir.path()
+    std.r#test.TempDir.close(move dir) catch { e => std.sys.Stdio.eprintln("Could not clean up $base ($e).") }
+}
+
+// Blood normally gives every checkout its own persistent store. These
+// projects exist for one build only. Keep the compiler store alongside the
+// source, leaving the caller's package and object caches available.
+fn staged_executable(entry: str, output: str, prepare_source: |str| -> Result<(), str> from {})
+    -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Signals } {
+    let watch = std.sys.Signals.open([.Int, .Term]) catch { e => return .Err("$e") }
+    defer { let _ = try watch.close() }
+    let dir = std.r#test.TempDir.with_prefix("plasma-build") catch { e => return .Err("$e") }
+    let base = dir.path()
+    defer close_stage(move dir)
+    let root = "$base/project"
+    std.sys.Fs.create_dir_mode(root, 448) catch { e => return .Err("$e") }
+    prepare_source(root)?
+    let cmd = plasma.build.compiler_command()
+    cmd.cwd = root.clone()
+    let name = std.path.file_name(output) ?? { return .Err("Missing file name for $output") }
+    cmd.args = ["build", entry.clone(), "--release", "--frozen", "--db", "$base/store", "-o", "bin/$name"]
+    let outcome = run_build(cmd, watch) catch { e => return .Err("Build failed ($e)") }
+    match outcome {
+        .Finished(code) => if code != 0 { return .Ok(code) },
+        .Interrupted(code) => return .Ok(code),
+        .Unavailable => return .Ok(1),
+    }
+    // Copy atomically across volumes. Failed or cancelled builds never write
+    // into the project's existing executable.
+    let parent = std.path.parent(output) ?? { return .Err("Missing output folder for $output") }
+    real_folder(parent)?
+    let _ = std.sys.Fs.copy_file("$root/bin/$name", output) catch { e => return .Err("Cannot install $output ($e)") }
+    .Ok(0)
 }

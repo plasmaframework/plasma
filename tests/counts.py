@@ -7,7 +7,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
+
+from fixture_cache import require_source, temporary_project
 
 ROOT = Path(__file__).resolve().parents[1]
 CLI = ROOT / 'bin/plasma'
@@ -148,7 +149,7 @@ def build(root):
     subprocess.run([CLI, 'new', 'totals', '--sqlite'], cwd=root, check=True)
     app = root / 'totals'
     for file in ['sqlite/counts.blood', 'sqlite/counts_tests.blood', 'sqlite/find_many.blood']:
-        assert (app / file).read_bytes() == (ROOT / file).read_bytes()
+        require_source(app, file)
     lock = (app / 'package.lock').read_bytes()
     examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'COUNTS.md').read_text(), re.DOTALL)
     assert len(examples) == 1
@@ -163,6 +164,6 @@ def build(root):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O')
-    with TemporaryDirectory(prefix='plasma-counts-') as tmp:
+    with temporary_project('plasma-counts-') as tmp:
         root = Path(tmp).resolve()
         compare(root, build(root))

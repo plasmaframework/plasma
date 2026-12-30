@@ -8,8 +8,8 @@ import re
 import shutil
 import sqlite3
 import subprocess
-from tempfile import TemporaryDirectory
 
+from fixture_cache import require_source, temporary_project
 from typed_values import check_rows, same_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -140,7 +140,7 @@ def compare(root, binary):
 def build(root):
     subprocess.run([CLI, 'new', 'journal', '--sqlite'], cwd=root, check=True)
     app = root / 'journal'
-    assert (app / 'sqlite/lookup.blood').read_bytes() == (ROOT / 'sqlite/lookup.blood').read_bytes()
+    require_source(app, 'sqlite/lookup.blood')
     lock = (app / 'package.lock').read_bytes()
     examples = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'LOOKUP.md').read_text(), re.DOTALL)
     assert len(examples) == 1
@@ -155,6 +155,6 @@ def build(root):
 if __name__ == '__main__':
     if not __debug__:
         raise SystemExit('Run without -O')
-    with TemporaryDirectory(prefix='plasma-lookup-') as tmp:
+    with temporary_project('plasma-lookup-') as tmp:
         root = Path(tmp).resolve()
         compare(root, build(root))

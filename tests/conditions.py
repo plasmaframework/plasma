@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 import re
 import subprocess
-from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
+from fixture_cache import temporary_project
 from server import ROOT, serve
 
 ORACLE = ROOT / 'framework/parity/blood-conditions.mjs'
@@ -148,7 +148,7 @@ if __name__ == '__main__':
     if options.app:
         run(options.app.resolve())
     else:
-        with TemporaryDirectory() as tmp:
+        with temporary_project('plasma-conditions-') as tmp:
             app = Path(tmp) / 'conditions'
             subprocess.run([CLI,'new',app], cwd=tmp, check=True, timeout=120)
             src = (ROOT/'tests/conditions.blood.in').read_text()

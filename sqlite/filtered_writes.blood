@@ -36,25 +36,30 @@ priv fn check_scope(scope: WriteScope) -> Result<(), str> {
 // The key list is a snapshot within BEGIN IMMEDIATE or a nested savepoint.
 // Match its stored spelling, including when a text column has a broader
 // collation than its primary key. Quote the inspected columns and bind every key value.
-priv fn append_page_keys(lookup: Lookup, rows: [Row], mut sql: str, mut params: Vec<Value>) -> Result<(), str> {
+priv fn append_page_keys(lookup: Lookup, move rows: Vec<Row>, mut sql: str, mut params: Vec<Value>) -> Result<(), str> {
     let width = lookup.columns.len()
-    if width * rows.len > 1000 { return .Err("Write page exceeds 1000 key values") }
+    if width * rows.len() > 1000 { return .Err("Write page exceeds 1000 key values") }
     sql.push(" WHERE (")
-    let slots = ""
+    let slots = "("
     for i in 0..width {
         if i > 0 { sql.push(", "); slots.push(", ") }
         let name = schema_identifier(lookup.columns[i])?
         sql.push("${lookup.source}.$name COLLATE BINARY")
         slots.push("?")
     }
+    slots.push(")")
     sql.push(") IN (VALUES ")
-    for i in 0..rows.len {
-        if i != 0 { sql.push(", ") }
-        sql.push("($slots)")
-        if rows[i].columns != lookup.columns || rows[i].values.len() != width { return .Err("Missing write key") }
-        for value in rows[i].values {
+    let first = true
+    // The snapshot is private to this write. Transfer each key into the
+    // parameter list once its shape has been checked.
+    for row in move rows {
+        if !first { sql.push(", ") }
+        first = false
+        sql.push(slots)
+        if row.columns != lookup.columns || row.values.len() != width { return .Err("Missing write key") }
+        for value in move row.values {
             if value is .Null { return .Err("Cannot write with a null key") }
-            params.push(value.clone())
+            params.push(move value)
         }
     }
     sql.push(")")
@@ -74,7 +79,7 @@ priv fn scope_page(mut db: Database, table: TableInfo, lookup: Lookup, scope: Wr
         if keys.is_empty() { return .Ok(0u64) }
         if keys.len() > bound { return .Err("Write exceeds the affected row limit") }
         bound = keys.len()
-        append_page_keys(lookup, keys, mut sql, mut params)?
+        append_page_keys(lookup, move keys, mut sql, mut params)?
     } else {
         list_filters(table, lookup.source, scope.filter, scope.predicates, scope.condition, mut sql, mut params, true)?
     }

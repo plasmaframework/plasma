@@ -1,7 +1,7 @@
 namespace plasma.sqlite
 
 test "filtered totals bind every storage class and ignore unselected malformed text" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE \"day.log\" (n INTEGER, \"open.on\" TEXT, score REAL, tag BLOB, message TEXT)", []))?
@@ -27,7 +27,7 @@ test "filtered totals bind every storage class and ignore unselected malformed t
 }
 
 test "filtered totals rebind values and see a transaction and its rollback" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE mail(id INTEGER PRIMARY KEY, team TEXT)", []))?
@@ -55,7 +55,7 @@ test "filtered totals rebind values and see a transaction and its rollback" {
 }
 
 test "filtered totals reject repeated unknown or stale fields and recover" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { TestStorage } {
         let db = expect(Database.open(":memory:"))?
         defer Database.close(move db)
         let _ = expect(db.execute("CREATE TABLE board(id INTEGER PRIMARY KEY, label TEXT)", []))?

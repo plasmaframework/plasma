@@ -8,7 +8,7 @@ Run `plasma new catalogue --sqlite`. Save this test in `app/guide_tests.blood` i
 namespace app
 
 test "import tracks with an optional rating" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let ddl = "CREATE TABLE tracks(id INTEGER PRIMARY KEY, title TEXT UNIQUE, rating INT DEFAULT 0, state TEXT DEFAULT 'new')"
@@ -50,7 +50,7 @@ An empty batch succeeds with an empty result and performs no table lookup. A non
 
 The [writer](sqlite/create_many.blood) checks the main table’s inspected metadata in an immediate transaction or a nested savepoint. Reinspect after a migration. The [same metadata limits](KEY-WRITES.md#what-is-committed) apply as for one row.
 
-It binds one `INSERT OR ABORT … RETURNING *` statement and reads every result before reporting success. Every input must yield a row with a complete, non-null declared primary key. If a late row conflicts, a trigger skips a row or a value cannot be decoded, the batch rolls back. With foreign keys enabled, a deferred reference can fail at commit. A successful nested call still depends on the outer transaction committing.
+It builds the driver’s bindings directly from the input rows, then runs one `INSERT OR ABORT … RETURNING *` statement and reads every result before reporting success. You can reuse the original text and binary values after either success or failure. The returned rows own their values. Every input must yield a row with a complete, non-null declared primary key. If a late row conflicts, a trigger skips a row or a value cannot be decoded, the batch rolls back. With foreign keys enabled, a deferred reference can fail at commit. A successful nested call still depends on the outer transaction committing.
 
 Returned rows describe the statement before `AFTER` triggers. A trigger could move or remove one of those rows. Use a [fresh lookup](LOOKUP.md) if you need the stored state. Identify each row by its key when relating results to inputs. The comparison checks the order returned by the pinned drivers.
 

@@ -17,8 +17,8 @@ import sys
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = '0.1.0-alpha.5'
-BLOOD = '0.0.26'
+VERSION = '0.1.0-alpha.6'
+BLOOD = '0.0.28'
 TARGETS = {('Linux', 'x86_64'): 'linux-x86_64', ('Linux', 'aarch64'): 'linux-arm64',
            ('Darwin', 'arm64'): 'macos-arm64'}
 OUTPUT = ('plasma', 'airspace.html', 'folio.html', 'tutorial.html')
@@ -81,7 +81,9 @@ def exercise(work, cli):
         command('blood', 'check', '--frozen', cwd=app)
         if name == 'folio':
             command('blood', 'lint', 'app/', cwd=app)
-        command(cli, 'test', cwd=app)
+        command(cli, 'doctor', '--compiler', '--strict', cwd=app)
+        command(cli, 'typecheck', '--app', '--frozen', cwd=app)
+        command(cli, 'test', '--frozen', cwd=app)
         if name != 'harbour':
             command('blood', 'test', '--release', '--frozen', cwd=app)
         if name == 'airspace':
@@ -118,13 +120,14 @@ def build(target, work, opts):
     for app in (ROOT, ROOT / 'tutorial'):
         command('blood', 'pkg', 'fetch', '--offline', cwd=app)
         command('blood', 'check', '--frozen', cwd=app)
-        packages = ('runtime/', 'client/', 'sqlite/', 's3/', 'cirrus/', 'cli/', 'modules/', 'site/host/', 'site/effect/')
+        packages = ('runtime/', 'client/', 'sqlite/', 's3/', 'cirrus/', 'cli/', 'tools/build/', 'modules/', 'site/host/', 'site/effect/')
         command('blood', 'lint', *(packages if app == ROOT else ('reader/',)), cwd=app)
         command('blood', 'test', '--frozen', cwd=app)
         command('blood', 'test', '--release', '--frozen', cwd=app)
     command('blood', 'run', 'plasmac.main', '--', 'bundle')
     cli = ROOT / 'bin/plasma'
     check(command(cli, '--version', capture=True).strip() == VERSION, 'Unexpected CLI version')
+    check(command(cli, 'version', '--blood', capture=True).strip() == BLOOD, 'Unexpected compiler pin')
     report = command(sys.executable, '-Bu', 'tests/portable.py', capture=True)
     print(report)
     match = re.search(r'^(\d+) variants, (\d+) files\nGenerated inventory SHA-256 ([0-9a-f]{64})\n\Z', report, re.M)

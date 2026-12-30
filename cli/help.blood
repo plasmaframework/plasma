@@ -1,0 +1,43 @@
+namespace plasmac
+
+// Keep command syntax in one place, including the indented continuation
+// lines for project options. No project discovery or compiler needed.
+fn command_help(topic: str) -> Result<str, str> {
+    if topic == "help" { return .Ok(HELP) }
+    let details = match topic {
+        "new" => "Choose an empty destination. For example, run plasma new hello, then enter hello and run blood pkg fetch followed by plasma dev.",
+        "dev" => "Run in a trusted project or a subdirectory. Use plasma dev --port 8056 to choose a port. Add --frozen to use the existing lock and cached packages on every build. If packages are missing at startup, run blood pkg fetch in the project root. Plasma will retry. A failed edit keeps the previous server running. Press Ctrl+C to stop.",
+        "build" => "Run plasma build in a trusted project or a subdirectory. Use --frozen to require the existing lock and cached packages. Start the resulting executable from the project root so it can find the app's files.",
+        "typecheck" => "Use plasma typecheck --app --watch to check each save without running tests or starting a server. Omit --app to check the workspace. Add --all-errors to request all diagnostics, --frozen to require the locked packages offline or --json for Blood output. Press Ctrl+C to stop.",
+        "test" => "Run plasma test in a trusted project or a subdirectory for all app and framework tests. Use plasma test --app -k route --list to see matching app tests. Remove --list to run them. Repeat -k for additional names. Use --fail-fast or --release when running tests. Add --json for Blood output or --frozen to require the lockfile. Use --watch to rerun after source changes. Press Ctrl+C to stop.",
+        "lesson" => "Run in the project root. For example, after finishing lesson one, run plasma lesson 2. Save your edits before advancing.",
+        "routes" => "Run blood pkg fetch in the project root first. Plasma executes the route entry offline. Use plasma routes --table --verbose to include owners, or plasma routes --json for the route tree.",
+        "doctor" => "Check the nearest project without executing app code. Use plasma doctor --json --strict in a script. Add --compiler to run Blood and verify the locked packages offline. Use --fix to restore a missing route entry.",
+        "skills" => "Run plasma skills show plasma-start to read the getting started guide. Run plasma skills install at the project root to add missing instructions.",
+        "completion" => "Use source <(plasma completion bash) in Bash or source <(plasma completion zsh) after compinit in Zsh.",
+        "version" => return .Ok("plasma version [--blood]\n  plasma -v, --version\n\nPrint the CLI version. Add --blood for the Blood version this CLI requires. Use blood --version to check the installed compiler."),
+        _ => return .Err("Unknown command. Run plasma --help for the list of commands."),
+    }
+    let usage = ""
+    let include_line = false
+    for line in HELP.split_views("\n") {
+        if line.trim().starts_with("plasma ") {
+            include_line = line.trim().starts_with("plasma $topic ")
+        }
+        if include_line { usage.push(line); usage.push("\n") }
+    }
+    .Ok("$usage\n$details")
+}
+
+fn help_flag(arg: str) -> bool { arg == "--help" || arg == "-h" }
+
+fn help_request(args: Vec<str>) -> Result<Option<str>, str> {
+    let topic = if args.is_empty() { "help" }
+    else if args.len() == 2 && help_flag(args[1]) { args[0].clone() }
+    else if args[0] == "help" || help_flag(args[0]) {
+        if args.len() > 2 { return .Err("Usage · plasma help COMMAND") }
+        if args.len() == 2 { args[1].clone() } else { "help" }
+    } else { return .Ok(.None) }
+    let text = command_help(topic)?
+    .Ok(.Some("Plasma · Blood $BLOOD_VERSION\nPlasma $PLASMA_VERSION · developer alpha\n\n$text\n\n$WARNING\n"))
+}

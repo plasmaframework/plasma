@@ -2,7 +2,7 @@
 
 [Folio](tutorial/workspace/README.md) is a local workspace for notes, linked pages and databases. Open the sample studio in two windows to try collaboration. This guide follows one edit from a browser to SQLite and back.
 
-[Build the CLI from this checkout](README.md#get-started) with Blood 0.0.26. Use the matching alpha.5 CLI for the new workspace features. The [Blood Web tutorial](https://plasmaweb.dev/blood-web/) adds an optional Status view to a fresh starter. To add your own template and a progress report, follow the [eight-lesson tutorial](tutorial/folio.md). You can also [try Folio](https://plasmaweb.dev/studio/) with a sample that stays in this browser. Blood and Plasma are experimental. The default server lets anyone who can reach it read and edit the workspace. Keep it on a trusted network with disposable data.
+[Build the CLI from this checkout](README.md#get-started) with Blood 0.0.28. The [alpha.6 CLI and project ZIP](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.6) use the same toolchain. The [Blood Web tutorial](https://plasmaweb.dev/blood-web/) adds an optional Status view to a fresh starter. To add your own template and a progress report, follow the [eight-lesson tutorial](tutorial/folio.md). You can also [try Folio](https://plasmaweb.dev/studio/) with a sample that stays in this browser. Blood and Plasma are experimental. The default server lets anyone who can reach it read and edit the workspace. Keep it on a trusted network with disposable data.
 
 ## 1. Create the app
 
@@ -91,7 +91,9 @@ The [version store](REVISIONS.md) returns one of three outcomes.
 
 Give each window a different profile name by using separate browser profiles. Open the same page in both and edit one paragraph. Once the first window reports **Saved**, the second follows the change. After a disconnect, Folio asks for changes since the last index it applied.
 
-When you leave the page, Folio cancels pending background reads for changes, the current page, backlinks and comment counts. If the browser restores an open workspace from its history cache, Folio starts fresh reads straight away. It advances the cursor only after the index and any updated page have both arrived. A [browser test](tests/workspace_changes.py) holds the old responses until the restored page shows a newer edit. Private workspaces require a fresh access check on return.
+When the browser starts leaving a document, Folio pauses its change stream and scheduled reads. It keeps pending saves separate. If you dismiss the browser prompt, or the destination returns HTTP 204 and leaves the editor open, Folio reconnects and checks for edits since its last cursor. A key or pointer action can prompt an earlier retry. In a visible, untouched tab the fallback waits five seconds and the next animation frame.
+
+When the browser hides the old document on departure, Folio cancels pending background reads for changes, the current page, backlinks and comment counts. If the browser restores an open workspace from its history cache, Folio starts fresh reads straight away. It advances the cursor only after the index and any updated page have both arrived. A [browser test](tests/workspace_changes.py) holds the old responses until the restored page shows a newer edit. Private workspaces require a fresh access check on return.
 
 The [application](tutorial/workspace/public/app.js) creates one [draft](DRAFTS.md) per active page. It stores unsent edits and their base revision in a per-tab journal. A pending save coalesces later edits. When you switch away, Folio sends an edit that is still waiting for the save timer. It leaves a failed save in the journal. A lost reply can mean the server has already saved your edit. Check the latest version, use **Retry** or open **Recover local drafts** in the workspace settings. [Server-sent events](EVENTS.md) carry the page ID and revision, so clients can fetch current data after missed notifications.
 

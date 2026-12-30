@@ -8,7 +8,7 @@ Start with `plasma new inbox --sqlite`. Save this example in `app/guide_tests.bl
 namespace app
 
 test "read two pages of unread mail" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
         let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { assert false; return }
         defer plasma.sqlite.Database.close(move db)
         let create = "CREATE TABLE mail(id INTEGER PRIMARY KEY, team TEXT, priority INT, opened TEXT)"
@@ -40,6 +40,8 @@ Reuse the [inspected table](SCHEMA.md) for each read. Inspect it again after a s
 * Use exact, visible column names from the main schema. A dot is part of the identifier. Unknown names and repeated fields in `filter` fail. The helper quotes names and binds the values, limit and offset.
 
 To [count the matches](COUNTS.md) across all pages, call `db.count(table, page.filter, page.predicates, page.condition)`. Use `db.exists(table, page.filter, page.predicates, page.condition)` to test for a match.
+
+The list reader uses Blood’s typed query for the generated `SELECT`. Each page owns its column names, text and binary values. A decoding error anywhere in a page rejects the entire result. Closing the database leaves earlier pages usable.
 
 When concurrent edits could move rows between pages, read related pages inside one [transaction](PACKAGES.md#statement-results). For large offsets consider a cursor over a stable key.
 

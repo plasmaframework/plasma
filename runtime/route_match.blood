@@ -139,7 +139,7 @@ priv struct Selection {
     history: u64 = 0,
     query: Vec<Param> = [],
     query_parsed: bool = false,
-    allowed: Vec<str> = [],
+    allowed: u8 = 0,
     remaining: u64 = 1_000_000,
 }
 
@@ -168,10 +168,13 @@ priv fn preferred(routes: [Route], id: u64, fallback: bool, selection: Selection
 
 priv fn consider(routes: [Route], id: u64, method: str, mut selection: Selection) {
     let verb = routes[id - 1].method
-    let fallback = method == "HEAD" && verb == "GET"
-    if !fallback && verb != method && verb != "ANY" {
-        if !selection.allowed.contains(verb) { selection.allowed.push(verb.clone()) }
-        return
+    let fallback = false
+    if verb != method && verb != "ANY" {
+        if method != "HEAD" || verb != "GET" {
+            selection.allowed |= method_bit(verb)
+            return
+        }
+        fallback = true
     }
     if !preferred(routes, id, fallback, selection) { return }
     selection.winner = id
@@ -284,6 +287,28 @@ priv fn match_candidate(routes: [Route], id: u64, method: str, path: str, query:
 }
 
 priv fn scan_routes(router: Router, method: str, path: str, query: str, mut selection: Selection) -> bool {
+    // The complete normalised key has already matched every slash and
+    // literal byte. Charge exactly what path_step would have consumed.
+    // Resolve these first, before any branch has populated capture spans.
+    let fixed = router.index.fixed.lookup(path) ?? 0
+    while fixed != 0 {
+        let rule = router.routes[fixed - 1]
+        let cost = path.len() + rule.program.tokens.len()
+        if cost > selection.remaining { return false }
+        selection.remaining -= cost
+        let accept = true
+        if !rule.program.search.is_empty() {
+            let .Some(found) = matches_search(rule.program, query, mut selection) else { return false }
+            accept = found
+        }
+        if accept { consider(router.routes, fixed, method, mut selection) }
+        fixed = rule.previous
+    }
+    if router.index.first.is_empty() && router.index.second.is_empty() && router.index.other == 0 { return true }
+    scan_branches(router, method, path, query, mut selection)
+}
+
+priv fn scan_branches(router: Router, method: str, path: str, query: str, mut selection: Selection) -> bool {
     let end = std.text.find_byte_in(path, 1, path.len(), '/')
     let first = 0u64
     let second = 0u64
@@ -308,8 +333,8 @@ priv fn scan_routes(router: Router, method: str, path: str, query: str, mut sele
             }
         }
     }
-    let fixed = router.index.fixed.lookup(path) ?? 0
-    for head in [fixed, first, second, pair, third, router.index.other] {
+    let heads: [u64; 5] = [first, second, pair, third, router.index.other]
+    for head in heads {
         let id = head
         while id != 0 {
             if !match_candidate(router.routes, id, method, path, query, mut selection) { return false }
