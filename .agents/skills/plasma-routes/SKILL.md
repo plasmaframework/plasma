@@ -18,7 +18,7 @@ For a partial page, mark the link or form with `data-plasma-nav` and `data-plasm
 
 ## One route at a time
 
-In the default starter, add `routes.add("GET", "/health", "health")` inside `router()`. Inside `Welcome.respond`, before rendering the greeting, add `if req.route == "health" { return plasma.text("ok") }`. Keep the original routes. Save these tests as `app/health_tests.blood`. The first exercises the dispatcher without a socket. The second checks links on its own router.
+In the default starter, add `routes.add("GET", "/health", "health")` inside `build()` in `app/route_map.blood`. Inside `Welcome.respond` in `app/main.blood`, before rendering the greeting, add `if req.route == "health" { return plasma.text("ok") }`. Keep the original routes. Save these tests as `app/health_tests.blood`. The first exercises the dispatcher without a socket. The second checks links on its own router.
 
 ```blood
 namespace app

@@ -9,7 +9,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from server import ROOT, request, wait_for, serve
+from server import ROOT, request, wait_for, reset_on_close, serve
 
 
 def raw(port, data):
@@ -54,6 +54,7 @@ def overload(port, app, first):
         assert response.status == 503 and response.getheader('Retry-After') == '1'
         response.read()
         assert not (app / 'started-queued').exists()
+        reset_on_close(first.sock)
         first.close()
         wait_for(app / 'cancelled-one')
         wait_for(app / 'started-queued')
@@ -75,6 +76,7 @@ def pipeline(port, app):
             reply.begin()
             assert reply.status == 200 and not reply.will_close and reply.read() == b'head'
         wait_for(app / 'started-tail')
+        reset_on_close(client)
     wait_for(app / 'cancelled-tail')
     assert not (app / 'cancelled-head').exists()
 
@@ -96,6 +98,7 @@ def discard_queued(port, app, origin):
             assert refused.status == 503 and refused.getheader('Retry-After') == '1'
             refused.read()
         pending, = clients.values()
+        reset_on_close(pending.sock)
         pending.close()
         # Fresh connections turn the reactor. The abandoned job occupies
         # its admission until a worker can check the original ticket.

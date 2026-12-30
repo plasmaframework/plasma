@@ -60,6 +60,7 @@ The callback runs serially on the submitting task, once per input, including job
 
 ## Limits and sharing
 
+- A client can close its sending side after writing a complete request and still receive its response. A connection reset signals cancellation to the active loader. Once the scheduler observes cancellation, it skips any queued reads for that request.
 - The concurrency limit applies per batch and is clamped to 1–32. `load_all` defaults to four. A single-lane scheduler runs reads serially.
 - Each job has a 30-second default budget from batch submission, including queueing and waiting for a shared read. Zero expires immediately. Cancellation is cooperative. Check `cancelled()` between chunks of work and set timeouts on blocking operations. A non-cooperative call can delay shutdown or delivery of a timeout.
 - A zero TTL, the default, bypasses sharing. A positive TTL lets concurrent requests for the same key share one read. Each caller keeps its own deadline. A surviving reader can retry if the first reader cancels or times out. Failures never enter the cache.

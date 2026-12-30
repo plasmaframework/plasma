@@ -1,0 +1,173 @@
+namespace plasma
+
+/// Serve the optional floating position ES module.
+pub fn anchor_script() -> Response {
+    bytes(std.bytes.of_str(anchor_source()), "text/javascript; charset=utf-8")
+}
+
+/// Use the shared script cache, conditional response and compression rules.
+pub fn Request.anchor_script(req: Request) -> Response {
+    script_resource(req, anchor_source())
+}
+
+/// Return the same ES module for static assets and prebuilt application bundles.
+pub fn anchor_source() -> str {
+    r#"// All collision arithmetic uses viewport coordinates. Translate to the
+// positioned ancestor's coordinates only once, when applying the result.
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(hi, x))
+const opposite = {left:'right', right:'left', top:'bottom', bottom:'top'}
+const fixedParents=new WeakMap()
+function supportsFixedParent(doc) {
+  if (fixedParents.has(doc)) return fixedParents.get(doc)
+  const parent=doc.createElement('div'), child=doc.createElement('div')
+  parent.style.cssText='all:initial!important;position:absolute!important;left:-10000px!important;transform:translateX(0)!important'
+  child.style.cssText='all:initial!important;position:fixed!important'
+  parent.append(child)
+  doc.documentElement.append(parent)
+  const block=child.offsetParent
+  parent.style.setProperty('transform','none','important')
+  const supported=block===parent && child.offsetParent===null
+  parent.remove()
+  fixedParents.set(doc,supported)
+  return supported
+}
+
+function measure(node, selector, natural=false) {
+  if (!natural && node.offsetWidth) return dimensions(node,selector)
+  const style=node.style, saved={}
+  if (natural) {
+    saved.maxWidth=style.maxWidth
+    saved.maxHeight=style.maxHeight
+    style.maxWidth=style.maxHeight=''
+  }
+  if (!node.offsetWidth) {
+    Object.assign(saved,{position:style.position, left:style.left, display:style.display})
+    Object.assign(style,{position:'absolute',left:'-9999px',display:'block'})
+  }
+  try { return dimensions(node,selector) }
+  finally { Object.assign(style,saved) }
+}
+function dimensions(node, selector) {
+  const match = selector && node.querySelector(selector)
+  const item = match instanceof HTMLElement ? match : null
+  let scroller = node
+  let relative = [0,0]
+  let origin = [0,0]
+  if (item) {
+    for (let parent=item.parentElement; parent && parent!==node; parent=parent.parentElement) {
+      const css=getComputedStyle(parent)
+      if (/auto|scroll|overlay/.test(css.overflowX+' '+css.overflowY)) { scroller=parent; break }
+    }
+    const outer=node.getBoundingClientRect()
+    const inner=scroller.getBoundingClientRect()
+    const rect=item.getBoundingClientRect()
+    origin=[inner.left-outer.left,inner.top-outer.top]
+    relative=[rect.left-inner.left+scroller.scrollLeft,rect.top-inner.top+scroller.scrollTop]
+  }
+  const size=[node.offsetWidth,node.offsetHeight]
+  const align=[item?.offsetWidth || size[0],item?.offsetHeight || size[1]]
+  return {item, size, align, scroller, relative, origin, visible:[scroller.offsetWidth,scroller.offsetHeight],
+    room:[Math.max(0,scroller.scrollWidth-scroller.offsetWidth),Math.max(0,scroller.scrollHeight-scroller.offsetHeight)]}
+}
+
+export function anchor(node, target, options={}) {
+  if (!(node instanceof HTMLElement)) throw new TypeError('anchor() expected a floating HTMLElement')
+  const element=target instanceof HTMLElement
+  if (!element && (!target || typeof target!=='object' || typeof target.x!=='number' || typeof target.y!=='number' ||
+    [target.width,target.height].some(v=>v!==undefined && typeof v!=='number'))) {
+    throw new TypeError('anchor() expected an anchor HTMLElement or coordinates')
+  }
+  const box=()=>element ? target.getBoundingClientRect() : new DOMRect(target.x,target.y,target.width,target.height)
+  const {inset=false,placement='bottom',relativeTo,preferStablePlacement=false,offset,offsetX,offsetY}=options
+  const local=element && getComputedStyle(target).position!=='fixed' && !node.hasAttribute('popover')
+  const fixed=!local || (getComputedStyle(node).position==='fixed' && supportsFixedParent(node.ownerDocument))
+  const css=node.style
+  let remembered=placement
+  let last
+  function signature(a,m) {
+    const b=node.getBoundingClientRect()
+    return [a.left,a.top,a.right,a.bottom,b.left,b.top,b.right,b.bottom,...m.size,...m.visible,
+      ...m.align,...m.room,...m.relative,...m.origin,Number(!!m.item)]
+  }
+  const resolve=value=>typeof value==='function' ? value(node) : value ?? 0
+  function position(rect=box(), natural=measure(node,relativeTo,true)) {
+    const start=[rect.left,rect.top], span=[rect.width,rect.height]
+    const gap=resolve(offset), offsets=[resolve(offsetX),resolve(offsetY)]
+    const viewport=[innerWidth,innerHeight]
+    const [side,align]=remembered.split('-')
+    const main=side==='left'||side==='right' ? 0 : 1
+    const offStart=start[main]+span[main]<=0
+    const offEnd=start[main]>=viewport[main]
+    const point=(edge,m,score=false)=>start.map((at,i)=>{
+      const forward=edge==='right'||edge==='bottom'
+      const d=m.align[i]
+      const shift=i===main ?
+        (forward?span[i]:0) - (forward===inset?d:0) + (forward?1:-1)*gap :
+        (span[i]-d)*(align==='start'?0:align==='end'?1:0.5)
+      return at+shift+offsets[i]-m.relative[i]-(score?0:m.origin[i])
+    })
+    function penalty(edge) {
+      const p=point(edge,natural,true)
+      const clipped=p.flatMap((x,i)=>[16-x,x+natural.size[i]+16-viewport[i]]).filter(n=>n>0)
+      return [clipped.length,clipped.reduce((a,b)=>a+b,0)]
+    }
+    const a=penalty(side), b=penalty(opposite[side])
+    const keepTop=remembered===placement && !fixed && scrollY>0 && side==='top' && rect.top<natural.align[1]
+    const flip=!keepTop && (a[0]>b[0] || a[0]===b[0] && a[1]>b[1])
+    const edge=flip ? opposite[side] : side
+    node.dataset.anchorPlacement=align ? edge+'-'+align : edge
+    if (preferStablePlacement && !offStart && !offEnd) remembered=node.dataset.anchorPlacement
+    const wanted=point(edge,natural)
+    for (const i of [0,1]) {
+      const room=i!==main ? viewport[i]-32 :
+        (edge==='top'||edge==='left' ? wanted[i]+natural.size[i]-16 : viewport[i]-16-wanted[i])
+      css[i?'maxHeight':'maxWidth']=room<natural.size[i] ? Math.max(0,Math.floor(room))+'px' : ''
+    }
+    const actual=measure(node,relativeTo)
+    const p=point(edge,actual)
+    if (local && main===1 && scrollY>0) p[1]=Math.max(16,p[1])
+    for (const i of [0,1]) {
+      if (i===main && !relativeTo) continue
+      const end=Math.max(16,viewport[i]-16-actual.size[i])
+      if (actual.item) {
+        const key=i?'scrollTop':'scrollLeft'
+        const delta=clamp(clamp(actual.scroller[key],16-p[i],end-p[i]),0,actual.room[i])
+        actual.scroller[key]=delta
+        p[i]+=delta
+      }
+      p[i]=clamp(p[i],16,end)
+    }
+    if (offStart) p[main]=16
+    else if (offEnd) p[main]=viewport[main]-16-actual.size[main]
+    css.position=fixed?'fixed':'absolute'
+    css.inset='auto'
+    const parent=node.offsetParent
+    if (local && parent && (parent!==document.body || getComputedStyle(parent).position!=='static')) {
+      const r=parent.getBoundingClientRect()
+      p[0]+=parent.scrollLeft-parent.clientLeft-r.left
+      p[1]+=parent.scrollTop-parent.clientTop-r.top
+    } else if (!fixed) {
+      p[0]+=scrollX
+      p[1]+=scrollY
+    }
+    css.left=p[0]+'px'
+    css.top=p[1]+'px'
+    last=signature(rect,actual)
+  }
+  position()
+  let frame, stopped=false
+  function watch() {
+    if (stopped) return
+    const rect=box(), dimensions=measure(node,relativeTo)
+    if (signature(rect,dimensions).some((n,i)=>Math.abs(last[i]-n)>=(i>=4 && i<8 ? 0.01 : 1))) {
+      position(rect,dimensions)
+    }
+    if (!stopped) frame=requestAnimationFrame(watch)
+  }
+  frame=requestAnimationFrame(watch)
+  const abort=new AbortController()
+  for (const type of ['resize','scroll']) window.addEventListener(type,()=>position(),{passive:true,signal:abort.signal})
+  return ()=>{ stopped=true; cancelAnimationFrame(frame); abort.abort() }
+}
+"#
+}

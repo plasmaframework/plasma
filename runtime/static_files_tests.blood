@@ -1,0 +1,60 @@
+namespace plasma
+
+priv fn skip_private(name: str) -> bool { !name.starts_with("private") }
+priv fn serve_ranges(file: LazyFile) -> bool { file.name.ends_with(".txt") }
+
+test "static files select an index and honour prefix, filtering and HEAD metadata" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("www/docs")?
+        std.sys.write_text("www/docs/index.htm", "two")?
+        std.sys.write_text("www/docs/index.html", "one")?
+        std.sys.write_text("www/plain.txt", "sample")?
+        std.sys.write_text("www/private.txt", "excluded")?
+        let files = StaticFiles {
+            root: "www", prefix: "/public", filter: .Some(skip_private), accept_ranges: .Some(serve_ranges),
+        }
+        for path in ["/public/docs", "/public/docs/"] {
+            assert files.serve(Request.new("GET", path)).value()?.get()?.body_text() == "one"
+        }
+        for path in ["/public", "/public/", "/public/private.txt", "/publicity/plain.txt", "/public/plain.txt/",
+            "/public/../plain.txt", "/public/%2e./plain.txt", "/plain.txt", "/public/missing"] {
+            assert files.serve(Request.new("GET", path)).value()?.is_none()
+        }
+        assert files.serve(Request.new("POST", "/public/plain.txt")).value()?.is_none()
+        let head = files.serve(Request.new("HEAD", "/public/plain.txt")).value()?.get()?
+        assert head.body.is_empty() && head.known_length() == .Some(6)
+        let req = Request.new("GET", "/public/plain.txt")
+        req.set_header("Range", "bytes=1-3")
+        let part = files.serve(req).value()?.get()?
+        assert part.status == 206 && part.body_text() == "amp"
+    }
+}
+
+test "static files keep listings local, escaped, ordered and bounded" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("public/folder10")?
+        std.sys.Fs.make_dir_all("public/folder2")?
+        std.sys.write_text("public/<note>.txt", "visible")?
+        let files = StaticFiles { root: "public", list_files: true }
+        let req = Request.new("GET", "/")
+        let html = files.serve(req).value()?.get()?.body_text()
+        assert !html.contains("<note>") && html.contains("&lt;note&gt;.txt")
+        assert html.find("folder2")? < html.find("folder10")?
+        assert !html.contains(">..</a>")
+        files.max_entries = 2
+        assert files.serve(req).value()?.get()?.status == 413
+    }
+}
+
+test "static files use numeric runs, accent folding and stable spelling ties" {
+    let names: Vec<ListingName> = []
+    for name in ["Éclair20", "éclair2", "E\u{301}clair11", "Fig", "Δelta", "fig", "Dove",
+        "File56789123456789123456789", "File1234567891234567890", "1", "!read"] {
+        names.push(ListingName { name: name.clone(), directory: false, key: listing_key(name) })
+    }
+    names.sort_by(static_order)
+    let actual: Vec<str> = []
+    for item in names { actual.push(item.name.clone()) }
+    assert actual == ["!read", "1", "Dove", "éclair2", "E\u{301}clair11", "Éclair20", "Fig", "fig",
+                      "File1234567891234567890", "File56789123456789123456789", "Δelta"]
+}

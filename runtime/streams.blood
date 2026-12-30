@@ -7,6 +7,7 @@ struct StreamJob {
     src: str,
     id: str = "",
     index: u64 = 0,
+    document_start: bool = false,
     scope: u64 = 0,
 }
 
@@ -20,10 +21,11 @@ struct StreamState {
 }
 
 shareable service Streams {
-    fn open(meta: http.RequestMeta, move plan: StreamPlan, move shell: Vec<u8>) -> bool
+    fn open(meta: http.RequestMeta, move plan: StreamPlan, move shell: Vec<u8>, move encoder: Option<ContentEncoder>) -> bool
     fn pull(meta: http.RequestMeta, mut out: std.bytes.Bytes) -> http.PullStep
     fn close(meta: http.RequestMeta)
     fn run()
+    fn encode()
     fn stop()
 }
 
@@ -40,9 +42,10 @@ fn StreamState.step(mut state: StreamState, meta: http.RequestMeta,
     // retries the same index, without dropping or duplicating it.
     match state.plan {
         .Events { .. } => return .Abort,
-        .Bytes(src) => {
+        .Bytes(src) | .Document(src) => {
             if state.active == 0 {
-                let job = StreamJob { meta, src: src.clone(), index: state.next }
+                let document_start = state.next == 0 && state.plan is .Document(_)
+                let job = StreamJob { meta, src: src.clone(), index: state.next, document_start }
                 if jobs.try_send(move job) is .Ok(_) {
                     state.active += 1
                     state.next += 1
@@ -76,8 +79,16 @@ priv fn produce(job: StreamJob, mut child: Frames) -> Chunk needs { WorkerApp, P
         return template_chunk(job.id, result)
     }
     let chunk = WorkerApp.chunk(job.src, job.index, || -> bool { Pending.cancelled(job.meta) })
-    if chunk is .More(data) && (data.len() == 0 || data.len() > MAX_CHUNK) { return .Abort }
-    move chunk
+    match move chunk {
+        .More(data) => {
+            if data.len() > MAX_CHUNK { return .Abort }
+            if job.document_start { return .More(first_document_chunk(move data)) }
+            if data.is_empty() { return .Abort }
+            .More(move data)
+        },
+        .Done => .Done,
+        .Abort => .Abort,
+    }
 }
 
 // Commit a parent and register its descendants together. The reactor drains
@@ -99,32 +110,44 @@ fn StreamState.complete(mut state: StreamState, frame: bool, move chunk: Chunk, 
             }
             state.ready.push_back(move data)
         },
-        .Done => { if !frame { state.ended = true } },
+        .Done => {
+            if state.next == 1 && state.plan is .Document(_) {
+                state.ready.push_back(std.bytes.of_str(DOCTYPE))
+            }
+            if !frame { state.ended = true }
+        },
         .Abort => state.failed = true,
     }
 }
 
 struct StreamTable {
     streams: Map<u64, StreamState> = Map.new(),
+    coders: Map<u64, StreamCoding> = Map.new(),
     events: Map<u64, EventCursor> = Map.new(),
 }
 
 priv fn release_streams(move table: std.sync.Mutex<StreamTable>,
-                        move jobs: std.sync.Channel<StreamJob>, move wake: http.ServerHandle) {
+                        move jobs: std.sync.Channel<StreamJob>, move codes: std.sync.Channel<CodingWork>,
+                        move wake: http.ServerHandle) {
     jobs.release()
+    codes.release()
     wake.release()
     let _ = std.sync.Mutex.into_inner<StreamTable>(move table)
 }
 
 layer StreamQueue(limit: u64, options: EventOptions, move table: std.sync.Mutex<StreamTable>,
-                  move jobs: std.sync.Channel<StreamJob>, move wake: http.ServerHandle): Streams needs { WorkerApp, Pending, Events, std.sys.Clock } {
-    defer release_streams(move table, move jobs, move wake)
+                  move jobs: std.sync.Channel<StreamJob>, move codes: std.sync.Channel<CodingWork>,
+                  move wake: http.ServerHandle): Streams needs { WorkerApp, Pending, Events, std.sys.Clock } {
+    defer release_streams(move table, move jobs, move codes, move wake)
 
-    fn open(meta: http.RequestMeta, move plan: StreamPlan, move shell: Vec<u8>) -> bool {
+    fn open(meta: http.RequestMeta, move plan: StreamPlan, move shell: Vec<u8>, move encoder: Option<ContentEncoder>) -> bool {
         if plan is .Events { channel, cursor } {
             return std.sync.Mutex.with<StreamTable, bool>(table) { mut pool =>
                 if pool.events.len() >= options.subscribers || Pending.cancelled(meta) { return false }
                 let listener = EventCursor { channel: channel.clone(), cursor: cursor.clone() }
+                if encoder.is_some() {
+                    let _ = pool.coders.put(meta.request_id, StreamCoding { encoder: move encoder })
+                }
                 let _ = pool.events.put(meta.request_id, move listener)
                 true
             }
@@ -133,6 +156,9 @@ layer StreamQueue(limit: u64, options: EventOptions, move table: std.sync.Mutex<
         if shell.len() > 0 { state.ready.push_back(move shell) }
         std.sync.Mutex.with<StreamTable, bool>(table) { mut pool =>
             if pool.streams.len() >= limit || Pending.cancelled(meta) { return false }
+            if encoder.is_some() {
+                let _ = pool.coders.put(meta.request_id, StreamCoding { encoder: move encoder })
+            }
             let _ = pool.streams.put(meta.request_id, move state)
             true
         }
@@ -140,14 +166,12 @@ layer StreamQueue(limit: u64, options: EventOptions, move table: std.sync.Mutex<
 
     fn pull(meta: http.RequestMeta, mut out: std.bytes.Bytes) -> http.PullStep {
         std.sync.Mutex.with<StreamTable, http.PullStep>(table) { mut pool =>
-            if pool.events.remove(meta.request_id) is .Some(listener) {
-                let step = listener.step(options.heartbeat_ms, mut out)
-                let _ = pool.events.put(meta.request_id, move listener)
-                return step
+            let .Some(coding) = pool.coders.remove(meta.request_id) else {
+                return source_step(mut pool, meta, jobs, options.heartbeat_ms, mut out)
             }
-            let .Some(state) = pool.streams.remove(meta.request_id) else { return .Abort }
-            let step = state.step(meta, jobs, mut out)
-            if step is .Wait || step is .More { let _ = pool.streams.put(meta.request_id, move state) }
+            let step = coded_step(mut coding, mut pool, meta, jobs, options.heartbeat_ms,
+                                  codes, mut out)
+            if step is .Wait || step is .More { let _ = pool.coders.put(meta.request_id, move coding) }
             step
         }
     }
@@ -157,6 +181,24 @@ layer StreamQueue(limit: u64, options: EventOptions, move table: std.sync.Mutex<
         std.sync.Mutex.with<StreamTable, ()>(table) { mut pool =>
             let _ = pool.streams.remove(meta.request_id)
             let _ = pool.events.remove(meta.request_id)
+            let _ = pool.coders.remove(meta.request_id)
+        }
+    }
+
+    // Waiting for a slow child must never keep a ready sibling or a live
+    // event from reaching the network. Always wake a full queue on drain.
+    fn encode() {
+        while (try codes.recv()) is .Ok(work) {
+            let meta = work.meta
+            if !Pending.cancelled(meta) {
+                let coding = code_next(move work)
+                std.sync.Mutex.with<StreamTable, ()>(table) { mut pool =>
+                    if pool.coders.contains(meta.request_id) {
+                        let _ = pool.coders.put(meta.request_id, move coding)
+                    }
+                }
+            }
+            wake.wake()
         }
     }
 
@@ -175,7 +217,8 @@ layer StreamQueue(limit: u64, options: EventOptions, move table: std.sync.Mutex<
 
     fn stop() {
         jobs.close()
-        std.sync.Mutex.with<StreamTable, ()>(table) { mut pool => pool.streams.clear(); pool.events.clear() }
+        codes.close()
+        std.sync.Mutex.with<StreamTable, ()>(table) { mut pool => pool.streams.clear(); pool.events.clear(); pool.coders.clear() }
     }
 }
 
@@ -193,12 +236,12 @@ priv fn stream_head(status: u16, fields: http.HeaderBuf) -> http.ResponseHead fa
 }
 
 fn streaming_reply(meta: http.RequestMeta, head_only: bool, move res: Response) -> http.Outcome needs { Streams } {
-    let Response { status, body, fields, plan, .. } = move res
+    let Response { status, body, fields, plan, encoder, .. } = move res
     let .Some(work) = move plan else { return .Abort }
     if body.len() > MAX_SHELL { return .Reply(reply(error(500, "Stream shell too large"))) }
     let .Ok(head) = (try stream_head(status, fields)) else { return .Reply(reply(error(500, "Invalid headers"))) }
     if !head_only && status >= 200 && status != 204 && status != 205 && status != 304 {
-        if !Streams.open(meta, move work, move body) {
+        if !Streams.open(meta, move work, move body, move encoder) {
             let busy = error(503, "Stream capacity exceeded")
             let _ = busy.set_header("Retry-After", "1")
             return .Reply(reply(move busy))

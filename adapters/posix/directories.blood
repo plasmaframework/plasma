@@ -1,0 +1,19 @@
+/// Optional POSIX adapter for a Blood application that exchanges file
+/// store cursors with another process on the same host.
+namespace app
+
+layer PosixDirectories: plasma.DirectoryHost needs { std.os.Libc } {
+    fn entries(path: str) -> Result<Vec<std.sys.DirEntry>, plasma.SaveError> {
+        let dir = std.os.DirFd.open_dir(path) catch { _ => return .Err(.Storage) }
+        defer dir.close_quiet()
+        let entries = dir.list_dir() catch { _ => return .Err(.Storage) }
+        .Ok(move entries)
+    }
+
+    fn remove_empty(path: str) -> Result<(), plasma.SaveError> {
+        // Another writer can arrive between enumeration and removal.
+        // rmdir refuses to delete a directory that has gained a file.
+        std.os.rmdir(path) catch { _ => return .Err(.Storage) }
+        .Ok(())
+    }
+}

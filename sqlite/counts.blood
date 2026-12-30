@@ -3,29 +3,29 @@
 namespace plasma.sqlite
 
 priv fn measure_rows(mut db: Database, table: TableInfo, filter: [(str, Value)],
-    predicates: [(str, Predicate)], existence: bool)
+    predicates: [(str, Predicate)], condition: Option<Condition>, existence: bool)
     -> Result<Option<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
     let source = schema_identifier(table.name)?
     let sql = if existence { "SELECT 1 FROM main.$source" } else { "SELECT count(*) FROM main.$source" }
     let params: Vec<Value> = []
-    list_filters(table, source, filter, predicates, mut sql, mut params, true)?
+    list_filters(table, source, filter, predicates, condition, mut sql, mut params, true)?
     if existence { sql.push(" LIMIT 1") }
     db.one(sql, params)
 }
 
 /// Count every matching row. For the total behind an ordered page,
-/// pass page.filter and page.predicates. Pagination does not affect this result.
+/// pass page.filter, page.predicates and page.condition. Pagination does not affect this result.
 pub fn Database.count(mut db: Database, table: TableInfo, filter: Vec<(str, Value)> = [],
-    predicates: Vec<(str, Predicate)> = [])
+    predicates: Vec<(str, Predicate)> = [], condition: Option<Condition> = .None)
     -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
-    let .Some(row) = measure_rows(mut db, table, filter, predicates, false)? else { return .Err("Missing SQLite count") }
+    let .Some(row) = measure_rows(mut db, table, filter, predicates, condition, false)? else { return .Err("Missing SQLite count") }
     if row.values.len() == 1 && row.values[0] is .Int(n) && n >= 0 { return .Ok(n) }
     .Err("Invalid SQLite count")
 }
 
 /// Ask SQLite for at most one match, without counting the rest.
 pub fn Database.exists(mut db: Database, table: TableInfo, filter: Vec<(str, Value)> = [],
-    predicates: Vec<(str, Predicate)> = [])
+    predicates: Vec<(str, Predicate)> = [], condition: Option<Condition> = .None)
     -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
-    .Ok(measure_rows(mut db, table, filter, predicates, true)?.is_some())
+    .Ok(measure_rows(mut db, table, filter, predicates, condition, true)?.is_some())
 }

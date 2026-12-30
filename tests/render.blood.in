@@ -1,0 +1,192 @@
+namespace app
+
+@derive(std.Json)
+struct Row {
+    frame: bool, src: str, name: Option<str>, status: u16, statusText: str, fields: Vec<Vec<str>>,
+    value: std.json.Value, tag: str, custom: bool, headers: Vec<Vec<str>>, nonce: Option<str>, r#type: str,
+    locations: Vec<str>, redirect: u16, body: Option<str>, r#loop: bool, child: u16,
+}
+
+@derive(std.Json)
+struct Call { method: str, url: str, headers: Vec<Vec<str>>, nonce: Option<str> }
+
+@derive(std.Json)
+struct Trace {
+    calls: Vec<Call> = [], errors: Vec<str> = [], installed: u64 = 0, status: u16 = 0, reason: str = "",
+    text: str = "", headers: Vec<Vec<str>> = [], error: Option<str> = .None,
+}
+
+fn key() -> plasma.ContextKey<Trace> { plasma.ContextKey<Trace> { name: "trace", fallback: .Some(Trace {}) } }
+
+fn install(mut req: plasma.Request) -> Result<plasma.Renderer, str> {
+    let times = plasma.ContextKey<u64> { name: "installed" }
+    req.put(times, (req.get(times) ?? 0) + 1)
+    .Ok(plasma.Renderer { custom: "plain", origin: "https://request.test" })
+}
+
+layer Host: plasma.RenderHost needs { plasma.RequestScope } {
+    fn custom(name: str, req: plasma.Request, input: plasma.RenderNode, init: plasma.RenderInit)
+        -> Result<plasma.Response, str> {
+        assert name == "plain"
+        let .Text(value) = input else { return .Err("Expected text") }
+        init.respond(std.bytes.of_str("custom ${req.path} $value"), "text/plain;charset=UTF-8")
+    }
+
+    fn on_error(_req: plasma.Request, message: str) {
+        let _ = plasma.RequestScope.edit() { mut req =>
+            let trace = req.get(key()) ?? Trace {}
+            trace.errors.push(message.clone())
+            req.put(key(), trace)
+        }
+    }
+}
+
+fn resolve_child(url: str, req: plasma.Request, row: Row)
+    -> Result<plasma.Response, str> needs { plasma.RequestScope } {
+    assert req.internal_frame() && req.body.is_empty()
+    let fields: Vec<Vec<str>> = []
+    for name in req.header_names() { fields.push([name.clone(), req.header(name) ?? ""]) }
+    let call = Call { url: url.clone(), method: req.method.clone(), headers: fields, nonce: req.csp_nonce() }
+    let _ = plasma.RequestScope.edit() { mut context =>
+        let trace = context.get(key()) ?? Trace {}
+        trace.calls.push(call.clone())
+        context.put(key(), trace)
+    }
+    let n = (plasma.RequestScope.current()?.get(key()) ?? Trace {}).calls.len()
+    if row.r#loop || n <= row.locations.len() {
+        let target = if row.r#loop { "./again" } else { row.locations[n - 1].clone() }
+        let result = plasma.text("redirect", row.redirect)
+        assert result.set_header("location", target)
+        return .Ok(move result)
+    }
+    if row.body is .Some(value) { return .Ok(plasma.bytes(std.bytes.of_str(value), row.r#type, row.child)) }
+    let result = plasma.response_without_body(row.child)?
+    assert result.set_header("content-type", row.r#type)
+    .Ok(move result)
+}
+
+fn node(row: Row, req: plasma.Request) -> Result<plasma.RenderNode, str>
+    needs { plasma.RequestScope, plasma.RenderHost } {
+    if row.frame {
+        let options = plasma.FrameOptions { name: row.name.clone() }
+        let child = req.resolve_frame(row.src, options, || -> bool { false }) { url, child =>
+            resolve_child(url, child, row)
+        }?
+        return child.as_frame(row.src, row.name)
+    }
+    let value: plasma.RenderNode = .Empty
+    if row.value is .Str(text) { value = .Text(text.clone()) }
+    else if row.value.as_f64() is .Some(n) { value = .Number(n) }
+    if row.tag.is_empty() { return .Ok(move value) }
+    .Ok(.Element { tag: row.tag.clone(), children: [move value] })
+}
+
+fn page(req: plasma.Request, row: Row) -> Result<plasma.Response, str> needs { plasma.RequestScope, plasma.RenderHost } {
+    assert req.renderer().is_some()
+    let init = plasma.RenderInit { status: row.status, status_text: row.statusText.clone() }
+    for pair in row.fields { assert init.headers.append(pair[0], pair[1]) }
+    let value = node(row, req)?
+    req.render(value, init)
+}
+
+fn exercise(row: Row) -> Trace needs { std.sys.Fs, plasma.RequestScope, plasma.RenderHost } {
+    let router = plasma.Router.new()
+    router.add("POST", "/albums/:id", "album")
+    let req = plasma.Request.new("POST", "/albums/42")
+    for pair in row.headers { req.set_header(pair[0], pair[1]) }
+    let chain = plasma.Chain.new()
+    if row.custom { chain.add(.RenderWith(install), "album") }
+    else { chain.add(.Render(plasma.Renderer { origin: "https://request.test" })) }
+    let res = router.fetch_child(req, chain, || -> bool { false }) { input, _ =>
+        let parent = input.clone()
+        if row.nonce is .Some(nonce) { assert parent.inherit_csp_nonce(nonce) }
+        let result = page(parent, row)
+        let _ = plasma.RequestScope.edit() { mut context =>
+            let trace = context.get(key()) ?? Trace {}
+            trace.installed = parent.get(plasma.ContextKey<u64> { name: "installed" }) ?? 0
+            if result is .Err(e) { trace.error = .Some(e.clone()) }
+            context.put(key(), trace)
+        }
+        match move result { .Ok(value) => move value, .Err(_) => plasma.text("failed", 500) }
+    }
+    let .Ok(context) = plasma.RequestScope.current() else { return Trace {} }
+    let trace = context.get(key()) ?? Trace {}
+    if trace.error.is_none() {
+        trace.status = res.status
+        trace.text = res.body_text()
+        trace.reason = res.status_text()
+        for name in ["content-type", "x-extra"] {
+            if res.header(name) is .Some(value) { trace.headers.push([name.clone(), value.clone()]) }
+        }
+    }
+    trace
+}
+
+fn after(mut req: plasma.Request, mut res: plasma.Response) {
+    let ready = res.body_text().contains("rmx:flush")
+    assert res.set_header("X-After", "${req.route}/$ready")
+    assert res.append_header("Set-Cookie", "outer=2")
+}
+
+layer Hooks: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.After(after))
+        chain.add(.Render(plasma.Renderer { origin: "https://request.test" }), "detail")
+        chain
+    }
+}
+
+layer Live: plasma.WorkerApp needs { std.sys.Random, plasma.RenderHost } {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "other" {
+            assert req.renderer().is_none()
+            return plasma.text("other")
+        }
+        let request = req.clone()
+        request.with_csp(plasma.Csp { policy: "script-src 'nonce-{nonce}'" }) { mut parent =>
+            let code = parent.param("id") ?? "unknown"
+            let items: Vec<plasma.RenderNode> = [.Text(code.clone()), .Element {
+                tag: "script", attributes: [plasma.Param { name: "nonce", value: parent.csp_nonce() ?? "" }],
+            }]
+            if code == "stream" {
+                items.push(.Deferred { src: "/child", name: .Some("main"), fallback: plasma.SafeHtml.text("waiting") })
+            }
+            if code == "bad" { items.push(.Element { tag: "broken tag" }) }
+            let res = parent.render(.Element { tag: "html", children: [
+                .Element { tag: "head" }, .Element { tag: "body", children: items },
+            ] }, plasma.RenderInit { status: 201, headers: plasma.RawHeaders.parse("Set-Cookie: inner=1") })
+            match move res {
+                .Ok(reply) => move reply,
+                .Err(_) => plasma.text("unavailable", 500),
+            }
+        }
+    }
+
+    fn frame(src: str, _cancelled: || -> bool) -> Result<str, str> {
+        assert src == "/child"
+        .Ok("<b>ready</b>")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.os.args().is_empty() { return provide { plasma.RenderHost.Default, Live, Hooks } {
+            let router = plasma.Router.new()
+            router.add("GET", "/item/:id", "detail")
+            router.add("GET", "/other", "other")
+            match plasma.serve_pipeline(router, "Render", "127.0.0.1", 0, plasma.Workers { count: 4, producers: 2 }) {
+                .Ok(_) => 0,
+                .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+            }
+        }}
+        let rows = std.json.decode<Vec<Row>>(std.os.args()[0]) catch { _ => return 1 }
+        let output: Vec<Trace> = []
+        for row in rows {
+            let log = plasma.Request.new("GET", "/trace")
+            provide { plasma.RequestScope.Bound(log), Host } { output.push(exercise(row)) }
+        }
+        std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 2 }
+        0
+    }
+}

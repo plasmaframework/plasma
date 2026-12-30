@@ -1,0 +1,897 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_ui_select_js() -> str {
+    r#"import {jsx} from './jsx-runtime.js'
+import * as box from './ui-listbox.js'
+import * as popup from './ui-popover.js'
+import {sharePortal,portal,leavePortal} from './ui-focus.js'
+import {afterTransition,inserted,defaults,isElement,changeEvent,mixin} from './ui-control.js'
+import {SelectChangeEvent,onSelectChange as subscribe,typeahead} from './choices.js'
+export * from './choice-controllers.js'
+export const option=box.option
+export const onSelectChange=/* @__PURE__ */changeEvent('rmx:select-change',subscribe)
+
+export function Context(handle){
+  let trigger,surface,anchor,options
+  let phase='closed',restore=true
+  let value=handle.props.defaultValue??null,label=handle.props.defaultLabel
+  let active=value,selectedId,activeId
+
+  function position(){
+    if(!anchor)return
+    anchor.hideFocusTarget=trigger??null
+    anchor.anchor=trigger?{target:trigger,options:{
+      placement:'left',inset:true,relativeTo:selectedId?'#'+selectedId:'[role="option"]'
+    }}:null
+  }
+  function commit(next,item){
+    const changed=item&&next!==value
+    active=value=next
+    selectedId=activeId=item?.id
+    label=item?item.label:handle.props.defaultLabel
+    position()
+    const update=handle.update()
+    if(changed)update.then(signal=>{
+      if(!signal.aborted)(trigger??surface)?.dispatchEvent(new SelectChangeEvent({
+        label:item.label,optionId:item.id,value:item.value
+      }))
+    })
+    return update
+  }
+  function close(){
+    if(phase!=='open')return
+    phase='closed'
+    void handle.update()
+  }
+  const state={
+    listId:handle.id+'-list',
+    get activeId(){return activeId},
+    get selectedId(){return selectedId},
+    get name(){return handle.props.name},
+    get disabled(){return !!handle.props.disabled},
+    get value(){return value},
+    get displayedLabel(){return label},
+    get triggerNode(){return trigger},
+    get isOpen(){return phase==='open'},
+    get isExpanded(){return phase!=='closed'},
+    get restoreFocusOnHide(){return restore},
+    open(){
+      if(phase!=='closed'||state.disabled)return
+      restore=true
+      phase='open'
+      active=value
+      void handle.update()
+    },
+    close,
+    closeForTab(){restore=false;close()},
+    selectTypeaheadMatch(text){
+      if(phase!=='closed'||state.disabled)return
+      const item=options?.matchSearchText(text,value)
+      if(item)commit(item.value,item)
+    },
+    syncPopoverMinWidth(){
+      if(phase==='open'&&surface&&trigger)surface.style.minWidth=trigger.offsetWidth+'px'
+    },
+    registerTrigger(node){trigger=node;position()},
+    unregisterTrigger(node){if(trigger===node){trigger=undefined;position()}},
+    registerSurface(node){surface=node},
+    unregisterSurface(node){if(surface===node)surface=undefined},
+    registerPopoverContext(owner){anchor=owner;position()},
+    unregisterPopoverContext(owner){
+      if(anchor!==owner)return
+      anchor.anchor=anchor.hideFocusTarget=null
+      anchor=undefined
+    }
+  }
+  handle.context.set(state)
+  handle.queueTask(()=>{
+    const selected=surface?.querySelector('[aria-selected="true"]')
+    if(!selected||selectedId)return
+    selectedId=selected.id
+    position()
+    void handle.update()
+  })
+  function onHighlight(next,item){
+    if(phase!=='open')return
+    active=next
+    activeId=item?.id
+    void handle.update()
+  }
+  async function onSelect(next,item){
+    if(phase!=='open')return
+    phase='selecting'
+    await Promise.all([commit(next,item),afterTransition(surface,handle.signal)])
+    if(handle.signal.aborted)return
+    phase='closed'
+    await handle.update()
+  }
+  return ()=>jsx(box.Context,{value,activeValue:active,onHighlight,onSelect,
+    ref:api=>{options=api},children:handle.props.children})
+}
+
+export const trigger=mixin(handle=>{
+  const context=handle.context.get(Context)
+  inserted(handle,(node,signal)=>{
+    context.registerTrigger(node)
+    signal.addEventListener('abort',()=>context.unregisterTrigger(node),{once:true})
+    typeahead(node,context.selectTypeaheadMatch,signal)
+    node.addEventListener('click',context.open,{signal})
+    node.addEventListener('keydown',event=>{
+      if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();context.open()}
+    },{signal})
+  })
+  return props=>defaults(handle,props,{'aria-haspopup':'listbox','aria-expanded':String(context.isExpanded),
+    'aria-controls':context.listId,'aria-describedby':context.selectedId,disabled:context.disabled||props.disabled})
+})
+export const hiddenInput=mixin(handle=>{
+  const context=handle.context.get(Context)
+  return props=>defaults(handle,props,{disabled:context.disabled||undefined,
+    name:context.name,type:'hidden',value:context.value??''})
+})
+export const list=mixin(handle=>{
+  const context=handle.context.get(Context)
+  inserted(handle,(node,signal)=>{
+    node.addEventListener('keydown',e=>{
+      if(e.target!==node||!context.isOpen||e.key!=='Tab'||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey)return
+      if(!leavePortal(context,e,context.closeForTab))context.closeForTab()
+      e.stopImmediatePropagation()
+    },{signal,capture:true})
+  })
+  return props=>defaults(handle,props,{id:context.listId,'aria-activedescendant':context.activeId,
+    mix:[popup.focusOnShow(),box.list()]})
+})
+
+function Surface(handle){
+  sharePortal(handle.context.get(popup.Context),handle.context.get(Context))
+  return ()=>jsx(popup.SurfaceContext,{children:handle.props.children})
+}
+export function PopoverContext(handle){
+  const owner=handle.context.get(Context)
+  if(!owner)throw Error('select.PopoverContext requires a select.Context ancestor')
+  handle.context.set({owner})
+  return ()=>jsx(popup.Context,{children:jsx(Surface,{children:handle.props.children})})
+}
+export function Portal(handle){
+  const owner=handle.context.get(Context)
+  if(!owner)throw Error('select.Portal requires a select.Context ancestor')
+  return portal(handle,owner,'select.Portal')
+}
+const panel=mixin(handle=>{
+  const owner=handle.context.get(Context),scope=handle.context.get(PopoverContext)
+  if(!owner||scope?.owner!==owner)throw Error('select.popover() requires a matching select.PopoverContext ancestor')
+  const anchor=handle.context.get(popup.Context)
+  inserted(handle,(node,signal)=>{
+    owner.registerSurface(node)
+    owner.registerPopoverContext(anchor)
+    signal.addEventListener('abort',()=>{
+      owner.unregisterSurface(node)
+      owner.unregisterPopoverContext(anchor)
+    },{once:true})
+  })
+  return ()=>{
+    handle.queueTask(owner.syncPopoverMinWidth)
+    return popup.surface({open:owner.isOpen,onHide:owner.close,restoreFocusOnHide:owner.restoreFocusOnHide})
+  }
+})
+export function popover(...args){
+  return isElement(args[0])||args.length>1?popup.popover(...args):panel(...args)
+}
+"#
+}
+
+priv fn browser_ui_suggestions_js() -> str {
+    r#"// Both editable pickers keep focus in the text box. A portal moves just the
+// popover surface, preserving the owner's virtual listbox navigation.
+import {jsx} from './jsx-runtime.js'
+import {defaults,inserted,isElement,mixin} from './ui-control.js'
+import * as popup from './ui-popover.js'
+import * as box from './ui-listbox.js'
+import {portal,sharePortal} from './ui-focus.js'
+
+export function collection(children,props){
+  return jsx(popup.Context,{children:jsx(box.Context,{...props,children})})
+}
+
+export function suggestionParts(name,Context,mode){
+  function owner(handle,part){
+    const context=handle.context.get(Context)
+    if(!context)throw Error(name+'.'+part+' requires '+(name==='autocomplete'?'an ':'a ')+name+'.Context ancestor')
+    return context
+  }
+  function Portal(handle){
+    return portal(handle,owner(handle,'Portal'),name+'.Portal','virtual')
+  }
+  function PopoverContext(handle){
+    const context=owner(handle,'PopoverContext')
+    handle.context.set({owner:context})
+    sharePortal(handle.context.get(popup.Context),context)
+    return ()=>jsx(popup.SurfaceContext,{children:handle.props.children})
+  }
+  const surface=mixin(handle=>{
+    const context=handle.context.get(Context)
+    const scope=handle.context.get(PopoverContext)
+    if(!context||scope?.owner!==context)throw Error(name+'.popover() requires a matching '+name+'.PopoverContext ancestor')
+    const container=handle.context.get(popup.Context)
+    inserted(handle,(node,signal)=>{
+      context.registerSurface(node)
+      signal.addEventListener('abort',()=>context.unregisterSurface(node),{once:true})
+    })
+    return (...args)=>{
+      const props=args.at(-1)
+      mode.prepare?.(context,args.length>1?args[0]:undefined)
+      handle.queueTask(()=>mode.sync(context,container))
+      return defaults(handle,props,{
+        ...mode.attributes?.(context),
+        mix:popup.surface({open:context.isOpen,closeOnAnchorClick:false,...mode.dismiss(context)})
+      })
+    }
+  })
+  function popover(...args){
+    return isElement(args[0])?popup.popover(...args):surface(...args)
+  }
+  const list=mixin(handle=>{
+    const context=handle.context.get(Context)
+    if(mode.registerList)inserted(handle,(node,signal)=>mode.registerList(context,node,signal))
+    return props=>defaults(handle,props,{...mode.list?.(context),id:context.listId,mix:box.list()})
+  })
+  const option=mixin(handle=>{
+    const context=handle.context.get(Context)
+    inserted(handle,preventMouseFocus)
+    return (entry,props)=>defaults(handle,props,{
+      ...mode.filter?.(context,entry),mix:box.option(mode.option(entry))
+    })
+  })
+  return {PopoverContext,Portal,list,option,popover}
+}
+
+export function preventMouseFocus(node,signal){
+  node.addEventListener('pointerdown',event=>{if(event.button===0)event.preventDefault()},{signal})
+}
+
+export function textInput(Context,mode){
+  return mixin(handle=>{
+    const context=handle.context.get(Context)
+    inserted(handle,(node,signal)=>{
+      context.registerInput(node,signal)
+      signal.addEventListener('abort',()=>context.unregisterInput(node),{once:true})
+      for(const [event,handler] of Object.entries(mode.events))
+        node.addEventListener(event,e=>handler(context,e),{signal})
+      node.addEventListener('keydown',event=>{
+        if(!event.isComposing&&event.keyCode!==229)mode.key(context,event)
+      },{signal})
+      node.addEventListener('blur',()=>context.handleBlur(),{signal})
+    })
+    return props=>{
+      mode.prepare?.(context,props)
+      return defaults(handle,props,{
+        'aria-activedescendant':context.activeId,'aria-autocomplete':context.inlinePreview?'both':'list',
+        'aria-controls':context.listId,'aria-expanded':String(context.isOpen),
+        'aria-haspopup':'listbox',autocomplete:'off',...mode.attributes(context),
+        disabled:context.disabled?true:undefined,role:'combobox',type:'text',
+        mix:popup.anchor(mode.anchor(context))
+      })
+    }
+  })
+}
+"#
+}
+
+priv fn browser_ui_combobox_js() -> str {
+    r#"import {ComboboxChangeEvent,onComboboxChange as subscribe} from './choices.js'
+import {afterTransition,changeEvent,defaults,mixin} from './ui-control.js'
+import {collection,suggestionParts,textInput} from './ui-suggestions.js'
+export * from './choice-controllers.js'
+export const onComboboxChange=changeEvent('rmx:combobox-change',subscribe)
+
+function matches(option,text,exact=false){
+  if(!text)return !exact
+  const search=option.searchValue??option.textValue??option.label
+  const key=text.toLowerCase()
+  const test=value=>exact?value.toLowerCase()===key:value.toLowerCase().startsWith(key)
+  return Array.isArray(search)?search.some(test):test(search)
+}
+
+export function Context(handle){
+  const id=handle.id+'-combobox-list'
+  let field,surface,box,active,selected
+  let value=handle.props.defaultValue??null
+  let text=value??'',filter='',reason='nav',open=false,visible=false,revision=0
+  // Keep selection identity across option removal without retaining old DOM
+  // nodes through the listbox registration.
+  const snapshot=option=>option&&({id:option.id,label:option.label,value:option.value})
+  const options=()=>box?.options??[]
+  const exact=()=>options().find(item=>!item.disabled&&matches(item,text,true))
+  function cursor(){
+    if(!field||field.selectionStart==null||field.selectionEnd==null)return
+    const end=field.value.length
+    if(field.selectionStart!==end||field.selectionEnd!==end)field.setSelectionRange(end,end)
+  }
+  function assign(next){
+    if(field&&field.value!==next)field.value=next
+  }
+  function notify(option){
+    const target=field??surface
+    target?.dispatchEvent(new ComboboxChangeEvent({
+      label:option?.label??null,optionId:option?.id??null,value:option?.value??null
+    }))
+  }
+  function reset(){
+    const changed=value!==null||selected!==undefined
+    value=null
+    selected=active=undefined
+    return changed
+  }
+  function clear(){
+    revision++
+    text=''
+    if(!open)filter=''
+    const changed=reset()
+    assign('')
+    if(changed)notify()
+  }
+  async function hide(){
+    if(!open)return
+    open=false
+    const token=++revision
+    if(reason==='nav'){
+      const signal=await handle.update()
+      if(signal.aborted||token!==revision)return
+      if(surface?.isConnected)await afterTransition(surface,signal)
+      if(signal.aborted||token!==revision)return
+    }
+    visible=false
+    filter=''
+    active=undefined
+    await handle.update()
+  }
+  async function show(strategy='selected'){
+    if(handle.props.disabled)return
+    revision++
+    const all=options()
+    if(!all.length)return
+    const match=exact()
+    filter=text&&!match&&all.some(item=>matches(item,text))?text:''
+    const available=all.filter(item=>!item.disabled&&matches(item,filter))
+    const current=available.find(item=>item.value===value)
+    active=snapshot(strategy==='selected-or-none'?current:
+      strategy==='selected'?match??current??available[0]:strategy==='last'?available.at(-1):available[0])
+    reason='nav'
+    open=visible=true
+    const signal=await handle.update()
+    if(!signal.aborted)box?.scrollActiveOptionIntoView()
+  }
+  function select(next,option){
+    if(!open||!option)return
+    const changed=value!==next
+    selected=active=snapshot(option)
+    value=next
+    text=option.label
+    reason='nav'
+    assign(text)
+    if(field&&field.ownerDocument.activeElement===field)field.select()
+    // Native form listeners must see the committed hidden value.
+    handle.update().then(()=>{if(changed&&!handle.signal.aborted)notify(option)})
+    void hide()
+  }
+  function highlight(_,option){
+    if(!open)return
+    active=snapshot(option)
+    if(option)reason='nav'
+    void handle.update()
+  }
+  async function edit(next){
+    revision++
+    const changed=reset()
+    text=next
+    reason='hint'
+    if(next||!open)filter=next
+    if(changed)notify()
+    if(!next||!options().some(item=>matches(item,next))){
+      if(open)open=visible=false
+      else filter=''
+    }else open=visible=true
+    await handle.update()
+  }
+  const api={
+    get id(){return id},
+    get activeOptionId(){return active?.id??null},
+    get value(){return value},
+    get label(){return selected?.label||null},
+    get inputText(){return text},
+    get isOpen(){return open},
+    close(){void hide()},open:show
+  }
+  const state={
+    get inputNode(){return field},
+    get activeId(){return active?.id},
+    get disabled(){return handle.props.disabled===true},
+    get filterText(){return filter},
+    get inputText(){return text},
+    get isOpen(){return open},
+    get listId(){return id},
+    get name(){return handle.props.name},
+    get showReason(){return reason},
+    get surfaceVisible(){return visible},
+    get value(){return value},
+    clearInputSelection:cursor,close:api.close,open:show,setInputText:edit,
+    handleBlur(){
+      const match=exact()
+      if(match){
+        const changed=value!==match.value
+        value=match.value
+        selected=active=snapshot(match)
+        if(changed)notify(match)
+      }else clear()
+      void hide()
+    },
+    handleEscape(){if(!exact())clear();void hide()},
+    openFromArrow(direction){cursor();return show(exact()?'selected':direction)},
+    openFromInputActivation(){cursor();return show('selected-or-none')},
+    navigateNext(){cursor();box?.navigateNext()},
+    navigatePrevious(){cursor();box?.navigatePrevious()},
+    selectActive(){box?.selectActive()},
+    registerInput(node){field=node;assign(text)},
+    unregisterInput(node){if(field===node)field=undefined},
+    registerSurface(node){surface=node},
+    unregisterSurface(node){if(surface===node)surface=undefined},
+    syncPopoverMinWidth(){
+      if(field&&surface&&field.offsetWidth>0)surface.style.minWidth=field.offsetWidth+'px'
+    }
+  }
+  handle.context.set(state)
+  let initial=true
+  return ()=>{
+    handle.queueTask(()=>{
+      const current=options().find(option=>option.value===value)
+      if(current||value===null)selected=snapshot(current)
+    })
+    if(initial){
+      initial=false
+      handle.queueTask(()=>handle.props.ref?.(api))
+    }
+    return collection(handle.props.children,{
+      activeValue:active?.value??null,value,onHighlight:highlight,onSelect:select,ref:ref=>{box=ref}
+    })
+  }
+}
+
+export const input=textInput(Context,{
+  attributes:context=>({'data-surface-visible':context.surfaceVisible?'true':undefined}),
+  anchor:()=>({placement:'bottom-start',preferStablePlacement:true}),
+  events:{
+    click(context){if(!context.isOpen)void context.openFromInputActivation()},
+    input(context,event){void context.setInputText(event.currentTarget.value)}
+  },
+  key(context,event){
+    const down=event.key==='ArrowDown'
+    if(down||event.key==='ArrowUp'){
+      event.preventDefault()
+      if(!context.isOpen)void context.openFromArrow(down?'first':'last')
+      else if(down)context.navigateNext()
+      else context.navigatePrevious()
+    }else if(event.key==='Enter'&&context.isOpen){
+      event.preventDefault()
+      context.selectActive()
+    }else if(event.key==='Escape'&&(context.isOpen||context.inputText)){
+      event.preventDefault()
+      context.handleEscape()
+    }
+  }
+})
+export const hiddenInput=mixin(handle=>{
+  const context=handle.context.get(Context)
+  return props=>defaults(handle,props,{disabled:context.disabled?true:undefined,name:context.name,type:'hidden',value:context.value??''})
+})
+export const {Portal,PopoverContext,popover,list,option}=suggestionParts('combobox',Context,{
+  sync:context=>context.syncPopoverMinWidth(),
+  attributes:context=>({'data-show-reason':context.showReason}),
+  dismiss:context=>({onHide:context.close}),
+  filter:(context,entry)=>({hidden:matches(entry,context.filterText)?undefined:true}),
+  option:entry=>({disabled:entry.disabled,label:entry.label,textValue:entry.searchValue,value:entry.value})
+})
+"#
+}
+
+priv fn browser_ui_autocomplete_js() -> str {
+    r#"import {jsx} from './jsx-runtime.js'
+import {
+  AutocompleteQueryChangeEvent,AutocompleteValueChangeEvent,
+  onAutocompleteQueryChange as queries,onAutocompleteValueChange as changes
+} from './choices.js'
+import {changeEvent,defaults,inserted,mixin} from './ui-control.js'
+import {collection,preventMouseFocus,suggestionParts,textInput} from './ui-suggestions.js'
+export * from './choice-controllers.js'
+
+export const onAutocompleteQueryChange=changeEvent('rmx:autocomplete-query-change',queries)
+export const onAutocompleteValueChange=changeEvent('rmx:autocomplete-value-change',changes)
+const placement={placement:'bottom-start',preferStablePlacement:true}
+
+export function Context(handle){
+  const host=handle[Symbol.for('plasma.component')]
+  if(typeof host?.css!=='function')throw Error('autocomplete.Context requires a compatible plasma/component renderer')
+  const hidden=host.css({position:'absolute',width:'1px',height:'1px',padding:0,margin:'-1px',
+    overflow:'hidden',clipPath:'inset(50%)',whiteSpace:'nowrap',border:0})
+  const listId=handle.id+'-autocomplete-list',controls=new Set()
+  let surface,field,list,box,resize,watch,anchorOptions={...placement}
+  let inputDisabled=false,inputReadOnly=false,composing=false,hasOptions=false
+  let local=handle.props.defaultValue??'',visible=handle.props.defaultOpen??false
+  let previousValue=handle.props.value,active=null,activeId,preview=null,back=false
+  let pending=false,strategy=null,auto=false,query='',request
+  const value=()=>handle.props.value===undefined?local:handle.props.value
+  const requested=()=>handle.props.open===undefined?visible:handle.props.open
+  const disabled=()=>handle.props.disabled===true||inputDisabled||field?.disabled===true
+  const readOnly=()=>inputReadOnly||field?.readOnly===true
+  const blocked=()=>disabled()||readOnly()
+  const open=()=>!blocked()&&requested()
+  const items=()=>box?.options.filter(item=>item.node?.isConnected&&!item.hidden)??[]
+  const enabled=()=>items().filter(item=>!item.disabled)
+  const refresh=()=>{if(!handle.signal.aborted)void handle.update()}
+  function canShow(options=items()){
+    if(blocked())return false
+    if(options.length)return true
+    if(surface)for(const node of surface.children){
+      if(node!==list&&!node.hidden&&node.textContent?.trim())return true
+    }
+    return false
+  }
+  function assign(text){
+    if(field&&field.value!==text)field.value=text
+  }
+  function restore(){
+    if(preview===null)return
+    preview=null
+    assign(value())
+  }
+  function abort(reason='AbortError'){
+    request?.abort(new DOMException('',reason))
+    request=undefined
+  }
+  handle.signal.addEventListener('abort',()=>abort(),{once:true})
+  // A query can outlive its popup. Only a different query, an option commit
+  // or removal of the provider invalidates outstanding results.
+  function search(text){
+    if(query===text)return
+    query=text
+    abort('EventReentry')
+    request=new AbortController()
+    const {signal}=request
+    handle.props.onQueryChange?.(text,signal)
+    const target=field??surface
+    target?.dispatchEvent(new AutocompleteQueryChangeEvent({query:text,signal}))
+  }
+  function commit(text,reason){
+    const changed=value()!==text
+    preview=null
+    if(handle.props.value===undefined)local=text
+    assign(text)
+    if(changed){
+      handle.props.onValueChange?.(text,reason)
+      const target=field??surface
+      target?.dispatchEvent(new AutocompleteValueChangeEvent({value:text,reason}))
+    }
+  }
+  function mark(option,reason){
+    const previous=active
+    active=option?.value??null
+    activeId=option?.id
+    if(active!==null)back=false
+    if(previous!==active)handle.props.onHighlightChange?.(active,reason)
+  }
+  function keyboard(option){
+    mark(option,'keyboard')
+    if(handle.props.inlinePreview===true){
+      preview=option?.value??null
+      assign(preview??value())
+    }
+  }
+  function activate(which){
+    const all=enabled()
+    const item=which==='last'?all.at(-1):which==='first'||handle.props.autoHighlight==='always'?all[0]:undefined
+    if(!item||which==='none')mark(item,which==='none'?(item?'auto':'none'):'keyboard')
+    else keyboard(item)
+    return item
+  }
+  function cancel(){
+    pending=auto=false
+    strategy=null
+  }
+  function close(reason='programmatic'){
+    if(reason!=='empty')cancel()
+    if(!open())return
+    if(reason!=='option-select')restore()
+    back=false
+    if(handle.props.open===undefined)visible=false
+    handle.props.onOpenChange?.(false,reason)
+    if(handle.props.open===true)return
+    mark(null,'none')
+    refresh()
+  }
+  async function show(which='none',reason='programmatic'){
+    if(!canShow()||handle.signal.aborted)return
+    const was=open()
+    back=false
+    if(!was&&handle.props.open!==undefined){
+      strategy=which
+      handle.props.onOpenChange?.(true,reason)
+      if(handle.props.open!==true)return
+      strategy=null
+    }
+    if(handle.props.open===undefined)visible=true
+    const item=activate(which)
+    if(!was&&handle.props.open===undefined)handle.props.onOpenChange?.(true,reason)
+    const signal=await handle.update()
+    if(item&&!signal.aborted&&open())box?.scrollActiveOptionIntoView()
+  }
+  function requestResults(){
+    pending=false
+    if(open())return true
+    const controlled=handle.props.open!==undefined
+    if(controlled)strategy='none'
+    else visible=true
+    handle.props.onOpenChange?.(true,'input')
+    return !controlled
+  }
+  function edit(text){
+    if(blocked()){assign(value());return}
+    const highlight=handle.props.autoHighlight
+    auto=highlight==='always'||(highlight===true&&text!=='')
+    back=false
+    mark(null,'none')
+    search(text)
+    commit(text,'input')
+    if(!text&&!handle.props.openOnInputClick){
+      cancel()
+      if(open())close('input')
+      else refresh()
+    }else if(!canShow()){
+      pending=true
+      if(open())close('empty')
+      else refresh()
+    }else if(requestResults())refresh()
+  }
+  function select(next,option){
+    if(!open()||next===null||!option)return
+    abort()
+    commit(option.value,'option-select')
+    close('option-select')
+  }
+  function navigate(direction){
+    const all=enabled()
+    if(!all.length)return
+    const index=all.findIndex(item=>item.value===active)
+    const next=direction==='next'?all[index+1]:index<0?all.at(-1):all[index-1]
+    if(!next&&handle.props.loopHighlight===false)return
+    back=!next
+    keyboard(next)
+    next?.node.scrollIntoView({block:'nearest',inline:'nearest'})
+    refresh()
+  }
+  function side(){
+    if(!field)return
+    if(open())field.dataset.popoverSide=surface?.dataset.anchorPlacement?.split('-')[0]||'bottom'
+    else delete field.dataset.popoverSide
+  }
+  function width(){
+    if(field&&surface&&field.offsetWidth>0)surface.style.setProperty('--autocomplete-input-width',field.offsetWidth+'px')
+  }
+  function registerInput(node,signal){
+    field=node
+    assign(preview??value())
+    side()
+    resize?.disconnect()
+    if(typeof ResizeObserver!=='undefined'){
+      resize=new ResizeObserver(()=>{if(open()||surface?.hasAttribute('data-open'))width()})
+      resize.observe(node)
+    }
+    node.form?.addEventListener('reset',()=>{
+      cancel()
+      preview=null
+      search('')
+      if(handle.props.value===undefined)local=handle.props.defaultValue??''
+      close()
+      // Native field reset follows the event, before the next microtask.
+      queueMicrotask(()=>{if(!signal.aborted){assign(value());refresh()}})
+    },{signal})
+  }
+  const api={
+    get highlightedOptionId(){return activeId??null},
+    get listId(){return listId},
+    get isOpen(){return open()},
+    get value(){return value()},
+    open:which=>show(which),close:()=>close()
+  }
+  const state={
+    get inputNode(){return field},
+    get activeId(){return activeId},
+    get anchorOptions(){return anchorOptions},
+    get canOpen(){return canShow()},
+    get disabled(){return disabled()},
+    get readOnly(){return readOnly()},
+    get hasOptions(){return hasOptions},
+    get inlinePreview(){return handle.props.inlinePreview===true},
+    get isOpen(){return open()},
+    get listId(){return listId},
+    get value(){return value()},
+    close,navigate,open:show,cancelPending:cancel,handleInput:edit,registerInput,syncPopoverWidth:width,
+    setAnchorOptions(options){anchorOptions={...placement,...options}},
+    setInputState(input){inputDisabled=input.disabled;inputReadOnly=input.readOnly},
+    handleInputClick(){if(!open()&&handle.props.openOnInputClick)void show('none','input-click')},
+    handleBlur(){restore();close('focus-out')},
+    handleEscape(){restore();close('escape-key')},
+    handleCompositionStart(){composing=true;restore()},
+    handleCompositionEnd(){composing=false},
+    clearValue(){
+      if(blocked())return
+      cancel()
+      mark(null,'none')
+      search('')
+      commit('','clear')
+      field?.focus()
+      if(open())close('clear')
+      else refresh()
+    },
+    selectActive(){
+      if(active===null||!enabled().some(option=>option.value===active))return false
+      box.select(active)
+      return true
+    },
+    registerControl(node){controls.add(node)},
+    unregisterControl(node){controls.delete(node)},
+    isControlNode(node){for(const control of controls)if(control.contains(node))return true;return false},
+    registerList(node){list=node},
+    unregisterList(node){if(list===node)list=undefined},
+    registerSurface(node){
+      surface=node
+      watch?.disconnect()
+      if(typeof MutationObserver!=='undefined'){
+        watch=new MutationObserver(side)
+        watch.observe(node,{attributeFilter:['data-anchor-placement']})
+      }
+      side()
+    },
+    unregisterSurface(node){
+      if(surface!==node)return
+      watch?.disconnect()
+      watch=surface=undefined
+      side()
+    },
+    unregisterInput(node){
+      if(field!==node)return
+      resize?.disconnect()
+      delete node.dataset.popoverSide
+      field=resize=undefined
+    }
+  }
+  handle.context.set(state)
+  let previousOpen=open(),inactive=blocked(),initial=true
+
+  // Registration finishes after render. Recheck against the live collection
+  // here, including the case where suggestions arrive on a later render.
+  function reconcile(){
+    const now=blocked()
+    let dirty=now!==inactive
+    if(now&&!inactive){
+      cancel()
+      restore()
+      mark(null,'none')
+      if(requested()){
+        if(handle.props.open===undefined)visible=false
+        handle.props.onOpenChange?.(false,disabled()?'disabled':'programmatic')
+      }
+    }
+    inactive=now
+    if(!composing)assign(preview??value())
+    side()
+    const all=items()
+    if(hasOptions!==!!all.length){hasOptions=!!all.length;dirty=true}
+    if(strategy!==null){
+      const which=strategy
+      strategy=null
+      if(open()){
+        if(activate(which))box.scrollActiveOptionIntoView()
+        dirty=true
+      }
+    }
+    const available=canShow(all)
+    if(pending&&!open()&&available&&requestResults())dirty=true
+    if(open()){
+      if(active!==null){
+        const item=all.find(entry=>!entry.disabled&&entry.value===active)
+        if(!item){restore();mark(null,'none');dirty=true}
+        else if(item.id!==activeId){activeId=item.id;dirty=true}
+      }
+      if(active===null&&(auto||handle.props.autoHighlight==='always'&&!back)){
+        const first=all.find(entry=>!entry.disabled)
+        if(first){mark(first,'auto');auto=false;dirty=true}
+      }
+      if(!available&&handle.props.open===undefined){
+        if(value()!=='')pending=true
+        close('empty')
+        return
+      }
+    }
+    if(dirty)refresh()
+  }
+  function highlight(_,item){
+    if(open()){restore();mark(item,'pointer');refresh()}
+  }
+  return ()=>{
+    const props=handle.props
+    if(props.value!==undefined&&props.value!==previousValue){
+      previousValue=props.value
+      preview=null
+    }
+    if(previousOpen!==open()){
+      previousOpen=open()
+      if(previousOpen)back=false
+      else{restore();mark(null,'none')}
+    }
+    handle.queueTask(reconcile)
+    if(initial){initial=false;handle.queueTask(()=>handle.props.ref?.(api))}
+    return [
+      collection(props.children,{activeValue:active,value:null,onHighlight:highlight,onSelect:select,ref:ref=>{box=ref}}),
+      jsx('div',{'aria-atomic':'true','aria-live':'polite',mix:hidden,role:'status',children:props.announcement??''})
+    ]
+  }
+}
+
+export const input=textInput(Context,{
+  prepare:(context,props)=>context.setInputState({disabled:!!props.disabled,readOnly:!!props.readOnly}),
+  attributes:context=>({defaultValue:context.value}),
+  anchor:context=>context.anchorOptions,
+  events:{
+    click:context=>context.handleInputClick(),
+    compositionstart:context=>context.handleCompositionStart(),
+    compositionend:context=>context.handleCompositionEnd(),
+    input:(context,event)=>context.handleInput(event.currentTarget.value)
+  },
+  key(context,event){
+    if(context.disabled||context.readOnly||event.currentTarget.disabled||event.currentTarget.readOnly)return
+    const down=event.key==='ArrowDown'
+    if(down||event.key==='ArrowUp'){
+      if(event.altKey||event.ctrlKey||event.metaKey||event.shiftKey||!context.isOpen&&!context.canOpen)return
+      event.preventDefault()
+      if(context.isOpen)context.navigate(down?'next':'previous')
+      else void context.open(down?'first':'last','arrow-key')
+    }else if(event.key==='Enter'&&context.isOpen){
+      if(context.selectActive())event.preventDefault()
+      else context.close('enter-key')
+    }else if(event.key==='Escape'){
+      if(context.isOpen){event.preventDefault();context.handleEscape()}
+      else context.cancelPending()
+    }
+  }
+})
+export const clear=mixin(handle=>{
+  const context=handle.context.get(Context)
+  inserted(handle,(node,signal)=>{
+    context.registerControl(node)
+    signal.addEventListener('abort',()=>context.unregisterControl(node),{once:true})
+    preventMouseFocus(node,signal)
+    node.addEventListener('click',()=>context.clearValue(),{signal})
+  })
+  return props=>defaults(handle,props,{
+    disabled:context.disabled||context.readOnly?true:undefined,
+    hidden:context.value===''?true:undefined,tabIndex:-1,type:'button'
+  })
+})
+export const {Portal,PopoverContext,popover,list,option}=suggestionParts('autocomplete',Context,{
+  prepare:(context,options)=>context.setAnchorOptions(options),
+  sync(context,container){
+    if(container?.anchor)container.anchor.options=context.anchorOptions
+    context.syncPopoverWidth()
+  },
+  dismiss:context=>({
+    onHide:request=>context.close(request?.reason==='escape-key'?'escape-key':'outside-click'),
+    ignoreOutsideClick:node=>context.isControlNode(node)
+  }),
+  list:context=>({'data-empty':context.hasOptions?undefined:''}),
+  registerList(context,node,signal){
+    context.registerList(node)
+    signal.addEventListener('abort',()=>context.unregisterList(node),{once:true})
+  },
+  option:entry=>({disabled:entry.disabled,label:entry.value,value:entry.value})
+})
+"#
+}

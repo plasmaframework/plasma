@@ -66,7 +66,11 @@ export async function send(path, { method = 'GET', body, headers, signal } = {})
 }
 
 const reset = document.querySelector('#reset-studio')
-document.querySelector('#reset-demo').onclick = () => reset.showModal()
+// Delegate from the bar so WebKit also sends a click for a tap on its
+// plain text. The open menu then receives the same outside click as a mouse.
+document.querySelector('.demo-bar').addEventListener('click', event => {
+  if (event.target.closest('#reset-demo:enabled')) reset.showModal()
+})
 document.querySelector('#confirm-reset').onclick = async event => {
   event.preventDefault()
   const button = event.currentTarget

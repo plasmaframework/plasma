@@ -1,0 +1,95 @@
+namespace plasma
+
+test "lazy file ranges clamp signed extremes before composing" {
+    assert (BlobRange { start: std.i64.MIN, end: .Some(std.i64.MAX) }).indexes(9) == (0u64, 9u64)
+    assert (BlobRange { start: -2, end: .Some(-3) }).byte_length(9) == 0
+    assert (BlobRange { start: -2 }).byte_length(std.u64.MAX) == 2
+    provide { std.sys.MemFs } {
+        let blob = LazyBlob.from_text("ABC")
+        let _ = blob.append(LazyBlob.from_text("DEF")).value()?
+        let _ = blob.append(LazyBlob.from_text("GHI")).value()?
+        assert blob.size() == 9
+        let slice = blob.slice(BlobRange { start: -8, end: .Some(-1) })
+        assert slice.text(7) is .Ok("BCDEFGH")
+        assert slice.text(6) is .Err(.Storage)
+        assert slice.read_chunk(1, 4) is .Ok(piece) && piece == std.bytes.of_str("CDEF")
+        assert slice.read_chunk(std.u64.MAX) is .Ok(end) && end.is_empty()
+    }
+}
+
+priv fn lazy_sample(text: str) -> LazyFile {
+    LazyFile { name: "data.txt", last_modified: 13, content: LazyBlob.from_text(text, "Text/Plain") }
+}
+
+test "lazy file replacement is read on demand and a deleted part can be skipped" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("data.txt", "ABCDE")?
+        let file = open_lazy_file("data.txt").value()?
+        assert file.name == "data.txt" && file.content.media_type == "text/plain"
+        let mixed = LazyBlob.from_text("before")
+        mixed.append(file.slice(BlobRange { start: 1, end: .Some(4) })).value()?
+        mixed.append(LazyBlob.from_text("after")).value()?
+        std.sys.write_text("data.txt", "12345")?
+        assert mixed.text(14) is .Ok("before234after")
+        std.sys.Fs.remove("data.txt")?
+        assert mixed.read_chunk(9) is .Ok(tail) && tail == std.bytes.of_str("after")
+        assert mixed.text(14) is .Err(.Storage)
+        std.sys.write_text("target", "keep")?
+        assert mixed.save("target", || { false }) is .Err(.Storage)
+        assert std.sys.Fs.read_text("target")? == "keep"
+        assert lazy_sample("new").content.save("target", || { true }) is .Err(.Cancelled)
+        assert std.sys.Fs.read_text("target")? == "keep"
+        lazy_sample("new").content.save("target", || { false }).value()?
+        assert std.sys.Fs.read_text("target")? == "new"
+    }
+}
+
+test "memory files apply insertion order, prefixes and exact cursors" {
+    provide { std.sys.MemFs } {
+        let memory = MemoryFileStore.new(30)
+        for key in ["z", "a/1", "other", "a/2", "a/3"] { memory.set(key, lazy_sample(key)).value()? }
+        let replaced = memory.put("a/1", lazy_sample("edit")).value()?
+        assert replaced.media_type == "text/plain" && replaced.size == 4
+        assert memory.list_keys("a/", 1).cursor == .Some("a/1")
+        let after = memory.list_keys("a/", 1, .Some("other"))
+        assert after.files.len() == 1 && after.files[0] == "a/2" && after.cursor == .Some("a/2")
+        assert memory.list("a/", 0).cursor.is_none()
+        assert memory.remove("other") && !memory.remove("other")
+        assert memory.list_keys("", 2, .Some("other")).files.is_empty()
+        assert memory.remove("a/1")
+        memory.set("a/1", lazy_sample("")).value()?
+        let page = memory.list("a/")
+        assert page.files.len() == 3 && page.files[2].key == "a/1" && page.files[2].size == 0
+    }
+}
+
+test "memory files preserve the old snapshot when replacement fails" {
+    provide { std.sys.MemFs } {
+        let store = MemoryFileStore.new(3)
+        std.sys.write_text("data", "abc")?
+        let lazy = open_lazy_file("data").value()?
+        store.set("", lazy).value()?
+        std.sys.write_text("data", "x")?
+        assert store.set("", lazy) is .Err(.Storage)
+        assert store.set("other", lazy_sample("x")) is .Err(.Storage)
+        assert store.set("", lazy_sample("over")) is .Err(.Storage)
+        assert store.used_bytes() == 3
+        let .Some(before) = store.get("") else { assert false; return }
+        assert before.content.text(3) is .Ok("abc")
+        store.set("", lazy_sample("hi")).value()?
+        store.set("other", lazy_sample("x")).value()?
+        assert store.used_bytes() == 3 && store.remove("") && store.used_bytes() == 1
+    }
+}
+
+test "lazy file descriptor copy owns its output through success and cancellation" {
+    provide { std.sys.MemFs } {
+        let sample = lazy_sample("music")
+        let first = std.sys.Fs.open("ok", .CreateNew)?
+        sample.content.write_to(move first, || { false }).value()?
+        assert std.sys.Fs.read_text("ok")? == "music"
+        let second = std.sys.Fs.open("cancel", .CreateNew)?
+        assert sample.content.write_to(move second, || { true }) is .Err(.Cancelled)
+        assert std.sys.Fs.read_text("cancel")? == ""
+    }
+}

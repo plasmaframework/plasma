@@ -3,6 +3,12 @@ namespace app
 @derive(Copy)
 enum PublicFiles { Live, Prepared }
 
+// Inspection follows the selected route set without opening the database,
+// loading credentials or contacting an authority.
+fn routes() -> plasma.Router needs { std.sys.Env } {
+    router(std.sys.Env.var("FOLIO_PRIVATE") == .Some("1") || std.sys.Env.var("FOLIO_ACCESS_FILE").is_some())
+}
+
 fn router(protected: bool = false, files: PublicFiles = .Live) -> plasma.Router {
     let r = plasma.Router.new()
     // Image upload includes the MIME headers. Individual JSON handlers
@@ -13,7 +19,11 @@ fn router(protected: bool = false, files: PublicFiles = .Live) -> plasma.Router 
     r.add("GET", "/read", "viewer")
     r.add("GET", "/read/:id", "viewer")
     if protected {
+        r.add("GET", "/admin", "admin")
         r.add("POST", "/login", "login")
+        r.add("GET", "/recovery", "recovery")
+        r.add("POST", "/recovery/code", "recoveryCode")
+        r.add("POST", "/recovery/reset", "recoveryReset")
         r.add("POST", "/logout", "logout")
     }
     r.add("GET", "/menus.js", "menus")
@@ -182,7 +192,7 @@ priv fn close_library(move store: std.sync.Mutex<plasma.sqlite.Database>) needs 
 }
 
 layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Option<PrivateAccess>, move space: str): plasma.WorkerApp
-    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.Events } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.Events, Delivery } {
     defer close_library(move store)
 
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
@@ -214,7 +224,7 @@ layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Opt
         if access.is_none() && (req.route == "index" || req.route == "changes") {
             return res.gzip_public_json(req)
         }
-        if res.status == 200 && req.method == "POST" && req.route != "mediaAdd" {
+        if res.status == 200 && req.method == "POST" && (req.route == "save" || req.route == "import" || req.route == "commentAdd" || req.route == "commentResolve") {
             let revision = std.num.parse_u64(res.header("X-Folio-Revision") ?? "") ?? 0
             let event = if req.route == "save" || req.route == "import" { "changed" } else { "discussion" }
             let id = req.param("id") ?? (res.header("X-Folio-Id") ?? "")
@@ -225,7 +235,11 @@ layer Folio(move store: std.sync.Mutex<plasma.sqlite.Database>, move access: Opt
 }
 
 fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
-    std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, plasma.Events } {
+    std.sys.Signals, std.sys.Stdio, std.sys.Random, std.tasks.Tasks, plasma.Events, Delivery } {
+    let args = std.os.args()
+    if args.len() == 1 && args[0] == "inventory" { return inventory() }
+    if args.len() == 2 && args[0] == "access" && args[1] == "serve-shared" { return serve_authority() }
+    if !args.is_empty() { return manage_access(args) }
     let options = plasma.ServerOptions.from_env()?
     let path = std.sys.Env.var("FOLIO_DB") ?? "folio.sqlite"
     let seed = if std.sys.Env.var("FOLIO_EMPTY") == .Some("1") { "" } else { "data/seed.json" }
@@ -257,7 +271,7 @@ fn host() -> Result<(), str> needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, plasma.Events.Memory(plasma.EventOptions { history: 64 }) } {
+    provide { std.sys.Host, std.tasks.PoolTasks, SingleHop, plasma.Events.Memory(plasma.EventOptions { history: 64 }) } {
         match host() {
             .Ok(_) => 0,
             .Err(error) => { std.sys.Stdio.eprintln("Folio · $error"); 1 },

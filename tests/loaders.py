@@ -3,11 +3,12 @@ from contextlib import closing
 from http.client import HTTPConnection
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from server import ROOT, request, wait_for, serve
+from server import ROOT, request, reset_on_close, wait_for, serve
 
 
 def start(origin, route):
@@ -51,6 +52,8 @@ def check(app, binary):
         # invoking the source again or cancelling the original request.
         with closing(start(origin, 'leader')) as current:
             wait_for(app / 'started-shared-1')
+            # A caller finished sending can still be waiting for this value.
+            current.sock.shutdown(socket.SHUT_WR)
             assert request(origin, '/follower') == b'timeout'
             assert not (app / 'started-shared-2').exists()
             assert not (app / 'cancelled-shared-1').exists()
@@ -72,8 +75,9 @@ def check(app, binary):
         assert request(origin, '/renew') == b'2'
         assert request(origin, '/deadline') == b'timeout,ready'
         wait_for(app / 'cancelled-slow')
-        with closing(start(origin, 'disconnect')):
+        with closing(start(origin, 'disconnect')) as dropped:
             wait_for(app / 'started-absent')
+            reset_on_close(dropped.sock)
         wait_for(app / 'cancelled-absent')
         assert not (app / 'started-queued').exists()
         assert request(origin, '/ping') == b'ok'

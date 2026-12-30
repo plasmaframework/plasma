@@ -1,0 +1,168 @@
+namespace app
+
+// A local operator can inspect one consistent snapshot without opening the
+// web app, running migrations or copying document text into the report.
+@derive(std.Json)
+priv struct ImageUsage {
+    id: str, owner: str, bytes: i64, current: u64 = 0, history: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct OwnerUsage { owner: str, bytes: i64 }
+
+@derive(std.Json)
+priv struct MissingLink { page: str, revision: u64, kind: str, target: str }
+
+@derive(std.Json)
+priv struct ThreadCounts {
+    page: str, threads: u64 = 0, resolved: u64 = 0, replies: u64 = 0, orphan_replies: u64 = 0,
+}
+
+@derive(std.Json)
+priv struct Inventory {
+    space: str, pages: u64, revisions: u64 = 0,
+    trashed: Vec<str> = [], hidden: Vec<str> = [],
+    images: Vec<ImageUsage> = [], unreferenced: Vec<str> = [], owners: Vec<OwnerUsage> = [],
+    missing_count: u64 = 0, missing_examples: Vec<MissingLink> = [],
+    discussions: Vec<ThreadCounts> = [],
+}
+
+priv struct Targets { pages: Set<str> = Set.new(), images: Map<str, u64> = Map.new() }
+
+priv fn inventory_link(mut report: Inventory, targets: Targets, info: plasma.sqlite.RevisionInfo,
+                       current: bool, kind: str, target: str) {
+    if kind == "image" || kind == "cover" {
+        if targets.images.lookup(target) is .Some(i) {
+            if current { report.images[i].current += 1 } else { report.images[i].history += 1 }
+            return
+        }
+    } else if targets.pages.contains(target) { return }
+    report.missing_count += 1
+    if report.missing_examples.len() < 1000 {
+        report.missing_examples.push(MissingLink { page: info.id.clone(), revision: info.revision,
+                                                   kind: kind.clone(), target: target.clone() })
+    }
+}
+
+priv fn inventory_page(mut report: Inventory, targets: Targets, info: plasma.sqlite.RevisionInfo, current: bool, page: Page) {
+    report.revisions += 1
+    if current && page.trashed { report.trashed.push(info.id.clone()) }
+    if !page.parent.is_empty() { inventory_link(mut report, targets, info, current, "parent", page.parent) }
+    match page.cover {
+        "" | "coast" | "ridge" | "dusk" | "grove" => {},
+        _ => inventory_link(mut report, targets, info, current, "cover", page.cover),
+    }
+    for block in page.blocks {
+        if block.type == "page" || block.type == "database" || block.type == "image" {
+            inventory_link(mut report, targets, info, current, block.type, block.target)
+        }
+        for part in block.runs {
+            if part.href.starts_with("/p/") { inventory_link(mut report, targets, info, current, "link", part.href[3..].clone()) }
+        }
+    }
+}
+
+priv fn inventory_images(mut db: plasma.sqlite.Database, mut report: Inventory, mut targets: Targets) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    for row in db.query("SELECT id,owner,size,length(content) FROM folio_media ORDER BY id LIMIT 1025", [])? {
+        let id = row.values[0].as_str() ?? ""
+        let owner = row.values[1].as_str() ?? { return .Err("Missing image owner.") }
+        let bytes = row.values[2].as_i64() ?? 0
+        if report.images.len() >= 1024 || id.len() != 64 || !std.enc.is_lower_hex(id) ||
+            (!owner.is_empty() && !page_key(owner)) || bytes <= 0 || row.values[3].as_i64() != .Some(bytes) {
+            return .Err("Invalid image inventory.")
+        }
+        let _ = targets.images.put(id.clone(), report.images.len())
+        report.images.push(ImageUsage { id, owner, bytes })
+    }
+    for row in db.query("SELECT owner,sum(size) FROM folio_media GROUP BY owner ORDER BY owner", [])? {
+        let owner = row.values[0].as_str() ?? { return .Err("Missing image owner.") }
+        let bytes = row.values[1].as_i64() ?? { return .Err("Invalid image total.") }
+        report.owners.push(OwnerUsage { owner, bytes })
+    }
+    .Ok(())
+}
+
+priv fn inventory_threads(mut db: plasma.sqlite.Database, mut report: Inventory, id: str)
+    -> Result<u64, str> needs { std.sys.Fs, std.sys.Clock } {
+    let rows = db.query("SELECT id,parent,resolved FROM folio_comments WHERE page=? ORDER BY id LIMIT 251", [.Text(id.clone())])?
+    if rows.len() > DISCUSSION_LIMIT { return .Err("Too many comments.") }
+    let counts = ThreadCounts { page: id.clone() }
+    let roots: Set<str> = Set.new()
+    for row in rows {
+        let number = row.values[0].as_i64() ?? 0
+        let parent = row.values[1].as_str() ?? { return .Err("Invalid comment parent.") }
+        let flag = row.values[2].as_i64() ?? -1
+        if number <= 0 || (flag != 0 && flag != 1) { return .Err("Invalid comment.") }
+        if parent.is_empty() {
+            roots.insert("$number")
+            counts.threads += 1
+            if flag == 1 { counts.resolved += 1 }
+        } else {
+            counts.replies += 1
+            if !roots.contains(parent) { counts.orphan_replies += 1 }
+        }
+    }
+    if !rows.is_empty() { report.discussions.push(move counts) }
+    .Ok(rows.len())
+}
+
+priv fn snapshot_inventory(mut db: plasma.sqlite.Database) -> Result<Inventory, str> needs { std.sys.Fs, std.sys.Clock } {
+    let heads = db.documents(COLLECTION, "", PAGE_LIMIT + 1)?
+    if heads.len() > PAGE_LIMIT { return .Err("Too many pages.") }
+    let report = Inventory { space: workspace_id(mut db)?, pages: heads.len() }
+    let targets = Targets {}
+    for head in heads {
+        if !page_key(head.id) { return .Err("Invalid document ID.") }
+        targets.pages.insert(head.id.clone())
+    }
+    inventory_images(mut db, mut report, mut targets)?
+    let visible = visible_pages(mut db)?
+    let comments = 0u64
+    for head in heads {
+        let history = db.history(COLLECTION, head.id)?
+        if history.is_empty() || history[0].revision != head.revision { return .Err("Inconsistent revision head.") }
+        for info in history {
+            let .Some(record) = db.document_at(COLLECTION, head.id, info.revision)? else {
+                return .Err("Missing revision.")
+            }
+            let page = std.json.decode<Page>(record.body) catch { _ => return .Err("Invalid retained page.") }
+            if page_error(page).is_some() { return .Err("Invalid retained fields.") }
+            let current = info.revision == head.revision
+            if current {
+                let .Some(row) = db.one("SELECT parent,trashed FROM folio_index WHERE id=?", [.Text(head.id.clone())])?
+                    else { return .Err("Missing page index.") }
+                let flag: i64 = if page.trashed { 1 } else { 0 }
+                if row.values[0].as_str() != .Some(page.parent.clone()) || row.values[1].as_i64() != .Some(flag) {
+                    return .Err("Inconsistent page index.")
+                }
+                if !page.trashed && !visible.contains(head.id) { report.hidden.push(head.id.clone()) }
+            }
+            inventory_page(mut report, targets, info, current, page)
+        }
+        comments += inventory_threads(mut db, mut report, head.id)?
+    }
+    // The public history API is bounded. Never silently ignore an orphan
+    // revision, an overlong history, or comments without a matching page.
+    for (sql, expected) in [
+        ("SELECT count(*) FROM plasma_revisions WHERE collection='pages'", report.revisions),
+        ("SELECT count(*) FROM folio_index", report.pages),
+        ("SELECT count(*) FROM folio_comments", comments),
+    ] {
+        let .Some(row) = db.one(sql, [])? else { return .Err("Missing inventory count.") }
+        if row.values[0].as_i64() != .Some(expected.to_i64()) { return .Err("Incomplete inventory.") }
+    }
+    for image in report.images {
+        if image.current == 0 && image.history == 0 { report.unreferenced.push(image.id.clone()) }
+    }
+    .Ok(move report)
+}
+
+fn inventory() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let path = access_path(std.sys.Env.var("FOLIO_DB") ?? "")?
+    let db = plasma.sqlite.Database.open_read_only(path)?
+    defer plasma.sqlite.Database.close(move db)
+    let result = db.transaction() { mut tx => snapshot_inventory(mut tx) }?
+    std.sys.Stdio.write_out("${std.json.encode(result)}\n") catch { _ => return .Err("Cannot write inventory.") }
+    .Ok(())
+}

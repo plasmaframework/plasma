@@ -1,0 +1,77 @@
+namespace plasma
+
+test "proxy fixes both authorities and rebuilds forwarding data only on request" {
+    let base = "https://internal.test:8443/catalogue///?lang=en#unused"
+    let site = "https://shop.test:8080"
+    let proxy = FetchProxy.new(base, site).value()?
+    let req = Request.new("POST", "//other.test/a?q=b&q=c")
+    req.set_body("Hello")
+    req.set_header("Host", "visitor.test")
+    req.set_header("Authorization", "Fixture")
+    req.set_header("Cookie", "theme=blue")
+    req.set_header("X-Forwarded-Host", "other.test")
+    req.set_header("X-Forwarded-For", "placeholder")
+    req.set_header("Forwarded", "for=example")
+    req.set_header("X-Keep", "value")
+    req.set_header("X-Drop", "removed")
+    req.fields.append("Connection", "x-drop, keep-alive")?
+    req.fields.append("Connection", "X-Also")?
+    req.set_header("X-Also", "removed")
+    let input = proxy.prepare(req).value()?
+    assert input.url == "https://internal.test:8443/catalogue//other.test/a?q=b&q=c"
+    assert input.headers.len() == 1 && input.headers.get("X-Keep") == .Some("value")
+    assert input.method == .Post
+    assert proxy.prepare(Request.new("GET", "/")).value()?.url == "https://internal.test:8443/catalogue?lang=en"
+    let rebuild = FetchProxy.new(base, site, ProxyOptions { forwarding: .Rebuild, forward_credentials: true }).value()?
+    let forwarded = rebuild.prepare(req).value()?
+    assert forwarded.headers.get("X-Forwarded-Host") == .Some("shop.test:8080")
+    assert forwarded.headers.get("X-Forwarded-Proto") == .Some("https")
+    assert forwarded.headers.get("X-Forwarded-Port") == .Some("8080")
+    assert !forwarded.headers.contains("X-Forwarded-For") && !forwarded.headers.contains("Forwarded")
+    assert forwarded.headers.get("Cookie") == .Some("theme=blue")
+    let trusted = FetchProxy.new(base, site, ProxyOptions { forwarding: .KeepTrusted }).value()?
+    assert trusted.prepare(req).value()?.headers.get("Forwarded") == .Some("for=example")
+}
+
+test "proxy rejects invalid origins, unexpected bodies and out of scope targets" {
+    let base = "https://upstream.test"
+    for bad in ["", "https://a:0", "https://user@host/", "https://a/path", "file:///path", "//host"] {
+        assert FetchProxy.new(base, bad).is_err()
+    }
+    for bad in ["/file", "http://a/../b", "ftp://a", "https://user@service.test"] {
+        assert FetchProxy.new(bad, base).is_err()
+    }
+    assert FetchProxy.new(base, base, ProxyOptions { timeout_ms: 0 }).is_err()
+    let proxy = FetchProxy.new(base, base).value()?
+    for path in ["/a\\b", "https://a", "/./b", "/%2e%2E/b", "/x/..", "/* bad"] {
+        assert proxy.prepare(Request.new("GET", path)).is_err()
+    }
+    let req = Request.new("HEAD", "/")
+    req.set_body("Unexpected")
+    assert proxy.prepare(req).is_err()
+    assert proxy.prepare(Request.new("TRACE", "/")).is_err()
+}
+
+test "proxy strips hop fields, translates cookie paths and preserves encoded bytes" {
+    let proxy = FetchProxy.new("https://upstream.test/api", "https://shop.test",
+        ProxyOptions { max_response_bytes: 4 }).value()?
+    let reply = http.ClientResponse { status: 200, body: [0, 1, 2, 3] }
+    reply.headers.append("Content-Encoding", "gzip")?
+    reply.headers.append("Content-Length", "4")?
+    reply.headers.append("Connection", "X-Local")?
+    reply.headers.append("X-Local", "internal")?
+    reply.headers.append("Set-Cookie", "x=1; Domain=upstream.test; Path=/api; Secure")?
+    reply.headers.append("Set-Cookie", "y=2; Path=/api/cart")?
+    reply.headers.append("Set-Cookie", "z=3; Path=/apis")?
+    let wire = proxy.receive(reply.clone()).value()?
+    assert wire.header("Content-Encoding") == .Some("gzip") && wire.header("X-Local").is_none()
+    assert wire.headers("Set-Cookie") == ["x=1; Domain=shop.test; Path=/; Secure", "y=2; Path=/cart", "z=3; Path=/apis"]
+    assert wire.known_length() == .Some(4) && wire.body[3] == 3
+    let decoded = proxy.receive(reply.clone(), true).value()?
+    assert decoded.header("Content-Encoding").is_none()
+    reply.method = .Head
+    let head = proxy.receive(reply.clone(), true).value()?
+    assert head.header("Content-Encoding").is_some() && head.known_length() == .Some(4) && head.body.is_empty()
+    reply.body.push(4)
+    assert proxy.receive(move reply).is_err()
+}

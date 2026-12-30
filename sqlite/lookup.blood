@@ -2,6 +2,11 @@
 /// requests and rebuild it after a schema migration.
 namespace plasma.sqlite
 
+/// Opt in per operation to the JavaScript table API's key and RETURNING
+/// rules. Guarded writes require complete, non-null, immutable keys.
+@derive(Copy, Eq)
+pub enum TableMode { Guarded, Remix35 }
+
 /// A value for one key column, or named fields for any primary key.
 pub enum Key { Scalar(Value), Named(Vec<(str, Value)>) }
 
@@ -11,6 +16,7 @@ pub struct Lookup {
     priv selection: str,
     priv columns: Vec<str>,
     priv sql: str,
+    priv query: bool = false,
 }
 
 priv fn lookup_sql(source: str, selection: str, columns: [str], values: [Value]) -> Result<str, str> {
@@ -34,7 +40,7 @@ pub fn TableInfo.lookup(table: TableInfo) -> Result<Lookup, str> {
 
 /// Select only the requested columns. A primary key can identify a row
 /// without appearing in the result.
-pub fn TableInfo.projected_lookup(table: TableInfo, select: Projection) -> Result<Lookup, str> {
+pub fn TableInfo.projected_lookup(table: TableInfo, select: Projection, mode: TableMode = .Guarded) -> Result<Lookup, str> {
     let fields: Vec<str> = []
     for column in table.columns {
         if column.primary_key > 0 { fields.push("") }
@@ -51,17 +57,25 @@ pub fn TableInfo.projected_lookup(table: TableInfo, select: Projection) -> Resul
         fields[i] = column.name.clone()
     }
     let source = schema_identifier(table.name)?
-    let selection = projection_sql(table, source, select)?
+    let query = mode == .Remix35
+    let selection = if query { query_selection(table, source, query_fields(table, select)?)? }
+        else { projection_sql(table, source, select)? }
     let sql = lookup_sql(source, selection, fields, [])?
-    .Ok(Lookup { source, selection, columns: move fields, sql })
+    .Ok(Lookup { source, selection, columns: move fields, sql, query })
 }
 
 /// Find one row by its declared primary key. A top-level null or absent row
 /// yields None. Named fields may arrive in any order. Only key fields count.
-pub fn Database.find(mut db: Database, lookup: Lookup, key: Key)
+pub fn Database.find(mut db: Database, lookup: Lookup, key: Key, mode: TableMode = .Guarded)
     -> Result<Option<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
     match key {
+        .Scalar(.Null) if lookup.query => {
+            if lookup.columns.len() != 1 { return .Err("Composite primary keys require named values") }
+            let sql = lookup_sql(lookup.source, lookup.selection, lookup.columns, [.Null])?
+            db.one(sql, [])
+        }
         .Scalar(.Null) => .Ok(.None),
+        .Scalar(.Blob(_)) if mode == .Remix35 || lookup.query => .Err("Missing key field ${lookup.columns[0]}"),
         .Scalar(value) => {
             if lookup.columns.len() != 1 { return .Err("Composite primary keys require named values") }
             db.one(lookup.sql, [value.clone()])

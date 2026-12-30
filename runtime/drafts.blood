@@ -164,9 +164,11 @@ export function createDraft({url, snapshot: initial, delay = 600, timeout = 1500
     const alarm = setTimeout(() => controller.abort(), timeout)
     try {
       const response = await fetch(endpoint.href, {
-        method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+        method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'manual',
         cache: 'no-store', headers: fields, body, signal: controller.signal
       })
+      // A redirect can follow a successful commit. Never replay the POST.
+      if (response.type === 'opaqueredirect') return {error: 'Could not confirm the save.', unknown: true}
       const data = await readJSON(response, maxResponseBytes)
       if (controller.signal.aborted) return {error: 'The save timed out.', unknown: true}
       if (response.status !== 200 && response.status !== 409)

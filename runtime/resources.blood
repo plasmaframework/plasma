@@ -72,18 +72,8 @@ priv fn resource_plan(router: Router, base: str, name: str, options: ResourceOpt
             return .Err("Duplicate resource action $full")
         }
         used.push(move full)
-        let method = match action {
-            "create" => "POST",
-            "update" => "PUT",
-            "destroy" => "DELETE",
-            _ => "GET",
-        }
-        let path = match action {
-            "index" | "create" => join_patterns(base, "/")?,
-            "new" => join_patterns(base, "/new")?,
-            "edit" => join_patterns(base, if many { "$member/edit" } else { "/edit" })?,
-            _ => join_patterns(base, member)?,
-        }
+        let method = resource_method(action)
+        let path = join_patterns(base, resource_path(action, member, many))?
         let rule = prepare_route(router, method, path, local, mut bytes)?
         rules.push(move rule)
     }
@@ -92,6 +82,10 @@ priv fn resource_plan(router: Router, base: str, name: str, options: ResourceOpt
 
 priv fn register_resource(mut router: Router, base: str, name: str, options: ResourceOptions, many: bool) {
     if !router.problem.is_empty() { return }
+    if !router.scheme.is_empty() {
+        router.mount("/", name, resource_map(base, options, many))
+        return
+    }
     let bytes = router.index.source_bytes
     match resource_plan(router, base, name, options, many, mut bytes) {
         .Err(message) => { router.problem = move message },
@@ -112,4 +106,22 @@ pub fn Router.resources(mut router: Router, base: str, name: str, options: Resou
 /// operate on the base URL. The new and edit pages are its children.
 pub fn Router.resource(mut router: Router, base: str, name: str, options: ResourceOptions = ResourceOptions {}) {
     register_resource(mut router, base, name, options, false)
+}
+
+priv fn resource_method(action: str) -> str {
+    match action {
+        "create" => "POST",
+        "update" => "PUT",
+        "destroy" => "DELETE",
+        _ => "GET",
+    }
+}
+
+priv fn resource_path(action: str, member: str, many: bool) -> str {
+    match action {
+        "index" | "create" => "/",
+        "new" => "/new",
+        "edit" => if many { "$member/edit" } else { "/edit" },
+        _ => member.clone(),
+    }
 }

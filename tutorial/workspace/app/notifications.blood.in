@@ -1,0 +1,77 @@
+namespace app
+
+// Delivery runs separately from the browser request. The queue contains
+// only routing information and event metadata, never credentials.
+priv const NOTICES: str = "CREATE TABLE folio_notices(id TEXT PRIMARY KEY NOT NULL,workspace TEXT NOT NULL,account TEXT NOT NULL,event TEXT NOT NULL,created INTEGER NOT NULL)"
+
+priv fn install_notices(mut db: plasma.sqlite.Database, required: bool) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    if required {
+        let .Some(row) = db.one("SELECT sql FROM sqlite_schema WHERE name='folio_notices'", [])? else {
+            return .Err("Missing recovery notifications.")
+        }
+        if row.values[0].as_str() != .Some(NOTICES) { return .Err("Invalid recovery notifications.") }
+    } else {
+        let _ = db.execute(NOTICES, [])?
+    }
+    .Ok(())
+}
+
+priv fn queue_notice(mut db: plasma.sqlite.Database, access: PrivateAccess, account: str, event: str)
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if !access.notices { return .Ok(()) }
+    // Bound repeated code generation for one account during a delivery
+    // outage. A member can still redeem the last code or ask an operator.
+    if event == "code-created" &&
+        db.one("SELECT 1 FROM folio_notices WHERE account=? LIMIT 1 OFFSET 127", [.Text(account.clone())])?.is_some() {
+        return .Err("Recovery notifications need attention.")
+    }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let written = db.execute("INSERT INTO folio_notices VALUES(?,?,?,?,?)",
+        [.Text(plasma.session_token()?), .Text(access.workspace.clone()), .Text(account.clone()), .Text(event.clone()), .Int(now)])?
+    if written != 1 { return .Err("Could not queue a recovery notification.") }
+    .Ok(())
+}
+
+@derive(std.Json)
+priv struct RecoveryNotice { id: str, workspace: str, account: str, event: str, created: i64 }
+
+// One scheduled sender per workspace. If the receiver accepted a message
+// but the acknowledgement or DELETE failed, retry with the very same ID.
+fn deliver_notices() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, Delivery } {
+    let path = access_path(std.sys.Env.var("FOLIO_DB") ?? "")?
+    if !(std.sys.Fs.exists(path) ?? false) { return .Err("Set FOLIO_DB to an existing database.") }
+    let workspace = std.sys.Env.var("FOLIO_NOTICE_WORKSPACE") ?? ""
+    if !page_key(workspace) { return .Err("Set FOLIO_NOTICE_WORKSPACE to the expected workspace.") }
+    let endpoint = service_endpoint(std.sys.Env.var("FOLIO_NOTICE_ORIGIN") ?? "", std.sys.Env.var("FOLIO_NOTICE_KEY") ?? "")?
+    if endpoint.loopback { return .Err("Use HTTPS for recovery notifications.") }
+    if std.sys.Env.var("FOLIO_NOTICE_CA") is .Some(cert) { endpoint.ca = .Some(private_file(cert, path)?) }
+    let db = plasma.sqlite.Database.open(path)?
+    defer plasma.sqlite.Database.close(move db)
+    let .Some(row) = db.one("SELECT workspace FROM folio_access WHERE id=1", [])? else {
+        return .Err("Missing workspace binding.")
+    }
+    let binding = row.values[0].as_str() ?? ""
+    if !(binding.starts_with("notices:self:") || binding.starts_with("recovery:notices:self:")) ||
+        !binding.ends_with(":$workspace") { return .Err("Check notification settings.") }
+    install_notices(mut db, true)?
+    for _ in 0..32 {
+        let .Some(item) = db.one("SELECT id,workspace,account,event,created FROM folio_notices ORDER BY rowid LIMIT 1", [])?
+            else { return .Ok(()) }
+        let notice = RecoveryNotice {
+            id: item.values[0].as_str() ?? "", workspace: item.values[1].as_str() ?? "",
+            account: item.values[2].as_str() ?? "", event: item.values[3].as_str() ?? "",
+            created: item.values[4].as_i64() ?? 0,
+        }
+        if notice.workspace != workspace || !page_key(notice.account) || !service_key(notice.id) || notice.created <= 0 ||
+            (notice.event != "code-created" && notice.event != "key-replaced" && notice.event != "operator-recovered") {
+            return .Err("Invalid queued notification.")
+        }
+        let reply = Delivery.post(endpoint, "/folio/v1/recovery", std.json.encode(notice))?
+        if reply.status != 204 { return .Err("Notification not acknowledged. Retry delivery.") }
+        if db.execute("DELETE FROM folio_notices WHERE id=?", [.Text(notice.id.clone())])? != 1 {
+            return .Err("Could not retire the acknowledged notification.")
+        }
+    }
+    .Ok(())
+}

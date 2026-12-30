@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from server import ROOT, serve, wait_for
+from server import ROOT, serve, unfollowed_redirect, wait_for
 
 
 def compare(app):
@@ -178,10 +178,12 @@ def rollback(page):
         return true
     }""")
     moved = []
-    page.on('request', lambda req: moved.append(req.url) if urlsplit(req.url).path == '/moved' else None)
+    page.on('requestfinished', lambda req: moved.append(req.url) if urlsplit(req.url).path == '/moved' else None)
     for value, status in [('redirect', 0), ('markup', 200), ('old', 200), ('broken', 200), (' ', 422)]:
         result = page.evaluate('value => probe.edits.submit({value})', value)
         assert not result['ok'] and result['status'] == status, (value, result)
+        if value == 'redirect':
+            assert result['error'] == 'Could not confirm the change.', result
         assert page.evaluate('probe.edits.snapshot.state.value') == 'Fresh'
     assert not moved, moved
     assert page.evaluate("""async () => {
@@ -230,7 +232,7 @@ def check(app):
                 for prefix in ('started-', 'release-'):
                     (app / (prefix + name)).unlink(missing_ok=True)
             with serve(app, app / 'bin/app', name='Actions', clean_path=True, check_exit=True) as origin:
-                with getattr(pw, engine).launch() as browser:
+                with unfollowed_redirect(app, origin, '/moved'), getattr(pw, engine).launch() as browser:
                     native = browser.new_page(java_script_enabled=False)
                     native.goto(origin)
                     save(native, 'Native', 303)

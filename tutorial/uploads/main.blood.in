@@ -175,9 +175,19 @@ pub fn main() -> u8 {
         }
         let uploads = plasma.UploadRoute {
             action: "publish", directory: "out/parcel/staging", max_body: 9 * 1024 * 1024,
+            max_staged_bytes: 16 * 1024 * 1024,
             limits: store_limits(),
         }
-        match plasma.serve_uploads(routes(), "Parcel", options.host, options.port, uploads) {
+        let listeners: Vec<plasma.ServerOptions> = [options.clone()]
+        if std.sys.Env.var("PARCEL_SECOND_PORT") is .Some(value) {
+            let port = std.num.parse_u64(value) ?? 0
+            if port == 0 || port > 65535 || port == options.port.to_u64() {
+                std.sys.Stdio.eprintln("Choose a distinct PARCEL_SECOND_PORT from 1 to 65535")
+                return 1
+            }
+            listeners.push(plasma.ServerOptions { host: options.host.clone(), port: port.to_u16() })
+        }
+        match plasma.serve_uploads_on(routes(), "Parcel", listeners.view_of(), uploads) {
             .Ok(_) => 0,
             .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
         }

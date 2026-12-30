@@ -283,6 +283,24 @@ def drafts(page):
     return dialog(page, 'Local drafts')
 
 
+def hide_and_restore(page, edit=None):
+    # Observe the transition in one turn, before the ordinary save timer
+    # or a network reply can change the state. A real reload follows below.
+    with page.expect_response('/api/events'):
+        return title(page).evaluate("""(field, edit) => {
+            const status = () => document.getElementById('save-state').dataset.status
+            if (edit !== null) {
+                field.value = edit
+                field.dispatchEvent(new Event('input', {bubbles: true}))
+            }
+            const trace = [status()]
+            dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}))
+            trace.push(status())
+            dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))
+            return trace
+        }""", edit)
+
+
 def interrupted(origin, first, second):
     # Keep reads, the event stream and reload working. Fail only this tab's
     # POSTs, including any save it attempts as the document is unloaded.
@@ -306,8 +324,16 @@ def interrupted(origin, first, second):
         assert failed[-1]['state']['title'] == name
         return failed[-1]
 
+    name = 'Save pending work on hide'
+    trace = hide_and_restore(first, name)
+    assert trace == ['pending', 'saving'], trace
+    saved(first)
+    expect(title(second)).to_have_value(name)
     head = read(origin, 'notes')
     retry = fail('Retry after interruption')
+    trace = hide_and_restore(first)
+    assert trace == ['error', 'error'], trace
+    assert failed == [retry]
     assert read(origin, 'notes') == head
     first.unroute(endpoint, offline)
     button(first, 'Retry').click()
@@ -320,6 +346,7 @@ def interrupted(origin, first, second):
     first.once('dialog', lambda prompt: prompt.accept())
     with first.expect_response('/api/events'):
         first.reload()
+    assert failed == [retry, local]
     first.unroute(endpoint, offline)
     expect(title(first)).to_have_value(head['state']['title'])
     assert read(origin, 'notes') == head

@@ -105,7 +105,7 @@ priv fn snapshot_response(asset: Asset, file: PreparedFile, req: Request) -> Res
 // Only the middleware-free worker server may answer directly from memory.
 // Keep dynamic and overlapping routes on the ordinary worker path.
 priv fn inline_asset(router: Router, path: str) -> bool {
-    if router.max_body > INLINE_FILE_LIMIT || !router.dev.is_empty() || !router.default_handler.is_empty() ||
+    if !router.scheme.is_empty() || router.max_body > INLINE_FILE_LIMIT || !router.dev.is_empty() || !router.default_handler.is_empty() ||
         router.index.other != 0 || !router.index.first.is_empty() || !router.index.second.is_empty() ||
         router.index.fixed.lookup(path).is_some() { return false }
     let .Some(slot) = router.prepared.lookup(path) else { return false }

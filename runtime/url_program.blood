@@ -1,0 +1,257 @@
+/// Match UTF-8 URL parts without confusing an encoded dot or slash with
+/// a delimiter. Each branch stores a cursor and the number of live spans.
+namespace plasma
+
+priv fn canonical_part(raw: str, fold: bool, literal: bool) -> Option<str> {
+    let output = ""
+    let start = 0u64
+    for at in 0..raw.len() + 1 {
+        if at < raw.len() && raw.byte(at) != '.' && raw.byte(at) != '/' { continue }
+        if start < at {
+            let chunk = ""
+            if (try std.url.decode_segment(raw[start..at], mut chunk)) is .Err(_) {
+                if !literal { return .None }
+                chunk = raw[start..at].clone()
+            }
+            if fold { chunk = url_lower(chunk) }
+            route_encode(mut output, chunk, true)
+        }
+        if at < raw.len() {
+            if literal && raw.byte(at) == '/' { output.push("%2F") }
+            else { output.push(raw[at..at + 1]) }
+        }
+        start = at + 1
+    }
+    .Some(move output)
+}
+
+priv fn compile_url_part(mut tokens: Vec<RouteToken>, host: bool, fold: bool) {
+    for i in 0..tokens.len() {
+        if tokens[i].op == .Text {
+            let raw = tokens[i].text
+            let text = if host {
+                let label = ""
+                if (try std.url.decode_segment(raw, mut label)) is .Err(_) { label = raw.clone() }
+                // Encoded dots are literal data and cannot cross host labels.
+                if label.contains(".") { "\u{0}" } else { url_lower(label) }
+            } else { canonical_part(raw, fold, true) ?? raw.clone() }
+            tokens[i].text = move text
+        }
+    }
+}
+
+// For an ambiguous optional or wildcard, literals win before single
+// captures and then wildcards. Host labels compare from the right.
+priv fn span_rank(input: str, spans: PathSpans, host: bool) -> str {
+    let encoded = ""
+    let at = 0u64
+    for i in 0..spans.size {
+        let span = span_at(spans, i)
+        for _ in at..span.start { encoded.push("0") }
+        let digit = if span.rest { "2" } else { "1" }
+        for _ in span.start..span.end { encoded.push(digit) }
+        at = span.end
+    }
+    for _ in at..input.len() { encoded.push("0") }
+    if !host { return move encoded }
+    let ordered = ""
+    let stop = input.len()
+    let index = stop
+    while index > 0 {
+        index -= 1
+        if input.byte(index) == '.' {
+            ordered.push(encoded[index + 1..stop])
+            stop = index
+        }
+    }
+    ordered.push(encoded[0..stop])
+    ordered
+}
+
+priv fn unit_end(input: str, at: u64, host: bool) -> u64 {
+    if host {
+        let end = at + 1
+        while end < input.len() && !input.is_char_boundary(end) { end += 1 }
+        return end
+    }
+    if input.byte(at) != '%' { return at + 1 }
+    // A canonical component contains either a literal ASCII scalar or
+    // a run of percent triplets for one Unicode scalar.
+    let next = at + 3
+    while next + 2 < input.len() && input.byte(next) == '%' {
+        let high = input.byte(next + 1)
+        if high != '8' && high != '9' && high != 'A' && high != 'B' { break }
+        next += 3
+    }
+    next
+}
+
+@derive(Copy)
+priv struct UrlRetry {
+    pc: u64,
+    pos: u64,
+    size: u64,
+    /// Next legal wildcard end, or zero for a group omitted as a unit.
+    extend: u64 = 0,
+}
+
+priv fn record_solution(mut best: PathSpans, current: PathSpans, found: bool, input: str, host: bool,
+                        mut budget: UrlBudget) -> Result<(), MatcherError> {
+    if found {
+        pay_url_work(mut budget, input.len() * 2 + current.size + best.size)?
+        let rank = span_rank(input, current, host)
+        let prior = span_rank(input, best, host)
+        if rank > prior || (rank == prior && current.size >= best.size) { return .Ok(()) }
+    }
+    pay_url_work(mut budget, current.size)?
+    span_truncate(mut best, 0)
+    for i in 0..current.size { span_push(mut best, span_at(current, i)) }
+    .Ok(())
+}
+
+priv fn match_url_part(tokens: [RouteToken], input: str, host: bool, mut budget: UrlBudget)
+    -> Result<Option<PathSpans>, MatcherError> {
+    let separator: u8 = if host { '.' } else { '/' }
+    let retry: Vec<UrlRetry> = []
+    let current = PathSpans {}
+    let best = PathSpans {}
+    let found = false
+    let pc = 0u64
+    let pos = 0u64
+    let extend = 0u64
+    let visited: Set<u64> = []
+    loop {
+        while pc < tokens.len() {
+            pay_url_work(mut budget, 1)?
+            let t = tokens[pc]
+            match t.op {
+                .Slash => {
+                    if pos >= input.len() || input.byte(pos) != separator { break }
+                    pos += 1
+                },
+                .Text => {
+                    if !input[pos..].starts_with(t.text) { break }
+                    pos += t.text.len()
+                },
+                .Open => {
+                    if current.size == 0 && tokens.len() > 16 {
+                        let state = pc * (input.len() + 1) + pos
+                        if visited.contains(state) { break }
+                        visited.insert(state)
+                    }
+                    retry.push(UrlRetry { pc: t.jump, pos, size: current.size })
+                },
+                .Close => {},
+                .Capture | .Rest => {
+                    let start = pos
+                    let rest = t.op == .Rest
+                    if !rest {
+                        while pos < input.len() && input.byte(pos) != separator && input.byte(pos) != '.' { pos += 1 }
+                        if start == pos { break }
+                        pay_url_work(mut budget, pos - start)?
+                    } else if pc + 1 == tokens.len() {
+                        pos = input.len()
+                    } else {
+                        if extend > 0 { pos = extend; extend = 0 }
+                        if pos < input.len() {
+                            retry.push(UrlRetry { pc, pos: start, size: current.size, extend: unit_end(input, pos, host) })
+                        }
+                    }
+                    span_push(mut current, PathSpan { token: pc, start, end: pos, rest })
+                },
+            }
+            pc += 1
+        }
+        if pc == tokens.len() && pos == input.len() {
+            record_solution(mut best, current, found, input, host, mut budget)?
+            found = true
+        }
+        let .Ok(branch) = (try retry.pop()) else { break }
+        pc = branch.pc
+        pos = branch.pos
+        extend = branch.extend
+        span_truncate(mut current, branch.size)
+    }
+    if found { .Ok(.Some(move best)) } else { .Ok(.None) }
+}
+
+// The standard scalar mapping covers simple case changes. Default Unicode
+// lowercasing also expands dotted I and uses the surrounding word for sigma.
+priv fn url_case_tag(c: std.text.Char) -> u32 {
+    let lo = 0u64
+    let hi = URL_CASE.len()
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2
+        if URL_CASE[mid] / 4 > c { hi = mid } else { lo = mid }
+    }
+    URL_CASE[lo] % 4
+}
+
+priv fn url_lower(input: str) -> str {
+    if !input.contains("Σ") { return input.replace("İ", "i\u{307}").lower() }
+    let out = ""
+    let cased = false
+    for (i, c) in input.char_indices() {
+        if c == 'Σ' && cased {
+            let followed = for next in input[i + 2..].chars() {
+                let tag = url_case_tag(next)
+                if tag != 2 { break tag == 1 }
+            } else { false }
+            out.push(if followed { "σ" } else { "ς" })
+        } else if c == 'İ' { out.push("i\u{307}") }
+        else { out.push_char(std.text.lower_char(c)) }
+        let tag = url_case_tag(c)
+        if tag != 2 { cased = tag == 1 }
+    }
+    out
+}
+
+priv fn segment_program(tokens: [RouteToken]) -> bool {
+    let empty = true
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        if t.op == .Slash { empty = true; continue }
+        if !empty || (t.op != .Text && t.op != .Capture && t.op != .Rest) { return false }
+        if t.op == .Rest && i + 1 < tokens.len() { return false }
+        empty = false
+    }
+    true
+}
+
+// No branching or pattern stack is needed when each segment matches a
+// complete literal, a variable or a terminal catch-all.
+priv fn match_url_segments(tokens: [RouteToken], input: str, mut budget: UrlBudget)
+    -> Result<Option<PathSpans>, MatcherError> {
+    let spans = PathSpans {}
+    let pos = 0u64
+    pay_url_work(mut budget, 1)?
+    for i in 0..tokens.len() {
+        let token = tokens[i]
+        if token.op == .Slash {
+            if pos == input.len() || input.byte(pos) != '/' { return .Ok(.None) }
+            pay_url_work(mut budget, 1)?
+            pos += 1
+        } else if token.op == .Text {
+            if !input[pos..].starts_with(token.text) { return .Ok(.None) }
+            pos += token.text.len()
+        } else {
+            let start = pos
+            let rest = token.op == .Rest
+            if rest { pos = input.len() }
+            else {
+                while pos < input.len() && input.byte(pos) != '/' {
+                    if input.byte(pos) == '.' { return .Ok(.None) }
+                    pos += 1
+                }
+                if pos == start { return .Ok(.None) }
+            }
+            span_push(mut spans, PathSpan { token: i, start, end: pos, rest })
+        }
+    }
+    // Crossing into a further segment visits the matched node even
+    // when no child is registered to consume the remaining path.
+    if pos < input.len() && input.byte(pos) != '/' { return .Ok(.None) }
+    pay_url_work(mut budget, 1)?
+    if pos != input.len() { return .Ok(.None) }
+    .Ok(.Some(move spans))
+}

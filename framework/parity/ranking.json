@@ -1,0 +1,5208 @@
+{
+  "joined": [
+    {
+      "a": "",
+      "b": "",
+      "source": "/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/"
+    },
+    {
+      "a": "",
+      "b": "/",
+      "source": "/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/"
+    },
+    {
+      "a": "",
+      "b": "list",
+      "source": "/list",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "list",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/list"
+    },
+    {
+      "a": "",
+      "b": "/list/",
+      "source": "/list/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "list/",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/list/"
+    },
+    {
+      "a": "",
+      "b": "(:lang/)docs",
+      "source": "/(:lang/)docs",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:lang/)docs",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "/en/docs"
+    },
+    {
+      "a": "",
+      "b": "(/:topic)",
+      "source": "/(/:topic)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(/:topic)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "/setup"
+    },
+    {
+      "a": "",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "/?mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": "mode=two&scope=one&scope=two"
+      },
+      "captures": [],
+      "href": "/?mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "/?k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": "k=b&k=c&k=a&enabled="
+      },
+      "captures": [],
+      "href": "/?k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "",
+      "b": "items/*path",
+      "source": "/items/*path",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "items/*path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "/items/a/b"
+    },
+    {
+      "a": "",
+      "b": "://new.test/x",
+      "source": "://new.test/x",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "x",
+        "search": ""
+      },
+      "captures": [],
+      "href": "https://new.test/x"
+    },
+    {
+      "a": "",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/p?name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "p",
+        "search": "name=a+b"
+      },
+      "captures": [],
+      "href": "http://other.test:8081/p?name=a+b"
+    },
+    {
+      "a": "/",
+      "b": "",
+      "source": "/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/"
+    },
+    {
+      "a": "/",
+      "b": "/",
+      "source": "/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/"
+    },
+    {
+      "a": "/",
+      "b": "list",
+      "source": "/list",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "list",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/list"
+    },
+    {
+      "a": "/",
+      "b": "/list/",
+      "source": "/list/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "list/",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/list/"
+    },
+    {
+      "a": "/",
+      "b": "(:lang/)docs",
+      "source": "/(:lang/)docs",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:lang/)docs",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "/en/docs"
+    },
+    {
+      "a": "/",
+      "b": "(/:topic)",
+      "source": "/(/:topic)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(/:topic)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "/setup"
+    },
+    {
+      "a": "/",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "/?mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": "mode=two&scope=one&scope=two"
+      },
+      "captures": [],
+      "href": "/?mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "/",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "/?k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": "k=b&k=c&k=a&enabled="
+      },
+      "captures": [],
+      "href": "/?k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "/",
+      "b": "items/*path",
+      "source": "/items/*path",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "items/*path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "/items/a/b"
+    },
+    {
+      "a": "/",
+      "b": "://new.test/x",
+      "source": "://new.test/x",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "x",
+        "search": ""
+      },
+      "captures": [],
+      "href": "https://new.test/x"
+    },
+    {
+      "a": "/",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/p?name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "p",
+        "search": "name=a+b"
+      },
+      "captures": [],
+      "href": "http://other.test:8081/p?name=a+b"
+    },
+    {
+      "a": "org",
+      "b": "",
+      "source": "/org",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org"
+    },
+    {
+      "a": "org",
+      "b": "/",
+      "source": "/org",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org"
+    },
+    {
+      "a": "org",
+      "b": "list",
+      "source": "/org/list",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/list",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/list"
+    },
+    {
+      "a": "org",
+      "b": "/list/",
+      "source": "/org/list/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/list/",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/list/"
+    },
+    {
+      "a": "org",
+      "b": "(:lang/)docs",
+      "source": "/org/(:lang/)docs",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/(:lang/)docs",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "/org/en/docs"
+    },
+    {
+      "a": "org",
+      "b": "(/:topic)",
+      "source": "/org(/:topic)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:topic)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "/org/setup"
+    },
+    {
+      "a": "org",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "/org?mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org",
+        "search": "mode=two&scope=one&scope=two"
+      },
+      "captures": [],
+      "href": "/org?mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "org",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "/org?k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org",
+        "search": "k=b&k=c&k=a&enabled="
+      },
+      "captures": [],
+      "href": "/org?k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "org",
+      "b": "items/*path",
+      "source": "/org/items/*path",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/items/*path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "/org/items/a/b"
+    },
+    {
+      "a": "org",
+      "b": "://new.test/x",
+      "source": "://new.test/org/x",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "org/x",
+        "search": ""
+      },
+      "captures": [],
+      "href": "https://new.test/org/x"
+    },
+    {
+      "a": "org",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/org/p?name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "org/p",
+        "search": "name=a+b"
+      },
+      "captures": [],
+      "href": "http://other.test:8081/org/p?name=a+b"
+    },
+    {
+      "a": "org/",
+      "b": "",
+      "source": "/org/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/"
+    },
+    {
+      "a": "org/",
+      "b": "/",
+      "source": "/org/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/"
+    },
+    {
+      "a": "org/",
+      "b": "list",
+      "source": "/org/list",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/list",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/list"
+    },
+    {
+      "a": "org/",
+      "b": "/list/",
+      "source": "/org/list/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/list/",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/list/"
+    },
+    {
+      "a": "org/",
+      "b": "(:lang/)docs",
+      "source": "/org/(:lang/)docs",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/(:lang/)docs",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "/org/en/docs"
+    },
+    {
+      "a": "org/",
+      "b": "(/:topic)",
+      "source": "/org(/:topic)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:topic)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "/org/setup"
+    },
+    {
+      "a": "org/",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "/org/?mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/",
+        "search": "mode=two&scope=one&scope=two"
+      },
+      "captures": [],
+      "href": "/org/?mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "org/",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "/org/?k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/",
+        "search": "k=b&k=c&k=a&enabled="
+      },
+      "captures": [],
+      "href": "/org/?k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "org/",
+      "b": "items/*path",
+      "source": "/org/items/*path",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/items/*path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "/org/items/a/b"
+    },
+    {
+      "a": "org/",
+      "b": "://new.test/x",
+      "source": "://new.test/org/x",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "org/x",
+        "search": ""
+      },
+      "captures": [],
+      "href": "https://new.test/org/x"
+    },
+    {
+      "a": "org/",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/org/p?name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "org/p",
+        "search": "name=a+b"
+      },
+      "captures": [],
+      "href": "http://other.test:8081/org/p?name=a+b"
+    },
+    {
+      "a": "org/:id",
+      "b": "",
+      "source": "/org/:id",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ],
+      "href": "/org/book"
+    },
+    {
+      "a": "org/:id",
+      "b": "/",
+      "source": "/org/:id",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ],
+      "href": "/org/book"
+    },
+    {
+      "a": "org/:id",
+      "b": "list",
+      "source": "/org/:id/list",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id/list",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ],
+      "href": "/org/book/list"
+    },
+    {
+      "a": "org/:id",
+      "b": "/list/",
+      "source": "/org/:id/list/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id/list/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ],
+      "href": "/org/book/list/"
+    },
+    {
+      "a": "org/:id",
+      "b": "(:lang/)docs",
+      "source": "/org/:id/(:lang/)docs",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id/(:lang/)docs",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/en/docs"
+    },
+    {
+      "a": "org/:id",
+      "b": "(/:topic)",
+      "source": "/org/:id(/:topic)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id(/:topic)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/setup"
+    },
+    {
+      "a": "org/:id",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "/org/:id?mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id",
+        "search": "mode=two&scope=one&scope=two"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ],
+      "href": "/org/book?mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "org/:id",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "/org/:id?k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id",
+        "search": "k=b&k=c&k=a&enabled="
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ],
+      "href": "/org/book?k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "org/:id",
+      "b": "items/*path",
+      "source": "/org/:id/items/*path",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/:id/items/*path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "/org/book/items/a/b"
+    },
+    {
+      "a": "org/:id",
+      "b": "://new.test/x",
+      "source": "://new.test/org/:id/x",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "org/:id/x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ],
+      "href": "https://new.test/org/book/x"
+    },
+    {
+      "a": "org/:id",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/org/:id/p?name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "org/:id/p",
+        "search": "name=a+b"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ],
+      "href": "http://other.test:8081/org/book/p?name=a+b"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "",
+      "source": "/api(/v:version)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        }
+      ],
+      "href": "/api/v3"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "/",
+      "source": "/api(/v:version)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        }
+      ],
+      "href": "/api/v3"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "list",
+      "source": "/api(/v:version)/list",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)/list",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        }
+      ],
+      "href": "/api/v3/list"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "/list/",
+      "source": "/api(/v:version)/list/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)/list/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        }
+      ],
+      "href": "/api/v3/list/"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "(:lang/)docs",
+      "source": "/api(/v:version)/(:lang/)docs",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)/(:lang/)docs",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "/api/v3/en/docs"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "(/:topic)",
+      "source": "/api(/v:version)(/:topic)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)(/:topic)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "/api/v3/setup"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "/api(/v:version)?mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)",
+        "search": "mode=two&scope=one&scope=two"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        }
+      ],
+      "href": "/api/v3?mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "/api(/v:version)?k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)",
+        "search": "k=b&k=c&k=a&enabled="
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        }
+      ],
+      "href": "/api/v3?k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "items/*path",
+      "source": "/api(/v:version)/items/*path",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "api(/v:version)/items/*path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "/api/v3/items/a/b"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "://new.test/x",
+      "source": "://new.test/api(/v:version)/x",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "api(/v:version)/x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        }
+      ],
+      "href": "https://new.test/api/v3/x"
+    },
+    {
+      "a": "api(/v:version)",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/api(/v:version)/p?name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "api(/v:version)/p",
+        "search": "name=a+b"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "version",
+          "optional": true
+        }
+      ],
+      "href": "http://other.test:8081/api/v3/p?name=a+b"
+    },
+    {
+      "a": "(org/)",
+      "b": "",
+      "source": "/(org/)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org/)",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/"
+    },
+    {
+      "a": "(org/)",
+      "b": "/",
+      "source": "/(org/)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org/)",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/"
+    },
+    {
+      "a": "(org/)",
+      "b": "list",
+      "source": "/(org)/list",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org)/list",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/list"
+    },
+    {
+      "a": "(org/)",
+      "b": "/list/",
+      "source": "/(org)/list/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org)/list/",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/list/"
+    },
+    {
+      "a": "(org/)",
+      "b": "(:lang/)docs",
+      "source": "/(org)/(:lang/)docs",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org)/(:lang/)docs",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "/org/en/docs"
+    },
+    {
+      "a": "(org/)",
+      "b": "(/:topic)",
+      "source": "/(org)(/:topic)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org)(/:topic)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "/org/setup"
+    },
+    {
+      "a": "(org/)",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "/(org/)?mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org/)",
+        "search": "mode=two&scope=one&scope=two"
+      },
+      "captures": [],
+      "href": "/org/?mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "(org/)",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "/(org/)?k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org/)",
+        "search": "k=b&k=c&k=a&enabled="
+      },
+      "captures": [],
+      "href": "/org/?k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "(org/)",
+      "b": "items/*path",
+      "source": "/(org)/items/*path",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(org)/items/*path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "/org/items/a/b"
+    },
+    {
+      "a": "(org/)",
+      "b": "://new.test/x",
+      "source": "://new.test/(org)/x",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "(org)/x",
+        "search": ""
+      },
+      "captures": [],
+      "href": "https://new.test/org/x"
+    },
+    {
+      "a": "(org/)",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/(org)/p?name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "(org)/p",
+        "search": "name=a+b"
+      },
+      "captures": [],
+      "href": "http://other.test:8081/org/p?name=a+b"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "",
+      "source": "/org(/:id/)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id/)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "/",
+      "source": "/org(/:id/)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id/)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "list",
+      "source": "/org(/:id)/list",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id)/list",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/list"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "/list/",
+      "source": "/org(/:id)/list/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id)/list/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/list/"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "(:lang/)docs",
+      "source": "/org(/:id)/(:lang/)docs",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id)/(:lang/)docs",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/en/docs"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "(/:topic)",
+      "source": "/org(/:id)(/:topic)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id)(/:topic)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/setup"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "/org(/:id/)?mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id/)",
+        "search": "mode=two&scope=one&scope=two"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/?mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "/org(/:id/)?k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id/)",
+        "search": "k=b&k=c&k=a&enabled="
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ],
+      "href": "/org/book/?k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "items/*path",
+      "source": "/org(/:id)/items/*path",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org(/:id)/items/*path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "/org/book/items/a/b"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "://new.test/x",
+      "source": "://new.test/org(/:id)/x",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "org(/:id)/x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ],
+      "href": "https://new.test/org/book/x"
+    },
+    {
+      "a": "org(/:id/)",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/org(/:id)/p?name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "org(/:id)/p",
+        "search": "name=a+b"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ],
+      "href": "http://other.test:8081/org/book/p?name=a+b"
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "",
+      "source": "https://:team.example.org:8080/root?scope=one&mode=",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root",
+        "search": "scope=one&mode="
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        }
+      ],
+      "href": "https://west.example.org:8080/root?scope=one&mode="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "/",
+      "source": "https://:team.example.org:8080/root?scope=one&mode=",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root",
+        "search": "scope=one&mode="
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        }
+      ],
+      "href": "https://west.example.org:8080/root?scope=one&mode="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "list",
+      "source": "https://:team.example.org:8080/root/list?scope=one&mode=",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root/list",
+        "search": "scope=one&mode="
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        }
+      ],
+      "href": "https://west.example.org:8080/root/list?scope=one&mode="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "/list/",
+      "source": "https://:team.example.org:8080/root/list/?scope=one&mode=",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root/list/",
+        "search": "scope=one&mode="
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        }
+      ],
+      "href": "https://west.example.org:8080/root/list/?scope=one&mode="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "(:lang/)docs",
+      "source": "https://:team.example.org:8080/root/(:lang/)docs?scope=one&mode=",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root/(:lang/)docs",
+        "search": "scope=one&mode="
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "https://west.example.org:8080/root/en/docs?scope=one&mode="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "(/:topic)",
+      "source": "https://:team.example.org:8080/root(/:topic)?scope=one&mode=",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root(/:topic)",
+        "search": "scope=one&mode="
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "https://west.example.org:8080/root/setup?scope=one&mode="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "https://:team.example.org:8080/root?scope=one&scope=two&mode=two",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root",
+        "search": "scope=one&scope=two&mode=two"
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        }
+      ],
+      "href": "https://west.example.org:8080/root?scope=one&scope=two&mode=two"
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "https://:team.example.org:8080/root?scope=one&mode=&k=b&k=c&k=a&enabled=",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root",
+        "search": "scope=one&mode=&k=b&k=c&k=a&enabled="
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        }
+      ],
+      "href": "https://west.example.org:8080/root?scope=one&mode=&k=b&k=c&k=a&enabled="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "items/*path",
+      "source": "https://:team.example.org:8080/root/items/*path?scope=one&mode=",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":team.example.org",
+        "port": "8080",
+        "pathname": "root/items/*path",
+        "search": "scope=one&mode="
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "team",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "https://west.example.org:8080/root/items/a/b?scope=one&mode="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "://new.test/x",
+      "source": "https://new.test:8080/root/x?scope=one&mode=",
+      "parts": {
+        "protocol": "https",
+        "hostname": "new.test",
+        "port": "8080",
+        "pathname": "root/x",
+        "search": "scope=one&mode="
+      },
+      "captures": [],
+      "href": "https://new.test:8080/root/x?scope=one&mode="
+    },
+    {
+      "a": "https://:team.example.org:8080/root?scope=one&mode",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/root/p?scope=one&mode=&name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "root/p",
+        "search": "scope=one&mode=&name=a+b"
+      },
+      "captures": [],
+      "href": "http://other.test:8081/root/p?scope=one&mode=&name=a+b"
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "",
+      "source": "://site.test/a?enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a",
+        "search": "enabled="
+      },
+      "captures": [],
+      "href": "https://site.test/a?enabled="
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "/",
+      "source": "://site.test/a?enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a",
+        "search": "enabled="
+      },
+      "captures": [],
+      "href": "https://site.test/a?enabled="
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "list",
+      "source": "://site.test/a/list?enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a/list",
+        "search": "enabled="
+      },
+      "captures": [],
+      "href": "https://site.test/a/list?enabled="
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "/list/",
+      "source": "://site.test/a/list/?enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a/list/",
+        "search": "enabled="
+      },
+      "captures": [],
+      "href": "https://site.test/a/list/?enabled="
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "(:lang/)docs",
+      "source": "://site.test/a/(:lang/)docs?enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a/(:lang/)docs",
+        "search": "enabled="
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "https://site.test/a/en/docs?enabled="
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "(/:topic)",
+      "source": "://site.test/a(/:topic)?enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a(/:topic)",
+        "search": "enabled="
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "https://site.test/a/setup?enabled="
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "://site.test/a?enabled=&mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a",
+        "search": "enabled=&mode=two&scope=one&scope=two"
+      },
+      "captures": [],
+      "href": "https://site.test/a?enabled=&mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "://site.test/a?enabled=&k=b&k=c&k=a",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a",
+        "search": "enabled=&k=b&k=c&k=a"
+      },
+      "captures": [],
+      "href": "https://site.test/a?enabled=&k=b&k=c&k=a"
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "items/*path",
+      "source": "://site.test/a/items/*path?enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "a/items/*path",
+        "search": "enabled="
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "https://site.test/a/items/a/b?enabled="
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "://new.test/x",
+      "source": "://new.test/a/x?enabled=",
+      "parts": {
+        "protocol": "",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "a/x",
+        "search": "enabled="
+      },
+      "captures": [],
+      "href": "https://new.test/a/x?enabled="
+    },
+    {
+      "a": "://site.test/a?enabled",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/a/p?enabled=&name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "a/p",
+        "search": "enabled=&name=a+b"
+      },
+      "captures": [],
+      "href": "http://other.test:8081/a/p?enabled=&name=a+b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "",
+      "source": "http(s)://site.test/?k=a&k=b",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "",
+        "search": "k=a&k=b"
+      },
+      "captures": [],
+      "href": "https://site.test/?k=a&k=b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "/",
+      "source": "http(s)://site.test/?k=a&k=b",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "",
+        "search": "k=a&k=b"
+      },
+      "captures": [],
+      "href": "https://site.test/?k=a&k=b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "list",
+      "source": "http(s)://site.test/list?k=a&k=b",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "list",
+        "search": "k=a&k=b"
+      },
+      "captures": [],
+      "href": "https://site.test/list?k=a&k=b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "/list/",
+      "source": "http(s)://site.test/list/?k=a&k=b",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "list/",
+        "search": "k=a&k=b"
+      },
+      "captures": [],
+      "href": "https://site.test/list/?k=a&k=b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "(:lang/)docs",
+      "source": "http(s)://site.test/(:lang/)docs?k=a&k=b",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "(:lang/)docs",
+        "search": "k=a&k=b"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "lang",
+          "optional": true
+        }
+      ],
+      "href": "https://site.test/en/docs?k=a&k=b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "(/:topic)",
+      "source": "http(s)://site.test/(/:topic)?k=a&k=b",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "(/:topic)",
+        "search": "k=a&k=b"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "topic",
+          "optional": true
+        }
+      ],
+      "href": "https://site.test/setup?k=a&k=b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "?mode=two&scope=one&scope=two",
+      "source": "http(s)://site.test/?k=a&k=b&mode=two&scope=one&scope=two",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "",
+        "search": "k=a&k=b&mode=two&scope=one&scope=two"
+      },
+      "captures": [],
+      "href": "https://site.test/?k=a&k=b&mode=two&scope=one&scope=two"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "?k=b&k=c&enabled&k=a",
+      "source": "http(s)://site.test/?k=a&k=b&k=c&enabled=",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "",
+        "search": "k=a&k=b&k=c&enabled="
+      },
+      "captures": [],
+      "href": "https://site.test/?k=a&k=b&k=c&enabled="
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "items/*path",
+      "source": "http(s)://site.test/items/*path?k=a&k=b",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "",
+        "pathname": "items/*path",
+        "search": "k=a&k=b"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ],
+      "href": "https://site.test/items/a/b?k=a&k=b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "://new.test/x",
+      "source": "http(s)://new.test/x?k=a&k=b",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "new.test",
+        "port": "",
+        "pathname": "x",
+        "search": "k=a&k=b"
+      },
+      "captures": [],
+      "href": "https://new.test/x?k=a&k=b"
+    },
+    {
+      "a": "http(s)://site.test/?k=a&k=b",
+      "b": "http://other.test:8081/p?name=a+b",
+      "source": "http://other.test:8081/p?k=a&k=b&name=a+b",
+      "parts": {
+        "protocol": "http",
+        "hostname": "other.test",
+        "port": "8081",
+        "pathname": "p",
+        "search": "k=a&k=b&name=a+b"
+      },
+      "captures": [],
+      "href": "http://other.test:8081/p?k=a&k=b&name=a+b"
+    },
+    {
+      "a": "a",
+      "b": "b\\:c",
+      "source": "/a/b\\:c",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "a/b\\:c",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/a/b:c"
+    },
+    {
+      "a": "a",
+      "b": "v\\(beta\\)",
+      "source": "/a/v\\(beta\\)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "a/v\\(beta\\)",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/a/v(beta)"
+    },
+    {
+      "a": "org",
+      "b": "literal\\*star",
+      "source": "/org/literal\\*star",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "org/literal\\*star",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/org/literal*star"
+    },
+    {
+      "a": "docs/",
+      "b": "foo\\.html",
+      "source": "/docs/foo.html",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "docs/foo.html",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/docs/foo.html"
+    },
+    {
+      "a": "abc",
+      "b": "file?key=one&key&key=one",
+      "source": "/abc/file?key=one",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "abc/file",
+        "search": "key=one"
+      },
+      "captures": [],
+      "href": "/abc/file?key=one"
+    },
+    {
+      "a": "a?flag=",
+      "b": "b?flag=on",
+      "source": "/a/b?flag=on",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "a/b",
+        "search": "flag=on"
+      },
+      "captures": [],
+      "href": "/a/b?flag=on"
+    },
+    {
+      "a": "/root",
+      "b": "//child",
+      "source": "/root/child",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "root/child",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/root/child"
+    },
+    {
+      "a": "/root/",
+      "b": "(a/)(/b)",
+      "source": "/root/(a/)(/b)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "root/(a/)(/b)",
+        "search": ""
+      },
+      "captures": [],
+      "href": "/root/a//b"
+    },
+    {
+      "a": "/v:major(.:minor)",
+      "b": "notes",
+      "source": "/v:major(.:minor)/notes",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "v:major(.:minor)/notes",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "major",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "minor",
+          "optional": true
+        }
+      ],
+      "href": "/v1.2/notes"
+    },
+    {
+      "a": "https://:team.example.org:8080",
+      "b": "http(s)://site.test/foo",
+      "source": "http(s)://site.test:8080/foo",
+      "parts": {
+        "protocol": "http(s)",
+        "hostname": "site.test",
+        "port": "8080",
+        "pathname": "foo",
+        "search": ""
+      },
+      "captures": [],
+      "href": "https://site.test:8080/foo"
+    }
+  ],
+  "ranked": [
+    {
+      "url": "https://example.com/users/new?x=y&k=1",
+      "patterns": [
+        "users/:name",
+        "users/new",
+        "*rest",
+        "users/n:tail",
+        "users/new?x",
+        "users/new?x=y",
+        "users/new?x=z",
+        "users/new?x=y&k",
+        "users/:id",
+        "users(*x)",
+        "users/*name",
+        "users/new?x&k",
+        "users/new?k=1&x=y",
+        "users/new?x=y&x=y",
+        "users/new"
+      ],
+      "ignoreCase": false,
+      "outcomes": [
+        {
+          "index": 12,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 7,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 5,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 13,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 11,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 4,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 1,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 14,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 3,
+          "params": {
+            "tail": "ew"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "tail",
+                "value": "ew",
+                "begin": 7,
+                "end": 9
+              }
+            ]
+          }
+        },
+        {
+          "index": 0,
+          "params": {
+            "name": "new"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "name",
+                "value": "new",
+                "begin": 6,
+                "end": 9
+              }
+            ]
+          }
+        },
+        {
+          "index": 8,
+          "params": {
+            "id": "new"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "new",
+                "begin": 6,
+                "end": 9
+              }
+            ]
+          }
+        },
+        {
+          "index": 10,
+          "params": {
+            "name": "new"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "name",
+                "value": "new",
+                "begin": 6,
+                "end": 9
+              }
+            ]
+          }
+        },
+        {
+          "index": 9,
+          "params": {
+            "x": "/new"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "x",
+                "value": "/new",
+                "begin": 5,
+                "end": 9
+              }
+            ]
+          }
+        },
+        {
+          "index": 2,
+          "params": {
+            "rest": "users/new"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "rest",
+                "value": "users/new",
+                "begin": 0,
+                "end": 9
+              }
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        [
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0
+        ]
+      ]
+    },
+    {
+      "url": "https://shop.example.org/a",
+      "patterns": [
+        "*",
+        "a",
+        "://shop.example.org/a",
+        "http(s)://shop.example.org/a",
+        "https://shop.example.org/a",
+        "https://shop.example.org:443/a",
+        "https://*.org/a",
+        "https://:name.example.org/a",
+        "https://shop.:domain.org/a",
+        "https://shop.example.:tld/a",
+        "https://*left.example.org/a",
+        "https://:a.:b.:c/a",
+        "https://shop.example.org/*",
+        "https://shop.example.org/:x",
+        "http://shop.example.org/a",
+        "://sh:op.example.org/a",
+        "://:a.example.org/a"
+      ],
+      "ignoreCase": false,
+      "outcomes": [
+        {
+          "index": 5,
+          "params": {},
+          "meta": {
+            "hostname": [],
+            "pathname": []
+          }
+        },
+        {
+          "index": 4,
+          "params": {},
+          "meta": {
+            "hostname": [],
+            "pathname": []
+          }
+        },
+        {
+          "index": 13,
+          "params": {
+            "x": "a"
+          },
+          "meta": {
+            "hostname": [],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "x",
+                "value": "a",
+                "begin": 0,
+                "end": 1
+              }
+            ]
+          }
+        },
+        {
+          "index": 12,
+          "params": {},
+          "meta": {
+            "hostname": [],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "a",
+                "begin": 0,
+                "end": 1
+              }
+            ]
+          }
+        },
+        {
+          "index": 7,
+          "params": {
+            "name": "shop"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": ":",
+                "name": "name",
+                "value": "shop",
+                "begin": 0,
+                "end": 4
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 10,
+          "params": {
+            "left": "shop"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "left",
+                "value": "shop",
+                "begin": 0,
+                "end": 4
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 8,
+          "params": {
+            "domain": "example"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": ":",
+                "name": "domain",
+                "value": "example",
+                "begin": 5,
+                "end": 12
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 6,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "shop.example",
+                "begin": 0,
+                "end": 12
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 9,
+          "params": {
+            "tld": "org"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": ":",
+                "name": "tld",
+                "value": "org",
+                "begin": 13,
+                "end": 16
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 11,
+          "params": {
+            "a": "shop",
+            "b": "example",
+            "c": "org"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": ":",
+                "name": "a",
+                "value": "shop",
+                "begin": 0,
+                "end": 4
+              },
+              {
+                "type": ":",
+                "name": "b",
+                "value": "example",
+                "begin": 5,
+                "end": 12
+              },
+              {
+                "type": ":",
+                "name": "c",
+                "value": "org",
+                "begin": 13,
+                "end": 16
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 2,
+          "params": {},
+          "meta": {
+            "hostname": [],
+            "pathname": []
+          }
+        },
+        {
+          "index": 3,
+          "params": {},
+          "meta": {
+            "hostname": [],
+            "pathname": []
+          }
+        },
+        {
+          "index": 15,
+          "params": {
+            "op": "op"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": ":",
+                "name": "op",
+                "value": "op",
+                "begin": 2,
+                "end": 4
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 16,
+          "params": {
+            "a": "shop"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": ":",
+                "name": "a",
+                "value": "shop",
+                "begin": 0,
+                "end": 4
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 1,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "shop.example.org",
+                "begin": 0,
+                "end": 16
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 0,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "shop.example.org",
+                "begin": 0,
+                "end": 16
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "a",
+                "begin": 0,
+                "end": 1
+              }
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        [
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          0,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0
+        ]
+      ]
+    },
+    {
+      "url": "http://api.site.test:8181/org/a%20b/v3.json",
+      "patterns": [
+        "org/:id/v:version.:ext",
+        "org/*path",
+        "org/:id/*path",
+        "org/*path.:ext",
+        "org/:id/v3.json",
+        "org/a%20b/v3.json",
+        "http://api.site.test/org/*rest",
+        "http://api.site.test:8181/org/:id/v3.json",
+        "://api.site.test:8181/org/*rest"
+      ],
+      "ignoreCase": false,
+      "outcomes": [
+        {
+          "index": 7,
+          "params": {
+            "id": "a b"
+          },
+          "meta": {
+            "hostname": [],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "a b",
+                "begin": 4,
+                "end": 9
+              }
+            ]
+          }
+        },
+        {
+          "index": 8,
+          "params": {
+            "rest": "a b/v3.json"
+          },
+          "meta": {
+            "hostname": [],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "rest",
+                "value": "a b/v3.json",
+                "begin": 4,
+                "end": 17
+              }
+            ]
+          }
+        },
+        {
+          "index": 5,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "api.site.test",
+                "begin": 0,
+                "end": 13
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 4,
+          "params": {
+            "id": "a b"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "api.site.test",
+                "begin": 0,
+                "end": 13
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "a b",
+                "begin": 4,
+                "end": 9
+              }
+            ]
+          }
+        },
+        {
+          "index": 0,
+          "params": {
+            "id": "a b",
+            "version": "3",
+            "ext": "json"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "api.site.test",
+                "begin": 0,
+                "end": 13
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "a b",
+                "begin": 4,
+                "end": 9
+              },
+              {
+                "type": ":",
+                "name": "version",
+                "value": "3",
+                "begin": 11,
+                "end": 12
+              },
+              {
+                "type": ":",
+                "name": "ext",
+                "value": "json",
+                "begin": 13,
+                "end": 17
+              }
+            ]
+          }
+        },
+        {
+          "index": 2,
+          "params": {
+            "id": "a b",
+            "path": "v3.json"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "api.site.test",
+                "begin": 0,
+                "end": 13
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "a b",
+                "begin": 4,
+                "end": 9
+              },
+              {
+                "type": "*",
+                "name": "path",
+                "value": "v3.json",
+                "begin": 10,
+                "end": 17
+              }
+            ]
+          }
+        },
+        {
+          "index": 3,
+          "params": {
+            "path": "a b/v3",
+            "ext": "json"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "api.site.test",
+                "begin": 0,
+                "end": 13
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "path",
+                "value": "a b/v3",
+                "begin": 4,
+                "end": 12
+              },
+              {
+                "type": ":",
+                "name": "ext",
+                "value": "json",
+                "begin": 13,
+                "end": 17
+              }
+            ]
+          }
+        },
+        {
+          "index": 1,
+          "params": {
+            "path": "a b/v3.json"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "api.site.test",
+                "begin": 0,
+                "end": 13
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "path",
+                "value": "a b/v3.json",
+                "begin": 4,
+                "end": 17
+              }
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        [
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0
+        ]
+      ]
+    },
+    {
+      "url": "https://xn--bcher-kva.example.org/p/5",
+      "patterns": [
+        "p/:id",
+        "://:shop.example.org/p/:id",
+        "://*.example.org/p/:id",
+        "://*host/p/5",
+        "https://:shop.example.org/p/:id"
+      ],
+      "ignoreCase": false,
+      "outcomes": [
+        {
+          "index": 4,
+          "params": {
+            "shop": "bücher",
+            "id": "5"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": ":",
+                "name": "shop",
+                "value": "bücher",
+                "begin": 0,
+                "end": 6
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "5",
+                "begin": 2,
+                "end": 3
+              }
+            ]
+          }
+        },
+        {
+          "index": 1,
+          "params": {
+            "shop": "bücher",
+            "id": "5"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": ":",
+                "name": "shop",
+                "value": "bücher",
+                "begin": 0,
+                "end": 6
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "5",
+                "begin": 2,
+                "end": 3
+              }
+            ]
+          }
+        },
+        {
+          "index": 2,
+          "params": {
+            "id": "5"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "bücher",
+                "begin": 0,
+                "end": 6
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "5",
+                "begin": 2,
+                "end": 3
+              }
+            ]
+          }
+        },
+        {
+          "index": 3,
+          "params": {
+            "host": "bücher.example.org"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "host",
+                "value": "bücher.example.org",
+                "begin": 0,
+                "end": 18
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 0,
+          "params": {
+            "id": "5"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "bücher.example.org",
+                "begin": 0,
+                "end": 18
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "5",
+                "begin": 2,
+                "end": 3
+              }
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        [
+          0,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          0,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          0
+        ]
+      ]
+    },
+    {
+      "url": "https://example.com/posts/",
+      "patterns": [
+        "posts/",
+        "posts/*",
+        "posts/*path",
+        "posts(/)",
+        "*path"
+      ],
+      "ignoreCase": false,
+      "outcomes": [
+        {
+          "index": 0,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 3,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 1,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "",
+                "begin": 6,
+                "end": 6
+              }
+            ]
+          }
+        },
+        {
+          "index": 2,
+          "params": {
+            "path": ""
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "path",
+                "value": "",
+                "begin": 6,
+                "end": 6
+              }
+            ]
+          }
+        },
+        {
+          "index": 4,
+          "params": {
+            "path": "posts/"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "path",
+                "value": "posts/",
+                "begin": 0,
+                "end": 6
+              }
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        [
+          0,
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          0,
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          0,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          0,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          0
+        ]
+      ]
+    },
+    {
+      "url": "https://example.com/api/v2/users/a",
+      "patterns": [
+        "api(/v:version)/users/:id",
+        "api/v2/users/*",
+        "api/v2/users/:id",
+        "api/v:version/users/a",
+        "api/v2/users/a",
+        "api/*rest",
+        "*root/users/:id"
+      ],
+      "ignoreCase": false,
+      "outcomes": [
+        {
+          "index": 4,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 2,
+          "params": {
+            "id": "a"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "a",
+                "begin": 13,
+                "end": 14
+              }
+            ]
+          }
+        },
+        {
+          "index": 1,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "a",
+                "begin": 13,
+                "end": 14
+              }
+            ]
+          }
+        },
+        {
+          "index": 3,
+          "params": {
+            "version": "2"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "version",
+                "value": "2",
+                "begin": 5,
+                "end": 6
+              }
+            ]
+          }
+        },
+        {
+          "index": 0,
+          "params": {
+            "version": "2",
+            "id": "a"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "version",
+                "value": "2",
+                "begin": 5,
+                "end": 6
+              },
+              {
+                "type": ":",
+                "name": "id",
+                "value": "a",
+                "begin": 13,
+                "end": 14
+              }
+            ]
+          }
+        },
+        {
+          "index": 5,
+          "params": {
+            "rest": "v2/users/a"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "rest",
+                "value": "v2/users/a",
+                "begin": 4,
+                "end": 14
+              }
+            ]
+          }
+        },
+        {
+          "index": 6,
+          "params": {
+            "root": "api/v2",
+            "id": "a"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "root",
+                "value": "api/v2",
+                "begin": 0,
+                "end": 6
+              },
+              {
+                "type": ":",
+                "name": "id",
+                "value": "a",
+                "begin": 13,
+                "end": 14
+              }
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        [
+          0,
+          1,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          -1,
+          0
+        ]
+      ]
+    },
+    {
+      "url": "https://example.com/FOO/Bar",
+      "patterns": [
+        "foo/:id",
+        "FOO/Bar",
+        "foo/bar",
+        "*x",
+        "foo/:id?q"
+      ],
+      "ignoreCase": true,
+      "outcomes": [
+        {
+          "index": 1,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 2,
+          "params": {},
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": []
+          }
+        },
+        {
+          "index": 0,
+          "params": {
+            "id": "bar"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": ":",
+                "name": "id",
+                "value": "bar",
+                "begin": 4,
+                "end": 7
+              }
+            ]
+          }
+        },
+        {
+          "index": 3,
+          "params": {
+            "x": "foo/bar"
+          },
+          "meta": {
+            "hostname": [
+              {
+                "type": "*",
+                "name": "*",
+                "value": "example.com",
+                "begin": 0,
+                "end": 11
+              }
+            ],
+            "pathname": [
+              {
+                "type": "*",
+                "name": "x",
+                "value": "foo/bar",
+                "begin": 0,
+                "end": 7
+              }
+            ]
+          }
+        }
+      ],
+      "comparisons": [
+        [
+          0,
+          0,
+          1,
+          1
+        ],
+        [
+          0,
+          0,
+          1,
+          1
+        ],
+        [
+          -1,
+          -1,
+          0,
+          1
+        ],
+        [
+          -1,
+          -1,
+          -1,
+          0
+        ]
+      ]
+    },
+    {
+      "url": "https://example.com/not-found",
+      "patterns": [
+        "other",
+        "x/:id"
+      ],
+      "ignoreCase": false,
+      "outcomes": [],
+      "comparisons": []
+    }
+  ],
+  "invalid": [
+    "a/:x-:y",
+    "a/:x:y",
+    "a/:id(-tail)",
+    "a/:1",
+    "a/*x*y",
+    "a(/:x)(/:y)",
+    "a(.:x)(.:y)",
+    "a()",
+    "a(",
+    "a)",
+    "a/:",
+    "ftp://a/x"
+  ],
+  "routes": [
+    [
+      "GET",
+      "/items/:id"
+    ],
+    [
+      "GET",
+      "/items/new"
+    ],
+    [
+      "POST",
+      "/items/new"
+    ],
+    [
+      "HEAD",
+      "/items/:id"
+    ],
+    [
+      "PUT",
+      "/items/:id"
+    ],
+    [
+      "DELETE",
+      "/items/:id"
+    ],
+    [
+      "GET",
+      "/items/:id?preview"
+    ],
+    [
+      "GET",
+      "https://:team.example.com/dashboard(/:year)"
+    ],
+    [
+      "GET",
+      "/files/*path"
+    ],
+    [
+      "ANY",
+      "/echo"
+    ],
+    [
+      "GET",
+      "/fallback"
+    ],
+    [
+      "OPTIONS",
+      "/health"
+    ],
+    [
+      "GET",
+      "/items/new?lang=en"
+    ]
+  ],
+  "dispatch": [
+    {
+      "path": "/items/new",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "1",
+      "body": "1"
+    },
+    {
+      "path": "/items/new",
+      "method": "POST",
+      "status": 200,
+      "allow": null,
+      "winner": "2",
+      "body": "2"
+    },
+    {
+      "path": "/items/new",
+      "method": "PUT",
+      "status": 200,
+      "allow": null,
+      "winner": "4",
+      "body": "4"
+    },
+    {
+      "path": "/items/new",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "1",
+      "body": ""
+    },
+    {
+      "path": "/items/new",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "GET, HEAD, POST, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/items/new",
+      "method": "DELETE",
+      "status": 200,
+      "allow": null,
+      "winner": "5",
+      "body": "5"
+    },
+    {
+      "path": "/items/new",
+      "method": "OPTIONS",
+      "status": 405,
+      "allow": "GET, HEAD, POST, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: OPTIONS"
+    },
+    {
+      "path": "/items/new?lang=en",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "12",
+      "body": "12"
+    },
+    {
+      "path": "/items/new?lang=en",
+      "method": "POST",
+      "status": 200,
+      "allow": null,
+      "winner": "2",
+      "body": "2"
+    },
+    {
+      "path": "/items/new?lang=en",
+      "method": "PUT",
+      "status": 200,
+      "allow": null,
+      "winner": "4",
+      "body": "4"
+    },
+    {
+      "path": "/items/new?lang=en",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "12",
+      "body": ""
+    },
+    {
+      "path": "/items/new?lang=en",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "GET, HEAD, POST, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/items/new?lang=en",
+      "method": "DELETE",
+      "status": 200,
+      "allow": null,
+      "winner": "5",
+      "body": "5"
+    },
+    {
+      "path": "/items/new?lang=en",
+      "method": "OPTIONS",
+      "status": 405,
+      "allow": "GET, HEAD, POST, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: OPTIONS"
+    },
+    {
+      "path": "/items/99?preview=1",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "6",
+      "body": "6"
+    },
+    {
+      "path": "/items/99?preview=1",
+      "method": "POST",
+      "status": 405,
+      "allow": "GET, HEAD, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: POST"
+    },
+    {
+      "path": "/items/99?preview=1",
+      "method": "PUT",
+      "status": 200,
+      "allow": null,
+      "winner": "4",
+      "body": "4"
+    },
+    {
+      "path": "/items/99?preview=1",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "6",
+      "body": ""
+    },
+    {
+      "path": "/items/99?preview=1",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "GET, HEAD, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/items/99?preview=1",
+      "method": "DELETE",
+      "status": 200,
+      "allow": null,
+      "winner": "5",
+      "body": "5"
+    },
+    {
+      "path": "/items/99?preview=1",
+      "method": "OPTIONS",
+      "status": 405,
+      "allow": "GET, HEAD, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: OPTIONS"
+    },
+    {
+      "path": "/items/99",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "0",
+      "body": "0"
+    },
+    {
+      "path": "/items/99",
+      "method": "POST",
+      "status": 405,
+      "allow": "GET, HEAD, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: POST"
+    },
+    {
+      "path": "/items/99",
+      "method": "PUT",
+      "status": 200,
+      "allow": null,
+      "winner": "4",
+      "body": "4"
+    },
+    {
+      "path": "/items/99",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "3",
+      "body": "3"
+    },
+    {
+      "path": "/items/99",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "GET, HEAD, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/items/99",
+      "method": "DELETE",
+      "status": 200,
+      "allow": null,
+      "winner": "5",
+      "body": "5"
+    },
+    {
+      "path": "/items/99",
+      "method": "OPTIONS",
+      "status": 405,
+      "allow": "GET, HEAD, PUT, DELETE",
+      "winner": null,
+      "body": "Method Not Allowed: OPTIONS"
+    },
+    {
+      "path": "/dashboard/2026",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "7",
+      "body": "7"
+    },
+    {
+      "path": "/dashboard/2026",
+      "method": "POST",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: POST"
+    },
+    {
+      "path": "/dashboard/2026",
+      "method": "PUT",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: PUT"
+    },
+    {
+      "path": "/dashboard/2026",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "7",
+      "body": ""
+    },
+    {
+      "path": "/dashboard/2026",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/dashboard/2026",
+      "method": "DELETE",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: DELETE"
+    },
+    {
+      "path": "/dashboard/2026",
+      "method": "OPTIONS",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: OPTIONS"
+    },
+    {
+      "path": "/dashboard",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "7",
+      "body": "7"
+    },
+    {
+      "path": "/dashboard",
+      "method": "POST",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: POST"
+    },
+    {
+      "path": "/dashboard",
+      "method": "PUT",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: PUT"
+    },
+    {
+      "path": "/dashboard",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "7",
+      "body": ""
+    },
+    {
+      "path": "/dashboard",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/dashboard",
+      "method": "DELETE",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: DELETE"
+    },
+    {
+      "path": "/dashboard",
+      "method": "OPTIONS",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: OPTIONS"
+    },
+    {
+      "path": "/files/foo/bar",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "8",
+      "body": "8"
+    },
+    {
+      "path": "/files/foo/bar",
+      "method": "POST",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: POST"
+    },
+    {
+      "path": "/files/foo/bar",
+      "method": "PUT",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: PUT"
+    },
+    {
+      "path": "/files/foo/bar",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "8",
+      "body": ""
+    },
+    {
+      "path": "/files/foo/bar",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/files/foo/bar",
+      "method": "DELETE",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: DELETE"
+    },
+    {
+      "path": "/files/foo/bar",
+      "method": "OPTIONS",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: OPTIONS"
+    },
+    {
+      "path": "/fallback",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "10",
+      "body": "10"
+    },
+    {
+      "path": "/fallback",
+      "method": "POST",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: POST"
+    },
+    {
+      "path": "/fallback",
+      "method": "PUT",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: PUT"
+    },
+    {
+      "path": "/fallback",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "10",
+      "body": ""
+    },
+    {
+      "path": "/fallback",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/fallback",
+      "method": "DELETE",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: DELETE"
+    },
+    {
+      "path": "/fallback",
+      "method": "OPTIONS",
+      "status": 405,
+      "allow": "GET, HEAD",
+      "winner": null,
+      "body": "Method Not Allowed: OPTIONS"
+    },
+    {
+      "path": "/health",
+      "method": "GET",
+      "status": 405,
+      "allow": "OPTIONS",
+      "winner": null,
+      "body": "Method Not Allowed: GET"
+    },
+    {
+      "path": "/health",
+      "method": "POST",
+      "status": 405,
+      "allow": "OPTIONS",
+      "winner": null,
+      "body": "Method Not Allowed: POST"
+    },
+    {
+      "path": "/health",
+      "method": "PUT",
+      "status": 405,
+      "allow": "OPTIONS",
+      "winner": null,
+      "body": "Method Not Allowed: PUT"
+    },
+    {
+      "path": "/health",
+      "method": "HEAD",
+      "status": 405,
+      "allow": "OPTIONS",
+      "winner": null,
+      "body": "Method Not Allowed: HEAD"
+    },
+    {
+      "path": "/health",
+      "method": "PATCH",
+      "status": 405,
+      "allow": "OPTIONS",
+      "winner": null,
+      "body": "Method Not Allowed: PATCH"
+    },
+    {
+      "path": "/health",
+      "method": "DELETE",
+      "status": 405,
+      "allow": "OPTIONS",
+      "winner": null,
+      "body": "Method Not Allowed: DELETE"
+    },
+    {
+      "path": "/health",
+      "method": "OPTIONS",
+      "status": 200,
+      "allow": null,
+      "winner": "11",
+      "body": "11"
+    },
+    {
+      "path": "/nope",
+      "method": "GET",
+      "status": 404,
+      "allow": null,
+      "winner": null,
+      "body": "Not Found: /nope"
+    },
+    {
+      "path": "/nope",
+      "method": "POST",
+      "status": 404,
+      "allow": null,
+      "winner": null,
+      "body": "Not Found: /nope"
+    },
+    {
+      "path": "/nope",
+      "method": "PUT",
+      "status": 404,
+      "allow": null,
+      "winner": null,
+      "body": "Not Found: /nope"
+    },
+    {
+      "path": "/nope",
+      "method": "HEAD",
+      "status": 404,
+      "allow": null,
+      "winner": null,
+      "body": "Not Found: /nope"
+    },
+    {
+      "path": "/nope",
+      "method": "PATCH",
+      "status": 404,
+      "allow": null,
+      "winner": null,
+      "body": "Not Found: /nope"
+    },
+    {
+      "path": "/nope",
+      "method": "DELETE",
+      "status": 404,
+      "allow": null,
+      "winner": null,
+      "body": "Not Found: /nope"
+    },
+    {
+      "path": "/nope",
+      "method": "OPTIONS",
+      "status": 404,
+      "allow": null,
+      "winner": null,
+      "body": "Not Found: /nope"
+    },
+    {
+      "path": "/echo",
+      "method": "GET",
+      "status": 200,
+      "allow": null,
+      "winner": "9",
+      "body": "9"
+    },
+    {
+      "path": "/echo",
+      "method": "POST",
+      "status": 200,
+      "allow": null,
+      "winner": "9",
+      "body": "9"
+    },
+    {
+      "path": "/echo",
+      "method": "PUT",
+      "status": 200,
+      "allow": null,
+      "winner": "9",
+      "body": "9"
+    },
+    {
+      "path": "/echo",
+      "method": "HEAD",
+      "status": 200,
+      "allow": null,
+      "winner": "9",
+      "body": "9"
+    },
+    {
+      "path": "/echo",
+      "method": "PATCH",
+      "status": 200,
+      "allow": null,
+      "winner": "9",
+      "body": "9"
+    },
+    {
+      "path": "/echo",
+      "method": "DELETE",
+      "status": 200,
+      "allow": null,
+      "winner": "9",
+      "body": "9"
+    },
+    {
+      "path": "/echo",
+      "method": "OPTIONS",
+      "status": 200,
+      "allow": null,
+      "winner": "9",
+      "body": "9"
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+namespace plasma
+
+priv fn verify_coded(coding: Encoding, body: [u8], wire: [u8])
+    fails { std.compress.gzip.Error, std.compress.deflate.Error, brotli.Error } {
+    let decoded = match coding {
+        .Gzip => std.compress.gzip.decompress(wire, body.len())?,
+        .Deflate => std.compress.deflate.inflate_zlib(wire, std.compress.deflate.Options {})?,
+        .Brotli => brotli.decompress(wire, body.len())?,
+    }
+    assert decoded.view_of() == body
+}
+
+test "stream encoders keep one window and trailer over repeated writes and flushes" {
+    for encoding in [Encoding.Gzip, .Deflate, .Brotli] {
+        for flush in [Flush.Buffered, .Sync, .Full] {
+            let encoder = ContentEncoder.new(encoding, Compression { flush }).value()?
+            let output: Vec<u8> = []
+            let input: Vec<u8> = []
+            encoder.write([], mut output).value()?
+            assert output.is_empty()
+            for chunk in ["First", " frame ", "🪐", std.text.repeat("Plasma 10/12 ", 5000), "last"] {
+                let before = output.len()
+                encoder.write(chunk, mut output).value()?
+                input.push_bytes(chunk)
+                if flush != .Buffered { assert output.len() > before }
+            }
+            assert encoder.history.len() <= 32_768
+            encoder.finish(mut output).value()?
+            assert encoder.finish(mut output).is_err() && encoder.write("again", mut output).is_err()
+            assert output.len() < input.len() / 2
+            verify_coded(encoding, input, output)?
+        }
+    }
+}
+
+test "stream encoders support empty, stored and tiny blocks" {
+    for encoding in [Encoding.Gzip, .Deflate, .Brotli] {
+        for body in ["", "a", "ab", "aab", "aabc", "aabcabcabcabcabcabcabcabc", std.text.repeat("abc", 6000)] {
+            for level in [0u8, 4u8] {
+                let encoder = ContentEncoder.new(encoding, Compression {
+                    flush: .Sync, level, brotli_quality: level, window_bits: 9, brotli_window: 10,
+                }).value()?
+                let output: Vec<u8> = []
+                encoder.write(body, mut output).value()?
+                encoder.finish(mut output).value()?
+                verify_coded(encoding, body, output)?
+            }
+        }
+    }
+}
+
+test "a full coding queue retains exactly one input and retries the trailer" {
+    provide { std.sys.Clock.Fixed, Events.None } {
+        let jobs = std.sync.Channel.new<StreamJob>(1)
+        defer jobs.release()
+        let codes = std.sync.Channel.new<CodingWork>(1)
+        defer codes.release()
+        let pool = StreamTable {}
+        let meta = http.RequestMeta { request_id: 8 }
+        let state = StreamState { plan: .Bytes("body"), ended: true }
+        state.ready.push_back(std.bytes.of_str("hello"))
+        let _ = pool.streams.put(meta.request_id, move state)
+        let coding = StreamCoding { encoder: .Some(ContentEncoder.new(.Gzip).value()?) }
+        let out = std.bytes.Bytes.new()
+        for last in [false, true] {
+            let other = CodingWork { meta, input: [], encoder: ContentEncoder.new(.Deflate).value()?, last: true }
+            assert codes.try_send(move other) is .Ok(_)
+            for _ in 0..3 {
+                assert coded_step(mut coding, mut pool, meta, jobs, 1, codes, mut out) is .Wait
+                assert !coding.active && coding.last == last && coding.pending.is_some()
+            }
+            assert codes.try_recv() is .Ok(_)
+            for _ in 0..3 {
+                assert coded_step(mut coding, mut pool, meta, jobs, 1, codes, mut out) is .Wait
+                assert coding.active && coding.pending.is_none() && codes.len() == 1
+            }
+            let .Ok(work) = codes.try_recv() else { assert false; return }
+            coding = code_next(move work)
+            assert coding.last == last && !coding.failed
+        }
+        assert coded_step(mut coding, mut pool, meta, jobs, 1, codes, mut out) is .More
+        assert coded_step(mut coding, mut pool, meta, jobs, 1, codes, mut out) is .Done
+        assert jobs.len() == 0 && codes.len() == 0 && pool.streams.len() == 0
+        verify_coded(.Gzip, "hello", out.into_vec())?
+        let closing = StreamCoding { pending: .Some([]), encoder: .Some(ContentEncoder.new(.Deflate).value()?) }
+        let unused = std.bytes.Bytes.new()
+        codes.close()
+        assert coded_step(mut closing, mut pool, meta, jobs, 1, codes, mut unused) is .Abort
+    }
+}

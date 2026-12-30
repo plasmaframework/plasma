@@ -1,0 +1,159 @@
+/// Internal frames reuse the router. Resolution never starts a network
+/// request. The caller chooses how to dispatch a given absolute URL.
+namespace plasma
+
+pub struct FrameOptions {
+    pub name: Option<str> = .None,
+    pub current: Option<str> = .None,
+    pub top: Option<str> = .None,
+}
+
+pub fn Request.internal_frame(req: Request) -> bool { req.internal_frame }
+
+/// Bind a trusted document's existing nonce. Never derive it from HTTP input.
+pub fn Request.inherit_csp_nonce(mut req: Request, nonce: str) -> bool {
+    if nonce.is_empty() || nonce.len() > 256 { return false }
+    for c in nonce.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+             c == '+' || c == '=' || c == '/' || c == '-' || c == '_') { return false }
+    }
+    let _ = req.context.put(CSP_KEY.clone(), nonce.clone())
+    true
+}
+
+priv fn frame_excluded(name: str) -> bool {
+    match name {
+        "connection" | "content-encoding" | "content-language" | "content-length" | "content-location" |
+        "content-type" | "expect" | "host" | "if-match" | "if-modified-since" | "if-none-match" | "if-range" |
+        "if-unmodified-since" | "keep-alive" | "range" | "te" | "trailer" | "transfer-encoding" | "upgrade" |
+        "x-remix-target" | "x-remix-top-frame-src" | "x-remix-frame" | "accept" | "accept-encoding" => true,
+        _ => name.starts_with("sec-fetch-"),
+    }
+}
+
+priv fn frame_input(parent: Request, url: std.url.Url, name: Option<str>, top: str, restricted: bool)
+    -> Result<Request, str> {
+    let input = Request.new("GET", url.path)
+    input.query_string = url.query.clone() ?? ""
+    input.internal_frame = true
+    if !restricted {
+        for field in parent.fields.entries() {
+            if frame_excluded(field.name.ascii_lower_str()) { continue }
+            input.fields.append_bytes(field.name, field.value.view_of()) catch { _ => return .Err("Invalid frame header") }
+        }
+        input.set_header("X-Remix-Top-Frame-Src", top)
+    }
+    input.set_header("Accept", "text/html")
+    input.set_header("Accept-Encoding", "identity")
+    input.set_header("X-Remix-Frame", "true")
+    if name is .Some(target) { input.set_header("X-Remix-Target", target) }
+    if parent.csp_nonce() is .Some(nonce) { let _ = input.inherit_csp_nonce(nonce) }
+    if input.invalid { return .Err("Invalid frame header") }
+    .Ok(move input)
+}
+
+priv fn frame_result(move res: Response) -> Result<Response, str> {
+    let media = res.header("Content-Type") ?? ""
+    let stop = media.find(";") ?? media.len()
+    if !media[0..stop].trim().eq_ignore_ascii_case("text/html") { return .Err("Frame response must be HTML") }
+    if (res.no_body || res.status == 204 || res.status == 205 || res.status == 304) &&
+        (res.status < 200 || res.status >= 300) {
+        let message = "Failed to resolve frame: ${res.status} ${res.reason}"
+        return .Err(message.trim())
+    }
+    .Ok(move res)
+}
+
+priv fn frame_location(text: str, base: str) -> Result<std.url.Url, str> {
+    let url = std.url.resolve(base, text) catch { _ => return .Err("Invalid frame source") }
+    if !url.userinfo.is_empty() || (url.scheme != "http" && url.scheme != "https") {
+        return .Err("Invalid frame source")
+    }
+    .Ok(move url)
+}
+
+priv fn follow_frames(req: Request, src: str, options: FrameOptions, cancelled: || -> bool,
+                      fetch: (str, Request) -> Result<Response, str>) -> Result<Response, str> {
+    let .Some(binding) = req.renderer else { return .Err("No renderer installed") }
+    let .Some((origin, _)) = web_origin(binding.origin) else { return .Err("Expected a public origin") }
+    if !req.path.starts_with("/") { return .Err("Invalid document path") }
+    let href = "$origin${req.path}"
+    if !req.query_string.is_empty() { href.push("?${req.query_string}") }
+    let top = options.top ?? {
+        if req.header("X-Remix-Frame") == .Some("true") { req.header("X-Remix-Top-Frame-Src") ?? href.clone() }
+        else { href.clone() }
+    }
+    let location = frame_location(src, options.current ?? href)?
+    let first = location.href()
+    let restricted = false
+    for n in 0..21 {
+        if cancelled() { return .Err("Frame cancelled") }
+        if location.origin() != origin { restricted = true }
+        let input = frame_input(req, location, options.name, top, restricted)?
+        let res = fetch(location.href(), input)?
+        if cancelled() { return .Err("Frame cancelled") }
+        let redirect = match res.status { 301 | 302 | 303 | 307 | 308 => true, _ => false }
+        let next = res.header("Location")
+        if !redirect || next.is_none() { return frame_result(move res) }
+        if n == 20 { break }
+        location = frame_location(next ?? "", location.href())?
+    }
+    .Err("Too many frame redirects while resolving $first")
+}
+
+pub fn Request.resolve_frame(req: Request, src: str, options: FrameOptions, cancelled: || -> bool,
+                             fetch: (str, Request) -> Result<Response, str>) -> Result<Response, str> needs { RenderHost } {
+    let result = follow_frames(req, src, options, cancelled, fetch)
+    if result is .Err(message) && !req.internal_frame { RenderHost.on_error(req, message) }
+    move result
+}
+
+pub fn Request.header_names(req: Request) -> Vec<str> {
+    let names: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for field in req.fields.entries() {
+        let key = field.name.ascii_lower_str()
+        if seen.contains(key) { continue }
+        seen.insert(key.clone())
+        names.push(move key)
+    }
+    names
+}
+
+// Inline a trusted render result only. A child's framing markers do not
+// end its parent. Keep ordinary comments and split text untouched.
+priv fn frame_markup(html: str) -> str {
+    let raw = html.ascii_lower_str()
+    let start = 0u64
+    let pos = 0u64
+    let out = ""
+    while pos < raw.len() {
+        let i = std.text.find_byte_in(raw, pos, raw.len(), '<')
+        if i == raw.len() { break }
+        pos = i + 1
+        if raw[i..].starts_with("<!doctype") {
+            let end = std.text.find_byte_in(raw, pos, raw.len(), '>')
+            if end == raw.len() { break }
+            if end != i + 9 && skip_space(raw, i + 9) == i + 9 { continue }
+            pos = end + 1
+        } else if raw[i..].starts_with("<!--") {
+            let stop = html[i + 4..].find("-->") ?? { break }
+            let label = html[i + 4..i + 4 + stop].trim()
+            if !label.starts_with("rmx:flush") { continue }
+            let kind = label[9..].trim()
+            if (kind != "fragment" && kind != "document") || label.len() <= kind.len() + 9 { continue }
+            pos = i + 7 + stop
+        } else { continue }
+        out.push(html[start..i])
+        start = pos
+    }
+    out.push(html[start..])
+    out
+}
+
+pub fn Response.as_frame(move res: Response, src: str, name: Option<str> = .None) -> Result<RenderNode, str> {
+    if res.is_streaming() { return .Err("Use a producer for streamed frame content") }
+    let accepted = frame_result(move res)?
+    let body = SafeHtml { markup: frame_markup(accepted.body_text()) }
+    .Ok(.Frame { src: src.clone(), name: name.clone(), body })
+}

@@ -1,0 +1,164 @@
+namespace app
+
+@derive(std.Json)
+struct Input { kind: str, value: str, n: f64, status: u16, headers: Vec<Vec<str>>, data: Vec<u8> }
+
+@derive(std.Json)
+struct Template { escaped: str, raw: str, inner: str }
+
+@derive(std.Json)
+struct Reply {
+    error: bool = false, status: u16, media: Option<str>, location: Option<str>,
+    cookies: Vec<str>, extra: Option<str>, data: str,
+}
+
+fn template(row: Input) -> str {
+    let .Ok(inner) = plasma.SafeHtml.template(["<i>", "</i>"], [.Text(row.value.clone())]) else { return "null" }
+    let content: plasma.HtmlValue = .List([
+        .Empty, .Bool(true), .Bool(false), .Number(row.n), .List([]),
+        .List([.Text(row.value.clone()), .List([.Markup(inner.clone()), .Empty])]),
+    ])
+    let parts: Vec<str> = ["<p data-q=\"", "\">", "</p>"]
+    let values: Vec<plasma.HtmlValue> = [.Text(row.value.clone()), move content]
+    let .Ok(normal) = plasma.SafeHtml.template(parts.view_of(), values.view_of()) else { return "null" }
+    let .Ok(raw) = plasma.SafeHtml.raw(parts.view_of(), values.view_of()) else { return "null" }
+    let nested = plasma.HtmlValue.Markup(inner.clone())
+    assert nested.is_safe() && !values[0].is_safe() && !values[1].is_safe()
+    assert plasma.SafeHtml.template([], []) is .Err(_)
+    assert plasma.SafeHtml.raw([""], values.view_of()) is .Err(_)
+    std.json.encode(Template {
+        escaped: normal.as_str().to_owned(), raw: raw.as_str().to_owned(), inner: inner.as_str().to_owned(),
+    })
+}
+
+fn response(row: Input, fields: plasma.RawHeaders) -> Result<plasma.Response, str> {
+    if row.kind == "redirect" || row.kind == "url" {
+        if row.status == 0 { return plasma.trusted_redirect(row.value) }
+        return plasma.trusted_redirect(row.value, row.status, fields)
+    }
+    let body: plasma.HtmlBody = match row.kind {
+        "markup" => .Markup(plasma.SafeHtml.text(row.value)),
+        "text" => .Text(row.value.clone()),
+        "blob" => .Blob(row.data.clone()),
+        "bytes" | "view" => .Buffer(row.data.clone()),
+        _ => return .Err("Unknown kind"),
+    }
+    if row.status == 0 { return plasma.html_response(move body) }
+    plasma.html_response(move body, row.status, fields)
+}
+
+fn observe(row: Input) -> str {
+    if row.kind == "template" { return template(row) }
+    let fields = plasma.RawHeaders.new()
+    for pair in row.headers {
+        if !fields.append(pair[0], pair[1]) { return "{\"error\":true}" }
+    }
+    let .Ok(res) = response(row, fields) else { return "{\"error\":true}" }
+    std.json.encode(Reply {
+        status: res.status, media: res.header("Content-Type"), location: res.header("Location"),
+        cookies: res.headers("Set-Cookie"), extra: res.header("X-Note"),
+        data: std.enc.hex_str_in(res.body.view_of(), .Lower),
+    })
+}
+
+layer Documents: plasma.WorkerApp needs { std.sys.Fs } {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        let source = req.header("X-Chunks") ?? ""
+        let fields = plasma.RawHeaders.parse("X-Note: streamed\r\nSet-Cookie: a=1\r\nSet-Cookie: b=2")
+        if req.route == "redirect" {
+            let .Ok(redirect) = plasma.trusted_redirect("/here", 303, fields) else { return plasma.text("Invalid", 500) }
+            return move redirect
+        }
+        if req.route == "html" {
+            let .Ok(page) = plasma.html_response(.Markup(plasma.SafeHtml.text("<x>")), 200, fields)
+                else { return plasma.text("Invalid", 500) }
+            return move page
+        }
+        let .Ok(res) = plasma.html_response(.Stream(source.clone()), 201, fields)
+            else { return plasma.text("Invalid", 500) }
+        move res
+    }
+
+    fn chunk(source: str, index: u64, cancelled: || -> bool) -> plasma.Chunk {
+        let items = source.split_views(",")
+        if source.is_empty() || index >= items.len() { return .Done }
+        let token = items[index]
+        if token == "NO" { let _ = try std.sys.write_text("unexpected", "head"); return .Abort }
+        if token == "WAIT" {
+            let _ = try std.sys.write_text("started", "")
+            let wait = std.sync.WaitFlag.new()
+            defer wait.close()
+            for _ in 0..2000 {
+                if cancelled() {
+                    let _ = try std.sys.write_text("cancelled", "")
+                    return .Abort
+                }
+                let _ = wait.wait_timeout(5_000_000)
+            }
+            return .Abort
+        }
+        if token == "MAX" { return .More(Vec.filled(16384, 65u8)) }
+        if token == "BIG" { return .More(Vec.filled(16385, 65u8)) }
+        if token == "EMPTY" { return .More([]) }
+        if token == "FAIL" { return .Abort }
+        let bytes = std.enc.hex_decode_vec(token) catch { _ => return .Abort }
+        .More(move bytes)
+    }
+}
+
+fn queue(row: Vec<str>) -> Vec<str> {
+    let source = plasma.HtmlStream.new()
+    let observed: Vec<str> = []
+    for step in row {
+        match step {
+            "read" => match source.read() {
+                .Waiting => observed.push("waiting"),
+                .Failed(reason) => observed.push("error/$reason"),
+                .End => observed.push("end"),
+                .Data(data) => observed.push(std.enc.hex_str_in(data.view_of(), .Lower)),
+            },
+            "close" => { assert source.close().is_ok() },
+            "fail" => { assert source.fail_with("stopped") },
+            "cancel" => {
+                if source.cancel("finished") is .Err(reason) { observed.push("error/$reason") }
+            },
+            _ => {
+                let .Ok(raw) = (try std.enc.hex_decode_vec(step)) else { return ["bad hex"] }
+                assert source.enqueue(raw).is_ok()
+            },
+        }
+    }
+    observed.push(source.cancelled() ?? "-")
+    observed
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Documents } {
+        let args = std.os.args()
+        if args.is_empty() {
+            let router = plasma.Router.new()
+            router.add("GET", "/doc", "doc")
+            router.add("GET", "/html", "html")
+            router.add("GET", "/redirect", "redirect")
+            let workers = plasma.Workers { count: 2, max_in_flight: 3, producers: 2 }
+            match plasma.serve_concurrent(router, "Documents", "127.0.0.1", 0, workers) {
+                .Ok(_) => return 0,
+                .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+            }
+        }
+        if args.len() != 1 { return 2 }
+        if args[0].starts_with("[[") {
+            let plans = std.json.decode<Vec<Vec<str>>>(args[0]) catch { _ => return 5 }
+            let traces: Vec<Vec<str>> = []
+            for plan in plans { traces.push(queue(plan)) }
+            std.sys.Stdio.write_out(std.json.encode(traces)) catch { _ => return 6 }
+            return 0
+        }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let results: Vec<str> = []
+        for row in rows { results.push(observe(row)) }
+        let values = std.text.join(results, ",")
+        std.sys.Stdio.write_out("[$values]") catch { _ => return 4 }
+        0
+    }
+}

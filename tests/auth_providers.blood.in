@@ -1,0 +1,116 @@
+namespace app
+
+@derive(std.Json)
+struct Case {
+    order: Vec<str>, bearer: Option<str>, api: Option<str>, user: std.json.Value, mode: str, denial: str,
+}
+
+@derive(std.Json)
+struct Trace {
+    state: Option<plasma.AuthState> = .None, hasUser: bool = false, hasOther: bool = false,
+    error: str = "", status: u16 = 0, body: str = "", challenge: str = "", location: str = "",
+    rotated: bool = false,
+}
+
+fn verify(value: str, _req: plasma.Request) -> Result<Option<plasma.Identity>, str> {
+    if value == "error" { return .Err("verifier failed") }
+    if value == "yes" { return .Ok(.Some(plasma.Identity { subject: "reader" })) }
+    .Ok(.None)
+}
+
+fn check(req: plasma.Request) -> Result<plasma.AuthDecision, str> {
+    match req.header("X-Mode") ?? "" {
+        "yes" => .Ok(.Success(plasma.Identity { subject: "staff" })),
+        "no" => .Ok(.Failure(plasma.AuthFailure { message: "Denied", challenge: "Custom" })),
+        "error" => .Err("custom failed"),
+        _ => .Ok(.Abstain),
+    }
+}
+
+fn read(session: plasma.ValueSession, req: plasma.Request) -> Result<Option<std.json.Value>, str> {
+    if req.header("X-Mode") == .Some("read") { return .Err("reader failed") }
+    .Ok(session.get("user"))
+}
+
+fn session_user(value: std.json.Value, req: plasma.Request) -> Result<Option<plasma.Identity>, str> {
+    verify(value.as_str() ?? "", req)
+}
+
+fn forget(mut session: plasma.ValueSession, req: plasma.Request) -> Result<(), str> {
+    if req.header("X-Mode") == .Some("forget") { return .Err("invalidation failed") }
+    session.unset("user")
+}
+
+fn resolve(row: Case, mut req: plasma.Request, mut session: plasma.ValueSession)
+    -> Result<plasma.Response, str> needs { std.sys.Random } {
+    if row.mode.starts_with("fields-") {
+        let principal = req.verify_credentials_checked(
+            |input: plasma.Request| -> Result<str, str> {
+                if input.header("X-Mode") == .Some("fields-error") { return .Err("parser failed") }
+                .Ok(input.header("X-Key") ?? "")
+            }, verify)?
+        if principal.is_some() {
+            session.complete_auth()?
+            return .Ok(plasma.text("signed in"))
+        }
+        return .Ok(plasma.text("unknown", 401))
+    }
+    let methods: Vec<plasma.AuthProvider> = []
+    for name in row.order {
+        match name {
+            "custom" => methods.push(.Custom { name: "custom", check }),
+            "token" => methods.push(.Bearer {
+                name: "token", header: "X-Token", scheme: "Token", challenge: "Token realm=\"Test\"", verify,
+            }),
+            "key" => methods.push(.ApiKey { name: "key", header: "X-Key", verify }),
+            _ => methods.push(.Session {
+                name: "account", read, verify: session_user, invalidate: .Some(forget),
+                code: "missing_credentials", message: "Session ended",
+            }),
+        }
+    }
+    let providers = plasma.AuthProviders.new(methods)?
+    providers.authenticate_session(mut req, mut session)?
+    let denied = req.require_auth_checked() { input, state =>
+        assert input.auth().is_some() && state.identity.is_none()
+        if row.denial == "error" { return .Err("denial failed") }
+        if row.denial == "login" { return .Ok(plasma.redirect("/login", 303)) }
+        let res = plasma.text("declined", 403)
+        if row.denial == "own" { assert res.set_header("WWW-Authenticate", "Local") }
+        .Ok(move res)
+    }?
+    .Ok(denied ?? plasma.text("accepted"))
+}
+
+fn exercise(row: Case) -> Trace needs { std.sys.Random } {
+    let req = plasma.Request.new("GET", "/private")
+    if row.bearer is .Some(value) { req.set_header("X-Token", value) }
+    if row.api is .Some(value) { req.set_header("X-Key", value) }
+    req.set_header("X-Mode", row.mode)
+    let session = plasma.ValueSession.new("fixture")
+    assert session.set("other", "keep").is_ok()
+    if !row.user.is_null() { assert session.set("user", row.user).is_ok() }
+    let result = resolve(row, mut req, mut session)
+    let trace = Trace { state: req.auth(), hasUser: session.has("user"), hasOther: session.has("other"),
+                        rotated: session.id() != "fixture" && session.delete_id() == .Some("fixture") }
+    match result {
+        .Err(error) => trace.error = error.clone(),
+        .Ok(res) => {
+            trace.status = res.status
+            trace.body = res.body_text()
+            trace.challenge = res.header("WWW-Authenticate") ?? ""
+            trace.location = res.header("Location") ?? ""
+        },
+    }
+    trace
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let rows = std.json.decode<Vec<Case>>(std.os.args()[0]) catch { _ => return 1 }
+        let output: Vec<Trace> = []
+        for row in rows { output.push(exercise(row)) }
+        std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 2 }
+        0
+    }
+}

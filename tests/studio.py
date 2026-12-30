@@ -9,6 +9,7 @@ from playwright.sync_api import expect, sync_playwright
 from landing import ENGINES, static_site
 import workspace_controls as controls
 from workspace_pages import PNG
+from workspace_picker import cancel_file, choose_file
 from workspace_tables import HARBOUR, button, table, title
 
 
@@ -111,10 +112,13 @@ def trial(browser, origin, shots):
         saved(page)
         page.locator('.page-title').hover()
         button(page, 'Add cover').click()
-        with page.expect_file_chooser() as picker:
-            button(page, 'Upload image').click()
-        picker.value.set_files({'name':'cover.png', 'mimeType':'image/png', 'buffer': PNG})
+        upload = button(page, 'Upload image')
+        image = {'name': 'cover.png', 'mimeType': 'image/png', 'buffer': PNG}
+        cancel_file(page, upload.click, 'image/png,image/jpeg,image/webp', image)
         cover = page.locator('#banner img')
+        expect(cover).to_have_count(0)
+        button(page, 'Add cover').click()
+        choose_file(page, upload.click, image)
         expect(cover).to_have_js_property('naturalWidth', 1)
         saved(page)
         page.reload()

@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from playwright.sync_api import sync_playwright, expect
 from files import script
 
-from server import ROOT, request, wait_for, serve
+from server import ROOT, request, wait_for, reset_on_close, serve
 from workers import raw
 
 
@@ -105,20 +105,25 @@ def wire(app, origin, port):
         assert blocked.recv(1024).startswith(b'HTTP/1.1 200')
         wait_for(app / 'started-first')
         wait_for(app / 'started-second')
+        reset_on_close(blocked)
     wait_for(app / 'cancelled-first')
     wait_for(app / 'cancelled-second')
     with held(port, '/bytes/other') as other:
         wait_for(app / 'started-other')
-        with held(port, '/bytes/wait'):
+        with held(port, '/bytes/wait') as abandoned:
             wait_for(app / 'started-wait')
             assert request(origin, '/fast') == b'ready'
             busy = raw(port, b'GET /bytes/full HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n')
             assert busy.startswith(b'HTTP/1.1 503 ') and b'Retry-After: 1' in busy
+            reset_on_close(abandoned)
         wait_for(app / 'cancelled-wait')
         assert request(origin, '/bytes/again') == b'\x00\xff\r\nagain'
+        # An orderly half-close still needs the remainder of the stream.
+        other.shutdown(socket.SHUT_WR)
         (app / 'release-other').touch()
         with other.makefile('rb') as reader:
             assert reader.read().endswith(b'5\r\nother\r\n0\r\n\r\n')
+        assert not (app / 'cancelled-other').exists()
     with held(port, '/bytes/pressure') as slow:
         wait_for(app / 'chunk-0')
         # Leave a 128 MiB stream unread while another response completes.
@@ -318,6 +323,11 @@ def harbour(app):
                             # another board must restore the whole parent first.
                             page.get_by_text('Reverse route').click()
                             expect(page.locator('.wharf strong')).to_have_text('Wharf 3')
+                            # The wharf belongs to the first chunk. Complete
+                            # the visit before testing ordinary traversal.
+                            # fare_during_navigation covers an interrupted visit.
+                            page.evaluate('async () => { await navigation.transition?.finished }')
+                            expect(page.locator('tbody tr')).to_have_count(4)
                             for move, direction, header, wharf, price in [
                                     ('back', 'manly&party=3', 'Manly', 'Wharf 1', 'AUD 27.00 for 3 adults'),
                                     ('forward', 'quay', 'Circular Quay', 'Wharf 3', 'AUD 9.00 for 1 adult')]:

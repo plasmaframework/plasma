@@ -11,6 +11,8 @@ pub struct Options {
 pub linear struct Database {
     priv raw: bsqlite.Database,
     priv depth: u32 = 0,
+    priv reset_source: ResetSource = .Unavailable,
+    priv read_only: bool = false,
     priv failed: bool = false,
     priv write: Option<Prepared> = .None,
     priv read: Option<Prepared> = .None,
@@ -28,7 +30,7 @@ pub fn Database.open_read_only(path: str, busy_timeout_ms: u32 = 5_000) -> Resul
     }
     let raw = bsqlite.Database.open(path) catch { e => return .Err(bsqlite.error_text(e)) }
     raw.set_busy_timeout(std.time.millis(busy_timeout_ms.to_i64()))
-    .Ok(Database { raw: move raw })
+    .Ok(Database { raw: move raw, read_only: true })
 }
 
 /// Open a private file, or a fresh in-memory database for ":memory:".
@@ -50,7 +52,7 @@ pub fn Database.open_with(path: str, options: Options) -> Result<Database, str> 
             return .Err(bsqlite.error_text(e))
         }
     }
-    .Ok(Database { raw: move raw })
+    .Ok(Database { raw: move raw, reset_source: reset_source(path, options) })
 }
 
 pub fn Database.close(move db: Database) needs { std.sys.Fs } {
@@ -104,6 +106,7 @@ priv fn statement(mut db: Database, sql: str) -> Result<StatementKind, str> need
 /// SQLite retains the previous DML count across DDL and reads.
 pub fn Database.execute(mut db: Database, sql: str, params: [Value]) -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
     let kind = statement(mut db, sql)?
+    if db.depth == 0 { observe_reset_path(mut db, false) }
     let before = db.raw.total_changes()
     let changed = if db.depth > 0 && kind == .Write && reusable(sql, params) {
         let _ = prepared(mut db.raw, mut db.write, sql, params, false)?
@@ -111,6 +114,7 @@ pub fn Database.execute(mut db: Database, sql: str, params: [Value]) -> Result<i
     } else {
         db.raw.exec_params(sql, bindings(params)) catch { e => return .Err(bsqlite.error_text(e)) }
     }
+    if db.depth == 0 { observe_reset_path(mut db, true) }
     .Ok(if db.raw.total_changes() == before { 0 } else { changed })
 }
 
@@ -122,7 +126,9 @@ pub fn Database.query(mut db: Database, sql: str, params: [Value]) -> Result<Vec
 }
 
 priv fn query_checked(mut db: Database, sql: str, params: [Value]) -> Result<Vec<Row>, str> needs { std.sys.Fs } {
+    if db.depth == 0 { observe_reset_path(mut db, false) }
     let result = db.raw.returning_params(sql, bindings(params)) catch { e => return .Err(bsqlite.error_text(e)) }
+    if db.depth == 0 { observe_reset_path(mut db, true) }
     let columns: Vec<str> = []
     for column in result.columns { columns.push(column.name.clone()) }
     let rows: Vec<Row> = Vec.with_capacity(result.len())

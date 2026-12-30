@@ -4,9 +4,11 @@ namespace plasma
 
 priv struct Route {
     method: str,
+    pattern: str,
     name: str,
     program: RoutePattern,
     previous: u64,
+    url: Option<UrlPattern> = .None,
 }
 
 priv struct Asset {
@@ -31,6 +33,8 @@ pub struct Router {
     priv problem: str = "",
     priv base: str = "",
     priv scope: str = "",
+    priv scheme: str = "",
+    priv matcher: UrlMatcher = UrlMatcher { fold: false, limits: MatcherLimits {} },
 }
 
 pub fn Router.new() -> Router { Router {} }
@@ -93,10 +97,11 @@ priv fn prepare_route(router: Router, method: str, path: str, action: str, mut b
         return .Err("Invalid route pattern $pattern ($name)")
     }
     bytes += pattern.len()
-    .Ok(Route { method: method.clone(), name, program, previous: 0 })
+    .Ok(Route { method: method.clone(), pattern: move pattern, name, program, previous: 0 })
 }
 
 priv fn install_route(mut router: Router, move rule: Route) {
+    if !router.scheme.is_empty() { install_url_rule(mut router, move rule); return }
     let id = router.routes.len() + 1
     if router.index.names.lookup(rule.name).is_none() { let _ = router.index.names.put(rule.name.clone(), id) }
     rule.previous = index_route(mut router.index, rule.program, id)
@@ -107,6 +112,7 @@ priv fn install_route(mut router: Router, move rule: Route) {
 /// terminal wildcards and search constraints share one compiled declaration.
 pub fn Router.add(mut router: Router, method: str, path: str, action: str) {
     if router.problem.len() > 0 { return }
+    if !router.scheme.is_empty() { add_url_rule(mut router, method, path, action); return }
     let bytes = router.index.source_bytes
     match prepare_route(router, method, path, action, mut bytes) {
         .Err(message) => { router.problem = move message },
@@ -144,6 +150,17 @@ priv fn worker_shape(mut patterns: Vec<str>, mut seen: Set<str>, move path: str,
 // also have the ordinary wildcard worker lane.
 fn Router.worker_patterns(router: Router) -> Vec<str> {
     let patterns: Vec<str> = []
+    if !router.scheme.is_empty() {
+        // The URL matcher can fold literals and continue after a wildcard.
+        // Register by segment count so neither feature changes the handling
+        // of encoded slashes. Only the matcher selects an action.
+        let path = ""
+        for i in 0..16 {
+            path.push("/{p$i}")
+            patterns.push(path.clone())
+        }
+        return patterns
+    }
     let seen: Set<str> = []
     for route in router.routes {
         let program = route.program
@@ -233,6 +250,12 @@ fn lookup(params: [Param], name: str) -> Option<str> {
 /// Required query values are appended only when absent.
 pub fn Router.href(router: Router, name: str, params: [Param], search: Vec<Param> = []) -> Option<str> {
     let .Some(id) = router.index.names.lookup(name) else { return .None }
+    if router.routes[id - 1].url is .Some(pattern) {
+        return match pattern.href(params, search) {
+            .Ok(link) => .Some(move link),
+            .Err(_) => .None,
+        }
+    }
     route_link(router.routes[id - 1].program, params, search)
 }
 
@@ -272,7 +295,7 @@ priv fn unmatched(router: Router, mut req: Request) -> Option<Response> {
 
 // Return a ready response for an unmatched path, a method error or an asset.
 // Otherwise the matched route and captures are in the request.
-priv fn resolve(router: Router, mut req: Request, mut strip: bool) -> Option<Response> needs { std.sys.Fs } {
+priv fn resolve(router: Router, mut req: Request, mut strip: bool, chain: Chain = Chain {}) -> Option<Response> needs { std.sys.Fs } {
     if !router.dev.is_empty() && (req.path == DEV_SCRIPT || req.path == DEV_STATE) {
         if req.method != "GET" && req.method != "HEAD" { return .Some(denied(req.method, ["GET"])) }
         strip = req.method == "HEAD"
@@ -280,6 +303,7 @@ priv fn resolve(router: Router, mut req: Request, mut strip: bool) -> Option<Res
     }
     if !req.path.starts_with("/") { return unmatched(router, mut req) }
     if req.path.len() + req.query_string.len() > 65_536 { return .Some(text("URI Too Long", 414)) }
+    if !router.scheme.is_empty() { return select_url(router, chain, mut req, mut strip) }
     let .Some(path) = normal_route_path(req.path) else { return unmatched(router, mut req) }
     let selection = Selection {}
     if !scan_routes(router, req.method, path, req.query_string, mut selection) {
@@ -293,6 +317,10 @@ priv fn resolve(router: Router, mut req: Request, mut strip: bool) -> Option<Res
         return .None
     }
     if !selection.allowed.is_empty() { return .Some(denied(req.method, selection.allowed)) }
+    asset_or_miss(router, mut req, mut strip)
+}
+
+priv fn asset_or_miss(router: Router, mut req: Request, mut strip: bool) -> Option<Response> needs { std.sys.Fs } {
     for asset in router.assets {
         if req.path == asset.path {
             strip = req.method == "HEAD"

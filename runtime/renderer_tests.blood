@@ -1,0 +1,138 @@
+namespace plasma
+
+priv layer TestAssets: RenderHost {
+    fn script(server: str, source: str) -> Result<ScriptEntry, str> {
+        if server != "site" || source != "file:///app.tsx" { return .Err("unknown source") }
+        .Ok(ScriptEntry { href: "/app.js", preloads: ["/dep.js"] })
+    }
+}
+
+priv fn named_renderer(mut req: Request) -> Result<Renderer, str> {
+    if req.route != "page" || req.renderer.is_none() { return .Err("Missing global settings") }
+    let settings = req.renderer() ?? Renderer {}
+    settings.asset_server = "site"
+    .Ok(move settings)
+}
+
+test "renderer factory resolves entries, nonce and settings in one dispatch only" {
+    provide { std.sys.Fs.Empty, TestAssets } {
+        let router = Router.new()
+        router.add("GET", "/", "page")
+        let chain = Chain.new()
+        chain.add(.Render(Renderer { origin: "https://local.test" }))
+        chain.add(.RenderWith(named_renderer), "page")
+        let first = Request.new("GET", "/")
+        assert first.render(.Empty).is_err()
+        assert !first.inherit_csp_nonce("some value")
+        assert first.inherit_csp_nonce("abc-123")
+        let result = router.fetch_document_child(first, first.clone(), chain, || -> bool { false }) { req, _ =>
+            let .Some(binding) = req.renderer() else { return text("missing", 500) }
+            assert binding.origin == "https://local.test" && binding.asset_server == "site"
+            assert req.script_entry("/entry").is_err()
+            assert req.script_entry("file:///not-there#Card").is_err()
+            let .Ok(entry) = req.script_entry("file:///app.tsx#Card", "wrong") else { return text("asset", 500) }
+            assert entry.href == "/app.js" && entry.export_name == "Card" && entry.preloads[0] == "/dep.js"
+            let .Ok(named) = req.script_entry("/entry#part#", "Default") else { return text("missing", 500) }
+            assert named.href == "/entry#part" && named.export_name == "Default"
+            let .Ok(res) = req.render(.Element { tag: "html", children: [
+                .Element { tag: "head" }, .Element { tag: "body", children: [
+                    .Element { tag: "script", attributes: [Param { name: "nonce", value: req.csp_nonce() ?? "" }] }, .Text("A & B"),
+                ] },
+            ] }) else { return text("failed", 500) }
+            move res
+        }
+        assert result.body_text().contains("<head><meta name=\"rmx-nonce\" content=\"\" nonce=\"abc-123\"></head>")
+        assert result.body_text().contains("<script nonce=\"abc-123\"></script>A &amp; B")
+        assert first.renderer().is_none()
+        let missing = Chain.new()
+        missing.add(.RenderWith(named_renderer))
+        let denied = router.fetch_child(first, missing, || -> bool { false }) { _, _ => text("unexpected") }
+        assert denied.status == 500
+    }
+}
+
+test "renderer cancels frame work and resolves relative to the active child" {
+    provide { RenderHost.Default } {
+        let req = Request.new("GET", "/albums/")
+        req.renderer = .Some(Renderer { origin: "https://site.test" })
+        assert req.script_entry("file:///main.js#Entry").is_err()
+        let options = FrameOptions { current: .Some("https://site.test/a/b"), top: .Some("https://site.test/home") }
+        let never = req.resolve_frame("c", options, || -> bool { true }) { _, _ =>
+            assert false
+            .Err("dispatched")
+        }
+        assert never is .Err("Frame cancelled")
+        let page = req.resolve_frame("c", options, || -> bool { false }) { url, child =>
+            assert url == "https://site.test/a/c"
+            assert child.header("X-Remix-Top-Frame-Src") == .Some("https://site.test/home")
+            .Ok(html("<!-- content --><!DocType html><p>ok</p><!--rmx:flush   document-->"))
+        }
+        let frame = page.value()?.as_frame("c").value()?
+        let res = req.render(frame).value()?
+        assert res.body_text().contains("<!-- content --><p>ok</p><!-- /rmx:f -->")
+        let delayed = req.render(.Deferred { src: "/item", name: .Some("body"), fallback: SafeHtml.text("...") }).value()?
+        assert delayed.is_streaming() && delayed.body_text().contains("\"status\":\"pending\"")
+        let lazy = req.render(.Lazy { src: "/later", fallback: .Some(SafeHtml.text("<")) }).value()?
+        assert !lazy.is_streaming() && lazy.body_text().contains("\"status\":\"lazy\",\"fallback\":true")
+        assert req.render(.Element { tag: "p onclick" }).is_err()
+        assert req.render(.Empty, RenderInit { status_text: "bad\r\nheader" }).is_err()
+        assert req.render(.Empty, RenderInit { status: 304 }).is_err()
+        assert req.render(.Empty, RenderInit { status: 205 }).is_err()
+    }
+}
+
+test "renderer preserves authorship and rejects forged trusted markup" {
+    provide { RenderHost.Default } {
+        let req = Request.new("GET", "/")
+        assert req.inherit_csp_nonce("good-123")
+        let page: RenderNode = .Element { tag: "html", children: [
+            .Element { tag: "head", children: [
+                .Element { tag: "style", children: [.Text("body{}")] },
+                .Element { tag: "script", children: [.Text("if (a < b) f('</ScRipt>')")] },
+            ] },
+        ] }
+        let data = req.render_to_string(page).value()?
+        assert data == "<html><head><style>body{}</style><script>if (a < b) f('</\\u0053cRipt>')</script><meta name=\"rmx-nonce\" content=\"\" nonce=\"good-123\"></head></html>"
+        for name in ["innerHTML", "outerHTML", "srcDoc", "SRCDOC"] {
+            let el: RenderNode = .Element { tag: "iframe", attributes: [Param { name: name.clone(), value: "ignored" }] }
+            assert req.render_to_string(el).is_err()
+        }
+        let invalid: RenderNode = .Component { name: "X", entry: "/x#X", slots: [
+            RenderSlot { name: "same", node: .Empty }, RenderSlot { name: "same", node: .Empty },
+        ] }
+        assert req.render_to_stream(invalid).is_err()
+        let nested: RenderNode = .Text("last")
+        for _ in 0..130 { nested = .List([move nested]) }
+        assert req.render_to_string(nested).is_err()
+    }
+}
+
+test "renderer resolves manifests once and isolates the next document" {
+    provide { TestAssets } {
+        let req = Request.new("GET", "/items")
+        req.renderer = .Some(Renderer { asset_server: "site", marker_seed: 4 })
+        let child: RenderNode = .Component { name: "Card", entry: "file:///app.tsx#Card", children: [.Text("Hello")] }
+        let data = req.render_to_stream(.List([child.clone(), child.clone()])).value()?.body_text()
+        assert data.starts_with("<head><link data-rmx-module-preload rel=\"modulepreload\" href=\"/dep.js\" /></head>")
+        assert data.contains("h00000005") && data.contains("h00000006")
+        assert data.ends_with("<!-- rmx:flush fragment -->")
+        assert req.render_to_string(.Text("next")).value()? == "next"
+        req.renderer = .None
+        assert req.render_to_stream(child).is_err()
+        assert req.render_to_string(.Deferred { src: "/wait", fallback: SafeHtml.text("...") }).is_err()
+    }
+}
+
+test "renderer trust is local to one offline conversion" {
+    provide { RenderHost.Default } {
+        let req = Request.new("GET", "/")
+        let legacy: RenderNode = .Element { tag: "3d-view", children: [.Text("A & B")] }
+        assert req.render_to_string(legacy).is_err()
+        assert req.render_to_string(legacy, .TrustedRemix35).value()? == "<3d-view>A &amp; B</3d-view>"
+        assert req.render_to_string(legacy).is_err()
+        let malformed: RenderNode = .Element { tag: "bad>text" }
+        assert req.render_to_string(malformed, .TrustedRemix35).is_err()
+        let invalid: RenderNode = .Element { tag: "p", attributes: [Param { name: "innerHTML", value: "raw" }] }
+        assert req.render_to_string(invalid, .TrustedRemix35).is_err()
+    }
+}

@@ -1,0 +1,135 @@
+/// Parse metadata as the web API does, including non-finite results from
+/// malformed directives. Validate lifetimes before applying a cache policy.
+namespace plasma
+
+pub struct CacheControl {
+    pub is_public: bool = false,
+    pub is_private: bool = false,
+    pub max_age: Option<f64> = .None,
+    pub s_maxage: Option<f64> = .None,
+    pub no_cache: bool = false,
+    pub no_store: bool = false,
+    pub no_transform: bool = false,
+    pub only_if_cached: bool = false,
+    pub must_revalidate: bool = false,
+    pub proxy_revalidate: bool = false,
+    pub must_understand: bool = false,
+    pub immutable: bool = false,
+    pub stale_while_revalidate: Option<f64> = .None,
+    pub stale_if_error: Option<f64> = .None,
+    pub max_stale: Option<f64> = .None,
+    pub min_fresh: Option<f64> = .None,
+}
+
+fn field_number(raw: str) -> f64 {
+    let text = field_trim(raw)
+    if text.is_empty() { return 0.0 }
+    if text == "Infinity" || text == "+Infinity" { return std.f64.INFINITY }
+    if text == "-Infinity" { return std.f64.NEG_INFINITY }
+    let bytes: [u8] = text
+    if bytes.len > 2 && bytes[0] == '0' {
+        let base = match bytes[1] {
+            'x' | 'X' => 16u8,
+            'b' | 'B' => 2u8,
+            'o' | 'O' => 8u8,
+            _ => 0u8,
+        }
+        if base > 0 {
+            let number = 0.0
+            for i in 2..bytes.len {
+                let .Some(v) = std.enc.hex_nibble(bytes[i]) else { return std.f64.NAN }
+                if v >= base { return std.f64.NAN }
+                number = number * base.to_f64() + v.to_f64()
+            }
+            return number
+        }
+    }
+    for c in bytes {
+        if !std.text.is_ascii_digit(c) && c != '.' && c != 'e' && c != 'E' && c != '-' && c != '+' {
+            return std.f64.NAN
+        }
+    }
+    std.num.parse_f64(text) ?? std.f64.NAN
+}
+
+pub fn field_decimal(n: f64) -> str {
+    if n.is_nan() { return "NaN" }
+    if n.is_infinite() { return if n < 0.0 { "-Infinity" } else { "Infinity" } }
+    if n == 0.0 { return "0" }
+    let text = ""
+    std.text.push_f64_shortest_compact(mut text, n)
+    // The shortest digits are shared. ECMAScript displays an exponent
+    // only below 1e-6 and at or above 1e21.
+    let marker = text.find("e") ?? { return text.clone() }
+    let exponent = std.num.parse_i64(text[marker + 1..]) ?? { return text.clone() }
+    if exponent < -6 { return text.clone() }
+    if exponent >= 21 { return "${text[0..marker]}e+$exponent" }
+    let sign = if n < 0.0 { "-" } else { "" }
+    let digits = text[sign.len()..marker].clone().replace(".", "")
+    if exponent < 0 {
+        let zeros = std.text.repeat("0", (-exponent - 1).to_u64())
+        return "${sign}0.$zeros$digits"
+    }
+    let point = exponent.to_u64() + 1
+    if point >= digits.len() {
+        let zeros = std.text.repeat("0", point - digits.len())
+        return "$sign$digits$zeros"
+    }
+    "${sign}${digits[0..point]}.${digits[point..]}"
+}
+
+priv fn cache_number(value: Option<str>) -> Option<f64> {
+    if value is .Some(text) { return .Some(field_number(text)) }
+    .Some(std.f64.NAN)
+}
+
+pub fn CacheControl.parse(raw: str) -> CacheControl {
+    let field = CacheControl {}
+    for item in field_params(raw, ',') {
+        match item.name.ascii_lower_str() {
+            "public" => field.is_public = true,
+            "private" => field.is_private = true,
+            "max-age" => field.max_age = cache_number(item.value),
+            "s-maxage" => field.s_maxage = cache_number(item.value),
+            "no-cache" => field.no_cache = true,
+            "no-store" => field.no_store = true,
+            "no-transform" => field.no_transform = true,
+            "only-if-cached" => field.only_if_cached = true,
+            "must-revalidate" => field.must_revalidate = true,
+            "proxy-revalidate" => field.proxy_revalidate = true,
+            "must-understand" => field.must_understand = true,
+            "immutable" => field.immutable = true,
+            "stale-while-revalidate" => field.stale_while_revalidate = cache_number(item.value),
+            "stale-if-error" => field.stale_if_error = cache_number(item.value),
+            "max-stale" => field.max_stale = cache_number(item.value),
+            "min-fresh" => field.min_fresh = cache_number(item.value),
+            _ => (),
+        }
+    }
+    field
+}
+
+priv fn push_lifetime(mut parts: Vec<str>, name: str, age: Option<f64>) {
+    if age is .Some(n) { parts.push("$name=${field_decimal(n)}") }
+}
+
+pub fn CacheControl.stringify(field: CacheControl) -> str {
+    let parts: Vec<str> = []
+    if field.is_public { parts.push("public") }
+    if field.is_private { parts.push("private") }
+    push_lifetime(mut parts, "max-age", field.max_age)
+    push_lifetime(mut parts, "s-maxage", field.s_maxage)
+    if field.no_cache { parts.push("no-cache") }
+    if field.no_store { parts.push("no-store") }
+    if field.no_transform { parts.push("no-transform") }
+    if field.only_if_cached { parts.push("only-if-cached") }
+    if field.must_revalidate { parts.push("must-revalidate") }
+    if field.proxy_revalidate { parts.push("proxy-revalidate") }
+    if field.must_understand { parts.push("must-understand") }
+    if field.immutable { parts.push("immutable") }
+    push_lifetime(mut parts, "stale-while-revalidate", field.stale_while_revalidate)
+    push_lifetime(mut parts, "stale-if-error", field.stale_if_error)
+    push_lifetime(mut parts, "max-stale", field.max_stale)
+    push_lifetime(mut parts, "min-fresh", field.min_fresh)
+    std.text.join(parts, ", ")
+}

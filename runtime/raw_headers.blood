@@ -1,0 +1,129 @@
+/// Fetch-style metadata for application code. Keep the HTTP wire parser
+/// and its transport-field restrictions independent of this forgiving format.
+namespace plasma
+
+pub struct RawHeaders {
+    priv fields: Map<str, Vec<str>> = Map.new(),
+}
+
+pub fn RawHeaders.new() -> RawHeaders { RawHeaders {} }
+
+fn field_space(c: u32) -> bool {
+    c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
+}
+
+fn field_trim(value: str) -> str {
+    trimmed_text(value, value.len()) ?? ""
+}
+
+priv fn field_break(value: str) -> u64 {
+    let end = value.len()
+    for separator in ["\n", "\r", "\u{2028}", "\u{2029}"] {
+        if (try value.find(separator)) is .Ok(i) && i < end { end = i }
+    }
+    end
+}
+
+priv fn display_name(lower: str) -> str {
+    let result = ""
+    let first = true
+    for word in lower.split_views("-") {
+        if !first { result.push("-") }
+        first = false
+        let part = word.to_owned()
+        match part {
+            "etag" => result.push("ETag"),
+            "ct" | "te" | "www" | "xss" => result.push(part.ascii_upper_str()),
+            _ => {
+                if !part.is_empty() {
+                    result.push(part[0..1].clone().ascii_upper_str())
+                    result.push(part[1..])
+                }
+            },
+        }
+    }
+    result
+}
+
+priv fn fetch_space(b: u8) -> bool { b == 9 || b == 10 || b == 13 || b == 32 }
+
+priv fn fetch_value(value: str) -> Option<str> {
+    let bytes: [u8] = value
+    let start = 0u64
+    let end = bytes.len
+    while start < end && fetch_space(bytes[start]) { start += 1 }
+    while end > start && fetch_space(bytes[end - 1]) { end -= 1 }
+    let text = value[start..end].clone()
+    for c in text.chars() {
+        if c == 0 || c == 10 || c == 13 || c > 255 { return .None }
+    }
+    .Some(move text)
+}
+
+/// Add a single header value, preserving separate Set-Cookie lines.
+pub fn RawHeaders.append(mut headers: RawHeaders, name: str, value: str) -> bool {
+    if !single_token(name) { return false }
+    let .Some(text) = fetch_value(value) else { return false }
+    let lower = name.ascii_lower_str()
+    if headers.fields.index_of_str_opt(lower) is .Some(i) {
+        let values = headers.fields.values_view_mut()
+        values[i].push(move text)
+    } else { headers.fields.insert(move lower, [move text]) }
+    true
+}
+
+pub fn RawHeaders.set(mut headers: RawHeaders, name: str, value: str) -> bool {
+    if !single_token(name) { return false }
+    let .Some(text) = fetch_value(value) else { return false }
+    headers.fields.insert(name.ascii_lower_str(), [move text])
+    true
+}
+
+pub fn RawHeaders.has(headers: RawHeaders, name: str) -> bool {
+    headers.fields.contains(name.ascii_lower_str())
+}
+
+pub fn RawHeaders.delete(mut headers: RawHeaders, name: str) {
+    let _ = headers.fields.remove(name.ascii_lower_str())
+}
+
+/// Parse CRLF-separated metadata. Ignore lines which Fetch would reject.
+pub fn RawHeaders.parse(raw: str) -> RawHeaders {
+    let headers = RawHeaders {}
+    for line in raw.split_views("\r\n") {
+        let .Ok(i) = try line.find(":") else { continue }
+        let name = field_trim(line[0..i])
+        let tail = line[i + 1..]
+        let _ = headers.append(name, field_trim(tail[0..field_break(tail)]))
+    }
+    headers
+}
+
+pub fn RawHeaders.keys(headers: RawHeaders) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in headers.fields.keys_view() { names.push(name.clone()) }
+    names.sort_by(|a: str, b: str| -> std.Ordering { a.cmp(b) })
+    names
+}
+
+pub fn RawHeaders.get(headers: RawHeaders, name: str) -> Option<str> {
+    let .Some(values) = headers.fields.get_view(name.ascii_lower_str()) else { return .None }
+    let joiner = if name.eq_ignore_ascii_case("cookie") { "; " } else { ", " }
+    .Some(std.text.join(values, joiner))
+}
+
+pub fn RawHeaders.set_cookies(headers: RawHeaders) -> Vec<str> {
+    headers.fields.lookup("set-cookie") ?? []
+}
+
+pub fn RawHeaders.stringify(headers: RawHeaders) -> str {
+    let lines: Vec<str> = []
+    for name in headers.keys() {
+        if name == "set-cookie" {
+            for value in headers.set_cookies() { lines.push("Set-Cookie: $value") }
+        } else if headers.get(name) is .Some(value) {
+            lines.push("${display_name(name)}: $value")
+        }
+    }
+    std.text.join(lines, "\r\n")
+}

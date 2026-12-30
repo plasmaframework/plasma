@@ -1,0 +1,172 @@
+/// Tab completion never reads project files, invokes Blood or runs a shell.
+namespace plasmac
+
+const BASH_COMPLETION: str = r#"_plasma_complete() {
+  local row current file index cword="$COMP_CWORD"
+  local -a words=()
+  COMPREPLY=()
+  if type _get_comp_words_by_ref >/dev/null 2>&1; then
+    _get_comp_words_by_ref -n = -w words -i cword
+  else
+    # Plain Bash splits --config=path at '='. Readline inserts just the
+    # path, but the command still needs the complete flag and value.
+    for ((index=0; index<=COMP_CWORD; index++)); do
+      if ((index<COMP_CWORD)) && [[ "${COMP_WORDS[index]}" == --* && "${COMP_WORDS[index+1]}" == = ]]; then
+        words+=("${COMP_WORDS[index]}=${COMP_WORDS[index+2]-}")
+        ((index+=2))
+      else
+        words+=("${COMP_WORDS[index]}")
+      fi
+    done
+    cword=$(("${#words[@]}"-1))
+  fi
+  current="${words[cword]}"
+  while IFS= read -r row; do
+    case "$row" in
+      mode:files)
+        compopt -o filenames 2>/dev/null || true
+        while IFS= read -r file; do
+          COMPREPLY+=("$file")
+        done < <(compgen -f -- "${current#--config=}")
+        return 0 ;;
+      mode:none) return 0 ;;
+      mode:values) ;;
+      *) COMPREPLY+=("$row") ;;
+    esac
+  done < <(command plasma completion -- "$cword" "${words[@]}" 2>/dev/null)
+}
+complete -F _plasma_complete plasma
+"#
+const ZSH_COMPLETION: str = r#"#compdef plasma
+_plasma_complete() {
+  local -a candidates
+  candidates=("${(@f)$(command plasma completion -- "$((CURRENT-1))" "${words[@]}" 2>/dev/null)}")
+  if [[ "$candidates[1]" == "mode:files" ]]; then
+    if [[ "${words[CURRENT]}" == --config=* ]]; then
+      compset -P '--config='
+    fi
+    _files
+  elif [[ "$candidates[1]" == "mode:values" && $#candidates -gt 1 ]]; then
+    shift candidates
+    compadd -- "$candidates[@]"
+  fi
+}
+compdef _plasma_complete plasma
+"#
+
+fn choices(prefix: str, values: Vec<str>) -> str {
+    let text = "mode:values\n"
+    for value in values {
+        if value.starts_with(prefix) { text.push("$value\n") }
+    }
+    move text
+}
+
+fn starter_choices(prefix: str, tokens: Vec<str>) -> str {
+    if tokens.is_empty() {
+        if prefix.starts_with("-") { return "mode:values\n" }
+        return "mode:files\n"
+    }
+    if tokens[0].starts_with("-") { return "mode:values\n" }
+    if tokens.len() == 1 {
+        return choices(prefix, ["--airspace", "--albums", "--client", "--s3", "--sqlite", "--stream",
+                                "--uploads", "--weather", "--workspace"])
+    }
+    if tokens[1] == "--weather" || tokens[1] == "--airspace" {
+        if tokens.len() == 2 { return choices(prefix, ["--lesson"]) }
+        if tokens.len() == 3 && tokens[2] == "--lesson" {
+            let lessons: Vec<str> = ["1", "2", "3", "4", "5", "6", "7"]
+            if tokens[1] == "--airspace" { lessons.push("8") }
+            return choices(prefix, lessons)
+        }
+        return "mode:values\n"
+    }
+    let used: Set<str> = Set.new()
+    for i in 1..tokens.len() {
+        let flag = tokens[i]
+        if flag != "--client" && flag != "--s3" && flag != "--sqlite" { return "mode:values\n" }
+        if used.contains(flag) { return "mode:values\n" }
+        let _ = used.insert(flag.clone())
+    }
+    let flags: Vec<str> = []
+    for flag in ["--client", "--s3", "--sqlite"] {
+        if !used.contains(flag) { flags.push(flag.clone()) }
+    }
+    choices(prefix, flags)
+}
+
+fn inspect_choices(prefix: str, command: str, tokens: Vec<str>) -> str {
+    let args: Vec<str> = [command.clone()]
+    let plain = false
+    for token in tokens {
+        if token == "--no-color" { plain = true }
+        args.push(token.clone())
+    }
+    let .Ok(used) = inspect_flags(args) else { return "mode:values\n" }
+    let flags: Vec<str> = []
+    if command == "routes" {
+        let json = used.contains("--json")
+        let table = used.contains("--table")
+        let verbose = used.contains("--verbose")
+        if !json && !table && !verbose { flags.push("--json") }
+        if !json && !table { flags.push("--table") }
+        if table && !used.contains("--no-headers") { flags.push("--no-headers") }
+        if !json && !verbose { flags.push("--verbose") }
+    } else {
+        if !used.contains("--fix") { flags.push("--fix") }
+        if !used.contains("--json") { flags.push("--json") }
+        if !used.contains("--strict") && !used.contains("--no-strict") {
+            flags.push("--strict")
+            flags.push("--no-strict")
+        }
+    }
+    if !plain { flags.push("--no-color") }
+    choices(prefix, flags)
+}
+
+fn complete_words(prefix: str, before: Vec<str>) -> str {
+    let names: Vec<str> = ["build", "completion", "dev", "doctor", "help", "lesson", "new", "routes", "skills", "test", "version"]
+    if before.is_empty() {
+        for option in ["-h", "--help", "-v", "--version"] { names.push(option.clone()) }
+        return choices(prefix, names)
+    }
+    let command = before[0]
+    let tokens: Vec<str> = []
+    for i in 1..before.len() { tokens.push(before[i].clone()) }
+    if command == "new" { return starter_choices(prefix, tokens) }
+    if command == "routes" || command == "doctor" { return inspect_choices(prefix, command, tokens) }
+    if tokens.is_empty() {
+        if command == "help" { return choices(prefix, names) }
+        if command == "completion" { return choices(prefix, ["bash", "zsh"]) }
+        if command == "skills" { return choices(prefix, ["install", "list", "show"]) }
+        if command == "dev" { return choices(prefix, ["--port"]) }
+        if command == "lesson" { return "mode:none\n" }
+    }
+    if tokens.len() == 1 {
+        if command == "dev" && tokens[0] == "--port" { return "mode:none\n" }
+        if command == "skills" && tokens[0] == "show" {
+            let options: Vec<str> = []
+            for (skill, _) in skills() { options.push(skill.clone()) }
+            return choices(prefix, options)
+        }
+    }
+    "mode:values\n"
+}
+
+fn completion_command(args: Vec<str>) -> Result<str, str> {
+    if args.len() == 2 {
+        if args[1] == "bash" { return .Ok(BASH_COMPLETION) }
+        if args[1] == "zsh" { return .Ok(ZSH_COMPLETION) }
+    }
+    let usage = "Usage · plasma completion bash | zsh"
+    if args.len() < 3 || args[1] != "--" { return .Err(usage) }
+    for c in args[2].chars() {
+        if c < '0' || c > '9' { return .Err(usage) }
+    }
+    let index = std.num.parse_u64(args[2]) ?? { return .Err(usage) }
+    let prefix = if index < args.len() - 3 { args[3 + index].clone() } else { "" }
+    let before: Vec<str> = []
+    let start = if args.len() > 3 && args[3] == "plasma" { 1u64 } else { 0u64 }
+    for i in start..std.num.min<u64>(args.len() - 3, index) { before.push(args[3 + i].clone()) }
+    .Ok(complete_words(prefix, before))
+}

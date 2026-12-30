@@ -51,7 +51,7 @@ After [building the CLI and installing the comparison packages](CONTRIBUTING.md)
 
 The cap applies only to explicit Plasma projections. These checks cover one table, literal columns and aliases. For joins, expressions or aggregates, use [bound SQL](PACKAGES.md#statement-results).
 
-The comparison records six differences separately.
+The guarded comparison records six differences separately.
 
 | Request | Plasma | Locked Remix SQLite driver |
 | --- | --- | --- |
@@ -62,4 +62,10 @@ The comparison records six differences separately.
 | Pass a scalar null for a nullable single key with a matching NULL row | Returns no row | `query.select(...).find(null)` returns that row |
 | Pass a scalar null for a composite key | Returns no row | `query.select(...).find(null)` requires a key object and throws |
 
-Prefer aliases that do not shadow sort keys. Plasma treats a scalar null as a miss with or without a projection, as Remix `db.find` does. To search for SQL NULL, supply a [named key](LOOKUP.md) such as `.Named([("day", .Null)])`.
+Prefer aliases that do not shadow sort keys. The guarded API treats a scalar null as a miss with or without a projection, as Remix `db.find` does. To search for SQL NULL, supply a [named key](LOOKUP.md) such as `.Named([("day", .Null)])`.
+
+## Opt-in query compatibility
+
+Call `db.find_many(table, page, .Remix35)` or build a lookup with `table.projected_lookup(selection, .Remix35)` and pass it to `db.find`. These calls follow the right-hand column above. They accept the current table name as a qualifier and use SQLite's ASCII case rules. Duplicate aliases use the last value. Array-index property names appear first in numeric order. Other property names retain their first position. A matching alias takes precedence over a bare source name in the sort order.
+
+The lookup remembers the query mode. `db.find` with an ordinary `table.lookup()` still treats a null scalar as a miss, including in `.Remix35` mode. This mirrors the distinction between the two public terminals. The [generated consumer](tests/projection.py) checks 41 queries against the pinned package and replays the six guarded differences independently.

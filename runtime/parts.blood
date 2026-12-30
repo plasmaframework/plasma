@@ -1,0 +1,264 @@
+/// Low-level multipart framing. Network ingress and automatic staging
+/// keep their own stricter checks on duplicate disposition and type fields.
+namespace plasma
+
+@derive(Copy)
+pub enum PartFailure {
+    NotMultipart, MissingBody, MissingBoundary, LongBoundary, InvalidBoundary, BadEnding, Truncated, Finished,
+    InvalidText, HeaderSize(u64), PartSize(u64), TotalSize(u64), Count(u64), Files(u64),
+}
+
+pub fn PartFailure.message(reason: PartFailure) -> str {
+    match reason {
+        .MissingBody => "Request body is empty",
+        .NotMultipart => "Request is not a multipart request",
+        .MissingBoundary => "Invalid Content-Type header: missing boundary",
+        .LongBoundary => "Multipart boundary exceeds maximum length of 70 characters",
+        .InvalidBoundary => "Invalid multipart boundary",
+        .BadEnding => "Invalid multipart boundary ending",
+        .Truncated => "Multipart stream not finished",
+        .Finished => "Unexpected data after end of stream",
+        .InvalidText => "The encoded data was not valid for encoding utf-8",
+        .HeaderSize(n) => "Multipart header size exceeds maximum allowed size of $n bytes",
+        .PartSize(n) => "File size exceeds maximum allowed size of $n bytes",
+        .TotalSize(n) => "Multipart content size exceeds maximum allowed size of $n bytes",
+        .Count(n) => "Multipart part count exceeds maximum allowed count of $n",
+        .Files(n) => "Maximum number of files exceeded: $n",
+    }
+}
+
+pub fn PartFailure.is_limit(reason: PartFailure) -> bool {
+    match reason {
+        .HeaderSize(_) | .PartSize(_) | .TotalSize(_) | .Count(_) | .Files(_) => true,
+        _ => false,
+    }
+}
+
+pub struct PartHeaders {
+    pub fields: std.BTreeMap<str, str>,
+    pub name: Option<str>,
+    pub filename: Option<str>,
+    pub media_type: Option<str>,
+}
+
+pub fn PartHeaders.is_file(part: PartHeaders) -> bool {
+    part.filename.is_some() || part.media_type == .Some("application/octet-stream")
+}
+
+pub fn PartHeaders.parse(bytes: [u8]) -> Result<PartHeaders, PartFailure> {
+    let .Ok(text) = part_text(bytes) else { return .Err(.InvalidText) }
+    let fields = std.BTreeMap.new<str, str>()
+    for line in text.split_views("\r\n") {
+        let colon = line.find(":") ?? { continue }
+        if colon == 0 { continue }
+        let key = field_trim(line[0..colon]).lower()
+        let tail = line[colon + 1..]
+        let value = field_trim(tail[..field_break(tail)])
+        if fields.remove(key) is .Some(previous) {
+            previous.push(", ")
+            previous.push(value)
+            fields.insert(move key, move previous)
+        } else { fields.insert(move key, move value) }
+    }
+    let cd = ContentDisposition.parse(fields.get_cloned("content-disposition") ?? "")
+    let media = ContentType.parse(fields.get_cloned("content-type") ?? "")
+    .Ok(PartHeaders { fields, name: cd.name.clone(), filename: cd.preferred_filename(), media_type: media.media_type.clone() })
+}
+
+pub struct MultipartPart {
+    pub headers: PartHeaders,
+    pub bytes: Vec<u8>,
+}
+
+pub fn MultipartPart.text(part: MultipartPart) -> Result<str, PartFailure> {
+    match part_text(part.bytes.view_of()) {
+        .Ok(value) => .Ok(move value),
+        .Err(_) => .Err(.InvalidText),
+    }
+}
+
+pub enum PartEvent { More, Header(PartHeaders), Data(Vec<u8>), EndPart, Finished }
+
+pub struct MultipartReader {
+    priv marker: str,
+    priv limits: UploadLimits,
+    priv phase: PartPhase = .First,
+    priv search: u64 = 0, priv tail: u64 = 0,
+    priv part: u64 = 0, priv total: u64 = 0, priv count: u64 = 0,
+    priv active: bool = false, priv finished: bool = false,
+    priv buffered: bool = false,
+    priv failure: Option<PartFailure> = .None,
+}
+
+pub fn MultipartReader.new(boundary: str, limits: UploadLimits = UploadLimits {})
+    -> Result<MultipartReader, PartFailure> {
+    if boundary.is_empty() { return .Err(.MissingBoundary) }
+    if boundary.len() > 70 { return .Err(.LongBoundary) }
+    for c in boundary.chars() { if c < 32 || c > 126 { return .Err(.InvalidBoundary) } }
+    .Ok(MultipartReader { marker: "\r\n--$boundary", limits })
+}
+
+pub fn MultipartReader.from_type(value: str, limits: UploadLimits = UploadLimits {}, has_body: bool = true)
+    -> Result<MultipartReader, PartFailure> {
+    let field = ContentType.parse(value)
+    if !(field.media_type ?? "").ascii_lower_str().starts_with("multipart/") { return .Err(.NotMultipart) }
+    if !has_body { return .Err(.MissingBody) }
+    MultipartReader.new(field.boundary ?? "", limits)
+}
+
+priv fn MultipartReader.start_part(mut reader: MultipartReader, headers: [u8])
+    -> Result<PartEvent, PartFailure> {
+    if !reader.buffered && reader.count >= reader.limits.max_parts { return .Err(.Count(reader.limits.max_parts)) }
+    reader.count += 1
+    reader.part = 0
+    reader.active = true
+    reader.phase = .Payload
+    reader.search = 0
+    .Ok(.Header(PartHeaders.parse(headers)?))
+}
+
+priv fn MultipartReader.end_part(mut reader: MultipartReader) -> Result<PartEvent, PartFailure> {
+    if reader.count > reader.limits.max_parts { return .Err(.Count(reader.limits.max_parts)) }
+    reader.active = false
+    .Ok(.EndPart)
+}
+
+priv fn MultipartReader.data(mut reader: MultipartReader, payload: [u8]) -> Result<PartEvent, PartFailure> {
+    if payload.len > reader.limits.max_file_size - reader.part { return .Err(.PartSize(reader.limits.max_file_size)) }
+    if payload.len > reader.limits.max_total_size - reader.total { return .Err(.TotalSize(reader.limits.max_total_size)) }
+    reader.part += payload.len
+    reader.total += payload.len
+    .Ok(.Data(payload.to_vec()))
+}
+
+priv fn MultipartReader.step(mut reader: MultipartReader, bytes: [u8], last: bool)
+    -> Result<(u64, PartEvent), PartFailure> {
+    if reader.finished { return .Err(.Finished) }
+    let at = 0u64
+    let marker: [u8] = reader.marker
+    loop {
+        let left = bytes.len - at
+        match reader.phase {
+            .First => {
+                if left < marker.len - 2 { break }
+                if std.bytes.starts_with(bytes, marker[2..]) {
+                    at = marker.len - 2
+                    reader.phase = .Edge
+                } else { reader.phase = .Preamble }
+            },
+            .Preamble | .Payload => {
+                // The public reader delays a short frame until it sees
+                // another frame. At EOF these bytes belong to a truncated
+                // part. A previous frame can already contain definite data.
+                if reader.active && left < marker.len {
+                    let prior = reader.tail
+                    reader.tail = left
+                    if prior > 0 && prior < left {
+                        let definite = left - trailing_marker(bytes[at..], marker)
+                        let n = std.num.min<u64>(prior, definite)
+                        if n > 0 {
+                            reader.tail = 0
+                            return .Ok((at + n, reader.data(bytes[at..at + n])?))
+                        }
+                    }
+                    break
+                }
+                reader.tail = 0
+                let window = at + std.num.min<u64>(left, 65536 + marker.len)
+                let found = std.bytes.find(bytes, at, window, marker)
+                let end = if found == window { window - trailing_marker(bytes[at..window], marker) } else { found }
+                if reader.active && end > at {
+                    let n = std.num.min<u64>(end - at, 65536)
+                    return .Ok((at + n, reader.data(bytes[at..at + n])?))
+                }
+                at = end
+                if found == window {
+                    if window == bytes.len { break }
+                    continue
+                }
+                at += marker.len
+                reader.phase = .Edge
+            },
+            .Edge => {
+                if left < 2 { break }
+                if std.bytes.starts_with(bytes[at..], "--") {
+                    at += 2
+                    reader.phase = .Closing
+                    if reader.active { return .Ok((at, reader.end_part()?)) }
+                } else { reader.phase = .Opening }
+            },
+            .Opening | .Closing => {
+                while at < bytes.len && http.is_ows(bytes[at]) { at += 1 }
+                if last && at == bytes.len && reader.phase is .Closing {
+                    reader.phase = .End
+                    continue
+                }
+                if at == bytes.len { break }
+                if at + 1 == bytes.len && bytes[at] == 13 {
+                    if last && reader.phase is .Closing { return .Err(.BadEnding) }
+                    break
+                }
+                if !std.bytes.starts_with(bytes[at..], "\r\n") { return .Err(.BadEnding) }
+                at += 2
+                reader.phase = if reader.phase is .Closing { .End } else { .Headers }
+                if reader.active { return .Ok((at, reader.end_part()?)) }
+            },
+            .Headers => {
+                let cap = reader.limits.max_header_size
+                let room = std.num.min<u64>(left, cap)
+                let end = at + room + std.num.min<u64>(left - room, 4)
+                if reader.search > left { return .Err(.Truncated) }
+                let found = std.bytes.find(bytes, at + reader.search, end, "\r\n\r\n")
+                if found < end { return .Ok((found + 4, reader.start_part(bytes[at..found])?)) }
+                let pending = trailing_marker(bytes[at..end], "\r\n\r\n")
+                if end - at - pending > cap { return .Err(.HeaderSize(cap)) }
+                reader.search = left - pending
+                break
+            },
+            .End => {
+                if !last { return .Ok((bytes.len, .More)) }
+                reader.finished = true
+                return .Ok((bytes.len, .Finished))
+            },
+        }
+    }
+    if last { return .Err(.Truncated) }
+    .Ok((at, .More))
+}
+
+/// Append more input to the same buffer only after More. On the final
+/// chunk pass last until Finished or an error. Stop pulling to cancel.
+pub fn MultipartReader.read(mut reader: MultipartReader, mut pending: std.bytes.Bytes, last: bool = false)
+    -> Result<PartEvent, PartFailure> {
+    if reader.failure is .Some(reason) { return .Err(reason) }
+    match reader.step(pending.view_of(), last) {
+        .Err(reason) => { reader.failure = .Some(reason); .Err(reason) },
+        .Ok((count, event)) => { pending.consume(count); .Ok(move event) },
+    }
+}
+
+pub fn parse_parts(body: [u8], boundary: str, limits: UploadLimits = UploadLimits {})
+    -> Result<Vec<MultipartPart>, PartFailure> {
+    let reader = MultipartReader.new(boundary, limits)?
+    reader.buffered = true
+    if body.len == 0 { return .Ok([]) }
+    let result: Vec<MultipartPart> = []
+    let head: Option<PartHeaders> = .None
+    let content: Vec<u8> = []
+    let at = 0u64
+    loop {
+        let (count, event) = reader.step(body[at..], true)?
+        at += count
+        match move event {
+            .More => return .Err(.Truncated),
+            .Finished => return .Ok(move result),
+            .Header(value) => head = .Some(move value),
+            .Data(data) => content.append_move(move data),
+            .EndPart => {
+                let .Some(headers) = std.mem.replace<Option<PartHeaders>>(mut head, .None) else { return .Err(.Truncated) }
+                let bytes = std.mem.replace<Vec<u8>>(mut content, [])
+                result.push(MultipartPart { headers, bytes })
+            },
+        }
+    }
+}

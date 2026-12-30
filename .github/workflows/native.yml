@@ -1,0 +1,78 @@
+name: Native release checks
+
+# Manual builds only. A separate, reviewed step assembles and publishes downloads.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    name: ${{ matrix.target }}
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+          - target: linux-x86_64
+            runner: ubuntu-24.04
+          - target: macos-arm64
+            runner: macos-15
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Export the selected commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/source"
+          git archive "$GITHUB_SHA" | tar -xf - -C "$RUNNER_TEMP/source"
+      - name: Build on Debian 12
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/result"
+          docker run --rm -v "$RUNNER_TEMP/source:/source" -v "$RUNNER_TEMP/result:/result" \
+            -w /source -e GITHUB_SHA -e TARGET=${{ matrix.target }} \
+            debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c \
+            bash -euo pipefail -c '
+              apt-get update -qq
+              DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+                build-essential ca-certificates clang-16 curl git lld-16 python3
+              export PATH="/usr/lib/llvm-16/bin:$PATH" LC_ALL=C.UTF-8
+              python3 -Bu tools/native-build.py --target "$TARGET" --commit "$GITHUB_SHA" --out /result/build
+            '
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        if: runner.os == 'macOS'
+        with:
+          python-version: '3.13'
+      - name: Build on Apple silicon
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/result"
+          cd "$RUNNER_TEMP/source"
+          python3 -Bu tools/native-build.py --target macos-arm64 --commit "$GITHUB_SHA" \
+            --out "$RUNNER_TEMP/result/build"
+      - name: Preserve executable permissions
+        env:
+          COPYFILE_DISABLE: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/result"
+          tar -czf native.tar.gz -C build plasma tutorial.html airspace.html folio.html native.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: native-${{ matrix.target }}
+          path: ${{ runner.temp }}/result/native.tar.gz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2

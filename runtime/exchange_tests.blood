@@ -25,6 +25,11 @@ test "query search skips unrelated values without skipping decoded names" {
     assert req.query("") == .Some("value") && req.query("Q").is_none()
     assert Request.new("GET", "/?&&").query("").is_none()
     assert Request.new("GET", "/?q&q=later").query("q") == .Some("")
+    for raw in ["", "2024-02-29", "a=b", "東京", "A+B", "A%2BB", "%FF", "%", "%00", "a%26b"] {
+        let expected = ""
+        std.enc.push_percent_decode_form_lossy(mut expected, raw)
+        assert Request.new("GET", "/?k=$raw&k=ignored").query("k") == .Some(expected.clone())
+    }
 }
 
 test "response headers validate and JSON escapes user data" {

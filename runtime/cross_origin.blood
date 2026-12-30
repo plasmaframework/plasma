@@ -1,0 +1,154 @@
+/// Optional Fetch Metadata policy. Use a fixed public origin. This does
+/// not replace authentication, a host allowlist or the session CSRF check.
+namespace plasma
+
+@derive(Copy, Eq)
+pub enum CopFailure { CrossOrigin, LegacyOrigin }
+
+pub fn CopFailure.name(reason: CopFailure) -> str {
+    match reason {
+        .CrossOrigin => "cross-origin-request",
+        .LegacyOrigin => "cross-origin-request-from-old-browser",
+    }
+}
+
+pub struct CopOptions {
+    pub trusted_origins: Vec<str> = [],
+    pub insecure_bypass_patterns: Vec<str> = [],
+    pub on_deny: Option<fn(CopFailure, Request, mut Response) -> ()> = .None,
+}
+
+priv enum ExemptionPart { Literal(str), One, Rest }
+
+priv struct Exemption {
+    method: str = "",
+    path: Vec<ExemptionPart> = [],
+    subtree: bool,
+}
+
+pub struct CrossOriginProtection {
+    priv host: str,
+    priv trusted: Set<str> = Set.new(),
+    priv bypass: Vec<Exemption> = [],
+    priv on_deny: Option<fn(CopFailure, Request, mut Response) -> ()> = .None,
+}
+
+// Accept serialised HTTP(S) origins only. Never derive the public host
+// from Host, Forwarded or X-Forwarded-Host.
+priv fn web_origin(value: str) -> Option<(str, str)> {
+    let raw = field_trim(value)
+    let .Ok(url) = try http.parse_url(raw) else { return .None }
+    if !session_host(url.host) { return .None }
+    let scheme = if url.scheme == .Https { "https" } else { "http" }
+    let authority = if url.port == http.default_port(url.scheme) {
+        url.host.clone()
+    } else { "${url.host}:${url.port}" }
+    let origin = "$scheme://$authority"
+    if !raw.eq_ignore_ascii_case(origin) && !raw.eq_ignore_ascii_case("$scheme://${url.host}:${url.port}") {
+        return .None
+    }
+    .Some((move origin, move authority))
+}
+
+priv fn exemption(value: str) -> Result<Exemption, str> {
+    let pattern = field_trim(value)
+    let start = 0u64
+    let method = ""
+    if !pattern.starts_with("/") {
+        while start < pattern.len() && std.text.is_ascii_upper(pattern.byte(start)) { start += 1 }
+        method = pattern[0..start].clone()
+        let after = skip_space(pattern, start)
+        if !valid_method(method) || method == "ANY" || start == after {
+            return .Err("Expected an HTTP method and a path")
+        }
+        start = after
+    }
+    let path = pattern[start..].clone()
+    if !safe_route_path(path.ascii_upper_str()) || path.contains("?") || path.contains("#") || path.contains("\\") {
+        return .Err("Expected an absolute path without query, fragment or dot segments")
+    }
+    let rule = Exemption { method: move method, subtree: path.ends_with("/") }
+    let end = if rule.subtree && path.len() > 1 { path.len() - 1 } else { path.len() }
+    if end == 1 { return .Ok(move rule) }
+    let at = 1u64
+    while at <= end {
+        let stop = std.text.find_byte_in(path, at, end, '/')
+        let segment = path[at..stop].clone()
+        if segment.is_empty() { return .Err("Empty path segment") }
+        if segment.starts_with("{") && segment.ends_with("}") {
+            let key = segment[1..segment.len() - 1].clone()
+            if key.is_empty() || key == "$" || key == "..." { return .Err("Invalid wildcard") }
+            if key.ends_with("...") {
+                if stop != end { return .Err("Tail wildcard must be last") }
+                rule.path.push(.Rest)
+            } else { rule.path.push(.One) }
+        } else { rule.path.push(.Literal(move segment)) }
+        at = stop + 1
+    }
+    .Ok(move rule)
+}
+
+priv fn Exemption.matches(rule: Exemption, method: str, path: str) -> bool {
+    if !rule.method.is_empty() && method != rule.method { return false }
+    let slash = path.len() > 1 && path.ends_with("/")
+    let end = if slash { path.len() - 1 } else { path.len() }
+    let at = 1u64
+    for part in rule.path {
+        if part is .Rest { return true }
+        if at >= end { return false }
+        let stop = std.text.find_byte_in(path, at, end, '/')
+        if part is .Literal(name) && name != path[at..stop] { return false }
+        at = stop + 1
+    }
+    if rule.subtree { return rule.path.is_empty() || at < end || slash }
+    at >= end && !slash
+}
+
+pub fn CrossOriginProtection.new(public_origin: str, options: CopOptions = CopOptions {})
+    -> Result<CrossOriginProtection, str> {
+    let .Some((_, host)) = web_origin(public_origin) else { return .Err("Invalid public origin") }
+    let policy = CrossOriginProtection { host: move host, on_deny: options.on_deny }
+    for entry in options.trusted_origins {
+        let .Some((origin, _)) = web_origin(entry) else { return .Err("Invalid trusted origin") }
+        policy.trusted.insert(move origin)
+    }
+    for pattern in options.insecure_bypass_patterns {
+        let rule = exemption(pattern)?
+        policy.bypass.push(move rule)
+    }
+    .Ok(move policy)
+}
+
+pub fn CrossOriginProtection.check(policy: CrossOriginProtection, req: Request) -> Option<CopFailure> {
+    let method = req.original_method()
+    if session_safe(method) { return .None }
+    if req.invalid || !session_single(req, "Sec-Fetch-Site") { return .Some(.CrossOrigin) }
+    let site = field_trim(req.header("Sec-Fetch-Site") ?? "").ascii_lower_str()
+    if site == "same-origin" || site == "none" { return .None }
+    let reason = if site.is_empty() { CopFailure.LegacyOrigin } else { CopFailure.CrossOrigin }
+    if !session_single(req, "Origin") { return .Some(reason) }
+    let origin = field_trim(req.header("Origin") ?? "")
+    if site.is_empty() && origin.is_empty() { return .None }
+    if web_origin(origin) is .Some((serial, host)) {
+        if site.is_empty() && host == policy.host { return .None }
+        if policy.trusted.contains(serial) { return .None }
+    }
+    if !policy.bypass.is_empty() && safe_route_path(req.path.ascii_upper_str()) &&
+        !req.path.contains("\\") && !req.path.contains("//") {
+        for rule in policy.bypass {
+            if rule.matches(method, req.path) { return .None }
+        }
+    }
+    .Some(reason)
+}
+
+pub fn CrossOriginProtection.guard(policy: CrossOriginProtection, req: Request) -> Option<Response> {
+    let .Some(reason) = policy.check(req) else { return .None }
+    let message = match reason {
+        .CrossOrigin => "Forbidden: cross-origin request detected from Sec-Fetch-Site header",
+        .LegacyOrigin => "Forbidden: cross-origin request detected, and/or browser is out of date: Sec-Fetch-Site is missing, and Origin does not match Host",
+    }
+    let res = bytes(std.bytes.of_str(message), "text/plain;charset=UTF-8", 403)
+    if policy.on_deny is .Some(deny) { deny(reason, req, mut res) }
+    .Some(move res)
+}

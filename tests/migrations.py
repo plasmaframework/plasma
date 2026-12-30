@@ -183,7 +183,83 @@ def check_timezones(root, reference, native):
                     expected = sydney if zone == 'Australia/Sydney' else stamp.replace(' ', 'T') + '.000Z'
                 assert row == dict(id=entry['id'], name=entry['name'], status='applied', batch=1,
                                    checksum=sha256(entry['up'].encode()).hexdigest(), appliedAt=expected), (zone, row)
-    print('Four status reads checked UTC and Sydney time in January and July on one unchanged journal.')
+        assert run(native, 'local', zone) == run(reference, 'status', zone)
+    # Transitions include a repeated hour, a missing hour and a half-hour change.
+    for zone, wall in [('Australia/Sydney', '2026-04-05 02:30:00'),
+                       ('Australia/Sydney', '2026-10-04 02:30:00'),
+                       ('Australia/Lord_Howe', '2026-10-04 02:15:00'),
+                       ('America/New_York', '2026-11-01 01:45:00'),
+                       ('America/New_York', '2026-03-08 02:45:00'),
+                       ('Asia/Kathmandu', '2026-03-08 02:45:00')]:
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('UPDATE data_table_migrations SET applied_at=? WHERE id=?', (wall, CREATE['id']))
+        before = path.read_bytes()
+        observed = run(native, 'local', zone)
+        expected = run(reference, 'status', zone)
+        assert observed == expected, (zone, wall, observed, expected)
+        assert path.read_bytes() == before
+    print('Journal text and interpreted times across five zones, including repeated and missing times.')
+
+
+def check_registry_and_reset(root, reference, native):
+    folders = [root / ('reset-' + name) for name in ('remix', 'plasma')]
+    for directory in folders:
+        directory.mkdir()
+        (directory / '.migration-test').touch()
+
+    def invoke(directory, peer, data):
+        command, env = peer
+        return json.loads(subprocess.check_output([*command, json.dumps(data)], cwd=directory, env=env, timeout=30))
+
+    def paired(action, entries=ENTRIES, *, journal=DEFAULT, fail=None, dry=False):
+        data = dict(action=action, entries=entries, journal=journal, dry=dry, step=None, to=None)
+        results = []
+        for directory, peer in zip(folders, (reference, native), strict=True):
+            result = invoke(directory, peer, data)
+            if fail:
+                assert re.search(fail, result.get('error', ''), re.I), (action, result)
+                result = 'error'
+            else:
+                assert not isinstance(result, dict) or 'error' not in result, (action, result)
+            if action in ('up', 'unwrapped') and not fail:
+                result = normalise(result, 'up', None)
+            results.append((result, snapshot(directory, None, journal)))
+        assert results[0] == results[1], (action, results)
+        return results[0]
+
+    labels = ['1_one', '000_ leading spaces ', '01_🚆_trains', '123__', '42_é',
+              '9' * 64 + '_x', '9' * 65 + '_x', '', '_no_id', '1_', 'x_a', '1.0_a',
+              '１２_a', '01_a\nb', '01_a\u2028b', '01_a\u2029b', '01_a\r\n']
+    parsed, _ = paired('parse', [migration(str(i), name, '') for i, name in enumerate(labels)])
+    assert all(parsed[:6]) and not any(parsed[6:])
+    ids = ['10', '2', '31', '001', '01', '1', '11', '02', '09', '0']
+    recorded, _ = paired('registry', [migration(key, 'label', '') for key in ids])
+    assert recorded == [key + '=label' for key in sorted(ids)]
+    paired('registry', [CREATE, CREATE], fail='duplicate migration')
+    result, state = paired('seed', journal='Review_History')
+    assert result is True and state['notes'][1][-1] == (41, 'after migration')
+    assert 'Review_History' in state and DEFAULT not in state
+    assert paired('transaction') == (True, state)
+    result, state = paired('reset', [CREATE])
+    assert result is True and state['notes'][1] == [] and len(state[DEFAULT][1]) == 1
+    _, state = paired('seed-error', fail='seed failed')
+    assert state['notes'][1][-1] == (41, 'after migration')
+    assert paired('wipe') == (True, {})
+    broken = migration('004', 'broken', "INSERT INTO notes VALUES(3,'third'); DROP TABLE absent;")
+    _, state = paired('reset', [CREATE, broken], fail='absent|failed|execution')
+    assert state['notes'][1] == [] and len(state[DEFAULT][1]) == 1
+    marked = broken | {'up': '-- data-table/transaction: none\n' + broken['up']}
+    assert paired('unwrapped', [CREATE, marked], dry=True)[1] == state
+    _, state = paired('unwrapped', [CREATE, marked], fail='absent|failed|execution')
+    assert state['notes'][1] == [(3, 'third')] and len(state[DEFAULT][1]) == 1
+    assert paired('wipe') == (True, {})
+    paired('up', [CREATE])
+    path = folders[1] / 'fixture.sqlite'
+    original = path.read_bytes()
+    assert invoke(folders[1], native, dict(action='replace', entries=[], journal=DEFAULT, dry=False,
+                                           step=None, to=None)) is True
+    assert path.read_bytes() == b'outside' and (folders[1] / 'original.sqlite').read_bytes() == original
+    print('17 directory names, registry order, duplication, 2 wipe cycles, seed, failure, partial SQL and replacement.')
 
 
 def compare(root, binary):
@@ -224,6 +300,7 @@ def compare(root, binary):
     assert (count, failures) == (50, 12), (count, failures)
     print(f'{count} migration calls with {failures} refusals, including shared-file handovers')
     check_timezones(root, *peers)
+    check_registry_and_reset(root, *peers)
 
 
 def build(folder):

@@ -1,0 +1,113 @@
+namespace app
+
+@derive(std.Json)
+struct Settings {
+    age: Option<i64>, expires: Option<i64>, secure: Option<bool>, http: Option<bool>, path: Option<str>,
+    domain: Option<str>, site: Option<str>, partitioned: Option<bool>,
+}
+
+fn convert(s: Settings) -> plasma.CookieProperties {
+    let site: Option<plasma.SameSite> = match s.site ?? "" {
+        "strict" => .Some(.Strict), "none" => .Some(.None), "lax" => .Some(.Lax), _ => .None,
+    }
+    let expires: Option<std.time.Timestamp> = match s.expires {
+        .Some(ms) => .Some(std.time.Timestamp { ns: ms * 1_000_000 }),
+        .None => .None,
+    }
+    plasma.CookieProperties {
+        domain: s.domain.clone(), expires, http_only: s.http, max_age: s.age, partitioned: s.partitioned,
+        path: s.path.clone(), same_site: site, secure: s.secure,
+    }
+}
+
+@derive(std.Json)
+struct Row {
+    name: str, value: str, keys: Vec<str>, custom: bool, base: Settings, edit: Settings,
+    header: Option<str>, operation: str, https: bool, delay: i64,
+}
+
+@derive(std.Json)
+struct Output {
+    properties: Vec<Option<str>> = [], flags: Vec<Option<bool>> = [], error: str = "",
+    line: str = "", read: Option<str> = .None, roundtrip: Option<str> = .None,
+    status: u16 = 0, body: str = "", fields: Vec<str> = [], warning: bool = false,
+}
+
+fn encode(value: str) -> Result<str, str> {
+    if value == "refuse" { return .Err("encoder") }
+    .Ok("data.$value")
+}
+
+fn decode(value: str) -> Option<str> {
+    if value.starts_with("data.") && value != "data.refuse" { return .Some(value[5..].clone()) }
+    .None
+}
+
+fn run(row: Row) -> Output needs { plasma.ValueStorage, plasma.LogOutput, std.sys.Clock,
+    std.sys.Clock.TestControl, std.sys.Random, std.sys.Stdio.CaptureControl } {
+    let out = Output {}
+    let coders = plasma.CookieCoders {}
+    if row.custom { coders.encode = .Some(encode); coders.decode = .Some(decode) }
+    let .Ok(codec) = plasma.CookieCodec.new(row.name, convert(row.base), row.keys.view_of(), coders)
+        else { out.error = "options"; return move out }
+    let properties = codec.properties()
+    let site: Option<str> = match properties.same_site { .Some(s) => .Some(s.stringify()), _ => .None }
+    let age: Option<str> = match properties.max_age { .Some(a) => .Some("$a"), _ => .None }
+    let deadline: Option<str> = match properties.expires {
+        .Some(t) => .Some("${t.ns / 1_000_000}"), _ => .None,
+    }
+    out.properties = [.Some(codec.name()), properties.path.clone(), properties.domain.clone(), site, age, deadline]
+    out.flags = [.Some(codec.signed()), properties.http_only, properties.secure, .Some(properties.partitioned ?? false)]
+    out.read = codec.parse(row.header)
+    let .Ok(field) = codec.serialize(row.value, convert(row.edit)) else { out.error = "encoder"; return move out }
+    let pair = field.split_views(";")[0].to_owned()
+    out.roundtrip = codec.parse(.Some("extra=1; $pair; more=2"))
+    out.line = move field
+    if row.operation.is_empty() { return move out }
+    let origin = if row.https { "https://app.example" } else { "http://localhost" }
+    let .Ok(middleware) = plasma.ValueSessions.new(codec, origin) else { out.error = "unsigned"; return move out }
+    let req = plasma.Request.new("GET", "/")
+    req.set_header("Host", if row.https { "app.example" } else { "localhost" })
+    if row.header is .Some(raw) { req.set_header("Cookie", raw) }
+    std.sys.Clock.Test.advance(std.time.millis(row.delay))
+    let result = middleware.handle(req) { inner, mut state =>
+        if row.operation == "duplicate" {
+            return middleware.handle(inner) { _, mut _other => .Ok(plasma.text("unexpected")) }
+        }
+        if row.operation == "swap" { state = plasma.ValueSession.new("other") }
+        if row.operation == "throw" { return .Err("throw") }
+        let message = if state.has("visitor") { "known" } else { "fresh" }
+        if row.operation == "change" { assert state.set("visited", true).is_ok() }
+        if row.operation == "destroy" { state.destroy() }
+        std.sys.Clock.Test.advance(std.time.millis(23))
+        let response = plasma.text(message, 202)
+        assert response.append_header("Set-Cookie", "other=1")
+        .Ok(move response)
+    }
+    out.warning = !(std.sys.Stdio.Capture.stdout_text() ?? "error").is_empty()
+    match result {
+        .Ok(response) => {
+            out.fields = response.headers("Set-Cookie")
+            out.status = response.status
+            out.body = response.body_text()
+        },
+        .Err(_) => out.error = row.operation.clone(),
+    }
+    move out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let inputs = std.json.decode<Vec<Row>>(args[0]) catch { _ => return 3 }
+        let results: Vec<Output> = []
+        for row in inputs {
+            provide { std.sys.Clock.Test, std.sys.Stdio.Capture, plasma.LogOutput.Console,
+                plasma.ValueStorage.VerifiedCookie(4096) } {
+                results.push(run(row))
+            }
+        }
+        std.sys.Stdio.write_out(std.json.encode(results)) catch { _ => return 4 }
+        0
+    }
+}

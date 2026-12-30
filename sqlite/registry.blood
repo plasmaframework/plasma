@@ -1,0 +1,71 @@
+/// Named migrations and the catalogue of scripts available to this app.
+namespace plasma.sqlite
+
+pub fn Migration.from_directory(folder: str, up: str, down: Option<str> = .None) -> Result<Migration, str> {
+    let split = folder.find("_") ?? { return .Err("Invalid migration directory name") }
+    let id = folder[0..split].clone()
+    let label = folder[split + 1..].clone()
+    if !valid_id(id) || label.is_empty() { return .Err("Invalid migration directory name") }
+    for ch in label.chars() {
+        if ch == 10 || ch == 13 || ch == 8232 || ch == 8233 { return .Err("Invalid migration directory name") }
+    }
+    .Ok(Migration { id, name: label, up: up.clone(), down: down.clone() })
+}
+
+pub struct MigrationRegistry {
+    priv entries: Vec<Migration>,
+    priv ids: Map<str, u64>,
+}
+
+pub fn MigrationRegistry.new(entries: [Migration] = []) -> Result<MigrationRegistry, str> {
+    let registry = MigrationRegistry { entries: [], ids: Map.new() }
+    for item in entries { registry.register(item)? }
+    .Ok(move registry)
+}
+
+pub fn MigrationRegistry.register(mut registry: MigrationRegistry, migration: Migration) -> Result<(), str> {
+    if registry.ids.lookup(migration.id).is_some() { return .Err("Duplicate migration id: ${migration.id}") }
+    let _ = registry.ids.put(migration.id.clone(), registry.entries.len())
+    registry.entries.push(migration.clone())
+    .Ok(())
+}
+
+/// Decimal directory IDs sort by spelling, including leading zeroes.
+/// Return a snapshot so additions cannot change an in-flight plan.
+pub fn MigrationRegistry.list(registry: MigrationRegistry) -> Vec<Migration> {
+    let entries = registry.entries.clone()
+    entries.sort_by(|a: Migration, b: Migration| -> std.Ordering { a.id.cmp(b.id) })
+    move entries
+}
+
+@derive(Copy, Eq)
+pub enum JournalTime { Utc, Local }
+
+priv fn shift_clock(stamp: std.time.Timestamp, seconds: i64) -> Result<std.time.Timestamp, str> {
+    let result = std.time.add(stamp, std.time.seconds(seconds)) catch { _ => return .Err("Journal time out of range") }
+    .Ok(result)
+}
+
+priv fn journal_offset(stamp: std.time.Timestamp) -> Result<i64, str> needs { std.sys.Clock } {
+    let seconds = std.sys.Clock.zone_offset(stamp) catch { _ => return .Err("Cannot read migration time zone") }
+    if seconds < -86400 || seconds > 86400 { return .Err("Invalid time zone offset") }
+    .Ok(seconds)
+}
+
+/// SQLite writes UTC without a zone. JavaScript's local interpretation of
+/// such text uses the earlier instant in a fold and moves a skipped time
+/// forward by the size of the gap. Inspect offsets on both sides of the day.
+pub fn MigrationStatus.applied_time(status: MigrationStatus, zone: JournalTime = .Utc)
+    -> Result<Option<std.time.Timestamp>, str> needs { std.sys.Clock } {
+    let .Some(text) = status.applied_at else { return .Ok(.None) }
+    let field: Value = .Text(text.clone())
+    let .Some(wall) = field.as_timestamp() else { return .Err("Invalid SQLite migration timestamp") }
+    if zone == .Utc { return .Ok(.Some(wall)) }
+    let before = journal_offset(shift_clock(wall, -129600)?)?
+    let after = journal_offset(shift_clock(wall, 129600)?)?
+    let first = shift_clock(wall, -before)?
+    if before == after || journal_offset(first)? == before { return .Ok(.Some(first)) }
+    let second = shift_clock(wall, -after)?
+    if journal_offset(second)? == after { return .Ok(.Some(second)) }
+    .Ok(.Some(first))
+}

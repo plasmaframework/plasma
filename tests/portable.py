@@ -118,9 +118,12 @@ def folio(project, guides):
     assert all(n.endswith('.blood.in') for n in sources)
     modules = inventory(project / 'app')
     modules.pop('package.blood')
+    same(project, 'app/route_map.blood', ROOT / 'tutorial/route_map.blood.in')
+    modules.pop('route_map.blood')
     assert modules == {n.removesuffix('.in'): digest for n, digest in sources.items()}
     manifest = (project / 'app/package.blood').read_text()
     assert '"plasma.sqlite"' in manifest and '"plasma.client"' not in manifest
+    assert 'Dep { name: "http", source: .Blood,' in manifest
     catalogue = (project / 'app/assets.blood').read_text()
     paths = re.findall(r'"([^"]+)"', catalogue)
     public = inventory(project / 'public')
@@ -145,7 +148,12 @@ def check(cli, guides, root):
                                 env={'PATH': ''}, capture_output=True, timeout=10)
         assert result.returncode > 0 and not (root / 'bad').exists(), args
 
-    assert b'plasma new DIR --workspace' in subprocess.check_output([cli, '--help'], env={'PATH': ''})
+    help_text = subprocess.check_output([cli, '--help'], env={'PATH': ''}, text=True)
+    assert 'plasma new DIR --workspace' in help_text
+    compiler = re.search(r'toolchain: "([^"]+)"', (ROOT / 'workspace.blood').read_text())[1]
+    assert help_text.splitlines()[0] == f'Plasma · Blood {compiler}'
+    for guide in ('folio', 'airspace', 'tutorial'):
+        assert f'Blood {compiler}' in (guides / f'{guide}.html').read_text(), guide
     version = subprocess.check_output([cli, '--version'], env={'PATH': ''}, text=True).strip()
     assert f'const PLASMA_VERSION: str = "{version}"' in (ROOT / 'cli/compiler.blood').read_text()
     combined = {}
@@ -189,6 +197,11 @@ def check(cli, guides, root):
             'entry': module + '.main', 'binary': binary, 'lesson': lesson
         }
         members = ['runtime'] + (['client'] if client else []) + (['sqlite'] if sqlite else []) + (['s3'] if '--s3' in args else []) + [module]
+        basic = module == 'app' and name not in ('albums', 'stream', 'uploads', 'workspace')
+        entry = 'tutorial/hello-routes.blood.in' if basic else 'tutorial/route_map.blood.in'
+        source = {'app': entry, 'airspace': 'tutorial/airspace/airspace/route_map.blood.in',
+                  'cirrus': 'cirrus/route_map.blood'}[module]
+        same(project, module + '/route_map.blood', ROOT / source)
         common(project, version, members)
         files = inventory(project)
         combined.update({name + '/' + n: digest for n, digest in files.items()})

@@ -67,6 +67,8 @@ Returned rows describe the statement before `AFTER` triggers. A trigger could mo
 
 The parameter count is the number of rows multiplied by the number of distinct supplied columns. The result budget includes column names once per row. These limits apply to the fields. The SQLite driver also needs memory to execute the statement and retain results. For larger imports, divide the data into smaller batches. Keep the same field set across batches if missing fields must remain null. Use a surrounding transaction if every batch must succeed together.
 
+Use the optional [table mode](KEY-WRITES.md#choose-the-key-rules) to follow the pinned driver's key and returned-row conventions. The comparison below describes the guarded default.
+
 ## Scope of the comparison
 
 The [generated app test](tests/create_many.py) compares 36 cases with Remix 3.5.0 `db.createMany(table, rows, { returnRows: true })` and independent SQLite, including 17 refusals. Each operation reopens the file and checks every stored table, integrity and references. It covers mixed fields, omitted values, generated and composite keys, Unicode, blobs, conflicts within a batch and with existing rows, deferred references and triggers.

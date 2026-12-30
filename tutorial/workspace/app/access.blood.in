@@ -4,16 +4,40 @@ namespace app
 // grants stay on the server, bound to a single deployment and SQLite file.
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct Account { id: str, name: str, role: str, key: str }
+priv struct Account { id: str, name: str, role: str, key: str, media_bytes: Option<i64> = .None }
+
+// Keep the original serialisation for unmetered grants and their sessions.
+@derive(std.Json)
+priv struct Identity { id: str, name: str, role: str, key: str }
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
 priv struct Grants { workspace: str, members: Vec<Account> }
 
-struct PrivateAccess { policy: plasma.SessionPolicy, file: str, workspace: str }
+// The shared file can restrict a local account. Credentials and display
+// names never travel between workspaces.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RoleLimit { id: str, role: str }
 
 @derive(std.Json)
-struct AccessProfile { id: str, name: str, role: str, workspace: str, csrf: str, expires: i64 }
+@std.Json(deny_unknown_fields)
+priv struct WorkspaceRoles { workspace: str, members: Vec<RoleLimit> }
+
+struct PrivateAccess {
+    policy: plasma.SessionPolicy, file: str, workspace: str,
+    roles_file: Option<str> = .None, registry: Option<Revocations> = .None,
+    self_recovery: bool = false, notices: bool = false,
+}
+
+priv struct Membership { local: Grants, limits: Option<Map<str, str>> }
+priv struct Permission { role: str, scope: str }
+
+@derive(std.Json)
+struct AccessProfile {
+    id: str, name: str, role: str, workspace: str, csrf: str, expires: i64,
+    recovery: bool = false, media_bytes: Option<i64> = .None,
+}
 
 fn access_profile(req: plasma.Request) -> Option<AccessProfile> {
     req.get(plasma.ContextKey<AccessProfile> { name: "folio.account" })
@@ -39,6 +63,10 @@ priv fn display_name(name: str) -> bool {
     true
 }
 
+priv fn valid_role(role: str) -> bool {
+    role == "admin" || role == "editor" || role == "viewer"
+}
+
 priv fn parse_grants(source: str) -> Result<Grants, str> {
     let grants = std.json.decode<Grants>(source) catch { _ => return .Err("Invalid access file.") }
     if !page_key(grants.workspace) || grants.members.is_empty() || grants.members.len() > 128 {
@@ -48,10 +76,12 @@ priv fn parse_grants(source: str) -> Result<Grants, str> {
     let keys: Set<str> = Set.new()
     let names: Set<str> = Set.new()
     for member in grants.members {
+        if member.media_bytes is .Some(limit) && (limit < 0 || limit > MEDIA_TOTAL_LIMIT) {
+            return .Err("Expected a member image limit between zero and 128 MiB.")
+        }
         if !page_key(member.id) || !display_name(member.name) || member.key.len() != 64 ||
             !std.enc.is_lower_hex(member.key) || ids.contains(member.id) ||
-            keys.contains(member.key) || names.contains(member.name) ||
-            (member.role != "admin" && member.role != "editor" && member.role != "viewer") {
+            keys.contains(member.key) || names.contains(member.name) || !valid_role(member.role) {
             return .Err("Expected distinct accounts, names and keys with valid roles.")
         }
         ids.insert(member.id.clone())
@@ -61,7 +91,30 @@ priv fn parse_grants(source: str) -> Result<Grants, str> {
     .Ok(move grants)
 }
 
-priv fn read_grants(path: str) -> Result<Grants, str> needs { std.sys.Fs } {
+priv fn parse_roles(source: str, workspace: str) -> Result<Map<str, str>, str> {
+    let spaces = std.json.decode<Vec<WorkspaceRoles>>(source) catch { _ => return .Err("Invalid roles file.") }
+    let seen: Set<str> = Set.new()
+    let limits: Map<str, str> = Map.new()
+    // Validate the complete replacement before accepting any of it.
+    for space in spaces {
+        if !page_key(space.workspace) || seen.contains(space.workspace) || space.members.len() > 128 {
+            return .Err("Expected distinct workspaces with at most 128 role limits each.")
+        }
+        seen.insert(space.workspace.clone())
+        let ids: Set<str> = Set.new()
+        for member in space.members {
+            if !page_key(member.id) || ids.contains(member.id) || !valid_role(member.role) {
+                return .Err("Expected distinct member IDs with valid role limits.")
+            }
+            ids.insert(member.id.clone())
+            if space.workspace == workspace { let _ = limits.put(member.id.clone(), member.role.clone()) }
+        }
+    }
+    if !seen.contains(workspace) { return .Err("Workspace missing from roles file.") }
+    .Ok(move limits)
+}
+
+priv fn read_access_file(path: str) -> Result<str, str> needs { std.sys.Fs } {
     if access_path(path)? != path { return .Err("Access file moved.") }
     // Inspect the same descriptor we read. Atomic replacements are safe.
     let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? { return .Err("Cannot open the access file.") }
@@ -78,36 +131,80 @@ priv fn read_grants(path: str) -> Result<Grants, str> needs { std.sys.Fs } {
         offset += n
     }
     let source = bytes.to_str() ?? { return .Err("Expected UTF-8 access data.") }
-    parse_grants(source)
+    .Ok(move source)
+}
+
+priv fn read_limits(access: PrivateAccess) -> Result<Option<Map<str, str>>, str> needs { std.sys.Fs } {
+    let .Some(path) = access.roles_file else { return .Ok(.None) }
+    .Ok(.Some(parse_roles(read_access_file(path)?, access.workspace)?))
 }
 
 // Bind each session to the exact account, including its role and random
 // access key. Rotating one member's grant does not invalidate others.
 priv fn grant_scope(access: PrivateAccess, member: Account) -> str {
-    let encoded = std.json.encode(member)
+    let encoded = if member.media_bytes.is_some() { std.json.encode(member) } else {
+        std.json.encode(Identity { id: member.id.clone(), name: member.name.clone(), role: member.role.clone(), key: member.key.clone() })
+    }
     let digest = std.enc.hex_32(std.hash.blake3(encoded))
     "${access.workspace}-$digest"
 }
 
-fn private_access(db_path: str) -> Result<Option<PrivateAccess>, str> needs { std.sys.Env, std.sys.Fs } {
+priv fn lower_role(role: str, limit: str) -> str {
+    if role == "viewer" || limit == "viewer" { "viewer" }
+    else if role == "editor" || limit == "editor" { "editor" }
+    else { "admin" }
+}
+
+priv fn permission(access: PrivateAccess, member: Account, limits: Option<Map<str, str>>) -> Option<Permission> {
+    let scope = grant_scope(access, member)
+    let .Some(roles) = limits else { return .Some(Permission { role: member.role.clone(), scope }) }
+    let .Some(limit) = roles.lookup(member.id) else { return .None }
+    let role = lower_role(member.role, limit)
+    .Some(Permission { role, scope: "$scope:$limit" })
+}
+
+priv fn private_file(path: str, db_path: str) -> Result<str, str> needs { std.sys.Fs } {
+    let file = access_path(path)?
+    if file == access_path(db_path)? { return .Err("Keep the access file separate from the database.") }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        if file == access_path("$db_path$suffix")? { return .Err("Keep the access file separate from SQLite.") }
+    }
+    .Ok(move file)
+}
+
+fn private_access(db_path: str) -> Result<Option<PrivateAccess>, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, Delivery } {
     let enabled = std.sys.Env.var("FOLIO_PRIVATE")
     let path = std.sys.Env.var("FOLIO_ACCESS_FILE")
+    let roles = std.sys.Env.var("FOLIO_ROLES_FILE")
+    let recovery = std.sys.Env.var("FOLIO_SELF_RECOVERY")
+    if recovery.is_some() && recovery != .Some("1") { return .Err("Expected FOLIO_SELF_RECOVERY=1.") }
+    let notices = std.sys.Env.var("FOLIO_RECOVERY_NOTICES")
+    if notices.is_some() && (notices != .Some("1") || recovery.is_none()) {
+        return .Err("Set FOLIO_RECOVERY_NOTICES=1 only with self-service recovery.")
+    }
+    for name in ["FOLIO_NOTICE_ORIGIN", "FOLIO_NOTICE_KEY", "FOLIO_NOTICE_CA", "FOLIO_NOTICE_WORKSPACE"] {
+        if std.sys.Env.var(name).is_some() { return .Err("Keep delivery settings in the notification sender.") }
+    }
+    let shared = std.sys.Env.var("FOLIO_REVOCATIONS_DB")
+    let remote = std.sys.Env.var("FOLIO_AUTHORITY")
+    let token = std.sys.Env.var("FOLIO_AUTHORITY_KEY")
+    let ca = std.sys.Env.var("FOLIO_AUTHORITY_CA")
+    if std.sys.Env.var("FOLIO_AUTHORITY_KEYS").is_some() || std.sys.Env.var("FOLIO_ATTEMPTS_DB").is_some() {
+        return .Err("Keep authority files on the authority host.")
+    }
     let origin = std.sys.Env.var("FOLIO_ORIGIN")
     let secret = std.sys.Env.var("FOLIO_SESSION_KEY")
     let previous = std.sys.Env.var("FOLIO_PREVIOUS_SESSION_KEY")
     let ttl = std.sys.Env.var("FOLIO_SESSION_TTL")
-    if enabled.is_none() && path.is_none() && origin.is_none() && secret.is_none() && previous.is_none() && ttl.is_none() {
+    if ca.is_none() && remote.is_none() && token.is_none() && recovery.is_none() && shared.is_none() && enabled.is_none() && path.is_none() && roles.is_none() && origin.is_none() &&
+        secret.is_none() && previous.is_none() && ttl.is_none() {
         return .Ok(.None)
     }
     if (enabled ?? "1") != "1" || path.is_none() || origin.is_none() || secret.is_none() {
         return .Err("Set FOLIO_ACCESS_FILE, FOLIO_ORIGIN and FOLIO_SESSION_KEY together.")
     }
-    let file = access_path(path ?? "")?
-    let database = access_path(db_path)?
-    if file == database { return .Err("Keep the access file separate from the database.") }
-    for suffix in ["-wal", "-shm", "-journal"] {
-        if file == access_path("$db_path$suffix")? { return .Err("Keep the access file separate from SQLite.") }
-    }
+    let file = private_file(path ?? "", db_path)?
+    let roles_file: Option<str> = if roles is .Some(location) { .Some(private_file(location, db_path)?) } else { .None }
     let listener = std.sys.Env.var("HOST") ?? "127.0.0.1"
     if (origin ?? "").ascii_lower_str().starts_with("http://") &&
         listener != "127.0.0.1" && listener != "::1" && listener != "[::1]" && listener != "localhost" {
@@ -117,13 +214,135 @@ fn private_access(db_path: str) -> Result<Option<PrivateAccess>, str> needs { st
     let age = std.num.parse_u64(ttl ?? "3600") ?? { return .Err("Invalid session lifetime.") }
     let policy = plasma.SessionPolicy.new(origin ?? "", key, age)?
     if previous is .Some(old) { policy.accept_previous(old)? }
-    let grants = read_grants(file)?
+    let grants = parse_grants(read_access_file(file)?)?
     for member in grants.members {
         if std.crypto.ct_eq(member.key, key) || std.crypto.ct_eq(member.key, previous ?? "") {
             return .Err("Use separate keys for sessions and accounts.")
         }
     }
-    .Ok(.Some(PrivateAccess { policy, file, workspace: grants.workspace.clone() }))
+    let access = PrivateAccess { policy, file, workspace: grants.workspace.clone(), roles_file,
+                                 self_recovery: recovery.is_some(), notices: notices.is_some() }
+    if shared is .Some(db) { access.registry = .Some(join_group(db, db_path)?) }
+    if ca.is_some() || remote.is_some() || token.is_some() {
+        if shared.is_some() { return .Err("Choose either a local register or a remote authority.") }
+        let endpoint = service_endpoint(remote ?? "", token ?? "")?
+        if std.crypto.ct_eq(endpoint.key, key) || std.crypto.ct_eq(endpoint.key, previous ?? "") {
+            return .Err("Use a dedicated authority key.")
+        }
+        for member in grants.members {
+            if std.crypto.ct_eq(endpoint.key, member.key) { return .Err("Use a dedicated authority key.") }
+        }
+        if ca is .Some(cert) {
+            if endpoint.loopback { return .Err("Expected HTTPS with a private CA.") }
+            endpoint.ca = .Some(private_file(cert, db_path)?)
+        }
+        let info = remote_check(endpoint, grants.workspace, "")?
+        access.registry = .Some(Revocations { group: info.group.clone(), remote: .Some(move endpoint), limited: info.limited })
+    }
+    let _ = read_limits(access)?
+    .Ok(.Some(move access))
+}
+
+priv fn base_binding(access: PrivateAccess) -> str {
+    let name = if access.roles_file.is_some() { "roles:${access.workspace}" } else { access.workspace.clone() }
+    let .Some(group) = access.registry else { return move name }
+    let mode = if group.limited { "limited" } else if group.remote.is_some() { "remote" } else { "group" }
+    "$mode:${group.group}:$name"
+}
+
+priv fn access_binding(access: PrivateAccess) -> str {
+    let base = base_binding(access)
+    if access.notices { return "notices:self:$base" }
+    if access.self_recovery { "self:$base" } else { move base }
+}
+
+// A key stays retired after recovery, even if an older access file is restored.
+// Store fingerprints of the random keys only, never the credentials themselves.
+priv const RETIRED: str = "CREATE TABLE folio_retired(fingerprint TEXT PRIMARY KEY,account TEXT NOT NULL,suspended INTEGER NOT NULL CHECK(suspended IN (0,1)))"
+
+priv fn retirement_table(mut db: plasma.sqlite.Database, required: bool) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    if db.one("SELECT sql FROM sqlite_schema WHERE name='folio_retired'", [])? is .Some(row) {
+        if row.values[0].as_str() != .Some(RETIRED) { return .Err("Invalid Folio recovery table.") }
+    } else {
+        if required { return .Err("Missing Folio recovery table.") }
+        let _ = db.execute(RETIRED, [])?
+    }
+    .Ok(())
+}
+
+priv fn blocked(mut db: plasma.sqlite.Database, account: Account, active: str) -> Result<bool, str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let sql = "SELECT 1 FROM folio_retired WHERE fingerprint=? OR (account=? AND suspended=1) LIMIT 1"
+    .Ok(db.one(sql, [.Text(active.clone()), .Text(account.id.clone())])?.is_some())
+}
+
+// Only a local operator with the existing deployment settings can perform
+// recovery. Never start a listener, create a workspace or take keys on argv.
+fn manage_access(args: Vec<str>) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random, Delivery } {
+    if args.len() == 2 && args[0] == "access" {
+        if args[1] == "deliver-notices" { return deliver_notices() }
+        if args[1] == "init-limits" { return init_limits() }
+    }
+    if args.len() >= 2 && args[0] == "access" && args[1].ends_with("-shared") { return manage_group(args) }
+    if args.len() != 3 || args[0] != "access" || !page_key(args[2]) ||
+        (args[1] != "suspend" && args[1] != "recover" && args[1] != "revoke-sessions") {
+        return .Err("Usage · ./bin/app access revoke-sessions|suspend|recover ACCOUNT")
+    }
+    let path = std.sys.Env.var("FOLIO_DB") ?? ""
+    if !(std.sys.Fs.exists(path) ?? false) { return .Err("Set FOLIO_DB to an existing database.") }
+    let .Some(access) = private_access(path)? else { return .Err("Expected a private workspace.") }
+    let db = plasma.sqlite.Database.open(path)?
+    defer plasma.sqlite.Database.close(move db)
+    db.transaction_immediate() { mut tx =>
+        let binding = access_binding(access)
+        let .Some(row) = tx.one("SELECT workspace FROM folio_access WHERE id=1", [])? else {
+            return .Err("Missing workspace binding.")
+        }
+        let current = row.values[0].as_str() ?? ""
+        if current != binding && current != "recovery:$binding" { return .Err("Check workspace settings.") }
+        retirement_table(mut tx, true)?
+        let grants = membership(access)?
+        for account in grants.local.members {
+            if account.id != args[2] { continue }
+            if args[1] == "suspend" {
+                let fingerprint = active_key(mut tx, access, account)?
+                if blocked(mut tx, account, fingerprint)? { return .Err("Account suspended or key already retired.") }
+                if access.self_recovery {
+                    let _ = tx.execute("DELETE FROM folio_credentials WHERE account=?", [.Text(account.id.clone())])?
+                }
+                let _ = tx.execute("INSERT INTO folio_retired VALUES(?,?,1)", [.Text(fingerprint), .Text(account.id.clone())])?
+                // Prevent a downgrade to a server that ignores retired keys.
+                let _ = tx.execute("UPDATE folio_access SET workspace=? WHERE id=1", [.Text("recovery:$binding")])?
+            } else if args[1] == "recover" {
+                let changed = tx.execute("UPDATE folio_retired SET suspended=0 WHERE account=? AND suspended=1",
+                    [.Text(account.id.clone())])?
+                if changed != 1 { return .Err("Suspend the account before recovery.") }
+                if blocked(mut tx, account, fingerprint(account.key))? { return .Err("Set a fresh access key before recovery.") }
+                clear_attempts(mut tx, account.id, true)?
+                queue_notice(mut tx, access, account.id, "operator-recovered")?
+            }
+            let _ = tx.execute("DELETE FROM plasma_sessions WHERE user=?", [.Text(account.id.clone())])?
+            return .Ok(())
+        }
+        .Err("Unknown local account.")
+    }
+}
+
+// Allow a new restriction without losing a previously required service,
+// group identity or local roles file. Each step is one-way.
+priv fn can_enrol(access: PrivateAccess, prior: str) -> bool {
+    let names: Vec<str> = [access.workspace.clone()]
+    if access.roles_file.is_some() { names.push("roles:${access.workspace}") }
+    for name in names {
+        if prior == name { return true }
+        if access.registry is .Some(group) {
+            if prior == "group:${group.group}:$name" { return true }
+            if group.remote.is_some() && prior == "remote:${group.group}:$name" { return true }
+            if group.limited && prior == "limited:${group.group}:$name" { return true }
+        }
+    }
+    false
 }
 
 // Removing the environment must never reopen a private database as a demo.
@@ -134,18 +353,47 @@ fn bind_workspace(mut db: plasma.sqlite.Database, private: Option<PrivateAccess>
         if installed { return .Err("Private workspace requires its access configuration.") }
         return .Ok(())
     }
+    // A colon is outside page_key's alphabet. Older servers also reject
+    // this binding instead of reopening the database without shared roles.
+    let binding = access_binding(access)
     db.transaction_immediate() { mut tx =>
+        let recovery = false
+        let self_bound = false
+        let notices_bound = false
         if installed {
             let .Some(row) = tx.one("SELECT workspace FROM folio_access WHERE id=1", [])? else {
                 return .Err("Missing workspace binding.")
             }
-            if row.values[0].as_str() != .Some(access.workspace.clone()) {
-                return .Err("The access file belongs to another workspace.")
+            let current = row.values[0].as_str() ?? { return .Err("Invalid workspace binding.") }
+            recovery = current.starts_with("recovery:")
+            let existing = if recovery { current["recovery:".len()..].clone() } else { current.clone() }
+            let same = existing == binding
+            notices_bound = existing.starts_with("notices:")
+            if notices_bound {
+                if !access.notices { return .Err("Recovery notifications required.") }
+                existing = existing["notices:".len()..].clone()
+            }
+            self_bound = existing.starts_with("self:")
+            if self_bound && !access.self_recovery { return .Err("Self-service recovery settings required.") }
+            if !same {
+                if self_bound { existing = existing["self:".len()..].clone() }
+                // Enrolling adds restrictions. Never accept a removed group,
+                // changed group identity or a missing roles file on restart.
+                if !can_enrol(access, existing) {
+                    return .Err("Workspace or shared access configuration changed.")
+                }
+                let _ = tx.execute("DELETE FROM plasma_sessions", [])?
+                let next = if recovery { "recovery:$binding" } else { binding.clone() }
+                let _ = tx.execute("UPDATE folio_access SET workspace=? WHERE id=1", [.Text(next)])?
             }
         } else {
             let _ = tx.execute("CREATE TABLE folio_access(id INTEGER PRIMARY KEY,workspace TEXT NOT NULL)", [])?
-            let _ = tx.execute("INSERT INTO folio_access(id,workspace) VALUES(1,?)", [.Text(access.workspace.clone())])?
+            let _ = tx.execute("INSERT INTO folio_access(id,workspace) VALUES(1,?)", [.Text(binding.clone())])?
         }
+        retirement_table(mut tx, recovery || self_bound)?
+        if access.self_recovery { install_credentials(mut tx, self_bound)? }
+        if access.notices { install_notices(mut tx, notices_bound)? }
+        install_attempts(mut tx)?
         tx.install_sessions()
     }
 }
@@ -155,31 +403,20 @@ priv fn return_path(path: str) -> str {
         (path.starts_with("/p/") && page_key(path[3..])) { path.clone() } else { "/" }
 }
 
-priv fn sign_in(csrf: str, path: str, status: u16 = 200) -> plasma.Response {
-    let next = return_path(path)
-    let message = if status == 200 { "" } else { "<p class=\"login-error\" role=\"alert\">Check your account and access key.</p>" }
+priv fn account_document(title: str, content: str, status: u16) -> plasma.Response {
     let html = """
     <!doctype html>
     <html lang="en-AU"><head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1">
       <meta name="theme-color" content="#142f50">
-      <title>Sign in · Folio</title>
+      <title>$title · Folio</title>
       <link rel="icon" href="/folio.svg" type="image/svg+xml">
       <link rel="stylesheet" href="/style.css">
     </head><body class="login-screen">
       <main class="login-panel">
         <div class="login-brand"><img src="/folio.svg" width="30" height="30" alt="">Folio</div>
-        <h1>Sign in to your workspace</h1>
-        <p>Use the account and access key your workspace owner gave you.</p>
-        <form action="/login" method="post">
-          <input type="hidden" name="_csrf" value="$csrf">
-          <input type="hidden" name="next" value="$next">
-          <label>Account<input name="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
-          <label>Access key<input name="key" type="password" autocomplete="current-password" maxlength="64" required></label>
-          $message
-          <button type="submit">Sign in</button>
-        </form>
+        $content
       </main>
     </body></html>
     """
@@ -188,83 +425,154 @@ priv fn sign_in(csrf: str, path: str, status: u16 = 200) -> plasma.Response {
     response
 }
 
+priv fn sign_in(csrf: str, path: str, recovery: bool, status: u16 = 200) -> plasma.Response {
+    let next = return_path(path)
+    let message = if status == 200 { "" } else { "<p class=\"login-error\" role=\"alert\">Check your account and access key.</p><p>After eight failed attempts, wait one minute.</p>" }
+    let link = if recovery { "<p><a href=\"/recovery\">Use a recovery code</a></p>" } else { "" }
+    account_document("Sign in", """
+        <h1>Sign in to your workspace</h1>
+        <p>Use your account name and current access key.</p>
+        <form action="/login" method="post">
+          <input type="hidden" name="_csrf" value="$csrf">
+          <input type="hidden" name="next" value="$next">
+          <label>Account<input name="user" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
+          <label>Access key<input name="key" type="password" autocomplete="current-password" maxlength="64" required></label>
+          $message
+          <button type="submit">Sign in</button>
+        </form>
+        $link
+    """, status)
+}
+
 priv fn challenge(mut db: plasma.sqlite.Database, access: PrivateAccess, path: str)
     -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
     let id = plasma.session_token()?
     let csrf = plasma.session_token()?
-    let reply = sign_in(csrf, path)
+    let reply = if path == "/recovery" { recovery_form(csrf, false) } else { sign_in(csrf, path, access.self_recovery) }
     if !access.policy.set_cookie(mut reply, id) { return .Err("Cannot set a session cookie.") }
     db.replace_session(plasma.sqlite.SessionChange { id, csrf, ttl_seconds: access.policy.ttl_seconds() })?
     .Ok(move reply)
 }
 
-priv fn login(mut db: plasma.sqlite.Database, access: PrivateAccess, grants: Grants,
+priv fn login(mut db: plasma.sqlite.Database, access: PrivateAccess, grants: Membership,
               record: plasma.sqlite.Session, req: plasma.Request)
-    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Delivery } {
     if !record.user.is_empty() { return .Ok(plasma.error(403, "Sign out before switching accounts.")) }
     let form = req.form_data()
     let next = return_path(form.get("next") ?? "")
     let users = form.get_all("user")
     let keys = form.get_all("key")
     if users.len() == 1 && keys.len() == 1 && form.get_all("next").len() <= 1 {
-        for account in grants.members {
-            if users[0] != account.id || !std.crypto.ct_eq(keys[0], account.key) { continue }
+        for account in grants.local.members {
+            if users[0] != account.id { continue }
+            if !admit(mut db, access, account.id, "key")? { break }
+            let active = active_key(mut db, access, account)?
+            if !accepts_key(active, keys[0]) || blocked(mut db, account, active)? { break }
+            let .Some(permit) = effective_permission(access, account, grants)? else { break }
             let id = plasma.session_token()?
+            clear_attempts(mut db, account.id)?
             let reply = plasma.redirect(next, 303)
             if !access.policy.set_cookie(mut reply, id) { return .Err("Cannot set a session cookie.") }
             db.replace_session(plasma.sqlite.SessionChange {
-                old_id: record.id.clone(), id, user: account.id.clone(), workspace: grant_scope(access, account),
+                old_id: record.id.clone(), id, user: account.id.clone(), workspace: permit.scope.clone(),
                 csrf: plasma.session_token()?, ttl_seconds: access.policy.ttl_seconds(),
             })?
             return .Ok(move reply)
         }
     }
-    .Ok(sign_in(record.csrf, next, 401))
+    .Ok(sign_in(record.csrf, next, access.self_recovery, 401))
 }
 
-priv fn live_profile(access: PrivateAccess, grants: Grants, record: plasma.sqlite.Session)
-    -> Option<AccessProfile> needs { std.sys.Clock } {
-    for member in grants.members {
-        if record.user == member.id && record.member(grant_scope(access, member)) {
-            return .Some(AccessProfile {
-                id: member.id.clone(), name: member.name.clone(), role: member.role.clone(),
+priv fn live_profile(access: PrivateAccess, grants: Membership, record: plasma.sqlite.Session)
+    -> Result<Option<AccessProfile>, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Delivery } {
+    for member in grants.local.members {
+        if record.user != member.id { continue }
+        let .Some(permit) = effective_permission(access, member, grants)? else { return .Ok(.None) }
+        if record.member(permit.scope) {
+            return .Ok(.Some(AccessProfile {
+                id: member.id.clone(), name: member.name.clone(), role: permit.role.clone(),
                 csrf: record.csrf.clone(), workspace: access.workspace.clone(), expires: record.expires,
-            })
+                recovery: access.self_recovery, media_bytes: member.media_bytes,
+            }))
         }
     }
-    .None
+    .Ok(.None)
+}
+
+priv fn membership(access: PrivateAccess) -> Result<Membership, str> needs { std.sys.Fs } {
+    let local = parse_grants(read_access_file(access.file)?)?
+    if local.workspace != access.workspace { return .Err("Workspace binding changed.") }
+    .Ok(Membership { local, limits: read_limits(access)? })
+}
+
+// An external SQLite writer may have held the lock since the first check.
+// The existing page, import, discussion and media transactions now become
+// savepoints. A refusal at the last check rolls all of them back together.
+priv fn private_write(mut db: plasma.sqlite.Database, access: PrivateAccess, record: plasma.sqlite.Session,
+                      req: plasma.Request, cancelled: || -> bool)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, plasma.Events, std.sys.Random, Delivery } {
+    let denied = "Folio membership changed during write"
+    let result: Result<plasma.Response, str> = db.transaction_immediate() { mut tx =>
+        if cancelled() { return .Err("Request cancelled") }
+        let .Some(current) = tx.session(record.id)? else { return .Err(denied.clone()) }
+        if current.workspace != record.workspace || current.csrf != record.csrf ||
+            live_profile(access, membership(access)?, current)?.is_none() { return .Err(denied.clone()) }
+        let reply = database_request(mut tx, req, cancelled)?
+        if live_profile(access, membership(access)?, current)?.is_none() { return .Err(denied.clone()) }
+        if cancelled() { return .Err("Request cancelled") }
+        .Ok(move reply)
+    }
+    if result is .Err(reason) && reason == denied {
+        db.delete_session(record.id)?
+        return .Ok(plasma.error(401, "Sign in to Folio."))
+    }
+    result
 }
 
 // All data routes, including media and the incremental index, pass through
 // this gate. Check account grants before each operation and never leave an
 // event stream subscribed after a membership change.
 fn private_request(mut db: plasma.sqlite.Database, access: PrivateAccess, mut req: plasma.Request, space: str, cancelled: || -> bool)
-    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.Events } {
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, plasma.Events, Delivery } {
     if !access.policy.accepts_host(req) { return .Ok(plasma.error(400, "Unexpected Host.")) }
-    if req.route == "login" && (req.body.len() > 2048 || !req.has_media_type("application/x-www-form-urlencoded")) {
+    let recovery_post = req.route == "recoveryCode" || req.route == "recoveryReset"
+    if (recovery_post || req.route == "recovery") && !access.self_recovery {
+        return .Ok(plasma.error(404, "Not found."))
+    }
+    if (req.route == "login" || recovery_post) && (req.body.len() > 2048 || !req.has_media_type("application/x-www-form-urlencoded")) {
         return .Ok(plasma.error(400, "Expected a sign-in form."))
     }
-    let grants = read_grants(access.file)?
-    if grants.workspace != access.workspace { return .Err("Workspace binding changed.") }
-    let html = req.route == "shell" || req.route == "viewer"
+    let grants = membership(access)?
+    let html = req.route == "shell" || req.route == "viewer" || req.route == "recovery"
     let session: Option<plasma.sqlite.Session> = if access.policy.session_id(req) is .Some(id) { db.session(id)? } else { .None }
     let .Some(record) = session else {
         if html { return challenge(mut db, access, req.path) }
         return .Ok(plasma.error(401, "Sign in to Folio."))
     }
     if access.policy.guard(mut req, record.id, record.csrf) is .Some(denied) { return .Ok(move denied) }
-    if req.route == "login" { return login(mut db, access, grants, record, req) }
+    if recovery_post { return recovery_action(mut db, access, record, req) }
+    if req.route == "login" {
+        return db.transaction_immediate() { mut tx =>
+            login(mut tx, access, membership(access)?, record, req)
+        }
+    }
     if req.route == "logout" {
         let reply = plasma.redirect("/", 303)
         if !access.policy.clear_cookie(mut reply) { return .Err("Cannot expire the session cookie.") }
         db.delete_session(record.id)?
         return .Ok(move reply)
     }
-    if record.user.is_empty() && html { return .Ok(sign_in(record.csrf, req.path)) }
-    let .Some(profile) = live_profile(access, grants, record) else {
+    if record.user.is_empty() && req.route == "recovery" { return .Ok(recovery_form(record.csrf, false)) }
+    if record.user.is_empty() && html { return .Ok(sign_in(record.csrf, req.path, access.self_recovery)) }
+    let .Some(profile) = live_profile(access, grants, record)? else {
         if !record.user.is_empty() { db.delete_session(record.id)? }
         if html { return challenge(mut db, access, req.path) }
         return .Ok(plasma.error(401, "Sign in to Folio."))
+    }
+    if req.route == "recovery" { return .Ok(recovery_form(record.csrf, true)) }
+    if req.route == "admin" {
+        if profile.role != "admin" { return .Ok(plasma.error(403, "Administrator access required.")) }
+        return access_summary(mut db, grants)
     }
     if req.method != "GET" && req.method != "HEAD" {
         if profile.role == "viewer" { return .Ok(plasma.error(403, "You have read-only access.")) }
@@ -274,8 +582,44 @@ fn private_request(mut db: plasma.sqlite.Database, access: PrivateAccess, mut re
     }
     if check_workspace(req, space) is .Some(denied) { return .Ok(move denied) }
     req.put(plasma.ContextKey<AccessProfile> { name: "folio.account" }, profile)
+    if req.method == "POST" { return private_write(mut db, access, record, req, cancelled) }
     if req.route == "events" { return .Ok(plasma.text("", 204)) }
     if req.route == "viewer" || (html && profile.role == "viewer") { return viewer(mut db, req) }
     if html { return editor_document(mut db, req, space, .Some(profile.clone())) }
     database_request(mut db, req, cancelled)
+}
+
+// Report local grants, never account keys, codes, cookies or session rows.
+// One grouped query also counts media from older or removed accounts.
+priv fn access_summary(mut db: plasma.sqlite.Database, grants: Membership)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let totals: Map<str, i64> = Map.new()
+    let total: i64 = 0
+    for row in db.query("SELECT owner,sum(size) FROM folio_media GROUP BY owner", [])? {
+        let owner = row.values[0].as_str() ?? { return .Err("Invalid image owner") }
+        let used = row.values[1].as_i64() ?? { return .Err("Invalid image total") }
+        let _ = totals.put(owner.clone(), used)
+        total += used
+    }
+    let name = plasma.escape_html(grants.local.workspace)
+    let content = """
+        <h1>Workspace access</h1>
+        <p><strong>$name</strong> · $total of $MEDIA_TOTAL_LIMIT image bytes stored</p>
+        <p>Local roles and image allowances. Shared limits and suspensions can further restrict access.</p>
+        <ul class="account-list">
+    """
+    let other = total
+    for member in grants.local.members {
+        let label = plasma.escape_html(member.name)
+        let id = plasma.escape_html(member.id)
+        let role = plasma.escape_html(member.role)
+        let used = totals.lookup(member.id) ?? 0
+        other -= used
+        let allowance = if member.media_bytes is .Some(limit) { "$used / $limit bytes" } else { "$used bytes · workspace limit" }
+        content.push("<li><strong>$label</strong><span>$id · $role</span><span>$allowance</span></li>")
+    }
+    content.push("</ul>")
+    if other > 0 { content.push("<p>Earlier uploads and former members · $other bytes</p>") }
+    content.push("<p><a href=\"/\">Return to Folio</a></p>")
+    .Ok(account_document("Workspace access", content, 200))
 }

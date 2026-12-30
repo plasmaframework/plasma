@@ -1,0 +1,84 @@
+namespace app
+
+@derive(std.Json)
+struct Case {
+    dir: str, op: str, key: str, text: str, name: str, r#type: str, time: f64,
+    prefix: str, cursor: Option<str>, limit: u64,
+}
+
+fn describe(file: plasma.LazyFile) -> Result<std.json.Value, plasma.SaveError> needs { std.sys.Fs } {
+    let bytes = file.content.bytes(4_194_304)?
+    let fields = std.json.object()
+    fields.push("name", .Str(file.name.clone()))
+    fields.push("type", .Str(file.content.media_type.clone()))
+    fields.push("size", std.json.Value.from_u64(file.content.size()))
+    fields.push("lastModified", std.json.Value.from_f64(file.modified_ms()))
+    fields.push("bytes", .Str(std.enc.hex_str_in(bytes.view_of(), .Lower)))
+    .Ok(std.json.ObjectBuilder.finish(move fields))
+}
+
+fn page<T: std.Json>(cursor: Option<str>, files: Vec<T>) -> std.json.Value {
+    let fields = std.json.object()
+    fields.push("cursor", if cursor is .Some(value) { .Str(value.clone()) } else { .Null })
+    fields.push("files", std.json.Value.parse(std.json.encode(files)) ?? .Null)
+    std.json.ObjectBuilder.finish(move fields)
+}
+
+fn run(row: Case) -> Result<std.json.Value, plasma.SaveError> needs { std.sys.Fs, std.sys.Clock, plasma.DirectoryHost } {
+    let file = plasma.LazyFile {
+        name: row.name.clone(), content: plasma.LazyBlob.from_text(row.text, row.r#type), last_modified: 0,
+    }
+    file.set_modified_ms(row.time)?
+    if row.op == "path" {
+        file.content.write_path(row.dir, || -> bool { false })?
+        return .Ok(.Bool(true))
+    }
+    if row.op == "open" { return describe(plasma.open_lazy_file(row.dir)?) }
+    let store = plasma.DirectoryFileStore.open(row.dir)?
+    match row.op {
+        "put" => {
+            let .Ok(stored) = store.put(row.key, file, || -> bool { false }) else { return .Err(.Storage) }
+            describe(stored)
+        },
+        "set" => {
+            if store.set(row.key, file, || -> bool { false }).is_err() { return .Err(.Storage) }
+            .Ok(.Bool(true))
+        },
+        "has" => .Ok(.Bool(store.has(row.key)?)),
+        "get" => {
+            let .Some(found) = store.get(row.key)? else { return .Ok(.Null) }
+            describe(found)
+        },
+        "remove" => { let _ = store.remove_native(row.key)?; .Ok(.Bool(true)) },
+        "list" => {
+            let result = store.list_native(row.prefix, row.limit, row.cursor)?
+            .Ok(page(result.cursor, result.files))
+        },
+        "keys" => {
+            let result = store.list_keys_native(row.prefix, row.limit, row.cursor)?
+            .Ok(page(result.cursor, result.files))
+        },
+        "cancel" => {
+            let calls = 0u64
+            let result = store.set(row.key, file) { =>
+                calls += 1
+                calls == 5
+            }
+            assert result is .Err(.Cancelled)
+            .Ok(.Str("cancelled"))
+        },
+        _ => .Err(.Storage),
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, PosixDirectories } {
+        let rows = std.json.decode<Vec<Case>>(std.os.args()[0]) catch { _ => return 1 }
+        let output: Vec<std.json.Value> = []
+        for row in rows {
+            match run(row) { .Ok(value) => output.push(move value), .Err(_) => output.push(.Str("error")) }
+        }
+        std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 2 }
+        0
+    }
+}

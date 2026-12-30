@@ -3,8 +3,13 @@ from contextlib import contextmanager
 import csv
 from io import StringIO
 import re
+import sys
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import expect
+
+from workspace_picker import cancel_file, choose_file as select_file
+from workspace_store import read
 
 
 HARBOUR = 'Harbour identity'
@@ -71,13 +76,30 @@ def add_property_and_record(page):
 
 
 def download(page, action, filename):
+    # Keep the exact name supplied by Folio separate from the filesystem
+    # name suggested by the browser. WebKit on Linux replaces spaces.
+    authored = page.evaluate_handle("""() => {
+        const names = []
+        const inspect = event => {
+            if (event.target.matches('a[download]')) {
+                names.push(event.target.download)
+                document.removeEventListener('click', inspect, true)
+            }
+        }
+        document.addEventListener('click', inspect, true)
+        return names
+    }""")
     with page.expect_download() as saved:
         if action == 'Export view as CSV':
             panel = page.get_by_role('menu', name='Database options', exact=True)
             panel.get_by_role('menuitem', name=action, exact=True).click()
         else:
             button(page, action).click()
-    assert saved.value.suggested_filename == filename
+    assert authored.json_value() == [filename]
+    authored.dispose()
+    if sys.platform == 'linux' and page.context.browser.browser_type.name == 'webkit':
+        filename = filename.replace(' ', '_')
+    assert saved.value.suggested_filename == filename, saved.value.suggested_filename
     return saved.value.path().read_bytes()
 
 
@@ -150,17 +172,24 @@ def choose_file(page, filename, data):
         command, mime = 'CSV database', 'text/csv'
     else:
         command, mime = 'Markdown or plain text', 'text/markdown'
-    with page.expect_file_chooser() as picker:
-        dialog.get_by_role('button', name=command).click()
-    picker.value.set_files({'name': filename, 'mimeType': mime, 'buffer': data})
+    select_file(page, dialog.get_by_role('button', name=command).click,
+                {'name': filename, 'mimeType': mime, 'buffer': data})
     return dialog
 
 
 def imports(page, origin, data, markdown):
+    before = read(origin)
     button(page, 'Import').click()
+    picker = page.get_by_role('dialog', name='Import', exact=True)
+    cancel_file(page, picker.get_by_role('button', name='CSV database').click, '.csv,text/csv',
+                {'name': 'Cancelled.csv', 'mimeType': 'text/csv', 'buffer': data})
+    expect(picker).to_be_visible()
+    expect(picker.locator('.dialog-notices')).to_have_count(0)
+    expect(page).to_have_url(origin + '/p/projects')
     dialog = choose_file(page, 'Malformed.csv', b'Name,Status\r\n"Empty,Done\r\n')
     expect(dialog).to_contain_text('Close the quoted field in CSV row 2.')
     expect(page).to_have_url(origin + '/p/projects')
+    assert read(origin) == before
     choose_file(page, 'Project snapshot.csv', data)
     expect(dialog).to_be_hidden()
     title(page, 'Project snapshot')
@@ -263,11 +292,24 @@ def long_code_fence(page):
 
 def persisted_pages(page, origin, copy_url, markdown_url):
     # A fresh profile cannot recover these edits from local drafts.
-    page.goto(copy_url)
+    # Check the result after the live index has caught up. An assertion
+    # against the initial document alone can miss a later replacement.
+    def visit(url):
+        target = urlsplit(url).path.rsplit('/', 1)[1]
+
+        def replay(response):
+            link = urlsplit(response.url)
+            return link.path == '/api/changes' and parse_qs(link.query).get('watch') == [target]
+
+        with page.expect_response(replay) as ready:
+            page.goto(url)
+        assert ready.value.status == 200 and ready.value.json()['pages'] == []
+
+    visit(copy_url)
     copy = table(page, 'Project snapshot')
     expect(button(copy, f'Estimate for {NEW_ROW}, 7')).to_be_visible()
     expect(button(copy, f'Owner for {HARBOUR}, Zoë, Lin')).to_be_visible()
-    page.goto(markdown_url)
+    visit(markdown_url)
     title(page, HARBOUR)
     content = page.get_by_role('textbox', name='Page content')
     expect(content).to_contain_text('Next steps')
@@ -275,7 +317,7 @@ def persisted_pages(page, origin, copy_url, markdown_url):
     expect(button(page, f'Owner for {HARBOUR}, Zoë, Lin')).to_have_count(0)
 
     # Imported rows and pages have their own identities.
-    page.goto(origin + '/p/home')
+    visit(origin + '/p/home')
     expect(table(page).get_by_role('link')).to_have_count(5)
     expect(button(table(page), f'Estimate for {NEW_ROW}, 12.5')).to_be_visible()
     expect(button(table(page), f'Owner for {HARBOUR}, Zoë, Lin')).to_be_visible()

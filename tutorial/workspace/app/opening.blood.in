@@ -106,7 +106,8 @@ fn editor_document(mut db: plasma.sqlite.Database, req: plasma.Request, space: s
         let workspace = plasma.escape_html(member.workspace)
         let role = plasma.escape_html(member.role)
         let csrf = plasma.escape_html(member.csrf)
-        "<body data-folio-private=\"true\" data-workspace=\"$workspace\" data-name=\"$name\" data-role=\"$role\" data-csrf=\"$csrf\">"
+        let recovery = if member.recovery { " data-recovery=\"1\"" } else { "" }
+        "<body data-folio-private=\"true\" data-workspace=\"$workspace\" data-name=\"$name\" data-role=\"$role\" data-csrf=\"$csrf\"$recovery>"
     } else { "<body>" }
     fields.trusted("body", move body)
     let header = "<a class=\"opening-brand\" href=\"/read\"><img src=\"/folio.svg\" width=\"27\" height=\"27\" alt=\"\">Folio</a>"

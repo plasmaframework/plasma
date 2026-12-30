@@ -1,0 +1,63 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    stdin: bool, stdout: bool, detect: Option<bool>, colours: Option<bool>, ci: Option<str>,
+    term: Option<str>, no: Option<str>, force: Option<str>, value: str, names: Vec<str>,
+    x: f64, y: f64, exceptional: bool,
+}
+
+@derive(std.Json)
+struct Output {
+    tty: bool, interactive: bool, auto: bool, enabled: bool, reset: str, code: Option<str>,
+    formatted: Option<str>, plain: str, out: str, err: str,
+}
+
+fn emit(term: plasma.Terminal, x: f64, y: f64, label: str) needs { std.sys.Stdio } {
+    assert term.write(label).is_ok()
+    assert term.hide_cursor().is_ok() && term.cursor_to(x).is_ok()
+    assert term.write_line("summary").is_ok() && term.cursor_to(x, .Some(y)).is_ok()
+    assert term.clear_line().is_ok() && term.move_cursor(x, y).is_ok()
+    assert term.erase_down().is_ok() && term.show_cursor().is_ok() && term.write_line().is_ok()
+    assert term.error("!").is_ok() && term.error_line("failure").is_ok() && term.error_line().is_ok()
+}
+
+fn check(row: Input) -> Output {
+    let env = plasma.TerminalEnvironment {
+        no_colour: row.no.clone(), force_colour: row.force.clone(), term: row.term.clone(), ci: row.ci.clone(),
+    }
+    let term = plasma.Terminal.new(env, plasma.TerminalOptions {
+        stdin_tty: row.stdin, stdout_tty: row.stdout, colour_tty: row.detect, colours: row.colours,
+    })
+    let styles = term.styles
+    let code = if row.names.is_empty() { Option<str>.None } else { plasma.ansi_style(row.names[0]) }
+    let formatted = styles.format(row.value, row.names.view_of()).ok()
+    provide { std.sys.Stdio.Capture } {
+        let x = if row.exceptional { std.f64.NAN } else { row.x }
+        let y = if row.exceptional { std.f64.INFINITY } else { row.y }
+        emit(term, x, y, "test")
+        let out = std.sys.Stdio.Capture.stdout_text() ?? "invalid"
+        let err = std.sys.Stdio.Capture.stderr_text() ?? "invalid"
+        Output {
+            tty: term.is_tty, interactive: term.is_interactive, auto: env.should_use_colours(row.stdout),
+            enabled: styles.enabled, reset: styles.reset(), code: move code, formatted: move formatted,
+            plain: plasma.strip_ansi(row.value), out: move out, err: move err,
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            let term = plasma.Terminal.system()
+            emit(term, -2.4, 3.6, term.styles.format("live", ["blue"]).unwrap_or("invalid"))
+            return 0
+        }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let results: Vec<Output> = []
+        for item in rows { results.push(check(item)) }
+        std.sys.Stdio.write_out(std.json.encode(results)) catch { _ => return 4 }
+        0
+    }
+}

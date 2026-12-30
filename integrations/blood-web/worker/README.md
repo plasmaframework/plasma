@@ -17,7 +17,7 @@ python3 bridge.py build "$work" --worker --origin https://plasma.example
 node tests/worker.mjs "$work"
 ```
 
-Blood 0.0.24 compiles `worker/handler.wasm` separately from the browser island.
+Blood 0.0.26 compiles `worker/handler.wasm` separately from the browser island.
 The Node 24 check loads that module and the pinned Blood Web host directly,
 with a local stand-in for the static asset binding. It needs no npm install.
 

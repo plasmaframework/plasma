@@ -8,7 +8,7 @@ Turn a single Sydney page into a weather app for 20 cities. Explore two decades 
 
 ## Getting started
 
-Use [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), a supported compiler and linker, and the Blood edition of `plasma`. The app runs from its project directory. With a clean package cache the first compilation needs Git and access to Blood’s pinned packages. All the forecasts, observations and artwork for the lessons are included.
+Use [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), a supported compiler and linker, and the Blood edition of `plasma`. The app runs from its project directory. With a clean package cache the first compilation needs Git and access to Blood’s pinned packages. All the forecasts, observations and artwork for the lessons are included.
 
 Starting from the [Plasma source](https://github.com/plasmaframework/plasma), build the CLI and put `bin/` first on your path for this terminal.
 
@@ -21,7 +21,7 @@ export PATH="$PWD/bin:$PATH"
 plasma --help
 ```
 
-If you already have the compiled CLI on your path, skip that build. The help text should say **Blood 0.0.24**. Choose a working directory outside the checkout. To run the finished example straight away, use the following commands.
+If you already have the compiled CLI on your path, skip that build. The help text should say **Blood 0.0.26**. Choose a working directory outside the checkout. To run the finished example straight away, use the following commands.
 
 ```sh
 plasma new finished --weather
@@ -202,6 +202,8 @@ Start in `cirrus/main.blood`. The server reserves a worker for small journal edi
 Follow the edit to `apply_note` in `cirrus/archive.blood`. The client sends the version it read. The database checks that version during the write and returns the current record from the same transaction. Try saving the same day in two tabs. The second edit to the original version receives HTTP 409. Deleting clears the body and preserves the internal revision, so an old tab cannot overwrite a replacement note.
 
 Each worker group can share one durable commit across waiting edits. The handler checks cancellation after waiting for the database and again before each change. A database error rolls back the group. No successful response leaves before commit. An edit can still finish after a disconnect once its change has begun. The journal and forecast cache have separate locks, so a slow forecast leaves the database available.
+
+By default a note read can wait behind a save. Try `WEATHER_MIXED_READS=independent` to let the notes API use a second, read-only SQLite connection. Each read sees a committed snapshot, so a request that overlaps a save can still see the previous note. Pages continue using the main connection. Measure both reads and saves before choosing a setting.
 
 Try saving `</textarea> & @@ids@@` and refresh. The note should still be plain text. These notes are shared by everyone who can reach this server, unlike browser favourites. There is no sign-in or access control in the demo.
 

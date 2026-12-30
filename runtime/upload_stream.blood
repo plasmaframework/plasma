@@ -10,9 +10,35 @@ pub struct UploadRoute {
     pub limits: UploadLimits = UploadLimits {},
     pub max_body: u64 = 44_040_192,
     pub max_text: u64 = 65536,
+    /// File payload bytes shared across active requests on all listeners in this server.
+    /// Zero leaves only the individual request limits in effect.
+    pub max_staged_bytes: u64 = 0,
     pub workers: u64 = 4,
     pub timeout_ms: u64 = 60000,
     pub progress_ms: u64 = 10000,
+}
+
+priv shareable service Staging {
+    fn reserve(bytes: u64, held: u64) -> Result<(), MultipartError>
+    fn release(bytes: u64)
+}
+
+// Reserve before writing rather than trusting a declared request length.
+// Keep the charge until the handler returns and its temporary files are gone.
+priv layer StagingLimit(limit: u64, move used: std.sync.Atomic<u64>): Staging {
+    fn reserve(bytes: u64, held: u64) -> Result<(), MultipartError> {
+        if limit == 0 { return .Ok(()) }
+        if bytes > limit - held { return .Err(.Total) }
+        loop {
+            let current = used.load(.Relaxed)
+            if bytes > limit - current { return .Err(.StagingFull) }
+            let (_, taken) = used.compare_exchange(current, current + bytes, .Relaxed, .Relaxed)
+            if taken { return .Ok(()) }
+        }
+    }
+    fn release(bytes: u64) {
+        if limit != 0 && bytes != 0 { let _ = used.fetch_sub(bytes, .Relaxed) }
+    }
 }
 
 @derive(Copy)
@@ -26,6 +52,7 @@ priv linear struct IncomingForm {
     phase: PartPhase = .First,
     count: u64 = 0,
     total: u64 = 0,
+    reserved: u64 = 0,
     part: u64 = 0,
     search: u64 = 0,
     meta: PartMeta = PartMeta {},
@@ -41,8 +68,8 @@ fn IncomingForm.start(route: UploadRoute, media: str) -> Result<IncomingForm, Mu
                         limits: route.limits, text_left: route.max_text })
 }
 
-fn IncomingForm.close(move incoming: IncomingForm) -> bool needs { std.sys.Fs } {
-    let IncomingForm { writer, paths, .. } = move incoming
+fn IncomingForm.close(move incoming: IncomingForm) -> bool needs { std.sys.Fs, Staging } {
+    let IncomingForm { writer, paths, reserved, .. } = move incoming
     match move writer {
         .Some(file) => file.abort(),
         .None => {},
@@ -53,6 +80,7 @@ fn IncomingForm.close(move incoming: IncomingForm) -> bool needs { std.sys.Fs } 
     for path in paths {
         if (try std.sys.Fs.remove_os(path)) is .Err(err) && !(err.kind is .NotFound) { clean = false }
     }
+    if clean { Staging.release(reserved) }
     clean
 }
 
@@ -78,7 +106,7 @@ fn IncomingForm.begin_part(mut incoming: IncomingForm, headers: [u8])
 }
 
 fn IncomingForm.append(mut incoming: IncomingForm, data: [u8])
-    -> Result<(), MultipartError> needs { std.sys.Fs } {
+    -> Result<(), MultipartError> needs { std.sys.Fs, Staging } {
     if data.len == 0 { return .Ok(()) }
     let part_room = incoming.limits.max_file_size - incoming.part
     let total_room = incoming.limits.max_total_size - incoming.total
@@ -89,6 +117,8 @@ fn IncomingForm.append(mut incoming: IncomingForm, data: [u8])
     incoming.part += data.len
     incoming.total += data.len
     if incoming.writer is .Some(file) {
+        Staging.reserve(data.len, incoming.reserved)?
+        incoming.reserved += data.len
         file.write_all(data) catch { _ => return .Err(.Storage) }
     } else if !incoming.meta.field.is_empty() {
         if data.len > incoming.text_left { return .Err(.TextLimit) }
@@ -127,7 +157,7 @@ priv fn trailing_marker(bytes: [u8], marker: [u8]) -> u64 {
 }
 
 fn IncomingForm.process(mut incoming: IncomingForm, bytes: [u8], last: bool, cancelled: || -> bool)
-    -> Result<u64, MultipartError> needs { std.sys.Fs } {
+    -> Result<u64, MultipartError> needs { std.sys.Fs, Staging } {
     let at = 0u64
     let delimiter = incoming.marker.clone()
     let marker: [u8] = delimiter
@@ -194,7 +224,7 @@ fn IncomingForm.process(mut incoming: IncomingForm, bytes: [u8], last: bool, can
 }
 
 fn IncomingForm.feed(mut incoming: IncomingForm, mut pending: std.bytes.Bytes,
-                          last: bool, cancelled: || -> bool) -> Result<(), MultipartError> needs { std.sys.Fs } {
+                          last: bool, cancelled: || -> bool) -> Result<(), MultipartError> needs { std.sys.Fs, Staging } {
     let consumed = incoming.process(pending.view_of(), last, cancelled)?
     pending.consume(consumed)
     .Ok(())

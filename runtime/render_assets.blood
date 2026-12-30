@@ -1,0 +1,136 @@
+namespace plasma
+
+priv struct ClientRecord {
+    id: str,
+    source: str,
+    name: str,
+    props: Option<std.json.Value> = .None,
+}
+
+priv struct RenderAssets {
+    managed: Option<std.json.Value> = .None,
+    map_at: u64 = 0,
+    map_attributes: str = "",
+    authored: ImportTables = ImportTables {},
+    entries: Vec<ClientRecord> = [],
+    descriptors: Vec<ClientRecord> = [],
+    ids: Map<str, str> = Map.new(),
+    cache: Map<str, ScriptEntry> = Map.new(),
+    seen: Set<str> = Set.new(),
+    preloads: Vec<str> = [],
+    imports: ImportTables = ImportTables {},
+}
+
+priv fn entry_key(source: str, name: str) -> str { "${source.len()}:$source$name" }
+
+fn descriptor_id(mut assets: RenderAssets, source: str, name: str, seed: u64) -> str {
+    let key = entry_key(source, name)
+    if assets.ids.lookup(key) is .Some(known) { return known.clone() }
+    let id = "e${std.text.fmt_hex_u64(seed + assets.descriptors.len() + 1, 8)}"
+    assets.descriptors.push(ClientRecord { id: id.clone(), source: source.clone(), name: name.clone() })
+    let _ = assets.ids.put(move key, id.clone())
+    id
+}
+
+priv fn entry_resource(mut assets: RenderAssets, req: Request, row: ClientRecord)
+    -> Result<ScriptEntry, str> needs { RenderHost } {
+    let key = entry_key(row.source, row.name)
+    if assets.cache.lookup(key) is .Some(entry) { return .Ok(entry.clone()) }
+    let entry = req.script_entry(row.source, row.name)?
+    if entry.href.is_empty() { return .Err("Expected a non-empty client entry URL") }
+    for href in entry.preloads {
+        if href.is_empty() { return .Err("Expected a non-empty preload URL") }
+        if !assets.seen.contains(href) {
+            assets.seen.insert(href.clone())
+            assets.preloads.push(href.clone())
+        }
+    }
+    if entry.import_map is .Some(value) { merge_imports(mut assets.imports, value)? }
+    let _ = assets.cache.put(move key, entry.clone())
+    .Ok(move entry)
+}
+
+priv fn client_records(mut assets: RenderAssets, req: Request, move rows: Vec<ClientRecord>)
+    -> Result<str, str> needs { RenderHost } {
+    let parts: Vec<str> = []
+    for row in rows {
+        let entry = entry_resource(mut assets, req, row)?
+        let key = script_string(entry.export_name)
+        let href = script_string(entry.href)
+        let text = "\"${row.id}\":{\"exportName\":$key,\"moduleUrl\":$href"
+        if row.props is .Some(value) { text.push(",\"props\":${value.encode()}") }
+        text.push("}")
+        parts.push(move text)
+    }
+    .Ok(std.text.join(parts, ","))
+}
+
+priv struct RenderExtras {
+    head: str = "",
+    data: str = "",
+    managed: str = "",
+}
+
+fn resolve_assets(mut assets: RenderAssets, req: Request, frames: str, trusted_markup: bool)
+    -> Result<RenderExtras, str> needs { RenderHost } {
+    let result = RenderExtras {}
+    let fields: Vec<str> = []
+    if assets.managed is .Some(value) { merge_imports(mut assets.imports, value)? }
+    if !assets.entries.is_empty() {
+        let rows = std.mem.replace<Vec<ClientRecord>>(mut assets.entries, [])
+        let items = client_records(mut assets, req, move rows)?
+        fields.push("\"h\":{$items}")
+    }
+    if !frames.is_empty() { fields.push("\"f\":{$frames}") }
+    if !assets.descriptors.is_empty() {
+        let rows = std.mem.replace<Vec<ClientRecord>>(mut assets.descriptors, [])
+        let items = client_records(mut assets, req, move rows)?
+        fields.push("\"e\":{$items}")
+    }
+    if !fields.is_empty() {
+        let content = std.text.join(fields, ",").replace("<", "\\u003c")
+        result.data = "<script type=\"application/json\" id=\"rmx-data\">{$content}</script>"
+    }
+    let nonce = match req.csp_nonce() {
+        .Some(value) => " nonce=\"${node_attribute(value)}\"",
+        .None => "",
+    }
+    if assets.managed.is_some() {
+        let map = combined_imports(assets.imports, ImportTables {}, true, trusted_markup)
+        result.managed = import_script(map, assets.map_attributes)
+    } else {
+        let map = combined_imports(assets.imports, assets.authored, false)
+        if map.len() != 0 { result.head.push(import_script(map, nonce)) }
+    }
+    for href in assets.preloads {
+        let escaped = node_attribute(href)
+        result.head.push("<link data-rmx-module-preload rel=\"modulepreload\" href=\"$escaped\"$nonce />")
+    }
+    .Ok(move result)
+}
+
+// Ordinary JSON with a descriptor-looking key must survive revival as data.
+// Escape at every depth, including names inside a user's own $rmxObject.
+fn protect_props(value: std.json.Value, depth: u64 = 0) -> Result<std.json.Value, str> {
+    if depth > 128 { return .Err("Client property depth exceeded") }
+    if value is .List { items } {
+        let list = std.buf.new<std.json.Value>()
+        for i in 0..items.len() { std.buf.push(mut list, protect_props(items.get(i), depth + 1)?) }
+        return .Ok(.List { items: list })
+    }
+    let .Object { keys, values } = value else { return .Ok(value.clone()) }
+    let wrapper = false
+    let data = std.json.object()
+    for i in 0..keys.len() {
+        let name = keys.get(i)
+        if view_token("$$rmx $$rmxFrame $$rmxFragment $$rmxPortal $$rmxEntry $$rmxMixin $$rmxObject", name) {
+            wrapper = true
+        }
+        data.push(name, protect_props(values.get(i), depth + 1)?)
+    }
+    let object = std.json.ObjectBuilder.finish(move data)
+    if !wrapper { return .Ok(move object) }
+    let escaped = std.json.object()
+    escaped.push("$$rmxObject", object)
+    .Ok(std.json.ObjectBuilder.finish(move escaped))
+}

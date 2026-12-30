@@ -1,0 +1,143 @@
+/// Synchroniser tokens for general value sessions. The opaque identity
+/// store continues to use its own SessionPolicy and live server record.
+namespace plasma
+
+@derive(Copy, Eq)
+pub enum CsrfFailure { InvalidOrigin, MissingToken, InvalidToken }
+
+pub fn CsrfFailure.name(reason: CsrfFailure) -> str {
+    match reason {
+        .InvalidOrigin => "invalid-origin",
+        .MissingToken => "missing-token",
+        .InvalidToken => "invalid-token",
+    }
+}
+
+pub struct CsrfOptions {
+    pub token_key: str = "_csrf",
+    pub field_name: str = "_csrf",
+    pub header_names: Vec<str> = ["X-CSRF-Token", "X-XSRF-Token", "Csrf-Token"],
+    pub safe_methods: Vec<str> = ["GET", "HEAD", "OPTIONS"],
+    pub origins: Option<Vec<str>> = .None,
+    pub allow_missing_origin: bool = false,
+    pub resolve_origin: Option<fn(str, Request) -> Result<bool, str>> = .None,
+    pub resolve_value: Option<fn(Request) -> Result<Option<str>, str>> = .None,
+    pub on_error: Option<fn(CsrfFailure, Request) -> Response> = .None,
+}
+
+pub struct Csrf {
+    priv origin: str,
+    priv options: CsrfOptions,
+}
+
+/// Construct once on the worker. Callbacks receive an immutable request,
+/// without access to the session being checked. A list replaces same-origin.
+pub fn Csrf.new(public_origin: str, options: CsrfOptions = CsrfOptions {}) -> Result<Csrf, str> {
+    let .Some((origin, _)) = web_origin(public_origin) else { return .Err("Invalid public origin") }
+    if origin != public_origin { return .Err("Expected a canonical public origin") }
+    if options.token_key.is_empty() || options.field_name.is_empty() { return .Err("Missing CSRF key or field") }
+    if options.origins is .Some(origins) {
+        if options.resolve_origin.is_some() { return .Err("Expected one CSRF origin policy") }
+        for value in origins {
+            let .Some((allowed, _)) = web_origin(value) else { return .Err("Invalid CSRF origin") }
+            if allowed != value { return .Err("Expected a canonical CSRF origin") }
+        }
+    }
+    let headers: Set<str> = Set.new()
+    for name in options.header_names {
+        let lower = name.ascii_lower_str()
+        if !auth_token(name) || headers.contains(lower) { return .Err("Invalid or duplicate CSRF header") }
+        headers.insert(move lower)
+    }
+    for method in options.safe_methods {
+        if !valid_method(method) || method == "ANY" { return .Err("Invalid CSRF method") }
+    }
+    .Ok(Csrf { origin: move origin, options: options.clone() })
+}
+
+/// Replace on privilege changes, separately from session ID rotation.
+pub fn Csrf.rotate(policy: Csrf, mut session: ValueSession) -> Result<str, str> needs { std.sys.Random } {
+    if session.destroyed() { return .Err("Session has been destroyed") }
+    let next = session_token()?
+    if session.values.entries.get_view(policy.options.token_key) is .Some(value) {
+        if value.as_str() is .Some(old) && std.crypto.ct_eq(old, next) { return .Err("CSRF rotation repeated a token") }
+    }
+    session.set(policy.options.token_key, next)?
+    .Ok(move next)
+}
+
+/// Only a persistent session value can supply a token. Flash data is
+/// application output, never a substitute for this session's secret.
+pub fn Csrf.token(policy: Csrf, mut session: ValueSession) -> Result<str, str> needs { std.sys.Random } {
+    if session.destroyed() { return .Err("Session has been destroyed") }
+    if session.values.entries.get_view(policy.options.token_key) is .Some(value) {
+        if value.as_str() is .Some(token) && session_token_ok(token) { return .Ok(token.clone()) }
+    }
+    policy.rotate(mut session)
+}
+
+priv fn Csrf.permits(policy: Csrf, req: Request) -> Result<bool, str> {
+    if !session_single(req, "Origin") || !session_single(req, "Referer") { return .Ok(false) }
+    let origin = (req.header("Origin") ?? "").trim()
+    if origin.is_empty() {
+        let referer = (req.header("Referer") ?? "").trim()
+        if referer.is_empty() { return .Ok(policy.options.allow_missing_origin) }
+        let .Ok(url) = try http.parse_url(referer) else { return .Ok(false) }
+        if !session_host(url.host) { return .Ok(false) }
+        let scheme = if url.scheme == .Https { "https" } else { "http" }
+        let port = if url.port == http.default_port(url.scheme) { "" } else { ":${url.port}" }
+        origin = "$scheme://${url.host}$port"
+    }
+    if web_origin(origin) is .None { return .Ok(false) }
+    if policy.options.resolve_origin is .Some(resolve) { return resolve(origin, req).clone() }
+    if policy.options.origins is .Some(origins) {
+        for trusted in origins { if trusted == origin { return .Ok(true) } }
+        return .Ok(false)
+    }
+    .Ok(origin == policy.origin)
+}
+
+priv fn Csrf.submitted(policy: Csrf, req: Request) -> Result<Option<str>, str> {
+    if policy.options.resolve_value is .Some(resolve) {
+        let value = resolve(req).clone()?
+        if value is .Some(raw) { return .Ok(.Some(raw.trim())) }
+        return .Ok(.None)
+    }
+    for name in policy.options.header_names {
+        if !session_single(req, name) { return .Ok(.None) }
+        if req.header(name) is .Some(raw) {
+            let value = raw.trim()
+            if !value.is_empty() { return .Ok(.Some(move value)) }
+        }
+    }
+    if req.form.get(policy.options.field_name) is .Some(raw) { return .Ok(.Some(raw.trim())) }
+    .Ok(.None)
+}
+
+priv fn Csrf.deny(policy: Csrf, reason: CsrfFailure, req: Request) -> Option<Response> {
+    if policy.options.on_error is .Some(deny) { return .Some(deny(reason, req).clone()) }
+    let message = match reason {
+        .InvalidOrigin => "Forbidden: invalid CSRF origin",
+        .MissingToken => "Forbidden: missing CSRF token",
+        .InvalidToken => "Forbidden: invalid CSRF token",
+    }
+    .Some(access_error(403, message))
+}
+
+/// Use inside ValueSessions.handle, after form parsing. Continue only
+/// on Ok(None). Errors propagate without committing a failed handler.
+pub fn Csrf.guard(policy: Csrf, req: Request, mut session: ValueSession)
+    -> Result<Option<Response>, str> needs { std.sys.Random } {
+    if !session_host_matches(req, policy.origin) { return .Ok(policy.deny(.InvalidOrigin, req)) }
+    let token = policy.token(mut session)?
+    let original = req.original_method()
+    for method in policy.options.safe_methods {
+        if method == original && req.method == original { return .Ok(.None) }
+    }
+    if !policy.permits(req)? { return .Ok(policy.deny(.InvalidOrigin, req)) }
+    let submitted = policy.submitted(req)?
+    let .Some(value) = submitted else { return .Ok(policy.deny(.MissingToken, req)) }
+    if value.is_empty() { return .Ok(policy.deny(.MissingToken, req)) }
+    if !std.crypto.ct_eq(value, token) { return .Ok(policy.deny(.InvalidToken, req)) }
+    .Ok(.None)
+}

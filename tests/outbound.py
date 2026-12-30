@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from urllib.parse import urlsplit
 
-from server import HOST, ROOT, request, serve, wait_for
+from server import HOST, ROOT, request, reset_on_close, serve, wait_for
 
 PARITY = ROOT / 'framework/parity'
 
@@ -97,8 +97,9 @@ def check(app, *, remix=False):
                 with closing(open_path(origin, '/pass')) as live:
                     assert waiting['pass'].wait(5)
                     for name in ('head', 'body'):
-                        with closing(open_path(origin, '/hold/' + name)):
+                        with closing(open_path(origin, '/hold/' + name)) as abandoned:
                             assert waiting[name].wait(5), name
+                            reset_on_close(abandoned.sock)
                         assert closed[name].wait(5), name
                         wait_for(app / ('stopped-' + name))
                         assert request(origin, '/again', status=418) == b'again'

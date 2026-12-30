@@ -14,7 +14,7 @@ from playwright.sync_api import expect, sync_playwright
 sys.path.insert(0, str(Path(__file__).resolve().parents[3] / 'tests'))
 from workspace import BROWSERS, instance
 from workspace_access import Workspace, sign_in
-from workspace_controls import peer_edit, status_button
+from workspace_controls import linked_loading, peer_edit, status_button
 from workspace_tables import button, download, edit_value, HARBOUR, table, title
 
 
@@ -81,7 +81,7 @@ def failed_and_stale(browser, url):
         expect(button(tab, 'All')).to_be_visible()
     with browser.new_page() as tab:
         replies = []
-        tab.route('**/components.wasm', replies.append, times=1)
+        tab.route('**/components.wasm', lambda route: replies.append(route), times=1)
         tab.goto(url + '/p/home')
         with tab.expect_request('**/components.wasm'):
             button(tab, 'Status').click()
@@ -138,6 +138,8 @@ def run(app, names):
     with sync_playwright() as engines:
         for name in names:
             with getattr(engines, name).launch() as browser:
+                with instance(app) as url, browser.new_page(reduced_motion='reduce') as tab:
+                    linked_loading(tab, url)
                 with instance(app) as url:
                     editor(browser, url)
                     failed_and_stale(browser, url)

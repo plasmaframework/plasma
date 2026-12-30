@@ -29,7 +29,7 @@ fn cells(row: plasma.sqlite.Row) -> Vec<Field> {
     move out
 }
 
-fn exercise(mut db: plasma.sqlite.Database, batch: Batch) -> Result<Answer, str> needs { std.sys.Fs, std.sys.Clock } {
+fn exercise(mut db: plasma.sqlite.Database, mode: plasma.sqlite.TableMode, batch: Batch) -> Result<Answer, str> needs { std.sys.Fs, std.sys.Clock } {
     let .Some(info) = db.inspect_table(batch.name)? else { return .Err("Fixture missing") }
     let rows: Vec<Vec<(str, plasma.sqlite.Value)>> = []
     for row in batch.rows {
@@ -38,21 +38,23 @@ fn exercise(mut db: plasma.sqlite.Database, batch: Batch) -> Result<Answer, str>
         rows.push(move fields)
     }
     let saved: Vec<Vec<Field>> = []
-    for row in db.create_many(info, rows)? { saved.push(cells(row)) }
+    for row in db.create_many(info, rows, mode)? { saved.push(cells(row)) }
     .Ok(Answer { rows: .Some(move saved) })
 }
 
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 1 || !(std.sys.Fs.exists(".create-many-test") ?? false) ||
+        let mode: plasma.sqlite.TableMode = if args.len() == 2 && args[0] == "--remix35" { .Remix35 }
+            else if args.len() == 1 { .Guarded } else { return 2 }
+        if !(std.sys.Fs.exists(".create-many-test") ?? false) ||
             !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
-        let parsed: Option<Batch> = try std.json.decode<Batch>(args[0])
+        let parsed: Option<Batch> = try std.json.decode<Batch>(args[args.len() - 1])
         let .Some(batch) = move parsed else { return 3 }
         let options = plasma.sqlite.Options { foreign_keys: true }
         let .Ok(db) = plasma.sqlite.Database.open_with("fixture.sqlite", options) else { return 4 }
         defer plasma.sqlite.Database.close(move db)
-        let answer = match exercise(mut db, batch) {
+        let answer = match exercise(mut db, mode, batch) {
             .Ok(value) => move value,
             .Err(reason) => Answer { error: .Some(reason.clone()) },
         }

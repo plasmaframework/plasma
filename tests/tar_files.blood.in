@@ -1,0 +1,76 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    data: str, width: u64,
+    known: bool = false, keep: bool = false, encoding: str = "utf-8",
+    per_file: u64 = 2097152, total: u64 = 20971520, count: u64 = 5000,
+}
+
+fn entry(header: str, data: Vec<u8>) -> str {
+    let encoded = std.enc.base64_str(data.view_of(), .Standard)
+    "[$header,\"$encoded\"]"
+}
+
+fn parse(row: Input, bytes: [u8]) -> Result<str, plasma.TarError> {
+    let options = plasma.TarOptions {
+        max_entry_size: row.per_file, max_total_size: row.total, max_entries: row.count,
+        path_policy: if row.keep { .Preserve } else { .Relative }, allow_unknown_format: !row.known,
+        filename_encoding: match row.encoding {
+            "windows-1252" => .Windows1252, "utf-16le" => .Utf16Le, "utf-16be" => .Utf16Be, _ => .Utf8,
+        },
+    }
+    if row.width == 0 { return .Ok(std.json.encode(plasma.parse_tar_header(bytes, options)?)) }
+    let guide = plasma.TarParser.new(options)
+    let names: Vec<str> = []
+    let example = inspect_chunk(mut guide, bytes, mut names)
+    let parser = plasma.TarParser.new(options)
+    let entries: Vec<str> = []
+    let at = 0u64
+    let body: Vec<u8> = []
+    let current = ""
+    while at < bytes.len {
+        let end = std.num.min<u64>(bytes.len, at + row.width)
+        while at < end {
+            let step = parser.read(bytes[at..end])?
+            if step.consumed == 0 || step.consumed > end - at { return .Err(.Invalid("No progress")) }
+            match step.event {
+                .Header(header) => {
+                    current = std.json.encode(header)
+                    body.clear()
+                    if header.size == 0 || header.r#type == "directory" { entries.push(entry(current, body)) }
+                },
+                .Body(last) => {
+                    body.push_bytes(bytes[at..at + step.consumed])
+                    if last { entries.push(entry(current, body)) }
+                },
+                .More => {},
+            }
+            at += step.consumed
+        }
+    }
+    plasma.TarParser.finish(move parser)?
+    example?
+    plasma.TarParser.finish(move guide)?
+    if names.len() != entries.len() { return .Err(.Invalid("Guide missed an entry")) }
+    .Ok("[${std.text.join(entries, ",")}]")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let result: Vec<str> = []
+        for row in rows {
+            let bytes = std.enc.base64_decode_vec(row.data, .Standard) catch { _ => return 4 }
+            match parse(row, bytes.view_of()) {
+                .Ok(value) => result.push(move value),
+                .Err(reason) => result.push(std.json.encode(reason.message())),
+            }
+        }
+        let values = std.text.join(result, ",")
+        std.sys.Stdio.write_out("[$values]") catch { _ => return 5 }
+        0
+    }
+}

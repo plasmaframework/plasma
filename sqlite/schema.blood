@@ -109,6 +109,38 @@ priv fn metadata_int(row: Row, index: u64) -> Result<i64, str> {
     .Ok(value.as_i64() ?? { return .Err("Expected SQLite metadata number") })
 }
 
+// For a read-only catalogue bsqlite can describe expression terms but
+// preparing foreign_key_list may require a writable layout for every index
+// in the file. Derive the same declarations from this table alone. Only
+// the canonical single CREATE TABLE runs, in an isolated memory database.
+priv fn declaration_keys(declaration: str, table: str, query: str)
+    -> Result<Vec<Row>, str> needs { std.sys.Clock } {
+    if !declaration.starts_with("CREATE TABLE ") || declaration.len() > 1_048_576 || declaration.contains("\0") {
+        return .Err("Expected a SQLite table declaration")
+    }
+    provide { std.sys.MemFs } {
+        let memory = Database.open(":memory:")?
+        defer Database.close(move memory)
+        let _ = memory.execute(declaration, [])?
+        if !memory.has_table(table)? { return .Err("Mismatched SQLite table declaration") }
+        memory.query(query, [])
+    }
+}
+
+priv fn inspect_foreign_keys(mut db: Database, table: str, name: str)
+    -> Result<Vec<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let query = "PRAGMA main.foreign_key_list($name)"
+    match db.query(query, []) {
+        .Ok(rows) => return .Ok(move rows),
+        .Err(error) => {
+            if !db.read_only || error != "unsupported SQLite feature" { return .Err(error.clone()) }
+        },
+    }
+    let sql = "SELECT sql FROM main.sqlite_schema WHERE type='table' AND name=?"
+    let .Some(row) = db.one(sql, [.Text(table.clone())])? else { return .Err("Missing SQLite declaration") }
+    declaration_keys(metadata_text(row, 0)?, table, query)
+}
+
 priv fn describe_table(mut db: Database, table: str)
     -> Result<Option<TableInfo>, str> needs { std.sys.Fs, std.sys.Clock } {
     if !db.has_table(table)? { return .Ok(.None) }
@@ -136,7 +168,7 @@ priv fn describe_table(mut db: Database, table: str)
     }
     indexes.sort_by(|a: IndexInfo, b: IndexInfo| -> std.Ordering { a.name.cmp(b.name) })
     let foreign_keys: Vec<ForeignKeyColumn> = []
-    for row in db.query("PRAGMA main.foreign_key_list($name)", [])? {
+    for row in inspect_foreign_keys(mut db, table, name)? {
         foreign_keys.push(ForeignKeyColumn {
             id: metadata_int(row, 0)?, position: metadata_int(row, 1)?,
             parent_table: metadata_text(row, 2)?, column: metadata_text(row, 3)?,

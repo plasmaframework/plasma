@@ -4,12 +4,14 @@ namespace plasma.mysql
 @repr(transparent) @derive(Copy)
 struct Handle { priv raw: u64 }
 
-pub extern service Native {
+// A linear Database owns each handle exclusively, even across worker handoff.
+pub shareable extern service Native {
     priv fn version() -> u32 = "plasma_mysql_version";
     priv fn create() -> Option<Handle> = "plasma_mysql_create";
     priv fn connect(h: Handle, host: std.ffi.CStr, port: u32, user: std.ffi.CStr,
         password: std.ffi.CStr, database: std.ffi.CStr, timeout: u32,
         local: u32, ca: std.ffi.CStr) -> i32 = "plasma_mysql_connect";
+    priv fn reset(h: Handle, database: std.ffi.CStr) -> i32 = "plasma_mysql_reset";
     priv fn close(h: Handle) = "plasma_mysql_close";
     priv fn status(h: Handle) -> i32 = "plasma_mysql_status";
     priv fn control(h: Handle, sql: [u8]) -> i32 = "plasma_mysql_control";
@@ -52,5 +54,11 @@ fn connect(h: Handle, config: Config) -> i32 needs { Native } fails { std.Malfor
             std.ffi.CStr.from_str(config.database)?, config.timeout_seconds,
             if config.tls == .LocalLoopback { 1u32 } else { 0u32 },
             std.ffi.CStr.from_str(config.ca_file)?)
+    }
+}
+
+fn reset_session(h: Handle, database: str) -> i32 needs { Native } fails { std.Malformed } {
+    provide { std.mem.Arena } {
+        Native.reset(h, std.ffi.CStr.from_str(database)?)
     }
 }

@@ -1,0 +1,84 @@
+/// A request middleware for general application state. Identity and
+/// permission decisions still belong to the authenticated server store.
+namespace plasma
+
+pub struct ValueSessions {
+    priv cookie: CookieCodec,
+    priv origin: str,
+    priv secure: bool,
+}
+
+/// Configure the canonical origin once. Never derive it from a request.
+pub fn ValueSessions.new(cookie: CookieCodec, origin: str) -> Result<ValueSessions, str> needs { LogOutput } {
+    if !cookie.signed() { return .Err("Session cookie must be signed") }
+    let policy = SessionPolicy.new(origin, cookie.keys[0])?
+    if cookie.defaults.http_only == .Some(false) {
+        LogOutput.write("The session cookie may be accessible to client-side JavaScript")?
+    }
+    if cookie.defaults.max_age is .Some(age) && (age < -1_000_000_000_000 || age > 1_000_000_000_000) {
+        return .Err("Invalid session cookie age")
+    }
+    .Ok(ValueSessions { cookie: cookie.clone(), origin: policy.origin.clone(), secure: policy.secure })
+}
+
+priv fn CookieCodec.expiring(codec: CookieCodec) -> bool {
+    codec.defaults.max_age.is_some() || codec.defaults.expires.is_some()
+}
+
+priv fn CookieCodec.session_payload(codec: CookieCodec, header: Option<str>, now: i64) -> Option<str> {
+    let .Some(value) = codec.parse(header) else { return .None }
+    if !codec.expiring() { return .Some(move value) }
+    let .Ok(record) = try std.json.Value.parse(value) else { return .None }
+    let .Some(expiry) = record.get_view("expires") else { return .None }
+    let .Some(ms) = expiry.as_f64() else { return .None }
+    if !(ms > now.to_f64()) { return .None }
+    let .Some(data) = record.get_view("value") else { return .None }
+    data.as_str().clone()
+}
+
+@derive(std.Json)
+priv struct ExpiringValues { value: str, expires: i64 }
+
+priv fn CookieCodec.envelope(codec: CookieCodec, value: str, now: i64) -> str {
+    if value.is_empty() || !codec.expiring() { return value.clone() }
+    let deadline = if codec.defaults.max_age is .Some(age) { now + (age * 1000) }
+        else if codec.defaults.expires is .Some(date) {
+            let sec = date.ns / 1_000_000_000
+            if date.ns < 0 && date.ns % 1_000_000_000 != 0 { (sec - 1) * 1000 } else { sec * 1000 }
+        } else { 0i64 }
+    std.json.encode(ExpiringValues { value: value.clone(), expires: deadline })
+}
+
+/// A failed handler has no save. The same session must reach the return
+/// boundary. Flash-only changes are saved even if the handler does no work.
+pub fn ValueSessions.handle(layer_config: ValueSessions, req: Request,
+    next: |Request, mut ValueSession| -> Result<Response, str> from {})
+    -> Result<Response, str> needs { ValueStorage, std.sys.Random, std.sys.Clock } {
+    if req.values_bound { return .Err("Existing session found, refusing to overwrite") }
+    if !session_host_matches(req, layer_config.origin) { return .Err("Invalid session host") }
+    let codec = layer_config.cookie
+    let fields = req.headers("Cookie")
+    let header: Option<str> = if fields.is_empty() { Option<str>.None } else { .Some(std.text.join(fields, "; ")) }
+    if header is .Some(raw) && Cookie.parse(raw).get_all(codec.label).len() > 1 {
+        return .Err("Duplicate session cookie")
+    }
+    let payload = codec.session_payload(header, std.sys.Clock.wall().ns / 1_000_000)
+    let session = ValueStorage.read(payload)?
+    let tag = create_session_id()?
+    session.binding = tag.clone()
+    let inner = req.clone()
+    inner.values_bound = true
+    let response = next(inner, mut session)?
+    if session.binding != tag { return .Err("Cannot save a replacement session") }
+    if ValueStorage.save(session)? is .Some(value) {
+        let data = codec.envelope(value, std.sys.Clock.wall().ns / 1_000_000)
+        let props = CookieProperties {
+            http_only: .Some(codec.defaults.http_only ?? true),
+            secure: .Some(codec.defaults.secure ?? layer_config.secure),
+        }
+        let field = codec.serialize(data, props)?
+        if field.len() > 4096 { return .Err("Session cookie exceeds 4096 bytes") }
+        if !response.append_header("Set-Cookie", field) { return .Err("Cannot append session cookie") }
+    }
+    .Ok(move response)
+}

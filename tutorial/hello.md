@@ -4,7 +4,9 @@ Plasma is a developer alpha and Blood is pre-alpha. Blood’s ownership checker 
 
 Run `blood pkg fetch` first. Run `plasma dev` and visit the address it prints. Change the greeting in `app/main.blood`. A successful rebuild reloads the page. A failed one leaves the last working server running. The named routes share a handler between HTTP requests and the in-memory test. Keep untrusted data escaped with `plasma.escape_html`.
 
-Run `plasma test`, then `plasma build` and `./bin/app`. Alternatively, use Blood 0.0.24 directly with `blood test` and `blood run app.main`. The first build needs access to the pinned Blood packages or a warm Blood package cache.
+Run `plasma routes --table` to see the routes defined by `build()` in `app/route_map.blood`. This executes project code. Use it only in a trusted checkout. `plasma doctor --strict` inspects the project files without executing them. `plasma doctor --fix` can restore a missing route entry from the starter, so recover any custom routes from version control first.
+
+Run `plasma test`, then `plasma build` and `./bin/app`. Alternatively, use Blood 0.0.26 directly with `blood test` and `blood run app.main`. The first build needs access to the pinned Blood packages or a warm Blood package cache.
 
 Working with a coding agent? Start with [AGENTS.md](AGENTS.md). The bundled skills cover project setup, routes, forms, HTTP and SQLite. Run `plasma skills list` to see them.
 

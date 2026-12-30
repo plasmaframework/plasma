@@ -1,0 +1,210 @@
+namespace app
+
+fn albums() -> plasma.RouteMap {
+    plasma.RouteMap.resources("/albums", plasma.ResourceOptions {
+        only: .Some(["index", "new", "show", "create", "edit", "update", "destroy"]),
+        names: [plasma.Param { name: "destroy", value: "remove" }],
+    })
+}
+
+fn library() -> plasma.RouteMap {
+    let map = plasma.RouteMap.new()
+    map.add("GET", "about", "about")
+    map.add("GET", "find?x=1&flag", "find")
+    map.add("ANY", "/public/*path", "public")
+    map.nest("albums", albums())
+    map
+}
+
+fn routes() -> plasma.Router {
+    let router = plasma.Router.urls(plasma.UrlRouting { secure: true, ignore_case: true })
+    router.mount("https://:team.test/library(/)", "library", library())
+    router.add("HEAD", "https://:team.test/library/albums/:id", "check")
+    router.add("PATCH", "/library/albums/:id", "patch")
+    router.add("GET", "/library/albums/:id", "local")
+    router.add("GET", "/library/find", "other")
+    router.add("GET", "https://:team.test:8443/library/find", "preview")
+    router.add("GET", "/assets/*file.:id", "asset")
+    router.add("GET", "/:id/:id", "repeated")
+    router.add("GET", "/missing", "hidden")
+    router
+}
+
+fn trace(mut req: plasma.Request, label: str) {
+    let current = req.header("X-Trace") ?? ""
+    req.set_header("X-Trace", "$current$label")
+}
+
+fn outer(mut req: plasma.Request) -> Option<plasma.Response> {
+    trace(mut req, "G")
+    if req.path == "/alias" {
+        req.method = "GET"
+        req.path = "/library/albums/A%2FB"
+        req.params.push(plasma.Param { name: "seed", value: "yes" })
+        req.params.push(plasma.Param { name: "id", value: "old" })
+    }
+    .None
+}
+
+fn done(mut req: plasma.Request, mut res: plasma.Response) {
+    trace(mut req, "g")
+    let _ = res.set_header("X-Trace", req.header("X-Trace") ?? "")
+}
+
+fn enter_controller(mut req: plasma.Request) -> Option<plasma.Response> {
+    trace(mut req, "C")
+    .None
+}
+
+fn exit_controller(mut req: plasma.Request, mut _res: plasma.Response) { trace(mut req, "c") }
+
+fn enter_action(mut req: plasma.Request) -> Option<plasma.Response> {
+    trace(mut req, "A")
+    if req.param("id") == .Some("blocked") { return .Some(plasma.text("Blocked", 403)) }
+    .None
+}
+
+fn exit_action(mut req: plasma.Request, mut _res: plasma.Response) { trace(mut req, "a") }
+
+fn reply(req: plasma.Request, kind: str) -> plasma.Response {
+    let params = std.json.object()
+    for item in req.params { params.push(item.name, .Str(item.value.clone())) }
+    let res = plasma.json(std.json.ObjectBuilder.finish(move params))
+    let _ = res.set_header("X-Route", req.route)
+    let _ = res.set_header("X-Kind", kind)
+    res
+}
+
+fn action(req: plasma.Request) -> plasma.Response { reply(req, "controller") }
+
+fn register(mut chain: plasma.Chain, routes: plasma.RouteMap, scope: str, names: Vec<str>) -> bool {
+    let actions: Vec<plasma.ControllerAction> = []
+    for name in names {
+        let middleware: Vec<plasma.Layer> = []
+        if name == "show" { middleware.push(.Around { enter: enter_action, leave: exit_action }) }
+        actions.push(plasma.ControllerAction { name: name.clone(), handler: action, middleware })
+    }
+    chain.controller(routes, scope, move actions, [.Around { enter: enter_controller, leave: exit_controller }]).is_ok()
+}
+
+fn select(matcher: plasma.UrlMatcher, url: str) -> Result<Vec<plasma.UrlMatch>, plasma.MatcherError> {
+    if url.ends_with("/missing") { return .Ok([]) }
+    matcher.match_all(url)
+}
+
+fn broken(mut _req: plasma.Request) -> Option<plasma.Response> { .Some(plasma.text("Invalid controller", 500)) }
+
+layer Hooks: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.matcher(select)
+        chain.add(.Around { enter: outer, leave: done })
+        if !register(mut chain, library(), "library", ["about", "find", "public"]) ||
+            !register(mut chain, albums(), "library.albums", ["index", "new", "show", "create", "edit", "update", "remove"]) {
+            chain.add(.Before(broken))
+        }
+        chain
+    }
+}
+
+layer Handler: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response { reply(req, "app") }
+}
+
+@derive(std.Json)
+struct Case { host: str, method: str, target: str }
+@derive(std.Json)
+struct ResultRow { status: u16, body: str, route: str, kind: str, trace: str, allow: str }
+
+fn observe(router: plasma.Router, chain: plasma.Chain, input: str) -> str needs { plasma.App, std.sys.Fs } {
+    let rows = std.json.decode<Vec<Case>>(input) catch { _ => return "" }
+    let replies: Vec<ResultRow> = []
+    for row in rows {
+        let req = plasma.Request.new(row.method, row.target)
+        req.set_header("Host", row.host)
+        req.set_header("X-Forwarded-Host", "changed.test")
+        let res = router.fetch(req, chain)
+        replies.push(ResultRow {
+            status: res.status, body: res.body_text(), route: res.header("X-Route") ?? "",
+            trace: res.header("X-Trace") ?? "", kind: res.header("X-Kind") ?? "", allow: res.header("Allow") ?? "",
+        })
+    }
+    std.json.encode(replies)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Handler, Hooks, plasma.Local } {
+        let args = std.os.args()
+        let router = routes()
+        if !book_example() { return 5 }
+        if router.validate() is .Err(e) { std.sys.Stdio.eprintln(e); return 1 }
+        if args.len() == 2 && args[0] == "maps" {
+            std.sys.Stdio.write_out(maps(args[1])) catch { _ => return 4 }
+            return 0
+        }
+        if args.len() == 1 && args[0] != "serial" {
+            let output = if args[0] == "links" { links(router) }
+                else { observe(router, plasma.Pipeline.middleware(), args[0]) }
+            std.sys.Stdio.write_out(output) catch { _ => return 3 }
+            return 0
+        }
+        let result = if args.len() == 1 {
+            plasma.serve(router, "Mounted", "127.0.0.1", 0, plasma.Pipeline.middleware())
+        } else { plasma.serve_pipeline(router, "Mounted", "127.0.0.1", 0) }
+        match result {
+            .Ok(_) => 0,
+            .Err(message) => { std.sys.Stdio.eprintln(message); 2 },
+        }
+    }
+}
+
+fn links(router: plasma.Router) -> str {
+    let .Ok(entries) = router.catalogue() else { return "" }
+    let values: Vec<plasma.Param> = [
+        plasma.Param { name: "team", value: "blue" }, plasma.Param { name: "id", value: "A/B" },
+        plasma.Param { name: "path", value: "folder/a.jpg" }, plasma.Param { name: "file", value: "folder/a" },
+    ]
+    let links: Vec<str> = []
+    for item in entries {
+        let row: Vec<str> = [item.name.clone(), item.method.clone(), item.pattern.clone(),
+            router.href(item.name, values) ?? "-", router.href(item.name, []) ?? "-"]
+        links.push(std.json.encode(row))
+    }
+    "[${std.text.join(links, ",")}]"
+}
+
+@derive(std.Json)
+struct Field { name: str, value: str }
+
+@derive(std.Json)
+struct Form { page: str, action: str, method: str }
+
+@derive(std.Json)
+struct Spec {
+    base: str, many: bool, name: str, param: str, only: Option<Vec<str>>, exclude: Option<Vec<str>>,
+    names: Vec<Field>, form: Option<Form>,
+}
+
+fn maps(input: str) -> str {
+    let specs = std.json.decode<Vec<Spec>>(input) catch { _ => return "" }
+    let output: Vec<str> = []
+    for item in specs {
+        let options = plasma.ResourceOptions {
+            param: item.param.clone(), only: item.only.clone(), exclude: item.exclude.clone(),
+        }
+        for field in item.names {
+            options.names.push(plasma.Param { name: field.name.clone(), value: field.value.clone() })
+        }
+        let map = if item.form is .Some(form) {
+            plasma.RouteMap.form(item.base, plasma.FormRoutes {
+                page: form.page.clone(), action: form.action.clone(), method: form.method.clone(),
+            })
+        } else if item.many { plasma.RouteMap.resources(item.base, options) }
+        else { plasma.RouteMap.resource(item.base, options) }
+        match map.catalogue() {
+            .Ok(catalogue) => output.push(std.json.encode(catalogue)),
+            .Err(_) => output.push("null"),
+        }
+    }
+    "[${std.text.join(output, ",")}]"
+}

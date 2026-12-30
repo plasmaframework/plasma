@@ -66,6 +66,17 @@ test "Cirrus fetch renders a saved note and keeps its revision across applicatio
             assert reply.status == 200 && reply.body_text().contains("\"version\":2")
             assert cached_readers(third.reads) == 0
         }
+        let env = std.sys.EnvMap.from([("WEATHER_MIXED_READS", "independent")])?
+        provide { std.sys.Env.Fixed(move env) } {
+            let .Ok(fourth) = Weather.load() else { assert false; return }
+            defer close(move fourth)
+            assert fourth.reads.spare.len_linear() == 1 && cached_readers(fourth.reads) == 0
+            let selected = read.clone()
+            selected.route = "record"
+            let reply = action(fourth, selected, plasma.Ticket.local(), |_job: plasma.Ticket| -> bool { false })
+            assert reply.status == 200 && reply.body_text().contains("\"version\":2")
+            assert cached_readers(fourth.reads) == 1
+        }
         assert plasma.client.Stub.request_count() == 0
     }
 }

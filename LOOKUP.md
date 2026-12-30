@@ -34,6 +34,8 @@ For a binary key, use `.Named([("token", .Blob([0, 255]))])` to match Remix `db.
 
 Use [`table.projected_lookup`](PROJECTION.md) to choose or rename result fields while keeping the same key. A match returns `.Ok(.Some(row))`. Use `row.get(name)` or read `row.columns` and `row.values` in order. A missing row returns `.Ok(.None)`. Declaration, binding and database errors return `.Err`. A lookup reads the caller’s current transaction. It retains the query and key names without storing row data or a database handle. Rebuild it after changing the table or primary key.
 
+Use the optional [table mode](KEY-WRITES.md#choose-the-key-rules) to follow the pinned driver's key and returned-row conventions. The comparison below describes the guarded default.
+
 ## Comparison scope
 
 The [generated project comparison](tests/lookup.py) uses the public Remix 3.5.0 `db.find(table, key)` with the pinned SQLite adapter. It checks integer, text, named binary and composite keys, quoted identifiers, nulls, extra and missing fields, edits and deletion after reopening. Two scalar blob requests check the difference separately for a hit and a miss. Run `python3 tests/lookup.py` after [building the CLI and installing the comparison packages](CONTRIBUTING.md).

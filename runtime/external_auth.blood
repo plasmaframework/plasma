@@ -1,0 +1,127 @@
+/// Server-side authorisation code transactions. Keep the session data in
+/// a server store and expose only its opaque identifier to the browser.
+namespace plasma
+
+@derive(std.Json)
+pub struct OAuthTransaction {
+    pub provider: str,
+    pub state: str,
+    pub codeVerifier: str,
+    pub returnTo: Option<str> = .None,
+}
+
+pub fn OAuthTransaction.challenge(tx: OAuthTransaction) -> str {
+    std.enc.base64_str(std.crypto.sha256(tx.codeVerifier), .UrlNoPad)
+}
+
+/// Local return destinations only. Also check the canonical path after
+/// resolving dot segments to prevent a second authority at the new root.
+pub fn auth_return_to(value: str) -> Option<str> {
+    if !value.starts_with("/") || value.starts_with("//") || value.contains("\\") { return .None }
+    for ch in value.chars() { if ch < 32 || ch == 127 { return .None } }
+    let base = "https://return.invalid"
+    let .Ok(url) = try std.url.resolve(base, value) else { return .None }
+    if url.origin() != base || url.path.starts_with("//") || !url.path.starts_with("/") { return .None }
+    let target = url.path.clone()
+    if url.query is .Some(q) && !q.is_empty() { target.push("?$q") }
+    if url.fragment is .Some(hash) && !hash.is_empty() { target.push("#$hash") }
+    .Some(move target)
+}
+
+priv fn oauth_random(length: u64) -> Result<str, str> needs { std.sys.Random } {
+    let bytes = std.sys.Random.bytes(length) catch { _ => return .Err("Authentication entropy unavailable") }
+    .Ok(std.enc.base64_str(bytes, .UrlNoPad))
+}
+
+priv fn oauth_param(req: Request, name: str) -> Result<str, str> {
+    let .Some(value) = req.query(name) else { return .Err("Missing \"$name\" in OAuth callback request.") }
+    if value.is_empty() { return .Err("Missing \"$name\" in OAuth callback request.") }
+    .Ok(move value)
+}
+
+/// The application supplies the authorisation URL for a custom provider.
+/// Only save a completed, valid transaction.
+pub fn ValueSession.start_external_auth(mut session: ValueSession, provider: str, return_to: str,
+    key: str, authorise: |OAuthTransaction| -> Result<str, str> from {})
+    -> Result<Response, str> needs { std.sys.Random } {
+    if key.is_empty() || !auth_token(provider) { return .Err("Invalid OAuth configuration") }
+    let tx = OAuthTransaction {
+        provider: provider.clone(), state: oauth_random(32)?, codeVerifier: oauth_random(48)?,
+        returnTo: auth_return_to(return_to),
+    }
+    let location = authorise(tx)?
+    let _ = oauth_endpoint(location)?
+    let res = trusted_redirect(location)?
+    let _ = res.set_header("Cache-Control", "no-store")
+    session.set(key, tx)?
+    .Ok(move res)
+}
+
+/// Consume the transaction before processing any callback, including an
+/// error. Persist the updated session on both success and refusal.
+pub fn ValueSession.finish_external_auth<T>(mut session: ValueSession, provider: str, req: Request,
+    key: str, callback: |Request, OAuthTransaction| -> Result<T, str> from {})
+    -> Result<(T, Option<str>), str> {
+    if key.is_empty() || !auth_token(provider) { return .Err("Invalid OAuth configuration") }
+    let raw = session.get(key)
+    if raw.is_some() { session.unset(key)? }
+    if req.query("error") is .Some(error) { return .Err(req.query("error_description") ?? error.clone()) }
+    let missing = "Missing OAuth transaction for \"$provider\"."
+    let .Some(value) = raw else { return .Err(move missing) }
+    let tx = std.json.decode<OAuthTransaction>(value.encode()) catch { _ => return .Err(move missing) }
+    if tx.provider != provider || tx.codeVerifier.len() != 64 || tx.state.len() != 43 { return .Err(move missing) }
+    let state = oauth_param(req, "state")?
+    if !std.crypto.ct_eq(state, tx.state) { return .Err("Invalid OAuth state.") }
+    let result = callback(req, tx)?
+    .Ok((move result, auth_return_to(tx.returnTo ?? "")))
+}
+
+pub struct ExternalAuth {
+    pub provider: str,
+    pub account_id: str,
+    pub profile: std.json.Value,
+    pub tokens: OAuthTokens,
+    pub return_to: Option<str> = .None,
+}
+
+pub fn OAuthProvider.start(mut provider: OAuthProvider, mut session: ValueSession, return_to: str = "",
+                           key: str = "__auth") -> Result<Response, str> needs { std.sys.Random, http.Client } {
+    let endpoints = resolve_oauth(mut provider)?
+    session.start_external_auth(provider.name, return_to, key) { tx =>
+        authorisation_url(provider, endpoints.authorisation, tx)
+    }
+}
+
+pub fn OAuthProvider.finish(mut provider: OAuthProvider, mut session: ValueSession, req: Request,
+                            key: str = "__auth") -> Result<ExternalAuth, str> needs { http.Client, std.sys.Clock } {
+    let name = provider.name.clone()
+    let (result, target) = session.finish_external_auth(name, req, key) { input, tx =>
+        let code = input.query("code") ?? ""
+        if code.is_empty() { return .Err("Missing authorization code in OAuth callback request.") }
+        let endpoints = resolve_oauth(mut provider)?
+        let tokens = exchange_tokens(provider, endpoints.token, code, tx.codeVerifier, false)?
+        fetch_account(provider, endpoints, input, move tokens)
+    }?
+    result.return_to = move target
+    .Ok(move result)
+}
+
+pub fn OAuthProvider.refresh(mut provider: OAuthProvider, current: OAuthTokens)
+    -> Result<OAuthTokens, str> needs { http.Client, std.sys.Clock } {
+    if provider.kind == .GitHub || provider.kind == .Facebook {
+        return .Err("OAuth provider \"${provider.name}\" does not support refresh-token exchange.")
+    }
+    let token = current.refresh_token ?? ""
+    if token.is_empty() {
+        if provider.kind == .X { return .Err("X provider did not receive a refresh token.") }
+        return .Err("OIDC provider \"${provider.name}\" did not receive a refresh token.")
+    }
+    let endpoints = resolve_oauth(mut provider)?
+    let next = exchange_tokens(provider, endpoints.token, token, "", true)?
+    if next.refresh_token.is_none() { next.refresh_token = current.refresh_token.clone() }
+    if next.token_type.is_none() { next.token_type = current.token_type.clone() }
+    if next.expires_at_ms.is_none() { next.expires_at_ms = current.expires_at_ms }
+    if next.scope.is_none() { next.scope = current.scope.clone() }
+    if next.id_token.is_none() { next.id_token = current.id_token.clone() }
+    .Ok(move next)
+}

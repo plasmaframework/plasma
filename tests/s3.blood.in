@@ -30,6 +30,10 @@ fn storage(cfg: Config, req: plasma.Request) -> Result<plasma.s3.Store, plasma.s
     if !secure && !endpoint.starts_with("http://127.0.0.1:") { return .Err(.Configuration) }
     let bucket = if req.query("read_reference").is_some() { "plasma-oracle" } else { "plasma-native" }
     let options = plasma.s3.Options {
+        // The disposable MinIO instance supplies binary/octet-stream
+        // when a Fetch upload omits Content-Type.
+        untyped_media_type: "binary/octet-stream",
+        mode: if req.query("compatible").is_some() { .Remix35 } else { .Native },
         endpoint: move endpoint, bucket: bucket.clone(), region_name: "us-east-1",
         access_key_id: cfg.access.clone(),
         secret_access_key: cfg.secret.clone(),
@@ -49,6 +53,11 @@ fn serve(cfg: Config, req: plasma.Request, cancelled: || -> bool) -> Result<plas
     if method == "upload" {
         let .Some(file) = req.form.file("doc") else { return .Ok(plasma.text("missing file", 400)) }
         if file.staged_path().is_none() || !file.bytes.is_empty() { return .Ok(plasma.text("expected staging", 500)) }
+        if req.query("retain").is_some() {
+            let saved = store.put_file(key, file, cancelled, .Some(TIME))?
+            let hash = std.enc.hex_32(std.crypto.sha256(saved.bytes.view_of()))
+            return .Ok(plasma.json(Digest { file: move saved.metadata, hash }))
+        }
         let stop = std.num.parse_u64(req.query("stop") ?? "") ?? 0
         let checks = 0u64
         let result = store.put(key, file, || -> bool {
@@ -58,7 +67,17 @@ fn serve(cfg: Config, req: plasma.Request, cancelled: || -> bool) -> Result<plas
         return .Ok(plasma.json(result))
     }
     if method == "create" {
+        if req.query("unnamed").is_some() {
+            let file = plasma.Upload.from_bytes("doc", "", "", b"untitled".to_vec())
+            let saved = store.put_file(key, file, cancelled, .Some(TIME))?
+            let hash = std.enc.hex_32(std.crypto.sha256(saved.bytes.view_of()))
+            return .Ok(plasma.json(Digest { file: move saved.metadata, hash }))
+        }
         let file = plasma.Upload.from_bytes("doc", "early.txt", "text/plain", b"draft".to_vec())
+        if req.query("discard").is_some() {
+            store.set(key, file, cancelled, .Some(TIME))?
+            return .Ok(plasma.json(true))
+        }
         return .Ok(plasma.json(store.put(key, file, cancelled, .Some(TIME))?))
     }
     if method == "list" {

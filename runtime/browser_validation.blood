@@ -1,0 +1,641 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_data_schema_js() -> str {
+    r#"import {early, metadata, put} from './data-schema-internal.js'
+
+export function createIssue(message, path) {
+  return path?.length ? {message, path} : {message}
+}
+
+export function fail(message, path, options) {
+  if (options?.code) {
+    if (path) path = [...path]
+    const settings = options.parseOptions
+    const library = settings?.libraryOptions
+    const map = typeof settings?.errorMap === 'function' ? settings.errorMap : library?.errorMap
+    if (typeof map === 'function') {
+      const locale = typeof settings?.locale === 'string' ? settings.locale :
+        typeof library?.locale === 'string' ? library.locale : undefined
+      message = map({code:options.code, defaultMessage:message, path,
+        values:options.values, input:options.input, locale}) ?? message
+    }
+  }
+  return {issues:[createIssue(message, path)]}
+}
+
+function problem(context, input, code, message, values, path = context.path) {
+  return fail(message, path, {code, input, values, parseOptions:context.options})
+}
+
+function sync(result, options) {
+  if (typeof result?.then === 'function') {
+    void Promise.resolve(result).catch(() => {})
+    // The pinned synchronous reader inspects the result object immediately.
+    // A Promise has neither issues nor a value until the caller awaits it.
+    if (Object.hasOwn(options ?? {}, 'compatibility') && options.compatibility === 'remix-3.5.0') return result
+    throw new TypeError('Synchronous validation cannot consume an asynchronous result')
+  }
+  return result
+}
+
+// Built-in validators reuse the current path. User callbacks can retain
+// their context and must never observe path updates from sibling fields.
+function child(schema, input, context, key) {
+  const {path, options} = context
+  if (!context.mutablePath) return schema['~run'](input, {path:[...path, key], options, mutablePath:false})
+  path.push(key)
+  try { return schema['~run'](input, context) }
+  finally { path.pop() }
+}
+
+function build(validate, info = {checks:[]}, builtin = true) {
+  function derive(apply, next = {...schema[metadata]}) {
+    return build((input, context) => {
+      const result = schema['~run'](input, context)
+      return result.issues ? result : apply(result, context)
+    }, next, builtin)
+  }
+  const schema = {
+    '~standard':{
+      version:1, vendor:'data-schema',
+      validate(value, options) {
+        return validate(value, {path:[], options, mutablePath:builtin})
+      }
+    },
+    '~run':builtin ? validate : (input, context) => validate(input,
+      context.mutablePath ? {path:[...context.path], options:context.options} : context),
+    pipe(...checks) {
+      if (!checks.length) return schema
+      const details = schema[metadata]
+      return derive((result, context) => {
+        for (const check of checks) {
+          if (check.check(result.value)) continue
+          const message = check.message ?? 'Check failed'
+          if (!check.code) return fail(message, [...context.path])
+          return problem(context, result.value, check.code, message, check.values)
+        }
+        return result
+      }, {...details, checks:[...details.checks, ...checks.map(({code, values}) => ({code, values}))]})
+    },
+    refine(predicate, message) {
+      return derive((result, context) => {
+        if (predicate(result.value)) return result
+        if (message !== undefined) return fail(message, [...context.path])
+        return problem(context, result.value, 'refine.failed', 'Refinement failed')
+      })
+    },
+    transform(transformer) {
+      const details = schema[metadata]
+      return derive(result => ({value:transformer(result.value)}),
+        {...details, inputChecks:details.inputChecks ?? details.checks})
+    }
+  }
+  Object.defineProperty(schema, metadata, {value:info, writable:true})
+  return schema
+}
+
+export function createSchema(validator) {
+  return build((input, context) => sync(validator(input, context), context.options), undefined, false)
+}
+
+const optionalInfo = () => ({checks:[], acceptsUndefined:true})
+export function any() { return build(value => ({value}), optionalInfo()) }
+
+function wrong(context, input, kind) {
+  return problem(context, input, 'type.' + kind.toLowerCase(), 'Expected ' + kind)
+}
+
+function scalar(kind, accepts, info) {
+  return build((value, context) => accepts(value) ? {value} : wrong(context, value, kind), info)
+}
+
+export function bigint() { return scalar('bigint', value => typeof value === 'bigint') }
+export function boolean() { return scalar('boolean', value => typeof value === 'boolean') }
+export function null_() { return scalar('null', value => value === null) }
+export function number() { return scalar('number', Number.isFinite) }
+export function string() { return scalar('string', value => typeof value === 'string') }
+export function symbol() { return scalar('symbol', value => typeof value === 'symbol') }
+export function undefined_() { return scalar('undefined', value => value === undefined, optionalInfo()) }
+
+function wrap(schema, match, replacement) {
+  const info = {checks:[], ...schema[metadata]}
+  if (match === undefined) info.acceptsUndefined = true
+  return build((input, context) => {
+    if (input !== match) return schema['~run'](input, context)
+    return {value:typeof replacement === 'function' ? replacement() : replacement}
+  }, info)
+}
+export function optional(schema) { return wrap(schema, undefined, undefined) }
+export function nullable(schema) { return wrap(schema, null, null) }
+export function defaulted(schema, defaultValue) { return wrap(schema, undefined, defaultValue) }
+
+export function enum_(values) {
+  return build((value, context) => {
+    for (const item of values) if (value === item) return {value}
+    return problem(context, value, 'enum.invalid_value', 'Expected one of: ' + values.map(String).join(', '),
+      {values:[...values]})
+  })
+}
+
+export function literal(expected) {
+  return build((value, context) => value === expected ? {value:expected} :
+    problem(context, value, 'literal.invalid_value', 'Expected literal value', {expected}))
+}
+
+export function instanceof_(constructor) {
+  return build((value, context) => value instanceof constructor ? {value} :
+    problem(context, value, 'instanceof.invalid_type', 'Expected instance of ' + constructor.name,
+      {constructorName:constructor.name}))
+}
+
+// An empty issue list still signals failure. When accumulating, a failed
+// item leaves its array position empty and contributes no diagnostics.
+function collect(issues, result, stop) {
+  if (stop) return result
+  for (const issue of result.issues) issues.push(issue)
+}
+const finish = (issues, value) => issues.length ? {issues} : {value}
+
+function collection(item, kind) {
+  const array = kind === 'array'
+  return build((input, context) => {
+    if (!(array ? Array.isArray(input) : input instanceof Set)) return wrong(context, input, kind)
+    const issues = [], output = array ? new Array(input.length) : new Set()
+    const stop = early(context.options)
+    let i = 0
+    for (const value of input) {
+      const result = child(item, value, context, i)
+      if (result.issues) {
+        if (collect(issues, result, stop)) return result
+      } else if (array) output[i] = result.value
+      else output.add(result.value)
+      i++
+    }
+    if (array) output.length = i
+    return finish(issues, output)
+  })
+}
+export function array(element) { return collection(element, 'array') }
+export function set(element) { return collection(element, 'Set') }
+
+export function tuple(items) {
+  return build((input, context) => {
+    if (!Array.isArray(input)) return wrong(context, input, 'array')
+    const stop = early(context.options)
+    const issues = [], output = []
+    if (input.length !== items.length) {
+      const length = items.length
+      const result = problem(context, input, 'tuple.length', 'Expected tuple length ' + length, {length})
+      if (collect(issues, result, stop)) return result
+    }
+    const length = Math.min(items.length, input.length)
+    for (let i = 0; i < length; i++) {
+      const result = child(items[i], input[i], context, i)
+      if (result.issues) {
+        if (collect(issues, result, stop)) return result
+      } else output[i] = result.value
+    }
+    return finish(issues, output)
+  })
+}
+
+const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value)
+
+export function object(shape, options) {
+  return build((input, context) => {
+    if (!isObject(input)) return wrong(context, input, 'object')
+    const stop = early(context.options)
+    const unknown = options?.unknownKeys
+    const issues = [], output = {}
+    for (const key of Object.keys(shape)) {
+      const result = child(shape[key], input[key], context, key)
+      if (result.issues) {
+        if (collect(issues, result, stop)) return result
+      } else if (Object.hasOwn(input, key) || result.value !== undefined) put(output, key, result.value)
+    }
+    if (unknown === 'error' || unknown === 'passthrough') {
+      for (const key in input) {
+        if (!Object.hasOwn(input, key) || Object.hasOwn(shape, key)) continue
+        if (unknown === 'passthrough') put(output, key, input[key])
+        else {
+          const result = problem(context, input[key], 'object.unknown_key', 'Unknown key', {key}, [...context.path, key])
+          if (collect(issues, result, stop)) return result
+        }
+      }
+    }
+    return finish(issues, output)
+  }, {checks:[], shape})
+}
+
+function dictionary(keys, values, asMap) {
+  return build((input, context) => {
+    if (asMap ? !(input instanceof Map) : !isObject(input)) return wrong(context, input, asMap ? 'Map' : 'object')
+    const stop = early(context.options)
+    const issues = [], output = asMap ? new Map() : {}
+    function check(key, item) {
+      const name = child(keys, key, context, key)
+      if (name.issues) return collect(issues, name, stop)
+      const value = child(values, asMap ? item : input[key], context, key)
+      if (value.issues) return collect(issues, value, stop)
+      if (asMap) output.set(name.value, value.value)
+      else put(output, name.value, value.value)
+    }
+    if (asMap) {
+      for (const [key, item] of input) {
+        const failure = check(key, item)
+        if (failure) return failure
+      }
+    } else {
+      // Earlier validators can delete a pending field and expose an inherited name.
+      for (const key in input) {
+        if (!Object.hasOwn(input, key)) continue
+        const failure = check(key)
+        if (failure) return failure
+      }
+    }
+    return finish(issues, output)
+  })
+}
+export function record(keys, values) { return dictionary(keys, values, false) }
+export function map(keys, values) { return dictionary(keys, values, true) }
+
+export function variant(discriminator, variants) {
+  return build((input, context) => {
+    if (!isObject(input)) return wrong(context, input, 'object')
+    const tag = input[discriminator]
+    if (['string', 'number', 'symbol'].includes(typeof tag) && Object.hasOwn(variants, tag)) {
+      return variants[tag]['~run'](input, context)
+    }
+    const missing = tag === undefined
+    return problem(context, missing ? input : tag,
+      missing ? 'variant.missing_discriminator' : 'variant.unknown_discriminator',
+      missing ? 'Expected discriminator' : 'Unknown discriminator',
+      {discriminator:String(discriminator)}, [...context.path, discriminator])
+  })
+}
+
+export function union(schemas) {
+  return build((input, context) => {
+    if (!schemas.length) return problem(context, input, 'union.no_variants', 'No union variant matched')
+    const issues = [], stop = early(context.options)
+    for (const schema of schemas) {
+      const result = schema['~run'](input, context)
+      if (!result.issues) return result
+      if (collect(issues, result, stop)) return {issues:result.issues}
+    }
+    return {issues}
+  })
+}
+
+export class ValidationError extends Error {
+  constructor(issues, message = 'Validation failed') {
+    super(message)
+    this.name = 'ValidationError'
+    this.issues = issues
+  }
+}
+
+export function parse(schema, value, options) {
+  const result = sync(schema['~standard'].validate(value, options), options)
+  if (result.issues) throw new ValidationError(result.issues)
+  return result.value
+}
+
+export function parseSafe(schema, value, options) {
+  const result = sync(schema['~standard'].validate(value, options), options)
+  return result.issues ? {success:false, issues:result.issues} : {success:true, value:result.value}
+}
+"#
+}
+
+priv fn browser_data_schema_internal_js() -> str {
+    r#"export const metadata = Symbol('schemaMetadata')
+
+export function early(options) {
+  return Boolean(options?.abortEarly ?? options?.libraryOptions?.abortEarly)
+}
+
+// Never invoke inherited setters, including Object.prototype.__proto__.
+export function put(output, key, value) {
+  Object.defineProperty(output, key, {value, enumerable:true, writable:true, configurable:true})
+}
+"#
+}
+
+priv fn browser_data_schema_lazy_js() -> str {
+    r#"import {createSchema} from './data-schema.js'
+
+export function lazy(getSchema) {
+  let schema
+  return createSchema((value, context) => {
+    schema ??= getSchema()
+    return schema['~run'](value, context)
+  })
+}
+"#
+}
+
+priv fn browser_data_schema_checks_js() -> str {
+    r#"function bound(limit, lower, lengths) {
+  const key = lower ? 'min' : 'max'
+  const comparison = lower ? 'greater' : 'less'
+  return {
+    check(value) {
+      const actual = lengths ? value.length : value
+      return lower ? actual >= limit : actual <= limit
+    },
+    code:lengths ? 'string.' + key + '_length' : 'number.' + key,
+    values:{[key]:limit},
+    message:lengths ? 'Expected at ' + (lower ? 'least ' : 'most ') + limit + ' characters' :
+      'Expected number ' + comparison + ' than or equal to ' + limit
+  }
+}
+export function minLength(length) { return bound(length, true, true) }
+export function maxLength(length) { return bound(length, false, true) }
+export function min(limit) { return bound(limit, true, false) }
+export function max(limit) { return bound(limit, false, false) }
+
+export function email() {
+  return {
+    check(value) {
+      const at = value.indexOf('@')
+      if (at < 1 || value.indexOf('@', at + 1) !== -1 || /\s/.test(value)) return false
+      // Locate one internal dot without backtracking over long domains.
+      const dot = value.indexOf('.', at + 2)
+      return dot >= 0 && dot < value.length - 1
+    },
+    code:'string.email', message:'Expected valid email'
+  }
+}
+
+export function url() {
+  return {
+    check(value) {
+      try { new URL(value); return true }
+      catch { return false }
+    },
+    code:'string.url', message:'Expected valid URL'
+  }
+}
+"#
+}
+
+priv fn browser_data_schema_coerce_js() -> str {
+    r#"import {createSchema, fail} from './data-schema.js'
+
+function conversion(kind, convert) {
+  return createSchema((input, {path, options}) => {
+    const long = kind === 'bigint' && typeof input === 'string' && input.length > 4096
+    const value = long ? undefined : convert(input)
+    if (value !== undefined) return {value}
+    const message = long ? 'Expected bigint string of at most 4096 characters' : 'Expected ' + kind
+    return fail(message, path, {code:'coerce.' + kind, input, parseOptions:options})
+  })
+}
+
+function coerceString() {
+  return conversion('string', input => {
+    if (['string', 'number', 'boolean', 'bigint', 'symbol'].includes(typeof input)) return String(input)
+  })
+}
+
+function coerceBoolean() {
+  return conversion('boolean', input => {
+    if (typeof input === 'boolean') return input
+    if (typeof input !== 'string') return
+    const value = input.trim().toLowerCase()
+    if (value === 'true' || value === 'false') return value === 'true'
+  })
+}
+
+function coerceNumber() {
+  return conversion('number', input => {
+    const value = typeof input === 'string' && input.trim() ? Number(input) : input
+    if (Number.isFinite(value)) return value
+  })
+}
+
+function coerceDate() {
+  return conversion('date', input => {
+    const value = typeof input === 'string' ? new Date(input) : input
+    if (value instanceof Date && !Number.isNaN(value.getTime())) return value
+  })
+}
+
+function coerceBigint() {
+  return conversion('bigint', input => {
+    if (typeof input === 'bigint') return input
+    if (Number.isInteger(input)) return BigInt(input)
+    if (typeof input !== 'string' || input.trim() === '') return
+    try { return BigInt(input) }
+    catch { return undefined }
+  })
+}
+
+export {coerceBigint as bigint, coerceBoolean as boolean, coerceDate as date,
+  coerceNumber as number, coerceString as string}
+"#
+}
+
+priv fn browser_data_schema_form_data_js() -> str {
+    r#"import {early, put} from './data-schema-internal.js'
+import {createIssue, createSchema, fail} from './data-schema.js'
+
+export function field(schema, options) { return {kind:'field', name:options?.name, schema} }
+export function fields(schema, options) { return {kind:'fields', name:options?.name, schema} }
+export function file(schema, options) { return {kind:'file', name:options?.name, schema} }
+export function files(schema, options) { return {kind:'files', name:options?.name, schema} }
+
+function read(data, key, entry, context) {
+  const name = entry.name ?? key
+  const path = [...context.path, key]
+  const binary = entry.kind === 'file' || entry.kind === 'files'
+  const repeated = entry.kind === 'fields' || entry.kind === 'files'
+  const mismatch = where => createIssue('Expected ' + (binary ? 'file' : 'text') + ' field "' + name + '"', where)
+  let value
+  if (repeated) {
+    const getAll = data.getAll
+    value = getAll.call(data, name)
+    // Native readers already return a fresh array. A custom reader may
+    // cache its list, so isolate transforms while retaining File identity.
+    if (getAll !== FormData.prototype.getAll && getAll !== URLSearchParams.prototype.getAll) {
+      value = Array.from(value)
+    }
+    const issues = []
+    for (let i = 0; i < value.length; i++) {
+      if ((value[i] instanceof Blob) !== binary) issues.push(mismatch([...path, i]))
+    }
+    // A repeated field is one validation unit. Report every mismatched
+    // index, even when abortEarly skips the remaining fields.
+    if (issues.length) return {issues}
+  } else {
+    value = data.get(name) ?? undefined
+    if (value !== undefined && (value instanceof Blob) !== binary) return {issues:[mismatch(path)]}
+  }
+  return entry.schema['~run'](value, {path, options:context.options})
+}
+
+export function object(schema) {
+  return createSchema((input, context) => {
+    if (!(input instanceof FormData || input instanceof URLSearchParams)) {
+      return fail('Expected FormData or URLSearchParams', context.path,
+        {code:'type.form_data_source', input, parseOptions:context.options})
+    }
+    const stop = early(context.options)
+    const value = {}, issues = []
+    for (const [key, entry] of Object.entries(schema)) {
+      const result = read(input, key, entry, context)
+      if (result.issues) {
+        if (stop) return {issues:result.issues}
+        for (const issue of result.issues) issues.push(issue)
+      } else put(value, key, result.value)
+    }
+    return issues.length ? {issues} : {value}
+  })
+}
+"#
+}
+
+priv fn browser_data_schema_experimental_js() -> str {
+    r#"import {metadata} from './data-schema-internal.js'
+
+export function getSchemaMetadata(schema) {
+  return schema[metadata] ?? {checks:[]}
+}
+"#
+}
+
+priv fn browser_data_schema_experimental_form_js() -> str {
+    r#"import {object as formDataObject} from './data-schema-form-data.js'
+import {boolean, createSchema, parseSafe as validate} from './data-schema.js'
+import {number as coerceNumber} from './data-schema-coerce.js'
+
+export {fields, file, files} from './data-schema-form-data.js'
+export {parse, ValidationError} from './data-schema.js'
+
+const numeric = coerceNumber()
+const controlKinds = new Set(['text', 'password', 'number', 'checkbox'])
+export function isFormField(entry) { return controlKinds.has(entry.formKind) }
+
+function control(formKind, schema, options) {
+  const entry = {...options, kind:'field', formKind, schema}
+  if (formKind === 'password') entry.sensitive = true
+  return Object.freeze(entry)
+}
+export function text(schema, options = {}) { return control('text', schema, options) }
+export function password(schema, options = {}) { return control('password', schema, options) }
+export function number(schema, options = {}) { return control('number', schema, options) }
+export function checkbox(schema = boolean(), options = {}) { return control('checkbox', schema, options) }
+
+function messages(entry, value, options) {
+  if (!entry.errorMap) return options
+  const missing = value === undefined || (entry.formKind === 'checkbox' && value === false)
+  return {...options, errorMap(context) {
+    const details = missing ? {...context, code:'value.required'} : context
+    return entry.errorMap(details) ?? options?.errorMap?.(context)
+  }}
+}
+
+export function validateField(entry, raw, path = [], options) {
+  let value = raw
+  if (entry.formKind === 'checkbox') value = typeof raw === 'boolean' ? raw : raw !== undefined
+  else if (typeof raw === 'string') {
+    if (entry.formKind === 'number') {
+      if (!raw.trim()) value = undefined
+      else {
+        const converted = numeric['~run'](raw, {path, options:messages(entry, raw, options)})
+        if (converted.issues) return converted
+        value = converted.value
+      }
+    } else if (!raw && entry.empty !== 'preserve') value = undefined
+  }
+  return entry.schema['~run'](value, {path, options:messages(entry, value, options)})
+}
+
+const empty = file => file instanceof File && !file.name && file.size === 0
+
+function decoder(entry) {
+  if (isFormField(entry)) return {kind:'field', name:entry.name,
+    schema:createSchema((raw, context) => validateField(entry, raw, context.path, context.options))}
+  if (entry.kind !== 'file' && entry.kind !== 'files') return entry
+  return {...entry, schema:createSchema((raw, context) => {
+    const value = Array.isArray(raw) ? raw.filter(file => !empty(file)) : empty(raw) ? undefined : raw
+    return entry.schema['~run'](value, context)
+  })}
+}
+
+export function object(entries, options) {
+  // Only application authors can designate a public alias at schema creation.
+  // Never infer this from a submitted value or an inherited option.
+  const publicAliases = new Set()
+  if (Object.hasOwn(options ?? {}, 'compatibility') && options.compatibility === 'remix-3.5.0' &&
+      Object.hasOwn(options, 'publicAliases')) {
+    if (!Array.isArray(options.publicAliases)) throw new TypeError('Expected a list of public aliases')
+    for (const key of options.publicAliases) {
+      if (typeof key !== 'string' || !Object.hasOwn(entries, key)) throw new TypeError('Unknown public alias')
+      const entry = entries[key]
+      if (entry.sensitive || entry.formKind === 'password' || !['field', 'fields'].includes(entry.kind))
+        throw new TypeError('A protected field cannot be a public alias')
+      publicAliases.add(key)
+    }
+  }
+  // FormData and URLSearchParams convert names to Unicode scalar strings.
+  // By default protection is by submitted name, regardless of declaration order.
+  const protectedNames = new Set()
+  const descriptions = Object.entries(entries).map(([key, field]) => {
+    const entry = Object.isFrozen(field) ? field : Object.freeze({...field})
+    const name = (entry.name ?? key).toWellFormed()
+    if (entry.formKind === 'password' || entry.sensitive) protectedNames.add(name)
+    return [key, entry, name]
+  })
+  const fields = Object.fromEntries(descriptions.map(([key, entry, name]) => [
+    key, protectedNames.has(name) && !publicAliases.has(key) && !entry.sensitive ? Object.freeze({...entry, sensitive:true}) : entry
+  ]))
+  const parsed = Object.fromEntries(Object.entries(fields).map(([key, entry]) => [key, decoder(entry)]))
+  return Object.defineProperty(formDataObject(parsed), 'entries', {value:Object.freeze(fields), enumerable:true})
+}
+
+function redisplay(entries, input) {
+  if (!(input instanceof FormData || input instanceof URLSearchParams)) return {}
+  const values = []
+  for (const [key, entry] of Object.entries(entries)) {
+    if (entry.sensitive || entry.formKind === 'password') continue
+    const name = entry.name ?? key
+    if (entry.formKind === 'checkbox') values.push([key, input.has(name)])
+    else if (entry.kind === 'field') {
+      const value = input.get(name)
+      if (typeof value === 'string') values.push([key, value])
+    } else if (entry.kind === 'fields') {
+      const repeated = input.getAll(name)
+      if (repeated.every(value => typeof value === 'string')) values.push([key, repeated])
+    }
+  }
+  return Object.fromEntries(values)
+}
+
+function segment(value) {
+  const key = value !== null && typeof value === 'object' ? value.key : value
+  return typeof key === 'number' ? key : String(key)
+}
+
+export function parseSafe(schema, data, options) {
+  const result = validate(schema, data, options)
+  if (result.success) return result
+  const values = redisplay(schema.entries, data)
+  const fields = new Map(), form = []
+  const issues = result.issues.map(({message, path}) => {
+    const index = path?.map(segment)
+    const key = index?.[0]
+    if (typeof key === 'string' && Object.hasOwn(schema.entries, key)) {
+      if (!fields.has(key)) fields.set(key, [])
+      fields.get(key).push(message)
+    } else form.push(message)
+    return index ? {message, path:index} : {message}
+  })
+  const errors = {fields:Object.fromEntries(fields)}
+  if (form.length) errors.form = form
+  return {success:false, issues, values, errors}
+}
+"#
+}

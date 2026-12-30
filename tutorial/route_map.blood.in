@@ -1,0 +1,8 @@
+namespace app.route_map
+
+/// The CLI builds this entry without running the application server.
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        plasma.inspect_routes(app.routes(), "app")
+    }
+}

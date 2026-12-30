@@ -1,0 +1,80 @@
+namespace plasma.sqlite
+
+test "logical conditions keep operand order and identity" {
+    let condition: Condition = .Or([
+        Condition.equalities([("kind", .Text("friend")), ("group", .Null)]),
+        .And([.Test("kind", .Like("ad%")), .Columns("id", .Gt, "peer")]),
+    ])
+    let copy = condition.clone()
+    assert copy.columns() is .Ok(names) && names == ["kind", "group", "kind", "id", "peer"]
+}
+
+test "logical conditions share bounds across projections, totals and guarded writes" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY, rank INT, memo TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO sample VALUES(1,4,'x'),(2,NULL,'y'),(3,2,NULL),(4,1,'x')", []))?
+        let table = expect(db.inspect_table("sample"))?.get()?
+        let condition: Condition = .Or([
+            .Columns("rank", .Gt, "id"),
+            .And([.Test("memo", .Eq(.Null)), .Test("id", .InList([.Int(2), .Int(3)]))]),
+        ])
+        let page = FindMany {
+            condition: .Some(condition.clone()), select: .Columns(["id"]), order_by: [("id", .Asc)],
+        }
+        let rows = expect(db.find_many(table, page))?
+        assert rows.len() == 2 && rows[0].values[0] is .Int(1) && rows[1].values[0] is .Int(3)
+        assert db.count(table, [], [], page.condition) is .Ok(2)
+        assert db.exists(table, [("memo", .Text("y"))], [], page.condition) is .Ok(false)
+        let scope = WriteScope { condition: page.condition.clone(), order_by: [("id", .Desc)], limit: .Some(1) }
+        assert db.update_many(table, [("memo", .Text("changed"))], scope) is .Ok(1)
+        assert db.count(table, [("memo", .Text("changed")), ("id", .Int(3))]) is .Ok(1)
+        let dangerous: Vec<Condition> = [
+            .And([]), .Or([.And([]), condition.clone()]), .Columns("id", .Eq, "id"),
+            .Or([condition.clone(), .Test("rank", .NotInList([]))]), .Columns("id", .Lte, "sample.id"),
+        ]
+        for item in dangerous {
+            let guard = WriteScope { condition: .Some(item.clone()) }
+            assert db.delete_many(table, guard) is .Err("Expected a restrictive write condition")
+        }
+        assert db.count(table) is .Ok(4)
+        assert db.delete_many(table, WriteScope { condition: .Some(.Or([])) }) is .Ok(0)
+        assert db.delete_many(table, WriteScope { condition: .Some(move condition) }) is .Ok(1)
+        let many: Vec<Condition> = []
+        for _ in 0..128 { many.push(.Test("rank", .IsNull)) }
+        page.condition = .Some(.Or(move many))
+        let one = expect(db.find_many(table, page))?
+        assert one.len() == 1
+        page.predicates.push(("id", .NotNull))
+        assert db.find_many(table, page) is .Err("List exceeds 128 predicates")
+        let values: Vec<Value> = []
+        for _ in 0..1000 { values.push(.Null) }
+        page.predicates = [("id", .Eq(.Int(1)))]
+        page.condition = .Some(.Test("rank", .InList(move values)))
+        assert db.find_many(table, page) is .Err("List exceeds 1000 predicate values")
+        let deep: Condition = .Test("id", .IsNull)
+        for _ in 0..32 { deep = .And([move deep]) }
+        assert db.count(table, [], [], .Some(deep.clone())) is .Ok(0)
+        deep = .And([move deep])
+        assert deep.columns().is_err()
+        assert db.count(table, [], [], .Some(move deep)) is .Err("Condition exceeds 32 levels")
+    }
+}
+
+test "logical conditions accept native timestamp, JSON and boolean values" {
+    for (ms, text) in [(-1i64, "1969-12-31 23:59:59.999"), (0, "1970-01-01 00:00:00"),
+                       (1, "1970-01-01 00:00:00.001"), (10, "1970-01-01 00:00:00.010")] {
+        let value = Value.timestamp(std.time.Timestamp { ns: ms * 1_000_000 })
+        assert value.as_str() == .Some(text.clone())
+        assert value.as_timestamp() is .Some(stamp) && stamp.ns == ms * 1_000_000
+    }
+    for text in ["1970-01-01 00:00:00.000", "1970-01-01T00:00:00", "1970-01-01", "1970-02-29 00:00:00"] {
+        let malformed: Value = .Text(text.clone())
+        assert malformed.as_timestamp().is_none()
+        assert malformed.as_json() is .Some(.Str(s)) && s == text
+    }
+    assert Value.boolean(false) is .Int(0) && Value.boolean(true).as_boolean() == .Some(true)
+    assert Value.json(.Null) is .Null
+    assert Value.json(.Str("null")).as_json() is .Some(.Str("null"))
+}

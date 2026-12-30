@@ -1,11 +1,15 @@
 namespace plasmac
 
-test "the portable compiler, both workspaces and their package tags agree" {
+test "the portable compiler, workspaces and their package tags agree" {
     provide { std.sys.SystemFs } {
-        for dir in ["", "tutorial/"] {
+        for dir in ["", "tutorial/", "adapters/postgres/", "adapters/mysql/"] {
             let workspace = std.sys.Fs.read_text("${dir}workspace.blood")?
             assert workspace.contains("toolchain: \"$BLOOD_VERSION\"")
             let lock = std.sys.Fs.read_text("${dir}package.lock")?
+            if dir == "adapters/mysql/" {
+                assert lock.contains("deps: []")
+                continue
+            }
             let tagged = false
             for line in std.text.lines(lock) {
                 if line.contains("ref: ") {
@@ -225,4 +229,16 @@ test "Folio uses SQLite and the server runtime without additional flags" {
     assert new_starter(["new", "folio", "--workspace", "--lesson", "1"]) is .Err(_)
     assert inputs().contains("bin/folio.html")
     assert workspace_files().contains(("public/tutorial.html", "bin/folio.html"))
+}
+
+test "route inspection rejects incompatible flags before entering a project" {
+    assert inspect_flags(["routes", "--table", "--verbose", "--no-headers"]).is_ok()
+    assert inspect_flags(["routes", "--json", "--table"]).is_err()
+    assert inspect_flags(["routes", "--json", "--verbose"]).is_err()
+    assert inspect_flags(["routes", "--no-headers"]).is_err()
+    assert inspect_flags(["doctor", "--strict", "--no-strict"]).is_err()
+    assert inspect_flags(["doctor", "--fix", "--strict", "--json"]).is_ok()
+    assert inspect_flags(["routes", "--fix"]).is_err()
+    assert inspect_flags(["doctor", "--run"]).is_err()
+    assert inspect_flags(["routes", "--"]).is_err()
 }

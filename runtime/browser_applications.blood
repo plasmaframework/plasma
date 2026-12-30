@@ -1,0 +1,1187 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_spa_js() -> str {
+    r#"// Browser-only route responses. The Fetch router owns the requests and
+// middleware, the component runtime owns all DOM changes and cancellation.
+import {run as mount,spaResponse,submission,rendererKey as Renderer} from './client.js'
+
+export {Renderer}
+export function render(transform){
+  return (context,next)=>{
+    const respond=(node,init)=>spaResponse.create(transform?transform(node,context):node,init)
+    context.set(Renderer,respond,{property:'render'})
+    return next()
+  }
+}
+
+const redirects=new Set([301,302,303,307,308])
+async function dispatch(router,source,options){
+  let url=new URL(source,document.baseURI)
+  const origin=url.origin
+  const init=submission(options)
+  init.signal=options.signal
+  init.method=(options.method??'GET').toUpperCase()
+  for(let hops=0;;hops++){
+    const response=await router.fetch(url,{...init})
+    if(!redirects.has(response.status))return spaResponse.finalize(response,hops?url.href:undefined)
+    const location=response.headers.get('Location')
+    if(!location)return spaResponse.finalize(response)
+    if(hops>=10)throw new TypeError('SPA route exceeded 10 redirects')
+    url=new URL(location,url)
+    if(url.origin!==origin)throw new TypeError('SPA routes cannot redirect to another origin')
+    const change=response.status===303?!['GET','HEAD'].includes(init.method):
+      init.method==='POST'&&[301,302].includes(response.status)
+    if(change){
+      init.method='GET'
+      init.body=undefined
+      init.headers.delete('Content-Type')
+    }
+  }
+}
+
+export function run(router,{fallback}={}){
+  const app=mount({
+    loadModule(){throw Error('SPA responses cannot hydrate client entries')},
+    resolveFrame:(source,options)=>dispatch(router,source,options)
+  })
+  const started=app.ready().then(async()=>{
+    if(fallback!==undefined)await app.frames.top.replace(fallback)
+    await app.frames.top.reload()
+  })
+  app.ready=()=>started
+  return app
+}
+"#
+}
+
+priv fn browser_import_maps_js() -> str {
+    r#"// Dynamic module loading for documents that acquire maps during navigation.
+// The native path does not load the lexer or download a second copy of a module.
+const doc=globalThis.document
+const supported=()=>globalThis.HTMLScriptElement?.supports?.('importmap')===true
+const blob=source=>URL.createObjectURL(new Blob([source],{type:'text/javascript'}))
+function probeSupport(){
+  if(!doc?.head||!supported())return Promise.resolve(false)
+  return new Promise(done=>{
+    const frame=doc.createElement('iframe')
+    frame.hidden=true
+    const key=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-')
+    let probe
+    const timer=setTimeout(()=>finish(false),1000)
+    function check(event){
+      if(event.source===frame.contentWindow&&event.data===key)finish(true)
+    }
+    function finish(ok){
+      clearTimeout(timer)
+      removeEventListener('message',check)
+      frame.remove()
+      if(probe)URL.revokeObjectURL(probe)
+      done(ok)
+    }
+    addEventListener('message',check)
+    try{
+      const nonce=doc.querySelector('script[nonce]')?.nonce||''
+      const attr=/^[a-zA-Z0-9+/_=-]+$/.test(nonce)?' nonce="'+nonce+'"':''
+      probe=blob('export default 1')
+      const maps=['a','b'].map(name=>'<script type="importmap"'+attr+'>'+
+        JSON.stringify({imports:{[name]:probe}})+'<\/script>').join('')
+      const markup=maps+'<script'+attr+'>import("b").then(()=>parent.postMessage("'+key+'","*"),()=>{})<\/script>'
+      // Keep the established CSP allow-list name, but expose no general
+      // HTML or script sink. Only this fixed probe can be rendered.
+      let policy
+      try{
+        policy=globalThis.trustedTypes?.createPolicy('remix/multiple-import-maps-polyfill',{
+          createHTML:()=>markup
+        })
+      }catch{}
+      frame.srcdoc=policy?policy.createHTML(''):markup
+      doc.head.append(frame)
+    }catch{finish(false)}
+  }).catch(()=>false).then(ok=>{
+    // A frame constructor blocked by the host also selects the fallback.
+    if(!ok)activate()
+    return ok
+  })
+}
+// The public wrapper reads each map at its script base. The explicit shim
+// starts with the page base captured when this module was first evaluated.
+const pageBase=doc?.baseURI
+const aliases=()=>({imports:new Map(),scopes:new Map(),seen:new WeakSet()})
+const nativeMap=aliases(),table={...aliases(),integrity:new Map()}
+const sources=new Map(),records=new Map()
+// Rewritten modules retain their resolved spelling, even when two names
+// serialise to the same URL. Group them by address for policy changes.
+function findRecord(name){
+  return records.get(canonical(name))?.get(name)
+}
+let integrityRevision=0
+let firstMap=aliases(),acceptInitial=true,shimActive=false
+const dictionary=obj=>obj!==null&&typeof obj==='object'&&!Array.isArray(obj)
+const entries=obj=>dictionary(obj)?Object.entries(obj):[]
+// Map lookup and import.meta.resolve use the specifier's spelling.
+// For example, a space and the three characters %20 can name distinct
+// entries. Only the eventual browser request uses a serialised URL.
+function canonical(value){
+  if(value?.includes(':'))try{return new URL(value).href}catch{}
+  return value
+}
+function mapName(name,base,declared=false){
+  const path=name.replaceAll('\\','/')
+  if(!/^(?:\/|\.{1,2}(?:\/|$))/.test(path))return declared?name:canonical(name)
+  const head=base.split(/[?#]/,1)[0]
+  // An origin-only parent still has a root directory. Never let a
+  // relative filename become part of the host.
+  const page=/^[a-z][\w+.-]*:\/\/[^/]+$/i.test(head)?head+'/':head
+  const scheme=page.slice(0,page.indexOf(':')+1)
+  if(path.startsWith('//'))return scheme+path
+  const root=page.match(/^(?:[a-z][\w+.-]*:)?(?:\/\/[^/]*)?\/?/i)[0]
+  if(path.startsWith('/'))return root.replace(/\/$/,'')+path
+  const folder=page.slice(root.length,page.lastIndexOf('/')+1)
+  const fields=(folder+path).split('/')
+  const parts=[]
+  let empty=false
+  for(let i=0;i<fields.length;i++){
+    const field=fields[i]
+    if(!field){empty=true;continue}
+    // The reference consumes a run of separators together with the next
+    // name. A dot after that run is literal until the URL is serialised.
+    if(!empty&&field==='..')parts.pop()
+    else if(empty||field!=='.')parts.push(field+(i+1===fields.length?'':'/'))
+    empty=false
+  }
+  return root+parts.join('')
+}
+function address(name,base){
+  if(/^(?:[./\\]|[a-z][\w+.\-]*:)/i.test(name)&&(!name.startsWith('.')||/^\.{1,2}(?:[\/\\]|$)/.test(name))){
+    try{return new URL(name,base).href}catch{}
+  }
+  return name
+}
+function matchingKey(map,key){
+  if(!map.size)return
+  if(map.has(key))return key
+  for(let i=key.lastIndexOf('/');i>=0;){
+    const prefix=key.slice(0,i+1)
+    if(map.has(prefix))return prefix
+    if(!i)break
+    i=key.lastIndexOf('/',i-1)
+  }
+}
+function match(map,key){
+  const prefix=matchingKey(map,key)
+  if(prefix)return map.get(prefix)+key.slice(prefix.length)
+}
+function lookup(name,base,maps=table,declared=false){
+  const key=mapName(name,base,declared)
+  // Start with the exact importer, then search from the parent of the
+  // matched scope. A parent can itself be an exact key without a slash.
+  let scope=matchingKey(maps.scopes,base)
+  while(scope){
+    const url=match(maps.scopes.get(scope),key)
+    if(url)return url
+    const slash=scope.lastIndexOf('/')
+    if(slash<=0)break
+    scope=matchingKey(maps.scopes,scope.slice(0,slash))
+  }
+  return match(maps.imports,key)??(key.includes(':')?key:undefined)
+}
+let composition=Promise.resolve()
+function reportMap(error){
+  if(globalThis.reportError)globalThis.reportError(error)
+  else globalThis.dispatchEvent(new ErrorEvent('error',{error,message:error.message}))
+}
+function register(script,maps){
+  if(maps.seen.has(script)||!script.matches?.('script[type="importmap"]'))return
+  maps.seen.add(script)
+  if(script.src)return
+  // Acquire the document policy synchronously. The shim reads the script
+  // when its turn arrives, after any edits made while it was queued.
+  if(maps===nativeMap)return compose(script.textContent,script.baseURI,maps,false)
+  const initial=acceptInitial
+  acceptInitial=false
+  composition=composition.then(()=>compose(script.textContent,pageBase,maps,initial,script.baseURI)).catch(reportMap)
+}
+function compose(text,base,maps,initial,scriptBase){
+  const shim=maps===table
+  let json
+  try{json=JSON.parse(text)}catch(cause){
+    if(!shim)return
+    throw new Error('Unable to parse import map '+cause.message+' in: '+text,{cause})
+  }
+  if(!shim&&!dictionary(json))return
+  // A queued edit can add a requirement. It cannot lift one acquired by
+  // the document observer, even if the original script has been removed.
+  for(const [path,hash] of entries(json?.integrity)){
+    if(typeof hash!=='string')continue
+    retain(path,base,hash,shim)
+    const other=shim?scriptBase:pageBase
+    if(base!==other)retain(path,other,hash,true)
+  }
+  // Resolve targets against the previous maps. Detect conflicts between
+  // different spellings of a key within this same map before publishing.
+  const pending=new Map(),newScopes=new Map()
+  const pairs=values=>shim?Object.entries(values??{}):entries(values)
+  function collect(scope,values){
+    if(!pending.has(scope))pending.set(scope,new Map())
+    const updates=pending.get(scope)
+    for(const [name,target] of pairs(values)){
+      const key=mapName(name,base,true)
+      const current=scope.get(key)??updates.get(key)
+      if(current){
+        const rejected=Object.hasOwn(values,key)?values[key]:undefined
+        if(current===rejected)continue
+        console.warn('remix/multiple-import-maps-polyfill: Rejected map override "'+
+          key+'" from '+current+' to '+rejected+'.')
+        continue
+      }
+      if(typeof target!=='string')continue
+      const value=lookup(target,base,maps,true)
+      if(value)updates.set(key,value)
+      else console.warn('remix/multiple-import-maps-polyfill: Mapping "'+name+'" -> "'+target+'" does not resolve')
+    }
+  }
+  collect(maps.imports,json.imports)
+  for(const [prefix,values] of pairs(json.scopes)){
+    if(!shim&&!dictionary(values))continue
+    const relative=/^(?:[/\\]|\.{1,2}(?:[/\\]|$))/.test(prefix)
+    const url=mapName(relative||URL.canParse(prefix)?prefix:'./'+prefix,base)
+    // An exact scope can change another mapping's fallback even while
+    // empty. Publish new scope keys only after resolving all targets.
+    if(!maps.scopes.has(url)&&!newScopes.has(url))newScopes.set(url,new Map())
+    collect(maps.scopes.get(url)??newScopes.get(url),values)
+  }
+  for(const [url,scope] of newScopes)maps.scopes.set(url,scope)
+  for(const [scope,updates] of pending)for(const [key,value] of updates)scope.set(key,value)
+  if(initial)firstMap={imports:new Map(table.imports),scopes:new Map(
+    Array.from(table.scopes,([prefix,entries])=>[prefix,new Map(entries)])
+  )}
+}
+// Keep the original browser address protected as well as the serialised
+// target. A derived spelling must never replace an explicit requirement.
+const derived=new Map()
+function retain(path,base,hash,earlier=false){
+  const primary=address(path,base)
+  if(!earlier||!table.integrity.has(primary)){
+    derived.delete(primary)
+    protect(primary,hash)
+  }
+  const target=canonical(mapName(path,base,true))
+  if(target===primary)return
+  if(!table.integrity.has(target)||(!earlier&&derived.get(target)===primary)){
+    derived.set(target,primary)
+    protect(target,hash)
+  }
+}
+function protect(url,hash){
+  const previous=table.integrity.get(url)
+  if(hash===previous)return
+  if(previous)console.warn('remix/multiple-import-maps-polyfill: Changed map integrity "'+
+    url+'" from '+previous+' to '+hash+'.')
+  table.integrity.set(url,hash)
+  // A linked module belongs to the browser's module map. Pending graphs,
+  // including failed reads, must use the new policy.
+  const group=records.get(url)
+  if(group)for(const [name,entry] of group){
+    if(!entry.node?.href)group.delete(name)
+  }
+  integrityRevision++
+}
+function install(node){
+  register(node,nativeMap)
+  if(shimActive)register(node,table)
+}
+function consume(records){
+  for(const record of records)for(const node of record.addedNodes)install(node)
+}
+const observer=doc?.head&&new MutationObserver(consume)
+observer?.observe(doc,{childList:true})
+observer?.observe(doc.head,{childList:true})
+function scan(){
+  if(observer)consume(observer.takeRecords())
+  doc?.querySelectorAll('script[type="importmap"]').forEach(install)
+}
+scan()
+function activate(){
+  shimActive=true
+  scan()
+  return composition
+}
+// Only importing this browser loader starts the isolated probe. An app can
+// remove its initial import map before its first explicit API call.
+const detection=probeSupport()
+export function detectMultipleImportMapSupport(){
+  return detection
+}
+function resolve(name,base,native=false){
+  return canonical(resolveName(name,base,native))
+}
+function resolveName(name,base,native=false){
+  const id=String(name),parent=String(base)
+  if(parent.startsWith('blob:')){
+    const path=id==='.'||id==='..'?id+'/':id.replaceAll('\\','/')
+    if(/^(?:\.{1,2}\/|\/(?!\/))/.test(path)){
+      throw new TypeError('Failed to resolve module specifier "'+path+'". Invalid relative url or base scheme isn\'t hierarchical.')
+    }
+  }
+  // A late, more specific scope can hide an earlier directory match.
+  // The explicit shim retains that first resolution as a final fallback.
+  const url=lookup(id,parent,native?nativeMap:table)??(!native&&lookup(id,parent,firstMap))
+  if(url)return url
+  const message="Unable to resolve specifier '"+id+"'"
+  if(native)throw new TypeError(message+' from '+parent)
+  throw new Error(message+importedFrom(parent))
+}
+const importedFrom=parent=>parent?' imported from '+parent:''
+export async function importModule(name,base=document.baseURI){
+  if(!await detectMultipleImportMapSupport())return importShim(name,base)
+  scan()
+  return import(resolve(name,base,true))
+}
+const waiting=[]
+let pending=0
+async function fetchSource(url,options){
+  if(pending>=100)await new Promise(resolve=>waiting.push(resolve))
+  else pending++
+  try{return await fetch(url,options)}
+  finally{
+    if(waiting.length)waiting.shift()()
+    else pending--
+  }
+}
+// A late digest can arrive before the first response has finished. Share
+// that read and verify its original bytes before decoding strips a BOM or
+// replaces malformed UTF-8. Delegate unfamiliar metadata to native SRI.
+function strongest(integrity){
+  const hashes=integrity.match(/[^\t\n\f\r ]+/g)
+  if(!hashes)return
+  // Only a match at the strongest declared algorithm permits reuse.
+  let bits=0
+  const values=new Set()
+  for(const hash of hashes){
+    if(!/^sha(?:256-[A-Za-z0-9+/]{43}=|384-[A-Za-z0-9+/]{64}|512-[A-Za-z0-9+/]{86}==)$/.test(hash))return
+    const size=Number(hash.slice(3,6))
+    if(size>bits){bits=size;values.clear()}
+    if(size===bits)values.add(hash)
+  }
+  return {bits,values}
+}
+async function revalidate(previous,integrity){
+  const policy=strongest(integrity)
+  if(!policy)return
+  try{
+    const loaded=await previous
+    const {bits,values}=policy
+    // A later policy may return to a previously checked algorithm while
+    // Web Crypto is unavailable. Keep exact digests with these bytes only.
+    const known=loaded.digests?.get(bits)
+    if(known)return values.has(known)?loaded:undefined
+    // Keep the evidence for these exact bytes separate from the latest map
+    // policy (cached.integrity). Widening the policy cannot introduce new
+    // candidates for the digest that authorised an earlier response.
+    const old=strongest(loaded.integrity)
+    if(old&&Array.from(old.values).every(hash=>values.has(hash)))
+      return loaded
+    const digest=await crypto.subtle.digest('SHA-'+bits,loaded.bytes)
+    const hash='sha'+bits+'-'+btoa(String.fromCharCode(...new Uint8Array(digest)))
+    if(values.has(hash)){
+      ;(loaded.digests??=new Map()).set(bits,hash)
+      return loaded
+    }
+  }catch{
+    // A failed read or unavailable Web Crypto requires a fresh SRI fetch.
+  }
+}
+function read(url,parent,cache=sources){
+  const target=canonical(url)
+  const integrity=table.integrity.get(target)??''
+  const cached=cache.get(url)
+  if(cached?.integrity===integrity)return cached.promise
+  const promise=(async()=>{
+    if(cached){
+      const checked=await revalidate(cached.promise,integrity)
+      if(checked)return checked
+    }
+    let response
+    try{
+      response=await fetchSource(target,{integrity,credentials:'same-origin'})
+    }catch(error){
+      error.message='Unable to fetch '+url+importedFrom(parent)+' - see network log for details.\n'+error.message
+      throw error
+    }
+    if(!response.ok)throw Object.assign(new TypeError(response.status+' '+response.statusText+' '+response.url+importedFrom(parent)),{response})
+    const mime=response.headers.get('content-type')??''
+    if(!/^(?:text|application)\/(?:x-)?(?:java|type)script(?:;|$)/i.test(mime)){
+      throw Error('Unsupported Content-Type "'+mime+'" loading '+url+importedFrom(parent)+
+        '. Only JavaScript modules are supported and must be served with a valid MIME type like application/javascript.')
+    }
+    return {bytes:await response.arrayBuffer(),base:response.url||target,integrity}
+  })()
+  cache.set(url,{integrity,promise})
+  return promise
+}
+// In a separate preload registry, the first explicit hint for an already
+// linked module still warms the HTTP cache. Discard its response bytes and
+// never replace the linked module or the source of an in-flight import.
+const hints=new Map()
+function preload(url){
+  const integrity=table.integrity.get(canonical(url))??''
+  const prior=hints.get(url)
+  if(prior?.integrity===integrity)return prior.promise
+  const promise=read(url,undefined,findRecord(url)?new Map():sources).then(()=>undefined)
+  hints.set(url,{integrity,promise})
+  return promise
+}
+export async function preloadShim(names,base=document.baseURI,options){
+  const reads=[]
+  try{
+    if(!supported())return
+    await detectMultipleImportMapSupport()
+    await activate()
+    const separate=options!=null&&Object.hasOwn(options,'compatibility')&&options.compatibility==='remix-3.5.0'
+    const list=typeof names==='string'?[names]:names
+    if(!Array.isArray(list))return
+    // Visit present slots in order. A sparse or lazy list must not be
+    // flattened, coerced to a specifier or read past an invalid name.
+    Array.prototype.forEach.call(list,name=>{
+      const url=resolveName(name,base)
+      reads.push(separate?preload(url):(findRecord(url)?.promise??read(url)))
+    })
+  }catch{
+    // A hint is best effort. On a synchronous failure stop immediately
+    // but keep observing rejections from any fetches already in flight.
+    void Promise.allSettled(reads)
+    return
+  }
+  await Promise.allSettled(reads)
+}
+// Cache transformed graphs per document. Rewrite only lexer-identified imports.
+// Native JSON and CSS leaves retain their browser import attributes.
+const bridge=Symbol.for('plasma.imports:'+import.meta.url)
+const helper='globalThis[Symbol.for('+JSON.stringify(Symbol.keyFor(bridge))+')]'
+function metaResolve(key,parent=this.url){
+  // Synchronous metadata reads observe only the last completed map.
+  return resolveName(key,parent)
+}
+globalThis[bridge]=Object.freeze({
+  // Requests that end at one response URL can still be separate modules.
+  // Each gets its own writable metadata and an immutable dynamic import base.
+  meta(url){
+    const node=findRecord(url).node
+    return node.meta??={url:node.base,resolve:metaResolve}
+  },
+  load:dynamic
+})
+async function dynamic(url,key,opts){
+  // Read the specifier before option getters. Coercion failures must reject
+  // the returned promise without inspecting the attributes.
+  key=`${key}`
+  if(opts===undefined)return importShim(key,url)
+  if(Object(opts)!==opts)throw TypeError('Import options must be an object.')
+  const attributes=opts.with
+  if(attributes===undefined)return importShim(key,url)
+  if(Object(attributes)!==attributes)throw TypeError('Import attributes must be an object.')
+  // Snapshot own enumerable string keys before the asynchronous lookup.
+  // Object spread would also invoke getters for unrelated symbol keys.
+  const entries=Object.entries(attributes)
+  if(!entries.length)return importShim(key,url)
+  if(entries.some(([,value])=>typeof value!=='string'))throw TypeError('Import attributes must be strings.')
+  await detectMultipleImportMapSupport()
+  await activate()
+  const target=resolve(key,url),[[name,type]]=entries
+  // Preserve the browser's validation of unknown module types and attributes.
+  if(entries.length!==1||name!=='type'||type!=='json'&&type!=='css')
+    return import(target,{with:Object.fromEntries(entries)})
+  // The typed module is native and cached. Each dynamic request exposes its
+  // default through a fresh namespace, including concurrent requests.
+  const wrapper=blob('import value from '+JSON.stringify(target)+' with {type:'+JSON.stringify(type)+'};export default value')
+  try{return await import(wrapper)}finally{URL.revokeObjectURL(wrapper)}
+}
+// Build the graph before choosing native URLs or rewriting source. In-flight
+// reads have no dependency on other records, including on a back edge.
+function record(url,parent){
+  const address=canonical(url)
+  let group=records.get(address)
+  if(!group)records.set(address,group=new Map())
+  const cached=group.get(url)
+  if(cached)return cached.promise
+  const entry={}
+  entry.promise=(async()=>{
+    const [{bytes,base,integrity,digests},{parse},native]=await Promise.all([
+      read(url,parent),import('./module-lexer.js'),detectMultipleImportMapSupport()
+    ])
+    const source=new TextDecoder().decode(bytes)
+    let refs=[],exports=[]
+    try{
+      ;[refs,exports]=parse(source,url)
+    }catch(error){
+      // The minimal lexer can reject valid syntax such as some quoted
+      // names. Report it, then let the browser perform the full parse.
+      if(globalThis.reportError)globalThis.reportError(error)
+      else globalThis.dispatchEvent(new ErrorEvent('error',{error,message:error.message}))
+    }
+    // Always execute the verified bytes for integrity-protected sources.
+    let rewrite=Boolean(integrity||digests)
+    const edges=[]
+    for(const ref of refs){
+      if(ref.t>=4&&ref.t!==4)throw TypeError('Dynamic source imports and import defer are not supported.')
+      if(ref.d>=0)rewrite=true
+      if(ref.d!==-1||ref.n==null)continue
+      const target=resolveName(ref.n,base)
+      if(!native&&lookup(ref.n,base,firstMap)!==target)rewrite=true
+      // The browser validates non-empty static attributes before loading
+      // a dependency. A speculative JS fetch would mask an unsupported
+      // type with a network or MIME error. Empty lists have no lexer entry.
+      const leaf=canonical(target)===import.meta.url||ref.t===4||ref.a>=0
+      edges.push({target,ref,leaf})
+    }
+    return entry.node={url,base,source,refs,exports,edges,rewrite}
+  })()
+  group.set(url,entry)
+  return entry.promise
+}
+async function graph(root){
+  const nodes=new Map(),parents=new Map(),seen=new Set()
+  async function visit(url,parent){
+    if(seen.has(url))return
+    seen.add(url)
+    const node=await record(url,parent)
+    nodes.set(url,node)
+    if(node.href)return
+    await Promise.all(node.edges.filter(edge=>!edge.leaf).map(({target})=>{
+      if(!parents.has(target))parents.set(target,[])
+      parents.get(target).push(node)
+      return visit(target,node.base)
+    }))
+  }
+  await visit(root)
+  // All importers of a rewritten module must reference its new URL. Work
+  // backwards to a fixed point, including every member of a cycle.
+  const queue=Array.from(nodes.values()).filter(node=>node.rewrite)
+  for(const node of queue){
+    for(const parent of parents.get(node.url)??[]){
+      if(parent.rewrite)continue
+      parent.rewrite=true
+      queue.push(parent)
+    }
+  }
+  return nodes
+}
+
+// A forward module declares the exported names before its target has an
+// executable URL. Once the target evaluates, publish the namespace to it.
+// Names are lexer output, quoted as data even for string-named exports.
+function forward(node){
+  if(node.forward)return node.forward
+  const names=node.exports.map(entry=>entry.n)
+  let setter='publish'
+  while(names.includes(setter))setter+='_'
+  const fields=names.map((name,i)=>'let v'+i+';export {v'+i+' as '+JSON.stringify(name)+'}')
+  const assign=names.map((name,i)=>'v'+i+'=ns['+JSON.stringify(name)+']')
+  node.setter=setter
+  node.forward=blob([...fields,'export function '+setter+'(ns){'+assign.join(';')+'}'].join(';\n'))
+  return node.forward
+}
+// A blob has no hierarchical base for developer tools. Resolve trailing
+// source directives against the final response URL, leaving code untouched.
+function debugSource(code,base){
+  if(!code.includes('//# source'))return code+'\n//# sourceURL='+base
+  let named=false
+  const lines=code.trimEnd().split('\n')
+  for(let i=lines.length-1;i>=0;i--){
+    const directive=/^\/\/# (source(?:Mapping)?URL)=(\S+)\s*$/.exec(lines[i])
+    if(!directive)break
+    const [,name,value]=directive
+    if(name==='sourceURL')named=true
+    try{lines[i]='//# '+name+'='+new URL(value,base).href}catch{}
+  }
+  if(!named)lines.push('//# sourceURL='+base)
+  return lines.join('\n')
+}
+function link(node,nodes,active){
+  if(node.href)return node.href
+  if(!node.rewrite)return node.href=node.url
+  if(active.has(node))return forward(node)
+  active.add(node)
+  const edits=[]
+  for(const {target,ref,leaf} of node.edges){
+    const child=leaf?null:nodes.get(target)
+    const dest=child?link(child,nodes,active):target
+    edits.push([ref.s-1,ref.e+1,JSON.stringify(dest)])
+    if(child?.forward&&!child.forwarded&&!active.has(child)){
+      // The first importer outside the cycle takes ownership of publishing
+      // the snapshot. Keep its helper bindings out of the user's namespace.
+      // Import the real module everywhere except on the back edge so a
+      // later static import retains the original namespace identity.
+      const publish=blob('import * as ns from '+JSON.stringify(dest)+
+        ';import {'+child.setter+' as update} from '+JSON.stringify(child.forward)+';update(ns)')
+      child.forwarded=true
+      ;(node.initializers??=[]).push(publish)
+      edits.push([ref.se,ref.se,';import '+JSON.stringify(publish)+';'])
+    }
+  }
+  for(const ref of node.refs){
+    if(ref.d===-2)edits.push([ref.s,ref.e,helper+'.meta('+JSON.stringify(node.url)+')'])
+    else if(ref.d>=0)edits.push([ref.ss,ref.d+1,helper+'.load('+JSON.stringify(node.base)+','])
+  }
+  active.delete(node)
+  let code=node.source
+  for(const [start,end,text] of edits.sort((a,b)=>b[0]-a[0]))code=code.slice(0,start)+text+code.slice(end)
+  return node.href=blob(debugSource(code,node.base))
+}
+async function evaluate(url){
+  let nodes
+  for(;;){
+    const revision=integrityRevision
+    try{nodes=await graph(url)}catch(error){
+      scan()
+      if(revision!==integrityRevision)continue
+      throw error
+    }
+    // A map may have changed the root or a descendant while another
+    // dependency was outstanding. No await between this check and link.
+    scan()
+    if(revision===integrityRevision)break
+  }
+  const root=nodes.get(url)
+  const namespace=await import(link(root,nodes,new Set()))
+  // A cycle imported directly refreshes its back edge on each import
+  // until a static importer has published the namespace.
+  if(root.forward&&!root.forwarded){
+    const bindings=await import(root.forward)
+    bindings[root.setter](namespace)
+  }
+  // The browser module map owns evaluated modules. A subsequent import
+  // uses that map, including for modules shared with a later graph.
+  for(const node of nodes.values()){
+    if(node.rewrite&&!node.released){
+      URL.revokeObjectURL(node.href)
+      if(node.forward)URL.revokeObjectURL(node.forward)
+      node.initializers?.forEach(href=>URL.revokeObjectURL(href))
+      node.initializers=undefined
+      node.released=true
+    }
+    sources.delete(node.url)
+    node.source=undefined
+    node.edges=[]
+    node.refs=[]
+  }
+  return namespace
+}
+export async function importShim(name,base=document.baseURI){
+  if(!supported())throw TypeError('The multiple import map polyfill requires native import map support.')
+  await detectMultipleImportMapSupport()
+  const ready=activate()
+  acceptInitial=false
+  await ready
+  // Share graph records and let each call perform a native import of the
+  // linked URL. The browser's module map owns evaluation and error identity.
+  return evaluate(resolveName(name,base||pageBase))
+}
+"#
+}
+
+priv fn browser_module_lexer_js() -> str {
+    r#"/*
+MIT License
+-----------
+
+Copyright (C) 2018-2022 Guy Bedford
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+*/
+/* es-module-lexer (minimal) 2.3.2 */
+let e,a,r,i=2<<19;const s=1===new Uint8Array(new Uint16Array([1]).buffer)[0]?function(e,a){const r=e.length;let i=0;for(;i<r;)a[i]=e.charCodeAt(i++)}:function(e,a){const r=e.length;let i=0;for(;i<r;){const r=e.charCodeAt(i);a[i++]=(255&r)<<8|r>>>8}},f="etaourceeferromsyncunctionlassvoyiedelecontininstantybreareturdebuggeawaithrwhileforifcatcfinallelsxportport";let c,t,n;export function parse(k,l="@"){c=k,t=l;const u=2*c.length+(2<<18);if(u>i||!e){for(;u>i;)i*=2;a=new ArrayBuffer(i),s(f,new Uint16Array(a,16,108)),e=function(e,a,r){"use asm";var i=new e.Int8Array(r),s=new e.Int16Array(r),f=new e.Int32Array(r),c=new e.Uint8Array(r),t=new e.Uint16Array(r),n=1040;function b(e){e=e|0;var a=0,r=0,c=0,t=0,n=0,b=0,k=0,o=0,w=0,g=0,p=0,y=0,m=0,O=0,T=0;y=s[398]|0;a=f[71]|0;f[68]=a;k=a;p=a;o=y;g=0;e:while(1){c=f[72]|0;n=o<<16>>16==y<<16>>16;t=g&e;b=a;while(1){r=b+2|0;if(b>>>0>=c>>>0){a=0;w=104;break e}a=s[r>>1]|0;if(!(M(a)|0)){if(n){switch(a<<16>>16){case 125:case 93:case 41:case 59:case 44:{w=104;break e}default:{}}if(t?se(a)|0:0){w=104;break e}}if(!(se(a)|0))break}b=r}f[71]=r;a:do{switch(a<<16>>16){case 101:{if((o<<16>>16==0?Q(r)|0:0)?(S(b+4|0,214,10)|0)==0:0){u();w=93}else w=90;break}case 105:{if(((s[b+4>>1]|0)==109?Q(r)|0:0)?(S(b+6|0,224,8)|0)==0:0){l();w=93}else w=90;break}case 99:{if((((s[b+4>>1]|0)==108?Q(r)|0:0)?(S(b+6|0,70,6)|0)==0:0)?L(s[b+12>>1]|0)|0:0){i[800]=1;w=90}else w=90;break}case 40:{b=f[69]|0;w=o&65535;f[b+(w<<3)>>2]=1;s[398]=o+1<<16>>16;f[b+(w<<3)+4>>2]=k;w=93;break}case 91:{b=f[69]|0;w=o&65535;f[b+(w<<3)>>2]=8;s[398]=o+1<<16>>16;f[b+(w<<3)+4>>2]=k;w=93;break}case 93:if(!(o<<16>>16)){ee();break a}else{s[398]=o+-1<<16>>16;w=93;break a}case 44:{r=s[397]|0;if((!(o<<16>>16==0|r<<16>>16==0)?(f[(f[69]|0)+((o&65535)+-1<<3)>>2]|0)==5:0)?(m=f[(f[70]|0)+((r&65535)+-1<<2)>>2]|0,(f[m+4>>2]|0)==0):0){f[m+4>>2]=p+2;f[71]=b+4;v(1)|0;w=f[71]|0;f[m+16>>2]=w;f[71]=w+-2;w=93}else w=93;break}case 41:{if(!(o<<16>>16)){ee();break a}w=o+-1<<16>>16;s[398]=w;r=s[397]|0;if(r<<16>>16!=0?(f[(f[69]|0)+((w&65535)<<3)>>2]|0)==5:0){c=f[(f[70]|0)+((r&65535)+-1<<2)>>2]|0;if(!(f[c+4>>2]|0))f[c+4>>2]=p+2;f[c+12>>2]=b+4;s[397]=r+-1<<16>>16;w=93}else w=93;break}case 123:{w=f[62]|0;do{if((s[p>>1]|0)==41&(w|0)!=0?(f[w+12>>2]|0)==(p+2|0):0){r=f[63]|0;f[62]=r;if(!r){f[58]=0;break}else{f[r+32>>2]=0;break}}}while(0);b=f[69]|0;w=o&65535;f[b+(w<<3)>>2]=(i[800]|0)==0?2:6;s[398]=o+1<<16>>16;f[b+(w<<3)+4>>2]=k;i[800]=0;w=93;break}case 125:{if(!(o<<16>>16)){ee();break a}k=f[69]|0;w=o+-1<<16>>16;s[398]=w;if((f[k+((w&65535)<<3)>>2]|0)==4){d();w=93}else w=93;break}case 34:case 39:{A(a);w=93;break}case 47:switch(s[b+4>>1]|0){case 47:{F();break a}case 42:{x(1);break a}default:{c=s[p>>1]|0;r:do{if(!($(c)|0)){if(!(c<<16>>16==41?K(f[(f[69]|0)+((o&65535)<<3)+4>>2]|0)|0:0))w=62}else switch(c<<16>>16){case 46:if(((s[p+-2>>1]|0)+-48&65535)<10){w=62;break r}else break r;case 43:if((s[p+-2>>1]|0)==43){w=62;break r}else break r;case 45:if((s[p+-2>>1]|0)==45){w=62;break r}else break r;default:break r}}while(0);r:do{if((w|0)==62){w=0;if(o<<16>>16!=0?(O=f[69]|0,T=(o&65535)+-1|0,c<<16>>16==102?(f[O+(T<<3)>>2]|0)==1:0):0){if(((s[p+-2>>1]|0)==111?C(p+-4|0)|0:0)?B(f[O+(T<<3)+4>>2]|0,178,3)|0:0)break}else w=67;if((w|0)==67?(0,c<<16>>16==125):0){t=f[69]|0;r=o&65535;if(U(f[t+(r<<3)+4>>2]|0)|0)break;if((f[t+(r<<3)>>2]|0)==6)break}if(!(h(p)|0)){switch(c<<16>>16){case 0:break r;case 47:{if(i[799]|0)break r;break}default:{}}w=f[64]|0;if((w|0?p>>>0>=(f[w>>2]|0)>>>0:0)?p>>>0<=(f[w+4>>2]|0)>>>0:0){I();i[799]=0;w=93;break a}t=f[3]|0;r=p;do{if(r>>>0<=t>>>0)break;r=r+-2|0;f[68]=r;c=s[r>>1]|0}while(!(D(c)|0));if(M(c)|0){do{if(r>>>0<=t>>>0)break;r=r+-2|0;f[68]=r}while(M(s[r>>1]|0)|0);if(q(r)|0){I();i[799]=0;w=93;break a}}i[799]=1;w=93;break a}}}while(0);I();i[799]=0;w=93;break a}}case 96:{b=f[69]|0;w=o&65535;f[b+(w<<3)+4>>2]=k;s[398]=o+1<<16>>16;f[b+(w<<3)>>2]=3;d();w=93;break}default:if((a&65535)>127&a<<16>>16!=160|(a<<16>>16==92|(a<<16>>16==95|(a<<16>>16==36|((a+-48&65535)<10|((a|32)+-97&65535)<26)))))w=90;else w=93}}while(0);a:do{if((w|0)==90)while(1){r=r+2|0;w=s[r>>1]|0;if(!((w&65535)>127&w<<16>>16!=160|(w<<16>>16==92|(w<<16>>16==95|(w<<16>>16==36|((w+-48&65535)<10|((w|32)+-97&65535)<26)))))){w=93;break a}f[71]=r}}while(0);if((w|0)==93){w=0;f[68]=f[71]}if(i[798]|0){a=0;break}r=f[68]|0;a:do{if((r|0)==(p|0))if(g&((s[398]|0)==y<<16>>16&e)){a=s[f[71]>>1]|0;if(se(a)|0)break e;else a=1}else a=g;else{if(a<<16>>16==47){a=(i[799]|0)==0;break}if(G(a)|0)a=1;else{switch(a<<16>>16){case 96:case 34:case 39:case 41:case 93:case 125:{a=1;break a}default:{}}a=0}}}while(0);k=r;p=r;o=s[398]|0;g=a;a=f[71]|0}if((w|0)==104)f[71]=r;return a|0}function k(){var e=0,a=0,r=0,c=0,t=0,b=0,k=0,o=0,w=0;w=n;n=n+10240|0;s[397]=0;s[398]=0;f[68]=f[2];i[799]=0;f[67]=0;i[798]=0;f[69]=w+2048;f[70]=w;i[800]=0;r=(f[3]|0)+-2|0;f[71]=r;a=r+(f[65]<<1)|0;f[72]=a;e:while(1){e=r+2|0;f[71]=e;if(r>>>0>=a>>>0){c=89;break}a=s[e>>1]|0;a:do{switch(a<<16>>16){case 9:case 10:case 11:case 12:case 13:case 32:break;case 101:{if(((s[398]|0)==0?Q(e)|0:0)?(S(r+4|0,214,10)|0)==0:0){u();c=88}else c=85;break}case 105:{if(((s[r+4>>1]|0)==109?Q(e)|0:0)?(S(r+6|0,224,8)|0)==0:0){l();c=88}else c=85;break}case 99:{if((((s[r+4>>1]|0)==108?Q(e)|0:0)?(S(r+6|0,70,6)|0)==0:0)?L(s[r+12>>1]|0)|0:0){i[800]=1;c=85}else c=85;break}case 40:{r=f[69]|0;c=s[398]|0;f[r+((c&65535)<<3)>>2]=1;a=f[68]|0;s[398]=c+1<<16>>16;f[r+((c&65535)<<3)+4>>2]=a;c=88;break}case 91:{r=f[69]|0;c=s[398]|0;f[r+((c&65535)<<3)>>2]=8;a=f[68]|0;s[398]=c+1<<16>>16;f[r+((c&65535)<<3)+4>>2]=a;c=88;break}case 93:{e=s[398]|0;if(!(e<<16>>16)){c=21;break e}s[398]=e+-1<<16>>16;c=88;break}case 44:{e=s[397]|0;if(((e<<16>>16!=0?(t=s[398]|0,t<<16>>16!=0):0)?(f[(f[69]|0)+((t&65535)+-1<<3)>>2]|0)==5:0)?(b=f[(f[70]|0)+((e&65535)+-1<<2)>>2]|0,(f[b+4>>2]|0)==0):0){f[b+4>>2]=(f[68]|0)+2;f[71]=r+4;v(1)|0;c=f[71]|0;f[b+16>>2]=c;f[71]=c+-2;c=88}else c=88;break}case 41:{e=s[398]|0;if(!(e<<16>>16)){c=29;break e}s[398]=e+-1<<16>>16;a=s[397]|0;if(a<<16>>16!=0?(f[(f[69]|0)+((e+-1&65535)<<3)>>2]|0)==5:0){e=f[(f[70]|0)+((a&65535)+-1<<2)>>2]|0;if(!(f[e+4>>2]|0))f[e+4>>2]=(f[68]|0)+2;f[e+12>>2]=r+4;s[397]=a+-1<<16>>16;c=88}else c=88;break}case 123:{e=f[68]|0;c=f[62]|0;do{if((s[e>>1]|0)==41&(c|0)!=0?(f[c+12>>2]|0)==(e+2|0):0){a=f[63]|0;f[62]=a;if(!a){f[58]=0;break}else{f[a+32>>2]=0;break}}}while(0);r=f[69]|0;c=s[398]|0;f[r+((c&65535)<<3)>>2]=(i[800]|0)==0?2:6;s[398]=c+1<<16>>16;f[r+((c&65535)<<3)+4>>2]=e;i[800]=0;c=88;break}case 125:{e=s[398]|0;if(!(e<<16>>16)){c=42;break e}c=f[69]|0;s[398]=e+-1<<16>>16;if((f[c+((e+-1&65535)<<3)>>2]|0)==4){d();c=88}else c=88;break}case 34:case 39:{A(a);c=88;break}case 47:switch(s[r+4>>1]|0){case 47:{F();break a}case 42:{x(1);break a}default:{e=f[68]|0;a=s[e>>1]|0;r:do{if(!($(a)|0))if(a<<16>>16==41){r=s[398]|0;if(!(K(f[(f[69]|0)+((r&65535)<<3)+4>>2]|0)|0))c=57}else c=56;else switch(a<<16>>16){case 46:if(((s[e+-2>>1]|0)+-48&65535)<10){c=56;break r}else break r;case 43:if((s[e+-2>>1]|0)==43){c=56;break r}else break r;case 45:if((s[e+-2>>1]|0)==45){c=56;break r}else break r;default:break r}}while(0);if((c|0)==56){r=s[398]|0;c=57}r:do{if((c|0)==57){c=0;if(r<<16>>16!=0?(k=f[69]|0,o=(r&65535)+-1|0,a<<16>>16==102?(f[k+(o<<3)>>2]|0)==1:0):0){if(((s[e+-2>>1]|0)==111?C(e+-4|0)|0:0)?B(f[k+(o<<3)+4>>2]|0,178,3)|0:0)break}else c=62;if((c|0)==62?(0,a<<16>>16==125):0){c=f[69]|0;r=r&65535;if(U(f[c+(r<<3)+4>>2]|0)|0)break;if((f[c+(r<<3)>>2]|0)==6)break}if(!(h(e)|0)){switch(a<<16>>16){case 0:break r;case 47:{if(i[799]|0)break r;break}default:{}}c=f[64]|0;if((c|0?e>>>0>=(f[c>>2]|0)>>>0:0)?e>>>0<=(f[c+4>>2]|0)>>>0:0){I();i[799]=0;c=88;break a}r=f[3]|0;do{if(e>>>0<=r>>>0)break;e=e+-2|0;f[68]=e;a=s[e>>1]|0}while(!(D(a)|0));if(M(a)|0){do{if(e>>>0<=r>>>0)break;e=e+-2|0;f[68]=e}while(M(s[e>>1]|0)|0);if(q(e)|0){I();i[799]=0;c=88;break a}}i[799]=1;c=88;break a}}}while(0);I();i[799]=0;c=88;break a}}case 96:{r=f[69]|0;c=s[398]|0;f[r+((c&65535)<<3)+4>>2]=f[68];s[398]=c+1<<16>>16;f[r+((c&65535)<<3)>>2]=3;d();c=88;break}default:if((a&65535)>127&a<<16>>16!=160|(a<<16>>16==92|(a<<16>>16==95|(a<<16>>16==36|((a+-48&65535)<10|((a|32)+-97&65535)<26)))))c=85;else c=88}}while(0);a:do{if((c|0)==85)while(1){e=e+2|0;c=s[e>>1]|0;if(!((c&65535)>127&c<<16>>16!=160|(c<<16>>16==92|(c<<16>>16==95|(c<<16>>16==36|((c+-48&65535)<10|((c|32)+-97&65535)<26)))))){c=88;break a}f[71]=e}}while(0);if((c|0)==88){c=0;f[68]=f[71]}r=f[71]|0;a=f[72]|0}if((c|0)==21){ee();e=0}else if((c|0)==29){ee();e=0}else if((c|0)==42){ee();e=0}else if((c|0)==89)e=(i[798]|0)==0?(s[397]|s[398])<<16>>16==0:0;n=w;return e|0}function l(){var e=0,a=0,r=0,c=0,t=0,n=0;n=f[71]|0;f[71]=n+12;e=v(1)|0;r=f[71]|0;e:do{if(e<<16>>16!=46){if(!(e<<16>>16==115&r>>>0>(n+12|0)>>>0)){if(!(e<<16>>16==100&r>>>0>(n+10|0)>>>0)){r=0;t=28;break}if(S(r+2|0,32,8)|0){a=r;e=100;r=0;t=60;break}if(!(L(s[r+10>>1]|0)|0)){a=r;e=100;r=0;t=60;break}f[71]=r+10;e=v(1)|0;if(e<<16>>16==42){e=42;c=2;t=62;break}f[71]=r;r=0;t=28;break}if((S(r+2|0,22,10)|0)==0?L(s[r+12>>1]|0)|0:0){f[71]=r+12;e=v(1)|0;a=f[71]|0;if((a|0)!=(r+12|0)){if(e<<16>>16!=102){r=1;t=28;break}if(S(a+2|0,40,6)|0){e=102;r=1;t=60;break}if(!(D(s[a+8>>1]|0)|0)){e=102;r=1;t=60;break}}f[71]=r;r=0;t=28}else{a=r;e=115;r=0;t=60}}else{f[71]=r+2;switch((v(1)|0)<<16>>16){case 109:{e=f[71]|0;if(S(e+2|0,16,6)|0)break e;a=f[68]|0;if(!(N(a)|0)?(s[a>>1]|0)==46:0)break e;g(n,n,e+8|0,2);break e}case 115:{e=f[71]|0;if(S(e+2|0,22,10)|0)break e;a=f[68]|0;if(!(N(a)|0)?(s[a>>1]|0)==46:0)break e;f[71]=e+12;e=v(1)|0;r=1;t=28;break e}case 100:{e=f[71]|0;if(S(e+2|0,32,8)|0)break e;a=f[68]|0;if(!(N(a)|0)?(s[a>>1]|0)==46:0)break e;f[71]=e+10;e=v(1)|0;r=2;t=28;break e}default:break e}}}while(0);e:do{if((t|0)==28){if(e<<16>>16==40){a=f[69]|0;c=s[398]|0;f[a+((c&65535)<<3)>>2]=5;e=f[71]|0;s[398]=c+1<<16>>16;f[a+((c&65535)<<3)+4>>2]=e;if((s[f[68]>>1]|0)==46)break;f[71]=e+2;a=v(1)|0;g(n,f[71]|0,0,e);if(!r)e=f[62]|0;else{e=f[62]|0;f[e+28>>2]=(r|0)==1?5:7}c=f[70]|0;n=s[397]|0;s[397]=n+1<<16>>16;f[c+((n&65535)<<2)>>2]=e;switch(a<<16>>16){case 39:{A(39);break}case 34:{A(34);break}case 96:{if(!(y()|0))t=37;break}default:t=37}if((t|0)==37){f[71]=(f[71]|0)+-2;break}e=(f[71]|0)+2|0;f[71]=e;switch((v(1)|0)<<16>>16){case 44:{f[71]=(f[71]|0)+2;v(1)|0;c=f[62]|0;f[c+4>>2]=e;n=f[71]|0;f[c+16>>2]=n;i[c+24>>0]=1;f[71]=n+-2;break e}case 41:{s[398]=(s[398]|0)+-1<<16>>16;n=f[62]|0;f[n+4>>2]=e;f[n+12>>2]=(f[71]|0)+2;i[n+24>>0]=1;s[397]=(s[397]|0)+-1<<16>>16;break e}default:{f[71]=(f[71]|0)+-2;break e}}}if(!((r|0)==0&e<<16>>16==123)){switch(e<<16>>16){case 42:case 39:case 34:{c=r;t=62;break e}default:{}}a=f[71]|0;t=60;break}e=f[71]|0;if(s[398]|0){f[71]=e+-2;break}while(1){if(e>>>0>=(f[72]|0)>>>0)break;e=v(1)|0;if(!(ae(e)|0)){if(e<<16>>16==125){t=50;break}}else A(e);e=(f[71]|0)+2|0;f[71]=e}if((t|0)==50)f[71]=(f[71]|0)+2;c=(v(1)|0)<<16>>16==102;e=f[71]|0;if(c?S(e+2|0,40,6)|0:0){ee();break}f[71]=e+8;e=v(1)|0;if(ae(e)|0){w(n,e,0);break}else{ee();break}}}while(0);if((t|0)==60)if((a|0)==(n+12|0))f[71]=n+10;else{c=r;t=62}do{if((t|0)==62){if(!((e<<16>>16==42|(c|0)!=2)&(s[398]|0)==0)){f[71]=(f[71]|0)+-2;break}e=f[72]|0;a=f[71]|0;while(1){if(a>>>0>=e>>>0){t=69;break}r=s[a>>1]|0;if(ae(r)|0){t=67;break}t=a+2|0;f[71]=t;a=t}if((t|0)==67){w(n,r,c);break}else if((t|0)==69){ee();break}}}while(0);return}function u(){var e=0,a=0,r=0,i=0,c=0,t=0,n=0,k=0,l=0,u=0;k=f[71]|0;l=f[64]|0;f[71]=k+12;a=v(1)|0;e=f[71]|0;if(!((e|0)==(k+12|0)?!(O(a)|0):0))u=3;e:do{if((u|0)==3){a:do{switch(a<<16>>16){case 123:{f[71]=e+2;e=v(1)|0;r=f[71]|0;while(1){if(ae(e)|0){A(e);e=(f[71]|0)+2|0;f[71]=e}else{H(e)|0;e=f[71]|0}v(1)|0;e=p(r,e)|0;if(e<<16>>16==44){f[71]=(f[71]|0)+2;e=v(1)|0}a=r;r=f[71]|0;if(e<<16>>16==125){u=15;break}if((r|0)==(a|0)){u=12;break}if(r>>>0>(f[72]|0)>>>0){u=14;break}}if((u|0)==12){ee();break e}else if((u|0)==14){ee();break e}else if((u|0)==15){f[71]=r+2;u=49;break a}break}case 42:{f[71]=e+2;v(1)|0;u=f[71]|0;p(u,u)|0;u=49;break}case 100:{f[71]=e+14;switch((v(1)|0)<<16>>16){case 97:{a=f[71]|0;if((S(a+2|0,46,8)|0)==0?M(s[a+10>>1]|0)|0:0){f[71]=a+10;v(0)|0;u=21}break}case 102:{u=21;break}case 99:{a=f[71]|0;if(((S(a+2|0,68,8)|0)==0?(l=s[a+10>>1]|0,L(l)|0|l<<16>>16==123):0)?(f[71]=a+10,r=v(1)|0,r<<16>>16!=123):0){n=r;u=30}break}default:{}}r:do{if((u|0)==21?(i=f[71]|0,(S(i+2|0,54,14)|0)==0):0){a=s[i+16>>1]|0;if(!(L(a)|0))switch(a<<16>>16){case 40:case 42:break;default:break r}f[71]=i+16;a=v(1)|0;if(a<<16>>16==42){f[71]=(f[71]|0)+2;a=v(1)|0}if(a<<16>>16!=40){n=a;u=30}}}while(0);if((u|0)==30?(c=f[71]|0,H(n)|0,t=f[71]|0,t>>>0>c>>>0):0){E(e,e+14|0,c,t);f[71]=(f[71]|0)+-2;break e}E(e,e+14|0,0,0);f[71]=e+12;break e}case 97:{f[71]=e+10;v(0)|0;e=f[71]|0;u=34;break}case 102:{u=34;break}case 99:{if((S(e+2|0,68,8)|0)==0?D(s[e+10>>1]|0)|0:0){f[71]=e+10;u=v(1)|0;l=f[71]|0;H(u)|0;u=f[71]|0;E(l,u,l,u);f[71]=(f[71]|0)+-2;break e}f[71]=e+4;e=e+4|0;u=41;break}case 108:case 118:{u=41;break}default:break e}}while(0);if((u|0)==34){f[71]=e+16;e=v(1)|0;if(e<<16>>16==42){f[71]=(f[71]|0)+2;e=v(1)|0}l=f[71]|0;H(e)|0;u=f[71]|0;E(l,u,l,u);f[71]=(f[71]|0)+-2;break}else if((u|0)==41){f[71]=e+6;while(1){a=v(1)|0;e=f[71]|0;if(e>>>0>(f[72]|0)>>>0)break;a=P(a)|0;if((f[71]|0)==(e|0))break;if(a<<16>>16==61)a=b(1)|0;e=f[71]|0;if(a<<16>>16!=44)break;f[71]=e+2}f[71]=e+-2;break}else if((u|0)==49){u=(v(1)|0)<<16>>16==102;e=f[71]|0;if(u?(S(e+2|0,40,6)|0)==0:0){f[71]=e+8;w(k,v(1)|0,0);e=(l|0)==0?236:l+16|0;while(1){e=f[e>>2]|0;if(!e)break e;f[e+12>>2]=0;f[e+8>>2]=0;e=e+16|0}}f[71]=e+-2;break}}}while(0);return}function o(){var e=0,a=0,r=0,i=0,c=0,t=0,n=0;e=f[71]|0;c=(s[e>>1]|0)==123;f[71]=e+2;e=v(1)|0;t=c?125:93;e:while(1){if((t|0)==(e&65535|0))break;i=f[71]|0;if(i>>>0>(f[72]|0)>>>0)break;if((e<<16>>16==46?(s[i+2>>1]|0)==46:0)?(s[i+4>>1]|0)==46:0){f[71]=i+6;e=P(v(1)|0)|0}else n=9;a:do{if((n|0)==9){n=0;do{if(c){do{if(e<<16>>16==91){b(0)|0;f[71]=(f[71]|0)+2;a=i}else{if(ae(e)|0){A(e);f[71]=(f[71]|0)+2;a=i;break}if((e+-48&65535)>=10){H(e)|0;a=f[71]|0;break}e=i;r:while(1){r=e+2|0;a=s[r>>1]|0;i:do{if((a+-48&65535)>=10){switch(a<<16>>16){case 67:case 68:case 70:case 97:case 65:case 99:case 100:case 102:case 46:case 66:case 69:case 79:case 88:case 95:case 98:case 101:case 110:case 111:case 120:break i;case 43:case 45:break;default:break r}switch(s[e>>1]|0){case 69:case 101:break;default:break r}}}while(0);e=r}f[71]=r;a=i}}while(0);e=v(1)|0;if(e<<16>>16==58){f[71]=(f[71]|0)+2;e=P(v(1)|0)|0;break}if(a>>>0>i>>>0)E(i,a,i,a)}else if(e<<16>>16==44){f[71]=i+2;e=v(1)|0;break a}else{e=P(e)|0;break}}while(0);if(e<<16>>16==61)e=b(0)|0;if(e<<16>>16!=44)break e;f[71]=(f[71]|0)+2;e=v(1)|0}}while(0)}return}function h(e){e=e|0;e:do{switch(s[e>>1]|0){case 100:switch(s[e+-2>>1]|0){case 105:{e=B(e+-4|0,76,2)|0;break e}case 108:{e=B(e+-4|0,80,3)|0;break e}default:{e=0;break e}}case 101:switch(s[e+-2>>1]|0){case 115:switch(s[e+-4>>1]|0){case 108:{e=z(e+-6|0,101)|0;break e}case 97:{e=z(e+-6|0,99)|0;break e}default:{e=0;break e}}case 116:{e=B(e+-4|0,86,4)|0;break e}case 117:{e=B(e+-4|0,94,6)|0;break e}default:{e=0;break e}}case 102:{if((s[e+-2>>1]|0)==111?(s[e+-4>>1]|0)==101:0)switch(s[e+-6>>1]|0){case 99:{e=B(e+-8|0,106,6)|0;break e}case 112:{e=B(e+-8|0,118,2)|0;break e}default:{e=0;break e}}else e=0;break}case 107:{e=B(e+-2|0,122,4)|0;break}case 110:{if(z(e+-2|0,105)|0)e=1;else e=B(e+-2|0,130,5)|0;break}case 111:{e=z(e+-2|0,100)|0;break}case 114:{e=B(e+-2|0,140,7)|0;break}case 116:{e=B(e+-2|0,154,4)|0;break}case 119:switch(s[e+-2>>1]|0){case 101:{e=z(e+-4|0,110)|0;break e}case 111:{e=B(e+-4|0,162,3)|0;break e}default:{e=0;break e}}default:e=0}}while(0);return e|0}function w(e,a,r){e=e|0;a=a|0;r=r|0;var i=0,c=0;i=(f[71]|0)+2|0;switch(a<<16>>16){case 39:{A(39);c=5;break}case 34:{A(34);c=5;break}default:ee()}do{if((c|0)==5){g(e,i,f[71]|0,1);if((r|0)>0)f[(f[62]|0)+28>>2]=(r|0)==1?4:6;f[71]=(f[71]|0)+2;c=(v(0)|0)<<16>>16==119;a=f[71]|0;if(((c?(s[a+2>>1]|0)==105:0)?(s[a+4>>1]|0)==116:0)?(s[a+6>>1]|0)==104:0){f[71]=a+8;if((v(1)|0)<<16>>16!=123){f[71]=a;break}r=f[71]|0;i=r;e:while(1){f[71]=i+2;i=v(1)|0;switch(i<<16>>16){case 39:{A(39);f[71]=(f[71]|0)+2;i=v(1)|0;break}case 34:{A(34);f[71]=(f[71]|0)+2;i=v(1)|0;break}default:i=H(i)|0}if(i<<16>>16!=58){c=20;break}f[71]=(f[71]|0)+2;switch((v(1)|0)<<16>>16){case 39:{A(39);break}case 34:{A(34);break}default:{c=24;break e}}f[71]=(f[71]|0)+2;switch((v(1)|0)<<16>>16){case 125:{c=28;break e}case 44:break;default:{c=26;break e}}i=(f[71]|0)+2|0;f[71]=i}if((c|0)==20){f[71]=a;break}else if((c|0)==24){f[71]=a;break}else if((c|0)==26){f[71]=a;break}else if((c|0)==28){c=f[62]|0;f[c+16>>2]=r;f[c+12>>2]=(f[71]|0)+2;break}}f[71]=a+-2}}while(0);return}function d(){var e=0,a=0,r=0;a=f[72]|0;r=f[71]|0;e:while(1){e=r+2|0;if(r>>>0>=a>>>0){a=10;break}switch(s[e>>1]|0){case 96:{a=7;break e}case 36:{if((s[r+4>>1]|0)==123){a=6;break e}break}case 92:{e=r+4|0;break}default:{}}r=e}if((a|0)==6){e=r+4|0;f[71]=e;a=f[69]|0;r=s[398]|0;f[a+((r&65535)<<3)>>2]=4;s[398]=r+1<<16>>16;f[a+((r&65535)<<3)+4>>2]=e}else if((a|0)==7){f[71]=e;a=f[69]|0;r=(s[398]|0)+-1<<16>>16;s[398]=r;if((f[a+((r&65535)<<3)>>2]|0)!=3)ee()}else if((a|0)==10){f[71]=e;ee()}return}function v(e){e=e|0;var a=0,r=0,i=0;r=f[71]|0;e:do{a=s[r>>1]|0;a:do{if(a<<16>>16!=47)if(e)if(L(a)|0)break;else break e;else if(M(a)|0)break;else break e;else switch(s[r+2>>1]|0){case 47:{F();break a}case 42:{x(e);break a}default:{a=47;break e}}}while(0);i=f[71]|0;r=i+2|0;f[71]=r}while(i>>>0<(f[72]|0)>>>0);return a|0}function A(e){e=e|0;var a=0,r=0,i=0,c=0;c=f[72]|0;a=f[71]|0;while(1){i=a+2|0;if(a>>>0>=c>>>0){a=9;break}r=s[i>>1]|0;if(r<<16>>16==e<<16>>16){a=10;break}if(r<<16>>16==92){r=a+4|0;if((s[r>>1]|0)==13){a=a+6|0;a=(s[a>>1]|0)==10?a:r}else a=r}else if(se(r)|0){a=9;break}else a=i}if((a|0)==9){f[71]=i;ee()}else if((a|0)==10)f[71]=i;return}function C(e){e=e|0;var a=0,r=0;a=s[e>>1]|0;if(L(a)|0)r=3;else switch(a<<16>>16){case 41:case 125:case 93:{r=3;break}default:e=0}e:do{if((r|0)==3){r=f[3]|0;while(1){if(e>>>0<=r>>>0)break;e=e+-2|0;if(!(L(a)|0))break;a=s[e>>1]|0}switch(a<<16>>16){case 41:case 125:case 93:{e=1;break e}default:{}}e=(O(a)|0)^1}}while(0);return e|0}function g(e,a,r,s){e=e|0;a=a|0;r=r|0;s=s|0;var c=0,t=0;t=f[66]|0;f[66]=t+36;c=f[62]|0;f[((c|0)==0?232:c+32|0)>>2]=t;f[63]=c;f[62]=t;f[t+8>>2]=e;if(2==(s|0)){e=3;c=r}else{e=1==(s|0)?1:2;c=1==(s|0)?r+2|0:0}f[t+12>>2]=c;f[t+28>>2]=e;f[t>>2]=a;f[t+4>>2]=r;f[t+16>>2]=0;f[t+20>>2]=s;i[t+24>>0]=1==(s|0)&1;f[t+32>>2]=0;return}function p(e,a){e=e|0;a=a|0;var r=0,i=0,c=0,t=0;r=f[71]|0;i=s[r>>1]|0;c=(e|0)==(a|0)?0:e;t=(e|0)==(a|0)?0:a;if(i<<16>>16==97){f[71]=r+4;r=v(1)|0;e=f[71]|0;if(ae(r)|0){A(r);a=(f[71]|0)+2|0;f[71]=a}else{H(r)|0;a=f[71]|0}i=v(1)|0;r=f[71]|0}if((r|0)!=(e|0))E(e,a,c,t);return i|0}function y(){var e=0,a=0,r=0,i=0;i=f[71]|0;r=f[72]|0;a=i;e:while(1){e=a+2|0;if(a>>>0>=r>>>0){a=7;break}switch(s[e>>1]|0){case 96:{a=8;break e}case 92:{e=a+4|0;break}case 36:{if((s[a+4>>1]|0)==123){a=7;break e}break}default:{}}a=e}if((a|0)==7){f[71]=i;e=0}else if((a|0)==8){f[71]=e;e=1}return e|0}function m(){var e=0,a=0,r=0;r=f[72]|0;a=f[71]|0;e:while(1){e=a+2|0;if(a>>>0>=r>>>0){a=6;break}switch(s[e>>1]|0){case 13:case 10:{a=6;break e}case 93:{a=7;break e}case 92:{e=a+4|0;break}default:{}}a=e}if((a|0)==6){f[71]=e;ee();e=0}else if((a|0)==7){f[71]=e;e=93}return e|0}function I(){var e=0,a=0;e:while(1){e=f[71]|0;f[71]=e+2;if(e>>>0>=(f[72]|0)>>>0){a=7;break}switch(s[e+2>>1]|0){case 13:case 10:{a=7;break e}case 47:break e;case 91:{m()|0;break}case 92:{f[71]=e+4;break}default:{}}}if((a|0)==7)ee();return}function U(e){e=e|0;switch(s[e>>1]|0){case 62:{e=(s[e+-2>>1]|0)==61;break}case 41:case 59:{e=1;break}case 104:{e=B(e+-2|0,188,4)|0;break}case 121:{e=B(e+-2|0,196,6)|0;break}case 101:{e=B(e+-2|0,208,3)|0;break}default:e=0}return e|0}function x(e){e=e|0;var a=0,r=0,i=0,c=0,t=0;c=(f[71]|0)+2|0;f[71]=c;r=f[72]|0;while(1){a=c+2|0;if(c>>>0>=r>>>0)break;i=s[a>>1]|0;if(!e?se(i)|0:0)break;if(i<<16>>16==42?(s[c+4>>1]|0)==47:0){t=8;break}c=a}if((t|0)==8){f[71]=a;a=c+4|0}f[71]=a;return}function S(e,a,r){e=e|0;a=a|0;r=r|0;var s=0,f=0;e:do{if(!r)e=0;else{while(1){s=i[e>>0]|0;f=i[a>>0]|0;if(s<<24>>24!=f<<24>>24)break;r=r+-1|0;if(!r){e=0;break e}else{e=e+1|0;a=a+1|0}}e=(s&255)-(f&255)|0}}while(0);return e|0}function O(e){e=e|0;e:do{switch(e<<16>>16){case 38:case 37:case 33:{e=1;break}default:if((e&-8)<<16>>16==40|(e+-58&65535)<6)e=1;else{switch(e<<16>>16){case 91:case 93:case 94:{e=1;break e}default:{}}e=(e+-123&65535)<4}}}while(0);return e|0}function $(e){e=e|0;e:do{switch(e<<16>>16){case 38:case 37:case 33:break;default:if(!((e+-58&65535)<6|(e+-40&65535)<7&e<<16>>16!=41)){switch(e<<16>>16){case 91:case 94:break e;default:{}}return e<<16>>16!=125&(e+-123&65535)<4|0}}}while(0);return 1}function T(e){e=e|0;var a=0;a=s[e>>1]|0;e:do{if((a+-9&65535)>=5){switch(a<<16>>16){case 160:case 32:{a=1;break e}default:{}}if(O(a)|0)return a<<16>>16!=46|(N(e)|0)|0;else a=0}else a=1}while(0);return a|0}function j(e){e=e|0;var a=0,r=0;r=n;n=n+16|0;f[r>>2]=0;f[65]=e;a=f[3]|0;s[a+(e<<1)>>1]=0;f[r>>2]=a+(e<<1)+2;f[66]=a+(e<<1)+2;f[58]=0;f[62]=0;f[60]=0;f[59]=0;f[64]=0;f[61]=0;n=r;return a|0}function B(e,a,r){e=e|0;a=a|0;r=r|0;var i=0,s=0;s=e+(0-r<<1)+2|0;i=f[3]|0;if(s>>>0>=i>>>0?(S(s,a,r<<1)|0)==0:0)if((s|0)==(i|0))i=1;else i=T(e+(0-r<<1)|0)|0;else i=0;return i|0}function E(e,a,r,i){e=e|0;a=a|0;r=r|0;i=i|0;var s=0,c=0;s=f[66]|0;f[66]=s+20;c=f[64]|0;f[((c|0)==0?236:c+16|0)>>2]=s;f[64]=s;f[s>>2]=e;f[s+4>>2]=a;f[s+8>>2]=r;f[s+12>>2]=i;f[s+16>>2]=0;return}function P(e){e=e|0;var a=0;switch(e<<16>>16){case 91:case 123:{o();f[71]=(f[71]|0)+2;break}default:{a=f[71]|0;H(e)|0;e=f[71]|0;if(e>>>0>a>>>0)E(a,e,a,e)}}return v(1)|0}function q(e){e=e|0;switch(s[e>>1]|0){case 107:{e=B(e+-2|0,122,4)|0;break}case 101:{if((s[e+-2>>1]|0)==117)e=B(e+-4|0,94,6)|0;else e=0;break}default:e=0}return e|0}function z(e,a){e=e|0;a=a|0;var r=0;r=f[3]|0;if(r>>>0<=e>>>0?(s[e>>1]|0)==a<<16>>16:0)if((r|0)==(e|0))r=1;else r=D(s[e+-2>>1]|0)|0;else r=0;return r|0}function D(e){e=e|0;e:do{if((e+-9&65535)<5)e=1;else{switch(e<<16>>16){case 32:case 160:{e=1;break e}default:{}}e=e<<16>>16!=46&(O(e)|0)}}while(0);return e|0}function F(){var e=0,a=0,r=0;e=f[72]|0;r=f[71]|0;e:while(1){a=r+2|0;if(r>>>0>=e>>>0)break;switch(s[a>>1]|0){case 13:case 10:break e;default:r=a}}f[71]=a;return}function G(e){e=e|0;e:do{if(((e&-33)+-65&65535)<26|(e+-48&65535)<10)e=1;else{switch(e<<16>>16){case 36:case 95:{e=1;break e}default:{}}e=(e&65535)>127}}while(0);return e|0}function H(e){e=e|0;while(1){if(L(e)|0)break;if(O(e)|0)break;e=(f[71]|0)+2|0;f[71]=e;e=s[e>>1]|0;if(!(e<<16>>16)){e=0;break}}return e|0}function J(){var e=0;e=f[(f[60]|0)+20>>2]|0;switch(e|0){case 1:{e=-1;break}case 2:{e=-2;break}default:e=e-(f[3]|0)>>1}return e|0}function K(e){e=e|0;if(!(B(e,168,5)|0)?!(B(e,178,3)|0):0)e=B(e,184,2)|0;else e=1;return e|0}function L(e){e=e|0;switch(e<<16>>16){case 160:case 9:case 10:case 11:case 12:case 13:case 32:{e=1;break}default:e=0}return e|0}function M(e){e=e|0;switch(e<<16>>16){case 160:case 32:case 12:case 11:case 9:{e=1;break}default:e=0}return e|0}function N(e){e=e|0;if((s[e>>1]|0)==46?(s[e+-2>>1]|0)==46:0)e=(s[e+-4>>1]|0)==46;else e=0;return e|0}function Q(e){e=e|0;if((f[3]|0)==(e|0))e=1;else e=T(e+-2|0)|0;return e|0}function R(){var e=0;e=f[(f[61]|0)+12>>2]|0;if(!e)e=-1;else e=e-(f[3]|0)>>1;return e|0}function V(){var e=0;e=f[(f[60]|0)+12>>2]|0;if(!e)e=-1;else e=e-(f[3]|0)>>1;return e|0}function W(){var e=0;e=f[(f[61]|0)+8>>2]|0;if(!e)e=-1;else e=e-(f[3]|0)>>1;return e|0}function X(){var e=0;e=f[(f[60]|0)+16>>2]|0;if(!e)e=-1;else e=e-(f[3]|0)>>1;return e|0}function Y(){var e=0;e=f[(f[60]|0)+4>>2]|0;if(!e)e=-1;else e=e-(f[3]|0)>>1;return e|0}function Z(){var e=0;e=f[60]|0;e=f[((e|0)==0?232:e+32|0)>>2]|0;f[60]=e;return(e|0)!=0|0}function _(){var e=0;e=f[61]|0;e=f[((e|0)==0?236:e+16|0)>>2]|0;f[61]=e;return(e|0)!=0|0}function ee(){i[798]=1;f[67]=(f[71]|0)-(f[3]|0)>>1;f[71]=(f[72]|0)+2;return}function ae(e){e=e|0;return e<<16>>16==39|e<<16>>16==34|0}function re(){return(f[(f[60]|0)+8>>2]|0)-(f[3]|0)>>1|0}function ie(){return(f[(f[61]|0)+4>>2]|0)-(f[3]|0)>>1|0}function se(e){e=e|0;return e<<16>>16==13|e<<16>>16==10|0}function fe(){return(f[f[60]>>2]|0)-(f[3]|0)>>1|0}function ce(){return(f[f[61]>>2]|0)-(f[3]|0)>>1|0}function te(){return c[(f[60]|0)+24>>0]|0|0}function ne(e){e=e|0;f[3]=e;return}function be(){return f[(f[60]|0)+28>>2]|0}function ke(){return f[67]|0}function le(e,a){e=e|0;a=a|0;n=e+a+15&-16;return a|0}return{su:le,ai:X,e:ke,ee:ie,ele:R,els:W,es:ce,id:J,ie:Y,ip:te,is:fe,it:be,p:k,re:_,ri:Z,sa:j,se:V,ses:ne,ss:re}}("undefined"!=typeof globalThis?globalThis:self,{},a),r=e.su(i-(2<<17),1040)}const h=c.length+1;e.ses(r),e.sa(h-1),s(c,new Uint16Array(a,r,h)),e.p()||(n=e.e(),o());const w=[],d=[];for(;e.ri();){const a=e.is(),r=e.ie(),i=e.ai(),s=e.id(),f=e.ss(),t=e.se(),n=e.it();let k;e.ip()&&(k=b(-1===s?a:a+1,c.charCodeAt(-1===s?a-1:a)));let l=null;0,w.push({t:n,n:k,s:a,e:r,ss:f,se:t,d:s,a:i,at:l})}for(;e.re();){const a=e.es(),r=e.ee(),i=e.els(),s=e.ele(),f=i<0?void 0:v(i,s),c=v(a,r);d.push({s:a,e:r,ls:i,le:s,n:c,ln:f})}return[w,d];function v(e,a){const r=c.charCodeAt(e);return 34===r||39===r?b(e+1,r):c.slice(e,a)}}function b(e,a){n=e;let r="",i=n;for(;;){n>=c.length&&o();const e=c.charCodeAt(n);if(e===a)break;92===e?(r+=c.slice(i,n),r+=k(),i=n):(8232===e||8233===e||u(e)&&96!==a&&o(),++n)}return r+=c.slice(i,n++),r}function k(){let e=c.charCodeAt(++n);switch(++n,e){case 110:return"\n";case 114:return"\r";case 120:return String.fromCharCode(l(2));case 117:return function(){const e=c.charCodeAt(n);let a;123===e?(++n,a=l(c.indexOf("}",n)-n),++n,a>1114111&&o()):a=l(4);return a<=65535?String.fromCharCode(a):(a-=65536,String.fromCharCode(55296+(a>>10),56320+(1023&a)))}();case 116:return"\t";case 98:return"\b";case 118:return"\v";case 102:return"\f";case 13:10===c.charCodeAt(n)&&++n;case 10:return"";case 56:case 57:o();default:if(e>=48&&e<=55){let a=c.substr(n-1,3).match(/^[0-7]+/)[0],r=parseInt(a,8);return r>255&&(a=a.slice(0,-1),r=parseInt(a,8)),n+=a.length-1,e=c.charCodeAt(n),"0"===a&&56!==e&&57!==e||o(),String.fromCharCode(r)}return u(e)?"":String.fromCharCode(e)}}function l(e){const a=n;let r=0,i=0;for(let a=0;a<e;++a,++n){let e,s=c.charCodeAt(n);if(95!==s){if(s>=97)e=s-97+10;else if(s>=65)e=s-65+10;else{if(!(s>=48&&s<=57))break;e=s-48}if(e>=16)break;i=s,r=16*r+e}else 95!==i&&0!==a||o(),i=s}return 95!==i&&n-a===e||o(),r}function u(e){return 13===e||10===e}function o(){throw Object.assign(Error(`Parse error ${t}:${c.slice(0,n).split("\n").length}:${n-c.lastIndexOf("\n",n-1)}`),{idx:n})}
+"#
+}
+
+priv fn browser_assert_js() -> str {
+    r#"// Runtime-neutral test assertions. No DOM, Node or framework imports.
+const tag = value => Object.prototype.toString.call(value)
+const own = (x,k) => Object.prototype.propertyIsEnumerable.call(x,k)
+const indices = k => typeof k === 'string' && String(k >>> 0) === k && Number(k) < 4294967295
+const errorType = f => f === Error || f.prototype instanceof Error
+const boxed = /^\[object (Boolean|String|BigInt|Number|Symbol)\]$/
+const byIdentity = new Set(['[object Promise]','[object WeakMap]','[object WeakSet]'])
+const errorFields = new Set(['stack','cause','name','message','errors'])
+
+function sequence(have, want, matches) {
+  let i=0
+  for (const item of want) {
+    while (i < have.length && !matches(have[i],item)) i++
+    if (i++ >= have.length) return false
+  }
+  return true
+}
+function deep(left,right,partial=false) {
+  const seen=new WeakMap()
+  function pair(a,b) {
+    if (Object.is(a,b)) return true
+    if (!a || !b || typeof a!=='object' || typeof b!=='object') return false
+    if (seen.get(a)?.has(b)) return true
+    if (!partial && Object.getPrototypeOf(a)!==Object.getPrototypeOf(b)) return false
+    const kind=tag(a)
+    if (kind!==tag(b)) return false
+    if (!seen.has(a)) seen.set(a,new WeakSet())
+    seen.get(a).add(b)
+    if (byIdentity.has(kind)) return false
+    const size=(x,y)=>partial?x>=y:x===y
+    let skip=()=>false
+    if (Array.isArray(a)||Array.isArray(b)) {
+      if (!Array.isArray(a)||!Array.isArray(b)||!size(a.length,b.length)) return false
+      if (partial) {
+        skip=indices
+        if (!sequence(Object.keys(a).filter(indices),Object.keys(b).filter(indices),(i,j)=>pair(a[i],b[j]))) return false
+      }
+    } else if ((a instanceof Map && b instanceof Map) || (a instanceof Set && b instanceof Set)) {
+      if (!size(a.size,b.size)) return false
+      const map=a instanceof Map
+      const remaining=Array.from(map?a.entries():a.values())
+      for (const item of b) {
+        let i
+        if (map) {
+          // Consume an expected entry once, even if several keys must be tried.
+          const [key,value]=item
+          i=remaining.findIndex(([k,v])=>pair(k,key)&&pair(v,value))
+        } else i=remaining.findIndex(entry=>pair(entry,item))
+        if (i<0) return false
+        remaining.splice(i,1)
+      }
+    } else if (ArrayBuffer.isView(a)||ArrayBuffer.isView(b)||kind==='[object ArrayBuffer]'||kind==='[object SharedArrayBuffer]') {
+      const view=ArrayBuffer.isView(a)
+      if (view!==ArrayBuffer.isView(b) || (view && a.constructor!==b.constructor)) return false
+      if (!size(a.byteLength,b.byteLength)) return false
+      const bytes=x=>view?new Uint8Array(x.buffer,x.byteOffset,x.byteLength):new Uint8Array(x)
+      if (!sequence(bytes(a),bytes(b),Object.is)) return false
+      if (partial&&view) skip=indices
+    } else if (a instanceof Date && b instanceof Date) {
+      if (!Object.is(a.getTime(),b.getTime())) return false
+    } else if (boxed.test(kind)) {
+      try {
+        if (!Object.is(a.valueOf(),b.valueOf())) return false
+      } catch { return false }
+    } else if (a instanceof RegExp && b instanceof RegExp) {
+      if (a.source!==b.source||a.flags!==b.flags||a.lastIndex!==b.lastIndex) return false
+    } else if (a instanceof Error && b instanceof Error) {
+      if (a.name!==b.name||a.message!==b.message) return false
+      for (const k of ['cause','errors']) {
+        if (Object.hasOwn(b,k)? !Object.hasOwn(a,k)||!pair(a[k],b[k]) : !partial&&Object.hasOwn(a,k)) return false
+      }
+      skip=k=>errorFields.has(k)
+    } else if (a instanceof URL && b instanceof URL && String(a)!==String(b)) return false
+    const keys=x=>Reflect.ownKeys(x).filter(k=>!skip(k)&&own(x,k))
+    const count=keys(a).length,required=keys(b)
+    if (!size(count,required.length)) return false
+    return required.every(k=>Object.hasOwn(a,k)&&pair(a[k],b[k]))
+  }
+  return pair(left,right)
+}
+function display(x) {
+  if (typeof x==='function') return '[Function'+(x.name?': '+x.name:'')+']'
+  if (x instanceof Error) return x.name+': '+x.message
+  if (x===undefined) return 'undefined'
+  try { return JSON.stringify(x) } catch { return String(x) }
+}
+export class AssertionError extends Error {
+  constructor({actual,expected,operator,message,generatedMessage=message==null}) {
+    super(message??(operator==='fail'?'Failed':display(actual)+' '+operator+' '+display(expected)))
+    Object.assign(this,{actual,expected,operator,generatedMessage,code:'ERR_ASSERTION',name:'AssertionError'})
+  }
+}
+function raise(operator,actual,expected,message,generatedMessage=false) {
+  throw new AssertionError({operator,actual,expected,message,generatedMessage})
+}
+function comparison(op,x,y,message,reason) {
+  if (message instanceof Error) throw message
+  const auto=typeof message!=='string'||!message
+  raise(op,x,y,auto?reason:message,auto)
+}
+export function ok(x,m) {
+  if (x) return
+  if (m instanceof Error) throw m
+  raise('==',x,true,m??('Expected '+display(x)+' to be truthy'),m==null)
+}
+export const assert=ok
+export function fail(m) {
+  if (m instanceof Error) throw m
+  raise('fail',undefined,undefined,m??'Failed',typeof m!=='string'||!m)
+}
+export function equal(x,y,m) {
+  if (!Object.is(x,y)) comparison('strictEqual',x,y,m,display(x)+' !== '+display(y))
+}
+export function notEqual(x,y,m) {
+  if (Object.is(x,y)) comparison('notStrictEqual',x,y,m,display(x)+' === '+display(y))
+}
+export function deepEqual(x,y,m) {
+  if (!deep(x,y)) comparison('deepStrictEqual',x,y,m,'Objects not deeply equal')
+}
+export function partialDeepEqual(x,y,m) {
+  if (!deep(x,y,true)) comparison('partialDeepStrictEqual',x,y,m,'Objects not partially deeply equal')
+}
+export function notDeepEqual(x,y,m) {
+  if (deep(x,y)) comparison('notDeepStrictEqual',x,y,m,'Objects are deeply equal')
+}
+function typeError(code,message) {
+  throw Object.assign(new TypeError(message),{code})
+}
+function badArg(name,type,value) {
+  let got
+  if (value===null) got='null'
+  else if (typeof value==='object') got=value.constructor?.name===undefined?'an object':'an instance of '+value.constructor.name
+  else got='type '+typeof value+' ('+(typeof value==='string'?"'"+value+"'":display(value))+')'
+  typeError('ERR_INVALID_ARG_TYPE','The "'+name+'" argument must be '+type+'. Received '+got)
+}
+function pattern(text,re,m,negative) {
+  const op=negative?'doesNotMatch':'match'
+  if (!(re instanceof RegExp)) badArg('regexp','an instance of RegExp',re)
+  if (typeof text!=='string') raise(op,text,re,'The "string" argument must be of type string. Received type '+typeof text+' ('+display(text)+')',true)
+  if (re.test(text)===negative) comparison(op,text,re,m,display(text)+(negative?' matches ':' does not match ')+re)
+}
+export function match(x,y,m) { pattern(x,y,m,false) }
+export function doesNotMatch(x,y,m) { pattern(x,y,m,true) }
+
+function mismatch(err,spec) {
+  if (spec==null) return
+  if (typeof spec==='function') {
+    try { if (err instanceof spec) return } catch { /* arrow validator */ }
+    if (errorType(spec)) return 'Expected error to be instance of '+spec.name
+    const verdict=spec(err)
+    if (verdict!==true) return 'The validation function is expected to return "true". Received '+display(verdict)+'\n\nCaught error:\n\n'+String(err)
+  } else if (spec instanceof Error) {
+    if (!deep(err,spec)) return "Error doesn't match expected error"
+  } else if (spec instanceof RegExp) {
+    if (!spec.test(String(err))) return "Error message doesn't match pattern"
+  } else {
+    const keys=Object.keys(spec)
+    if (!keys.length) typeError('ERR_INVALID_ARG_VALUE',"The argument 'error' may not be an empty object. Received "+display(spec))
+    for (const k of keys) {
+      const v=err?.[k],target=spec[k]
+      if (target instanceof RegExp ? typeof v!=='string'||!target.test(v) : !deep(v,target)) return 'Error property "'+k+'" doesn\'t match'
+    }
+  }
+}
+// A sentinel distinguishes a thrown undefined from a successful invocation.
+const success=Symbol()
+function outcome(op,spec,msg) {
+  const negative=op.startsWith('doesNot'), kind=/throw/i.test(op)?'exception':'rejection'
+  if (typeof spec==='string'&&(negative||msg===undefined)) {
+    msg=spec
+    spec=undefined
+  }
+  if (!negative&&spec!=null&&!['function','object'].includes(typeof spec)) badArg('error','of type function or an instance of Error, RegExp, or Object',spec)
+  const finish=msg===undefined?'.':': '+String(msg)
+  return err=>{
+    if (err===success) {
+      if (negative) return
+      const name=typeof spec==='function'||spec instanceof Error?spec.name:null
+      raise(op,undefined,spec,'Missing expected '+kind+(name?' ('+name+')':'')+finish)
+    }
+    if (negative&&spec!=null&&typeof spec!=='function'&&!(spec instanceof RegExp)) badArg('expected','of type function or an instance of RegExp',spec)
+    const problem=mismatch(err,spec)
+    if (negative) {
+      if (problem) throw err
+      const detail=err!==null&&typeof err==='object'?String(err.message):'undefined'
+      raise(op,err,spec,'Got unwanted '+kind+finish+'\nActual message: "'+detail+'"')
+    }
+    if (problem) raise(op,err,spec,msg===undefined?problem:String(msg),msg==null)
+  }
+}
+function sync(op,fn,spec,msg) {
+  if (typeof fn!=='function') badArg('fn','of type function',fn)
+  const check=outcome(op,spec,msg)
+  let result=success
+  try { fn() } catch (e) { result=e }
+  check(result)
+}
+async function asyncCheck(op,fn,spec,msg) {
+  const check=outcome(op,spec,msg)
+  const p=typeof fn==='function'?fn():fn
+  if (!(p instanceof Promise)) {
+    if (typeof fn==='function') typeError('ERR_INVALID_RETURN_VALUE','Expected instance of Promise to be returned from the "promiseFn" function but got type '+typeof p+' ('+display(p)+').')
+    badArg('promiseFn','of type function or an instance of Promise',fn)
+  }
+  let result=success
+  try { await p } catch(e) { result=e }
+  check(result)
+}
+export function throws(fn,s,m) { sync('throws',fn,s,m) }
+export function doesNotThrow(fn,s,m) { sync('doesNotThrow',fn,s,m) }
+export async function rejects(fn,s,m) { await asyncCheck('rejects',fn,s,m) }
+export async function doesNotReject(fn,s,m) { await asyncCheck('doesNotReject',fn,s,m) }
+export default Object.assign(ok,{AssertionError,assert,ok,equal,notEqual,deepEqual,partialDeepEqual,notDeepEqual,fail,match,doesNotMatch,throws,doesNotThrow,rejects,doesNotReject})
+
+
+const subset=Symbol.for('@remix-run/assert/partialMatcher')
+function shape(x,y) {
+  if (Object.is(x,y)) return true
+  if (x===null||y===null||typeof x!=='object'||typeof y!=='object') return false
+  if (Array.isArray(y)) return Array.isArray(x)&&x.length===y.length&&y.every((v,i)=>shape(x[i],v))
+  if (![null,Object.prototype].includes(Object.getPrototypeOf(y))) return deep(x,y)
+  return Object.keys(y).every(k=>Object.hasOwn(x,k)&&shape(x[k],y[k]))
+}
+const equivalent=(x,y)=>y?.[subset]===true?shape(x,y.expected):deep(x,y)
+function errorCheck(e,y) {
+  const invoked=e!==success
+  if (y===undefined) return [true,'an error']
+  if (typeof y==='function') return errorType(y)?[e instanceof y,'an instance of '+y.name]:[invoked&&Boolean(y(e)),'an error matching the validator']
+  if (y instanceof Error) return [e?.message===y.message,'an error with message '+display(y.message)]
+  if (y instanceof RegExp) return [invoked&&y.test(e?.message??String(e)),'an error matching '+y]
+  if (typeof y==='string') return [typeof e?.message==='string'&&e.message.includes(y),'an error containing '+display(y)]
+  return [false,String(y)]
+}
+function matches(x,negative) {
+  const prefix=negative?'expected not ':'expected '
+  const check=(op,y,pass,detail)=>{
+    if (pass===negative) raise(op,x,y,prefix+detail())
+  }
+  const simple=(name,test,relation,format=display)=>(y)=>check(name,y,test(x,y),()=>display(x)+' to '+relation+' '+format(y))
+  const numeric=(name,test,description)=>simple(name,(a,b)=>typeof a==='number'&&test(a,b),'be '+description,String)
+  const unary=(name,y,ok,word)=>()=>check(name,y,ok,()=>display(x)+' to be '+word)
+  function calls(op) {
+    if (typeof x!=='function'||!Array.isArray(x.mock?.calls)) raise(op,undefined,undefined,op+' requires a mock function with a .mock.calls property')
+    return x.mock.calls
+  }
+  return {
+    toBe:simple('toBe',Object.is,'be'),
+    toEqual:simple('toEqual',equivalent,'deeply equal'),
+    toBeNull:unary('toBeNull',null,x===null,'null'),
+    toBeUndefined:unary('toBeUndefined',undefined,x===undefined,'undefined'),
+    toBeDefined:unary('toBeDefined',undefined,x!==undefined,'defined'),
+    toBeTruthy:unary('toBeTruthy',true,!!x,'truthy'),
+    toBeInstanceOf:simple('toBeInstanceOf',(x,y)=>x instanceof y,'be instance of',y=>y.name||y),
+    toBeGreaterThan:numeric('toBeGreaterThan',(a,b)=>a>b,'greater than'),
+    toBeGreaterThanOrEqual:numeric('toBeGreaterThanOrEqual',(a,b)=>a>=b,'greater than or equal to'),
+    toBeLessThan:numeric('toBeLessThan',(a,b)=>a<b,'less than'),
+    toBeLessThanOrEqual:numeric('toBeLessThanOrEqual',(a,b)=>a<=b,'less than or equal to'),
+    toBeCloseTo(y,d=2) {
+      check('toBeCloseTo',y,typeof x==='number'&&Math.abs(x-y)<10**(-d)/2,()=>display(x)+' to be close to '+y+' (precision '+d+')')
+    },
+    toContain:simple('toContain',(x,y)=>typeof x==='string'?x.includes(String(y)):typeof x?.[Symbol.iterator]==='function'&&(Array.isArray(x)?x:Array.from(x)).some(v=>v===y||Object.is(v,y)),'contain'),
+    toMatch(y) {
+      const re=typeof y==='string'?new RegExp(y.replace(/[.*+?^\x24{}()|[\]\\]/g,'\\$&')):y
+      check('toMatch',y,typeof x==='string'&&re.test(x),()=>display(x)+' to match '+re)
+    },
+    toHaveLength(y) {
+      const n=x?.length
+      check('toHaveLength',y,n===y,()=>display(x)+' to have length '+y+' (got '+n+')')
+    },
+    toHaveProperty(key,...values) {
+      let v=x
+      const has=key.split('.').every(k=>{
+        if (Object(v)!==v||!(k in v)) return false
+        v=v[k]
+        return true
+      })
+      check('toHaveProperty',values[0],has&&(!values.length||equivalent(v,values[0])),()=>display(x)+' to have property "'+key+'"'+(values.length?' with value '+display(values[0]):''))
+    },
+    toMatchObject:simple('toMatchObject',shape,'recursively match'),
+    toThrow(y) {
+      if (typeof x!=='function') raise('toThrow',undefined,undefined,'expect(received).toThrow() requires a function (got '+typeof x+')')
+      let e=success
+      try { x() }catch(err){e=err}
+      const [ok,description]=errorCheck(e,y)
+      check('toThrow',y,e!==success&&ok,()=>e===success?'function to throw '+description:'error to be '+description+', got '+display(e))
+    },
+    toHaveBeenCalled() {
+      const n=calls('toHaveBeenCalled').length
+      check('toHaveBeenCalled',undefined,n>0,()=>'mock to have been called (got '+n+' calls)')
+    },
+    toHaveBeenCalledTimes(y) {
+      const n=calls('toHaveBeenCalledTimes').length
+      check('toHaveBeenCalledTimes',y,n===y,()=>'mock to have been called '+y+' times (got '+n+')')
+    },
+    toHaveBeenCalledWith(...args) {
+      const list=calls('toHaveBeenCalledWith').map(c=>c.arguments)
+      check('toHaveBeenCalledWith',args,list.some(v=>deep(v,args)),()=>'mock to have been called with '+display(args)+' (calls: '+display(list)+')')
+    },
+    toHaveBeenNthCalledWith(n,...args) {
+      const c=calls('toHaveBeenNthCalledWith')[n-1]
+      check('toHaveBeenNthCalledWith',args,!!c&&deep(c.arguments,args),()=>'mock call #'+n+' to be '+display(args)+' (got '+(c?display(c.arguments):'<no call>')+')')
+    }
+  }
+}
+function pending(input,mode,names) {
+  return Object.fromEntries(names.filter(k=>!k.startsWith('toHaveBeen')).map(k=>[k,async(...args)=>{
+    let rejected=false,v
+    try { v=await (typeof input==='function'?input():input) }
+    catch(e) {rejected=true;v=e}
+    if ((mode==='rejects')!==rejected) {
+      const reason=rejected?'resolve, but it rejected':'reject, but it resolved'
+      raise(mode+'.'+k,v,undefined,'expected promise to '+reason+' with: '+display(v))
+    }
+    if (rejected&&k==='toThrow') {
+      const [pass,description]=errorCheck(v,args[0])
+      if (!pass) raise('rejects.toThrow',v,args[0],'expected error to be '+description+', got '+display(v))
+    } else matches(v,false)[k](...args)
+  }]))
+}
+export function expect(x) {
+  const direct=matches(x,false)
+  const names=Object.keys(direct)
+  return {...direct,not:matches(x,true),resolves:pending(x,'resolves',names),rejects:pending(x,'rejects',names)}
+}
+expect.objectContaining=expected=>({[subset]:true,expected})
+"#
+}
+
+priv fn browser_hot_js() -> str {
+    r#"// Development module boundary. Each runtime has its own committed version
+// table and uncommitted candidates remain private to their evaluating module.
+export function getComponentModuleInvalidationMessage(next,previous,components){
+  const old=Object.keys(previous)
+  const removed=old.find(k=>!Object.hasOwn(next,k))
+  if(removed!==undefined)return 'Updated component module removed export "'+removed+'"'
+  const added=Object.keys(next).find(k=>!Object.hasOwn(previous,k))
+  if(added!==undefined)return 'Updated component module added export "'+added+'"'
+  const changed=old.find(k=>!components.includes(k)&&previous[k]!==next[k])
+  return changed===undefined?null:'Updated component module changed non-component export "'+changed+'"'
+}
+
+export class Versions {
+  pending=new WeakMap()
+  live=new Map()
+  stage(wrapper,entry){this.pending.set(wrapper,entry)}
+  publish(wrappers,merge){
+    for(const key of wrappers){
+      const entry=this.pending.get(key)
+      if(!entry)continue
+      this.pending.delete(key)
+      const previous=this.live.get(entry.id)
+      if(previous)merge?.(entry,previous)
+      this.live.set(entry.id,entry)
+    }
+  }
+  resolve(id,wrapper){return this.pending.get(wrapper)??this.live.get(id)}
+  current(url,name,wrapper){
+    const id=url+':'+name
+    const implementation=this.resolve(id,wrapper)?.implementation
+    if(!implementation)throw Error('[remix] Missing HMR component registration for '+id)
+    return implementation
+  }
+}
+"#
+}
+
+priv fn browser_hot_browser_js() -> str {
+    r#"import {Versions,getComponentModuleInvalidationMessage} from './hot.js'
+
+const versions=new Versions()
+const names=new WeakMap(),instances=new WeakMap(),dirty=new Set()
+let installed=false
+function attach(refresh){
+  if(installed)return
+  refresh.setComponentStalenessCheck(type=>dirty.has(names.get(type)))
+  installed=true
+}
+function slot(handle){
+  if(!instances.has(handle))instances.set(handle,{hashes:new Map()})
+  return instances.get(handle)
+}
+function clear(handle){
+  const record=instances.get(handle)
+  if(record){
+    delete record.scope
+    delete record.render
+  }
+}
+function cleanup(handle,fn=()=>clear(handle)){
+  handle.signal.addEventListener('abort',fn,{once:true})
+}
+
+export const __componentHmrBrowserRuntime__={
+  getComponentModuleInvalidationMessage,
+  registerComponentForHmr(refresh,url,name,implementation,hash,wrapper){
+    attach(refresh)
+    const id=url+':'+name
+    names.set(wrapper,id)
+    versions.stage(wrapper,{id,implementation,hash,active:new Set()})
+  },
+  commitComponentModuleForHmr(batch){
+    versions.publish(batch,(entry,old)=>{
+      if(entry.hash!==old.hash)dirty.add(entry.id)
+      for(const handle of entry.active)old.active.add(handle)
+      entry.active=old.active
+    })
+  },
+  getCurrentComponentForHmr:versions.current.bind(versions),
+  getComponentHandleForHmr(handle,url,name){
+    if(handle&&typeof handle==='object'&&handle.signal instanceof AbortSignal)return handle
+    throw Error('[remix] Expected HMR component handle for '+url+':'+name)
+  },
+  getComponentHmrState(handle){return slot(handle).scope??=Object.create(null)},
+  retainComponentHmrBinding(scope,name,get,set){
+    Object.defineProperty(scope,name,{get,set,configurable:true,enumerable:true})
+  },
+  setupComponentForHmr(handle,scope,url,name,hash,setup,wrapper){
+    const id=url+':'+name
+    names.set(wrapper,id)
+    const {hashes}=slot(handle)
+    const before=hashes.get(id)
+    if(before===undefined){
+      setup(scope)
+      hashes.set(id,hash)
+    }else if(before!==hash){
+      hashes.delete(id)
+      clear(handle)
+      dirty.add(id)
+      return true
+    }
+    return false
+  },
+  clearComponentHmrState:clear,
+  registerComponentInstanceForHmr:cleanup,
+  registerComponentRenderForHmr(refresh,url,name,handle,render,wrapper){
+    attach(refresh)
+    const id=url+':'+name
+    names.set(wrapper,id)
+    slot(handle).render=render
+    const record=versions.resolve(id,wrapper)
+    if(record?.active.has(handle))return
+    record?.active.add(handle)
+    cleanup(handle,()=>{
+      record?.active.delete(handle)
+      versions.live.get(id)?.active.delete(handle)
+      clear(handle)
+    })
+  },
+  callComponentRenderForHmr(handle,...args){
+    const draw=instances.get(handle)?.render
+    if(!draw)throw Error('[remix] Missing HMR component render function')
+    return draw(...args)
+  },
+  updateComponentModuleForHmr(refresh,url,mod){
+    const prefix=url+':'
+    let found=false
+    for(const [id,entry] of versions.live){
+      if(!id.startsWith(prefix))continue
+      const name=id.slice(prefix.length)
+      if(!(name in mod)){dirty.add(id);continue}
+      found=true
+      const setup=mod[name]
+      if(typeof setup==='function')for(const handle of entry.active)setup(handle)
+    }
+    if(!found)dirty.add(prefix)
+    refresh.reconcileRoots()
+    queueMicrotask(()=>dirty.clear())
+  }
+}
+"#
+}
+
+priv fn browser_hot_server_js() -> str {
+    r#"import {Versions,getComponentModuleInvalidationMessage} from './hot.js'
+const versions=new Versions()
+export const __componentHmrServerRuntime__={
+  getComponentModuleInvalidationMessage,
+  registerComponentForHmr(url,name,implementation,wrapper){
+    versions.stage(wrapper,{id:url+':'+name,implementation})
+  },
+  commitComponentModuleForHmr(batch){versions.publish(batch)},
+  getCurrentComponentForHmr:versions.current.bind(versions)
+}
+"#
+}

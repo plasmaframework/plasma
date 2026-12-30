@@ -1,0 +1,159 @@
+namespace app
+
+@derive(std.Json)
+struct Case {
+    encoding: str, level: u8, window: u8, memory: u8, strategy: str, flush: str, dictionary: str, chunks: Vec<str>,
+}
+
+fn encode(row: Case) -> Result<Vec<str>, str> {
+    let coding: plasma.Encoding = match row.encoding { "br" => .Brotli, "deflate" => .Deflate, _ => .Gzip }
+    let options = plasma.Compression {
+        level: row.level, brotli_quality: row.level, memory_level: row.memory, window_bits: row.window,
+        brotli_window: row.window, dictionary: std.bytes.of_str(row.dictionary),
+        flush: match row.flush { "sync" => .Sync, "full" => .Full, _ => .Buffered },
+        strategy: match row.strategy {
+            "fixed" => .Fixed, "rle" => .RunLength, "huffman" => .Huffman, "filtered" => .Filtered, _ => .Default,
+        },
+    }
+    let encoder = plasma.ContentEncoder.new(coding, options)?
+    let output: Vec<str> = []
+    let all: Vec<u8> = []
+    for chunk in row.chunks {
+        let raw = std.enc.hex_decode_vec(chunk) catch { _ => return .Err("bad hex") }
+        all.push_bytes(raw)
+        let block: Vec<u8> = []
+        encoder.write(raw, mut block)?
+        output.push(std.enc.hex_str_in(block, .Lower))
+    }
+    let trailer: Vec<u8> = []
+    encoder.finish(mut trailer)?
+    output.push(std.enc.hex_str_in(trailer, .Lower))
+    let req = plasma.Request.new("GET", "/")
+    req.set_header("Accept-Encoding", row.encoding)
+    let coded = plasma.bytes(move all, "text/plain").compress(req, options)?
+    output.push(std.enc.hex_str_in(coded.body.view_of(), .Lower))
+    .Ok(move output)
+}
+
+fn wait(id: str, cancelled: || -> bool) -> bool needs { std.sys.Fs } {
+    let _ = try std.sys.write_text("started-$id", "")
+    let flag = std.sync.WaitFlag.new()
+    defer flag.close()
+    for _ in 0..2000 {
+        if cancelled() {
+            let _ = try std.sys.write_text("cancelled-$id", "")
+            return false
+        }
+        if std.sys.Fs.exists("release-$id") ?? false { return true }
+        let _ = flag.wait_timeout(5_000_000)
+    }
+    false
+}
+
+fn work(req: plasma.Request) -> plasma.Response needs { plasma.Events } {
+    let source = req.param("source") ?? ""
+    if req.route == "events" {
+        let event = plasma.event_stream(req, source)
+        if source == "denied" { event.status = 403; event.body = std.bytes.of_str("Forbidden") }
+        return move event
+    }
+    if req.route == "publish" {
+        let .Ok(id) = plasma.Events.publish(source, "tick", "Hello from Plasma") else { return plasma.text("error", 500) }
+        return plasma.text(id)
+    }
+    if source.starts_with("frame") {
+        let page = plasma.Frames.new()
+        page.trusted("<h1>Shell</h1>")
+        page.deferred(source, "<p>Waiting</p>")
+        if source == "framebusy" {
+            for id in ["two", "three", "four"] { page.deferred(id, "<p>$id</p>") }
+        }
+        return page.fragment()
+    }
+    if source.starts_with("doc") {
+        let .Ok(doc) = plasma.html_response(.Stream(source)) else { return plasma.text("error", 500) }
+        return move doc
+    }
+    let media = if source == "large" { "text/plain" } else { "text/html; charset=UTF-8" }
+    let res = plasma.stream(source, media)
+    let _ = res.set_header("ETag", "\"stream\"")
+    let _ = res.set_header("Vary", "Origin")
+    let _ = res.append_header("Set-Cookie", "a=1")
+    let _ = res.append_header("Set-Cookie", "b=2")
+    if source == "private" { let _ = res.set_header("Cache-Control", "private, no-transform") }
+    res
+}
+
+layer Demo: plasma.WorkerApp needs { std.sys.Fs, plasma.Events } {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        let res = work(req)
+        if req.route == "direct" {
+            let .Ok(coded) = res.compress(req) else { return plasma.text("error", 500) }
+            return move coded
+        }
+        move res
+    }
+
+    fn frame(src: str, cancelled: || -> bool) -> Result<str, str> {
+        if wait(src, cancelled) { return .Ok("<p>Complete</p>") }
+        .Err("cancelled")
+    }
+
+    fn chunk(source: str, index: u64, cancelled: || -> bool) -> plasma.Chunk {
+        if source == "empty" { return .Done }
+        if source == "large" {
+            if index == 70 { return .Done }
+            return .More(std.bytes.of_str(std.text.repeat("aaabbbb🌱", 1400)))
+        }
+        if source == "oversize" { return .More(std.bytes.of_str(std.text.repeat("a", 16385))) }
+        if index == 0 { return .More(std.bytes.of_str("<p>First</p>")) }
+        if source.starts_with("abort") { return .Abort }
+        if index == 1 {
+            if source.contains("hold") && !wait(source, cancelled) { return .Abort }
+            return .More(std.bytes.of_str("<p>Last 🌱</p>"))
+        }
+        .Done
+    }
+}
+
+fn refuse(mut req: plasma.Request, mut res: plasma.Response) {
+    if req.param("source") == .Some("late") {
+        res.status = 403
+        res.body = std.bytes.of_str("Forbidden")
+    }
+}
+
+layer Hooks: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.After(refuse), "events")
+        for name in ["middleware", "events"] { chain.add(.CompressPublic(plasma.CompressionPolicy {}), name) }
+        chain
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, plasma.Events.Memory(plasma.EventOptions { heartbeat_ms: 2000 }), Demo, Hooks } {
+        let args = std.os.args()
+        if args.len() == 1 && args[0] != "events" {
+            let cases = std.json.decode<Vec<Case>>(args[0]) catch { _ => return 1 }
+            let output: Vec<Option<Vec<str>>> = []
+            for row in cases {
+                match encode(row) {
+                    .Ok(result) => output.push(.Some(move result)),
+                    .Err(_) => output.push(.None),
+                }
+            }
+            std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 2 }
+            return 0
+        }
+        let router = plasma.Router.new()
+        for path in ["direct", "middleware", "events"] { router.add("GET", "/$path/:source", path) }
+        router.add("POST", "/publish/:source", "publish")
+        let workers = plasma.Workers { count: 3, producers: if args.is_empty() { 3 } else { 0 } }
+        match plasma.serve_live_pipeline(router, "Compressed", "127.0.0.1", 0, workers) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 3 },
+        }
+    }
+}

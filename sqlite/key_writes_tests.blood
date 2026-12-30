@@ -307,3 +307,26 @@ test "key writes create enforces the field limit without counting defaults" {
         assert expect(db.one("SELECT extra FROM wide", []))?.get()?.values[0].as_i64() == .Some(99)
     }
 }
+
+test "explicit table mode honours nullable key groups without changing guarded calls" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE keys(part TEXT, sub INT, body TEXT, PRIMARY KEY(part,sub))", []))?
+        let _ = expect(db.execute("INSERT INTO keys VALUES('x',NULL,'a'),('x',NULL,'b'),('y',NULL,'c')", []))?
+        let table = expect(db.inspect_table("keys"))?.get()?
+        let key: Key = .Named([("part", .Text("x")), ("sub", .Null)])
+        let changes: Vec<(str, Value)> = [("body", .Text("changed"))]
+        assert db.update_by_key(table, key, changes).is_err()
+        let row = expect(db.update_by_key(table, key, changes, .Remix35))?
+        assert row.values[2].as_str() == .Some("changed")
+        assert db.count(table, changes) is .Ok(2)
+        assert db.delete_by_key(table, key).is_err()
+        assert db.delete_by_key(table, key, .Remix35) is .Ok(true)
+        assert db.count(table) is .Ok(1)
+        assert db.create(table, changes).is_err()
+        assert db.create(table, changes, .Remix35).is_ok()
+        let _ = expect(db.execute("ALTER TABLE keys ADD COLUMN newer TEXT", []))?
+        assert db.create(table, changes, .Remix35) is .Err("SQLite table metadata changed")
+    }
+}

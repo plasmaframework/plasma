@@ -14,7 +14,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
-from disposable_docker import require_local_docker
+from disposable_docker import fixture_image
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / 'adapters/mysql'
@@ -55,14 +55,20 @@ def invoke(command, *, cwd=None, data=None, env=None, timeout=90):
 
 
 @contextmanager
-def fixture():
-    require_local_docker()
+def fixture(*, tls=None):
+    image = fixture_image("mysql", IMAGE)
     admin = secrets.token_hex(24)
     password = secrets.token_hex(24)
+    mounts = []
+    flags = []
+    if tls:
+        mounts = ['--mount', f'type=bind,src={tls},dst=/tls,readonly']
+        flags = ['--ssl-key=/tls/private.key', '--ssl-cert=/tls/public.crt',
+                 '--ssl-ca=/tls/ca.pem', '--require-secure-transport=ON']
     container = invoke([
         'docker', 'run', '--pull=never', '--detach', '--rm',
         '--tmpfs', '/var/lib/mysql:rw,nosuid,nodev,size=768m',
-        '--publish', '127.0.0.1::3306', '--env', 'MYSQL_ROOT_PASSWORD', IMAGE,
+        '--publish', '127.0.0.1::3306', '--env', 'MYSQL_ROOT_PASSWORD', *mounts, image, *flags,
         '--skip-log-bin', '--innodb-buffer-pool-size=64M',
     ], env={**os.environ, 'MYSQL_ROOT_PASSWORD': admin})
     assert re.fullmatch('[0-9a-f]{64}', container)

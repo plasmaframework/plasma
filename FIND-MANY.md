@@ -39,7 +39,7 @@ Reuse the [inspected table](SCHEMA.md) for each read. Inspect it again after a s
 * `limit` defaults to 200. It accepts zero through 1,000 rows. `offset` starts at zero and must fit in a signed SQLite integer. A row limit does not bound the size of an individual record.
 * Use exact, visible column names from the main schema. A dot is part of the identifier. Unknown names and repeated fields in `filter` fail. The helper quotes names and binds the values, limit and offset.
 
-To [count the matches](COUNTS.md) across all pages, call `db.count(table, page.filter, page.predicates)`. Use `db.exists(table, page.filter, page.predicates)` to test for a match.
+To [count the matches](COUNTS.md) across all pages, call `db.count(table, page.filter, page.predicates, page.condition)`. Use `db.exists(table, page.filter, page.predicates, page.condition)` to test for a match.
 
 When concurrent edits could move rows between pages, read related pages inside one [transaction](PACKAGES.md#statement-results). For large offsets consider a cursor over a stable key.
 

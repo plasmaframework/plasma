@@ -2,18 +2,18 @@
 import argparse
 from pathlib import Path
 import subprocess
-from tempfile import TemporaryDirectory
 
+from fixture_cache import compiler_batch, workspace
 from portable import ROOT, variants
 
 
-def check(cli, name, flags):
+def check(cli, name, flags, batch):
     print('Checking', name, flush=True)
-    with TemporaryDirectory(prefix='plasma-starter-') as tmp:
+    with workspace(batch, prefix='plasma-starter-') as (tmp, env):
         subprocess.run([cli, 'new', name, *flags], cwd=tmp, env={'PATH': ''}, check=True, timeout=60)
-        app = Path(tmp) / name
+        app = tmp / name
         lock = (app / 'package.lock').read_bytes()
-        subprocess.run(['blood', 'check', '--frozen'], cwd=app, check=True, timeout=600)
+        subprocess.run(['blood', 'check', '--frozen'], cwd=app, env=env, check=True, timeout=600)
         if (app / 'package.lock').read_bytes() != lock:
             raise RuntimeError(f'{name} changed its lockfile')
 
@@ -26,6 +26,7 @@ if __name__ == '__main__':
     args = parser.parse_args()
     cli = args.cli.resolve(strict=True)
     selected = args.only or plans
-    for name in selected:
-        check(cli, name, plans[name])
+    with compiler_batch() as batch:
+        for name in selected:
+            check(cli, name, plans[name], batch)
     print(f'Blood checked {len(selected)} generated projects with frozen dependencies.')

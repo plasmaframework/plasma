@@ -1,0 +1,249 @@
+/// Parsed range metadata. File delivery still decides which units and how
+/// many members it can serve. End positions here are inclusive.
+namespace plasma
+
+priv const SAFE_BOUND: u64 = 9007199254740991
+
+@derive(std.Json, Eq, Copy)
+pub struct RangeMember {
+    pub start: Option<u64> = .None,
+    pub end: Option<u64> = .None,
+}
+
+pub struct RangeHeader {
+    pub unit: str = "",
+    pub members: Vec<RangeMember> = [],
+}
+
+priv fn unit_length(value: str) -> u64 {
+    let bytes: [u8] = value
+    let i = 0u64
+    while i < bytes.len {
+        let c = bytes[i]
+        if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_') { break }
+        i += 1
+    }
+    i
+}
+
+// Keep significant digits for ordering before clamping to a JS safe integer.
+priv fn bound_digits(raw: str) -> Option<str> {
+    let start = 0u64
+    let bytes: [u8] = raw
+    for i in 0..bytes.len {
+        if bytes[i] < '0' || bytes[i] > '9' { return .None }
+        if start == i && bytes[i] == '0' && i + 1 < bytes.len { start += 1 }
+    }
+    .Some(raw[start..].clone())
+}
+
+priv fn parsed_bound(digits: str) -> Option<u64> {
+    if digits.is_empty() { return .None }
+    let n = std.num.parse_u64(digits) ?? SAFE_BOUND
+    .Some(if n > SAFE_BOUND { SAFE_BOUND } else { n })
+}
+
+priv fn read_member(raw: str) -> Option<RangeMember> {
+    let dash = raw.find("-") ?? { return .None }
+    let .Some(left) = bound_digits(raw[0..dash]) else { return .None }
+    let .Some(right) = bound_digits(raw[dash + 1..]) else { return .None }
+    if left.is_empty() && right.is_empty() { return .None }
+    if !right.is_empty() && (left.len() > right.len() || (left.len() == right.len() && left > right)) {
+        return .None
+    }
+    .Some(RangeMember { start: parsed_bound(left), end: parsed_bound(right) })
+}
+
+pub fn RangeHeader.parse(raw: str) -> RangeHeader {
+    let n = unit_length(raw)
+    let bytes: [u8] = raw
+    if n == 0 || n + 1 >= bytes.len || bytes[n] != '=' || field_break(raw) < bytes.len {
+        return RangeHeader {}
+    }
+    let field = RangeHeader { unit: raw[0..n].clone() }
+    let tail = raw[n + 1..].clone()
+    for part in tail.split_views(",") {
+        let .Some(item) = read_member(field_trim(part)) else {
+            field.members.clear()
+            break
+        }
+        field.members.push(move item)
+    }
+    field
+}
+
+pub fn RangeHeader.can_satisfy(field: RangeHeader, size: u64) -> bool {
+    if field.unit.is_empty() || size > SAFE_BOUND { return false }
+    let any = false
+    for member in field.members {
+        if member.start is .Some(start) {
+            if member.end is .Some(last) && start > last { return false }
+            if start < size { any = true }
+        } else if member.end is .Some(count) {
+            if count > 0 { any = true }
+        } else { return false }
+    }
+    any
+}
+
+pub fn RangeHeader.normalise(field: RangeHeader, size: u64) -> Vec<RangeMember> {
+    let result: Vec<RangeMember> = []
+    if size == 0 || !field.can_satisfy(size) { return result }
+    for member in field.members {
+        let first = 0u64
+        let last = size - 1
+        if member.start is .Some(start) {
+            if start >= size { continue }
+            first = start
+            if member.end is .Some(end) && end < last { last = end }
+        } else {
+            let count = member.end ?? 0
+            if count == 0 { continue }
+            if count < size { first = size - count }
+        }
+        result.push(RangeMember { start: .Some(first), end: .Some(last) })
+    }
+    result
+}
+
+pub fn RangeHeader.stringify(field: RangeHeader) -> str {
+    if field.unit.is_empty() || field.members.is_empty() { return "" }
+    let parts: Vec<str> = []
+    for member in field.members {
+        let range = ""
+        if member.start is .Some(start) { range.push("$start") }
+        if member.start.is_some() || member.end.is_some() { range.push("-") }
+        if member.end is .Some(end) { range.push("$end") }
+        parts.push(move range)
+    }
+    let values = std.text.join(parts, ",")
+    "${field.unit}=$values"
+}
+
+/// Use unknown for an explicitly unknown length (*). An omitted length
+/// without this flag leaves the field incomplete.
+pub struct ContentRange {
+    pub unit: str = "",
+    pub start: Option<u64> = .None,
+    pub end: Option<u64> = .None,
+    pub length: Option<u64> = .None,
+    pub unknown: bool = false,
+}
+
+priv fn ContentRange.valid(field: ContentRange) -> bool {
+    if field.start is .Some(first) && field.end is .Some(last) {
+        if first > last { return false }
+        if field.length is .Some(size) && last >= size { return false }
+    }
+    true
+}
+
+priv fn exact_bound(value: str) -> Option<u64> {
+    let .Some(digits) = bound_digits(value) else { return .None }
+    if digits.is_empty() { return .None }
+    .Some(std.num.parse_u64(digits) ?? { return .None })
+}
+
+/// Construct an editable field. Reversed or out-of-bounds positions
+/// produce the same empty field as an invalid wire value.
+pub fn ContentRange.checked(move input: ContentRange) -> ContentRange {
+    if input.valid() { move input } else { ContentRange {} }
+}
+
+pub fn ContentRange.parse(raw: str) -> ContentRange {
+    let n = unit_length(raw)
+    if n == 0 || n == raw.len() { return ContentRange {} }
+    let tail = raw[n..]
+    let rest = ""
+    for c in tail.chars() {
+        if rest.is_empty() && field_space(c) { continue }
+        rest.push_char(std.text.Char(c))
+    }
+    if rest.len() == tail.len() { return ContentRange {} }
+    let slash = rest.find("/") ?? { return ContentRange {} }
+    let field = ContentRange { unit: raw[0..n].clone() }
+    if rest[slash + 1..] == "*" {
+        field.unknown = true
+    } else {
+        let .Some(nbytes) = exact_bound(rest[slash + 1..]) else { return ContentRange {} }
+        field.length = .Some(nbytes)
+    }
+    if rest[0..slash] != "*" {
+        let dash = rest.find("-") ?? { return ContentRange {} }
+        if dash >= slash { return ContentRange {} }
+        field.start = exact_bound(rest[0..dash])
+        field.end = exact_bound(rest[dash + 1..slash])
+        if field.start.is_none() || field.end.is_none() { return ContentRange {} }
+    }
+    ContentRange.checked(move field)
+}
+
+pub fn ContentRange.stringify(field: ContentRange) -> str {
+    if field.unit.is_empty() || !field.valid() || (field.length.is_none() && !field.unknown) { return "" }
+    let positions = "*"
+    if field.start is .Some(first) && field.end is .Some(last) { positions = "$first-$last" }
+    let size = match field.length { .Some(n) => "$n", .None => "*" }
+    "${field.unit} $positions/$size"
+}
+
+/// Ask whether a validator identifies the requested representation. Supply
+/// a time only if it uniquely identifies a version to the second.
+pub struct IfRange { pub value: str = "" }
+
+pub fn IfRange.date(modified: std.time.Timestamp) -> IfRange {
+    IfRange { value: http.format_date(modified) }
+}
+
+// The reference checks the IMF-fixdate shape before calling Date.parse.
+// A valid weekday name need not agree with the calendar day. JavaScript
+// carries a day up to 31 into the next month and accepts midnight as 24:00.
+priv fn field_seconds(value: str) -> Option<i64> {
+    if value.len() != 29 || !std.text.is_ascii(value) || value[3..5] != ", " || value[7..8] != " " ||
+       value[11..12] != " " || value[16..17] != " " || value[19..20] != ":" || value[22..23] != ":" ||
+       value[25..] != " GMT" { return .None }
+    match value[0..3] {
+        "Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun" => (),
+        _ => return .None,
+    }
+    let month = match value[8..11] {
+        "Jan" => 1u8, "Feb" => 2u8, "Mar" => 3u8, "Apr" => 4u8,
+        "May" => 5u8, "Jun" => 6u8, "Jul" => 7u8, "Aug" => 8u8,
+        "Sep" => 9u8, "Oct" => 10u8, "Nov" => 11u8, "Dec" => 12u8,
+        _ => return .None,
+    }
+    let bytes: [u8] = value
+    for start in [5u64, 12u64, 14u64, 17u64, 20u64, 23u64] {
+        if !std.text.is_ascii_digit(bytes[start]) || !std.text.is_ascii_digit(bytes[start + 1]) { return .None }
+    }
+    let day = std.num.parse_i64(value[5..7]) ?? { return .None }
+    let year = std.num.parse_i64(value[12..16]) ?? { return .None }
+    let hour = std.num.parse_i64(value[17..19]) ?? { return .None }
+    let minute = std.num.parse_i64(value[20..22]) ?? { return .None }
+    let second = std.num.parse_i64(value[23..25]) ?? { return .None }
+    if year < 50 { year += 2000 } else if year < 100 { year += 1900 }
+    if second >= 60 { second = 0 }
+    if day == 0 || day > 31 || hour > 24 || minute > 59 || (hour == 24 && minute + second != 0) { return .None }
+    let first = std.time.Date { year: year.to_i32(), month: std.time.Month(month), day: std.time.Day(1) }
+    let days = std.time.days_from_civil(first) + day - 1
+    .Some(days * 86400 + hour * 3600 + minute * 60 + second)
+}
+
+pub fn IfRange.matches(field: IfRange, tag: Option<str>, modified: Option<std.time.Timestamp>) -> bool {
+    let millis: Option<i64> = match modified { .Some(t) => .Some(t.ns.div_floor(1_000_000)), .None => .None }
+    field.matches_millis(tag, millis)
+}
+
+pub fn IfRange.matches_millis(field: IfRange, tag: Option<str>, modified: Option<i64>) -> bool {
+    if field.value.is_empty() { return true }
+    if field.value.starts_with("\"") {
+        let .Some(current) = tag else { return false }
+        if field.value != current || current.len() < 2 || !current.ends_with("\"") { return false }
+        let opaque = current[1..current.len() - 1]
+        for c in opaque.chars() {
+            if c < 33 || c == 34 || c == 127 || c > 255 { return false }
+        }
+        return true
+    }
+    let .Some(stamp) = modified else { return false }
+    field_seconds(field.value) == .Some(stamp.div_floor(1000))
+}

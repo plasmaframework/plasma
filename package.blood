@@ -1,4 +1,5 @@
 Package {
     name: "plasmac"
+    src: "cli"
     entry: "plasmac.main"
 }

@@ -44,3 +44,76 @@ priv fn projection_sql(table: TableInfo, source: str, select: Projection) -> Res
     if sql.is_empty() { return .Err("Empty projection") }
     .Ok(move sql)
 }
+
+// In a JS object, array indices precede other string keys. Sorting is
+// stable so the first insertion fixes each remaining name's position.
+priv fn property_order(name: str) -> u32 {
+    if name.len() > 10 || (name.len() > 1 && name.starts_with("0")) { return std.u32.MAX }
+    let index = std.num.parse_u32(name) ?? std.u32.MAX
+    if "$index" == name { index } else { std.u32.MAX }
+}
+
+priv fn query_column(table: TableInfo, field: str) -> Result<str, str> {
+    let name = field.clone()
+    if (try field.find(".")) is .Ok(dot) {
+        if !std.text.eq_ignore_ascii_case(field[0..dot].clone(), table.name) {
+            return .Err("Unknown projection column")
+        }
+        name = field[dot + 1..].clone()
+    }
+    for column in table.columns {
+        if std.text.eq_ignore_ascii_case(name, column.name) { return .Ok(column.name.clone()) }
+    }
+    .Err("Unknown projection column")
+}
+
+priv fn query_fields(table: TableInfo, select: Projection) -> Result<Vec<(str, str)>, str> {
+    let fields: Vec<(str, str)> = []
+    match select {
+        .All => return .Ok(move fields),
+        .Columns(names) => {
+            for name in names { fields.push((name.clone(), name.clone())) }
+        },
+        .Aliases(pairs) => fields = pairs.clone(),
+    }
+    if fields.is_empty() { return .Err("Empty projection") }
+    if fields.len() > 128 { return .Err("Projection exceeds 128 columns") }
+    let positions: Map<str, u64> = Map.new()
+    let chosen: Vec<(str, str)> = []
+    for field in fields {
+        if positions.lookup(field.0) is .Some(i) { chosen[i] = field.clone() }
+        else {
+            let _ = positions.put(field.0.clone(), chosen.len())
+            chosen.push(field.clone())
+        }
+    }
+    for i in 0..chosen.len() { chosen[i].1 = query_column(table, chosen[i].1)? }
+    chosen.sort_by_key(|field: (str, str)| -> u32 { property_order(field.0) })
+    .Ok(move chosen)
+}
+
+priv fn query_selection(table: TableInfo, source: str, fields: [(str, str)]) -> Result<str, str> {
+    if fields.len == 0 { return .Ok("*") }
+    let result = ""
+    for field in fields {
+        let column = table_column(table, source, field.1, "projection")?
+        let alias = schema_identifier(field.0)?
+        if !result.is_empty() { result.push(", ") }
+        result.push("$column AS $alias")
+    }
+    .Ok(move result)
+}
+
+// Resolve aliases before unqualified source names. Using a qualified column
+// in the final SQL avoids SQLite's fallback from an unknown name to a string.
+priv fn query_order(table: TableInfo, source: str, fields: [(str, str)], name: str)
+    -> Result<str, str> {
+    if !name.contains(".") {
+        for field in fields {
+            if std.text.eq_ignore_ascii_case(name, field.0) {
+                return table_column(table, source, field.1, "list")
+            }
+        }
+    }
+    table_column(table, source, query_column(table, name)?, "list")
+}

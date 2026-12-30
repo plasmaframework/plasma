@@ -1,0 +1,197 @@
+/// Editable preference metadata. For untrusted HTTP input prefer the
+/// bounded and validated Request.preferences path.
+namespace plasma
+
+pub struct Weight {
+    pub name: str,
+    pub weight: f64 = 1.0,
+}
+
+pub struct WeightedHeader {
+    pub field: AcceptField,
+    priv items: Vec<Weight> = [],
+}
+
+// JavaScript treats a NaN comparator result as a tie. This is not a
+// transitive ordering. For short lists, keep the natural run and use
+// stable binary insertion, including when choosing among offers.
+priv fn order_loose(mut items: Vec<Weight>) {
+    if items.len() < 2 { return }
+    let reverse = items[1].weight > items[0].weight
+    let run = 2u64
+    while run < items.len() && (items[run].weight > items[run - 1].weight) == reverse { run += 1 }
+    if reverse {
+        for i in 0..run / 2 { items.swap(i, run - i - 1) }
+    }
+    for index in run..items.len() {
+        let left = 0u64
+        let right = index
+        while left < right {
+            let mid = (left + right) / 2
+            if items[index].weight > items[mid].weight { right = mid }
+            else { left = mid + 1 }
+        }
+        let at = index
+        while at > left {
+            items.swap(at, at - 1)
+            at -= 1
+        }
+    }
+}
+
+priv fn order_weights(mut items: Vec<Weight>) {
+    if items.len() < 64 {
+        let invalid = for item in items { if item.weight.is_nan() { break true } } else { false }
+        if invalid { order_loose(mut items); return }
+    }
+    items.sort_by(|a: Weight, b: Weight| -> std.Ordering {
+        if a.weight > b.weight { return .Less }
+        if a.weight < b.weight { return .Greater }
+        .Equal
+    })
+}
+
+priv fn ranked(field: AcceptField, unique: Map<str, f64>) -> WeightedHeader {
+    let header = WeightedHeader { field }
+    let names = unique.keys_view()
+    let weights = unique.values_view()
+    for i in 0..names.len { header.items.push(Weight { name: names[i].clone(), weight: weights[i] }) }
+    order_weights(mut header.items)
+    header
+}
+
+pub fn WeightedHeader.new(field: AcceptField) -> WeightedHeader { WeightedHeader { field } }
+
+pub fn WeightedHeader.parse(field: AcceptField, raw: str) -> WeightedHeader {
+    let unique: Map<str, f64> = Map.new()
+    for piece in raw.split_views(",") {
+        let params = field_params(piece, ';')
+        if params.is_empty() { continue }
+        let quality = 1.0
+        for i in 1..params.len() {
+            if params[i].name != "q" { continue }
+            quality = match params[i].value {
+                .Some(value) => field_number(value),
+                .None => std.f64.NAN,
+            }
+            break
+        }
+        unique.insert(params[0].name.lower(), quality)
+    }
+    ranked(field, unique)
+}
+
+pub fn WeightedHeader.from_items(field: AcceptField, items: [Weight]) -> WeightedHeader {
+    let unique: Map<str, f64> = Map.new()
+    for item in items { unique.insert(item.name.lower(), item.weight) }
+    ranked(field, unique)
+}
+
+pub fn WeightedHeader.names(header: WeightedHeader) -> Vec<str> {
+    let names: Vec<str> = []
+    for item in header.items { names.push(item.name.clone()) }
+    names
+}
+
+pub fn WeightedHeader.weights(header: WeightedHeader) -> Vec<f64> {
+    let values: Vec<f64> = []
+    for item in header.items { values.push(item.weight) }
+    values
+}
+
+pub fn WeightedHeader.entries(header: WeightedHeader) -> [Weight] from { header } { header.items.view_of() }
+pub fn WeightedHeader.size(header: WeightedHeader) -> u64 { header.items.len() }
+pub fn WeightedHeader.clear(mut header: WeightedHeader) { header.items.clear() }
+
+pub fn WeightedHeader.for_each(header: WeightedHeader, visit: |str, f64, WeightedHeader| -> ()) {
+    for item in header.items { visit(item.name, item.weight, header) }
+}
+
+pub fn WeightedHeader.set(mut header: WeightedHeader, name: str, weight: f64 = 1.0) {
+    let lower = name.lower()
+    if (header.items.find_index { i => i.name == lower }) is .Some(index) {
+        header.items[index].weight = weight
+    } else {
+        header.items.push(Weight { name: move lower, weight })
+    }
+    order_weights(mut header.items)
+}
+
+pub fn WeightedHeader.delete(mut header: WeightedHeader, name: str) {
+    let lower = name.lower()
+    if (header.items.find_index { i => i.name == lower }) is .Some(index) {
+        let removed = try header.items.remove(index)
+        assert removed is .Ok(_)
+    }
+}
+
+pub fn WeightedHeader.get(header: WeightedHeader, name: str) -> Option<f64> {
+    let lower = name.lower()
+    for item in header.items { if item.name == lower { return .Some(item.weight) } }
+    .None
+}
+
+pub fn WeightedHeader.has(header: WeightedHeader, name: str) -> bool { header.get(name).is_some() }
+
+// The loose media matcher compares just the first two components. An
+// absent subtype differs from an empty one.
+priv fn media_pair(raw: str) -> (str, Option<str>) {
+    let .Ok(slash) = try raw.find("/") else { return (raw.clone(), .None) }
+    let rest = raw[slash + 1..]
+    let end = rest.find("/") ?? rest.len()
+    (raw[0..slash].clone(), .Some(rest[0..end].clone()))
+}
+
+priv fn preference_rank(field: AcceptField, range: str, offer: str) -> u64 {
+    if field is .Media {
+        let (a, b) = media_pair(range)
+        let (c, d) = media_pair(offer)
+        let rank = 1u64
+        if a != "*" && c != "*" {
+            if a != c { return 0 }
+            rank += 1
+        }
+        if b != .Some("*") && d != .Some("*") {
+            if b != d { return 0 }
+            rank += 1
+        }
+        return rank
+    }
+    if field is .Language && (range.starts_with("*-") || offer.starts_with("*-")) { return 1 }
+    specificity(field, range, offer)
+}
+
+pub fn WeightedHeader.get_weight(header: WeightedHeader, name: str) -> f64 {
+    let lower = name.lower()
+    let weight = 0.0
+    let best = 0u64
+    for item in header.items {
+        if item.name == lower { return item.weight }
+        let rank = preference_rank(header.field, item.name, lower)
+        if rank > best { best = rank; weight = item.weight }
+    }
+    weight
+}
+
+pub fn WeightedHeader.accepts(header: WeightedHeader, name: str) -> bool {
+    if header.field is .Encoding && name.eq_ignore_ascii_case("identity") &&
+       !header.has("identity") && !header.has("*") { return true }
+    header.get_weight(name) > 0.0
+}
+
+pub fn WeightedHeader.preferred(header: WeightedHeader, offers: [str]) -> Option<str> {
+    let ranked: Vec<Weight> = []
+    for offer in offers { ranked.push(Weight { name: offer.clone(), weight: header.get_weight(offer) }) }
+    order_weights(mut ranked)
+    if ranked.is_empty() || !(ranked[0].weight > 0.0) { return .None }
+    .Some(ranked[0].name.clone())
+}
+
+pub fn WeightedHeader.stringify(header: WeightedHeader) -> str {
+    let parts: Vec<str> = []
+    for item in header.items {
+        if item.weight == 1.0 { parts.push(item.name.clone()) }
+        else { parts.push("${item.name};q=${field_decimal(item.weight)}") }
+    }
+    std.text.join(parts, ",")
+}

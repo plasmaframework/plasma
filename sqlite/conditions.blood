@@ -1,0 +1,124 @@
+/// Logical filters with explicit column-to-column comparisons.
+namespace plasma.sqlite
+
+@derive(Copy, Eq)
+pub enum Comparison { Eq, Ne, Gt, Gte, Lt, Lte }
+
+pub enum Condition {
+    Test(str, Predicate),
+    Columns(str, Comparison, str),
+    And(Vec<Condition>),
+    Or(Vec<Condition>),
+}
+
+/// Object-style equality conditions, in declaration order.
+pub fn Condition.equalities(fields: [(str, Value)]) -> Condition {
+    let terms: Vec<Condition> = []
+    for pair in fields { terms.push(.Test(pair.0.clone(), .Eq(pair.1.clone()))) }
+    .And(move terms)
+}
+
+/// Both sides of a column comparison are dependencies. Keep repeated
+/// references in expression order, including references under OR.
+pub fn Condition.columns(tree: Condition) -> Result<Vec<str>, str> {
+    let fields: Vec<str> = []
+    condition_columns(tree, 0, mut fields)?
+    .Ok(move fields)
+}
+
+priv fn condition_columns(tree: Condition, depth: u64, mut fields: Vec<str>) -> Result<(), str> {
+    if depth > 32 { return .Err("Condition exceeds 32 levels") }
+    match tree {
+        .Test(name, _) => fields.push(name.clone()),
+        .Columns(left, _, right) => { fields.push(left.clone()); fields.push(right.clone()) },
+        .And(items) | .Or(items) => {
+            for item in items { condition_columns(item, depth + 1, mut fields)? }
+        },
+    }
+    .Ok(())
+}
+
+// A logical path may name the current table. The original predicate
+// vector continues to accept a literal catalogue name containing a dot.
+priv fn condition_column(table: TableInfo, source: str, path: str) -> Result<str, str> {
+    if !path.contains(".") { return table_column(table, source, path, "condition") }
+    let prefix = "${table.name}."
+    if !path.starts_with(prefix) || path[prefix.len()..].contains(".") {
+        return .Err("Unknown condition column")
+    }
+    table_column(table, source, path[prefix.len()..].clone(), "condition")
+}
+
+priv fn sql_comparison(op: Comparison) -> str {
+    match op {
+        .Eq => "=", .Ne => "<>", .Gt => ">", .Gte => ">=", .Lt => "<", .Lte => "<=",
+    }
+}
+
+@derive(Copy)
+priv struct ConditionBudget { nodes: u64 = 256, leaves: u64, values: u64 }
+
+priv fn condition_sql(tree: Condition, depth: u64, mut budget: ConditionBudget,
+                      resolve: |str| -> Result<str, str> from {}, mut sql: str, mut params: Vec<Value>)
+    -> Result<(), str> {
+    if depth > 32 { return .Err("Condition exceeds 32 levels") }
+    if budget.nodes == 0 { return .Err("Condition exceeds 256 nodes") }
+    budget.nodes -= 1
+    let both = tree is .And(_)
+    match tree {
+        .And(items) | .Or(items) => {
+            if items.is_empty() {
+                sql.push(if both { "1 = 1" } else { "1 = 0" })
+                return .Ok(())
+            }
+            for i in 0..items.len() {
+                if i > 0 { sql.push(if both { " AND " } else { " OR " }) }
+                group_boundary(mut sql, items.len(), i, "(")
+                sql.push("(")
+                condition_sql(items[i], depth + 1, mut budget, resolve, mut sql, mut params)?
+                sql.push(")")
+                group_boundary(mut sql, items.len(), i + 1, ")")
+            }
+            return .Ok(())
+        },
+        _ => {},
+    }
+    if budget.leaves == 0 { return .Err("List exceeds 128 predicates") }
+    budget.leaves -= 1
+    match tree {
+        .Columns(left, op, right) => {
+            let a = resolve(left)?
+            let b = resolve(right)?
+            sql.push("$a ${sql_comparison(op)} $b")
+        },
+        .Test(name, predicate) => {
+            let field = resolve(name)?
+            let size = operand_count(predicate)
+            if size > budget.values { return .Err("List exceeds 1000 predicate values") }
+            budget.values -= size
+            append_predicate(field, predicate, mut sql, mut params)
+        },
+        _ => return .Err("Expected a comparison"),
+    }
+    .Ok(())
+}
+
+// Carry the existing guard against an unrestricted write through both
+// logical operators. An OR with a true branch can admit every row.
+priv fn restricts_condition(tree: Condition, depth: u64) -> bool {
+    if depth > 32 { return false }
+    match tree {
+        .Test(_, .NotInList(items)) => !items.is_empty(),
+        .Columns(left, op, right) => (left != right && !left.ends_with(".$right") && !right.ends_with(".$left")) ||
+            (op != .Eq && op != .Gte && op != .Lte),
+        .And(items) => {
+            for item in items { if restricts_condition(item, depth + 1) { return true } }
+            false
+        },
+        .Or(items) => {
+            for item in items { if !restricts_condition(item, depth + 1) { return false } }
+            true
+        },
+        _ => true,
+    }
+}

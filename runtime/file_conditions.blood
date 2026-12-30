@@ -32,7 +32,7 @@ priv fn file_condition(req: Request, modified: Option<std.time.Timestamp>, tag: 
 
 // The Remix helper accepts exactly one *satisfiable* member. Check the
 // whole syntax before deciding whether a stale If-Range disables slicing.
-priv fn select_range(req: Request, size: u64, modified: Option<std.time.Timestamp>, tag: str)
+priv fn select_range(req: Request, size: u64, modified: Option<std.time.Timestamp>, tag: str, strong_time: bool)
     -> Result<Option<http.ByteRange>, u16> {
     if req.method != "GET" { return .Ok(.None) }
     let headers = req.headers("Range")
@@ -56,9 +56,15 @@ priv fn select_range(req: Request, size: u64, modified: Option<std.time.Timestam
     }
     if size == 0 { return .Ok(.None) }
     let validators = req.headers("If-Range")
-    if validators.len() > 1 ||
-        (validators.len() == 1 && !http.if_range_matches(validators[0], modified, .Some(tag.clone()))) {
-        return .Ok(.None)
+    if validators.len() > 1 { return .Ok(.None) }
+    if validators.len() == 1 {
+        let value = validators[0]
+        if !http.if_range_matches(value, modified, .Some(tag.clone())) {
+            // Serve bytes only for a canonical, exact date. The standalone
+            // metadata reader also recognises JavaScript's date rollovers.
+            let .Some(stamp) = modified else { return .Ok(.None) }
+            if !strong_time || value != http.format_date(stamp) { return .Ok(.None) }
+        }
     }
     if several || found.is_none() { return .Err(416) }
     .Ok(found)
@@ -131,31 +137,4 @@ priv fn transformable(control: str) -> bool {
         if directive.trim().eq_ignore_ascii_case("no-transform") { return false }
     }
     true
-}
-
-// Compare the declared content type. Do not sniff file data or infer from
-// an extension. The development comparison covers the pinned MIME catalogue.
-priv fn compressible(mime: str) -> bool {
-    if mime.starts_with("text/") || mime.ends_with("+text") ||
-        mime.ends_with("+json") || mime.ends_with("+xml") { return true }
-    match mime {
-        "application/json" | "application/javascript" | "application/xml" |
-        "application/wasm" | "application/xml-dtd" | "application/raml+yaml" |
-        "application/toml" | "application/x-www-form-urlencoded" |
-        "application/ecmascript" | "application/x-javascript" | "application/x-sh" |
-        "application/x-ns-proxy-autoconfig" | "application/x-httpd-php" |
-        "application/dart" | "application/vnd.dart" => true,
-        "application/octet-stream" | "application/postscript" | "application/rtf" |
-        "application/tar" | "application/x-tar" | "message/rfc822" |
-        "application/vnd.ms-fontobject" | "application/vnd.ms-opentype" |
-        "font/otf" | "font/ttf" => true,
-        "image/bmp" | "image/x-ms-bmp" | "image/x-icon" | "image/vnd.microsoft.icon" |
-        "image/vnd.adobe.photoshop" | "image/vnd.ms-dds" | "model/gltf-binary" |
-        "x-shader/x-fragment" | "x-shader/x-vertex" => true,
-        "application/x-virtualbox-hdd" | "application/x-virtualbox-ova" |
-        "application/x-virtualbox-ovf" | "application/x-virtualbox-vbox" |
-        "application/x-virtualbox-vdi" | "application/x-virtualbox-vhd" |
-        "application/x-virtualbox-vmdk" => true,
-        _ => false,
-    }
 }

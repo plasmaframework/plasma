@@ -1,0 +1,69 @@
+namespace plasma
+
+test "directory file interchange keeps independent sidecars and refuses partial stages" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let store = DirectoryFileStore.open("shared").value()?
+        let file = LazyFile { name: "one.txt", content: LazyBlob.from_text("hello", "text/plain"), last_modified: 10 }
+        assert file.set_modified_ms(123.75).is_ok()
+        let result = store.put("../one", file, || -> bool { false }).value()?
+        assert result.modified_ms() == 123.75 && result.content.text(5) is .Ok("hello")
+        let calls = 0u64
+        file.content = LazyBlob.from_text(std.text.repeat("big", 60000))
+        let stopped = store.set("../one", file) { =>
+            calls += 1
+            calls >= 5
+        }
+        assert stopped is .Err(.Cancelled)
+        let original = store.get("../one").value()?.get()?
+        assert original.content.text(5) is .Ok("hello")
+        let paths = sidecar_names(store, "../one", false).value()?.get()?
+        assert std.sys.Fs.list(paths.folder)?.len() == 2
+        std.sys.Fs.remove(paths.content)?
+        assert store.has("../one").value()? && store.get("../one").value()?.is_none()
+        assert store.list_keys().value()?.files[0] == "../one"
+        assert store.remove("../one").value()? && !store.remove("../one").value()?
+    }
+}
+
+test "directory file interchange reports which rename was published" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let store = DirectoryFileStore.open("shared").value()?
+        let file = LazyFile { name: "v1", content: LazyBlob.from_text("old"), last_modified: 10 }
+        store.set("doc", file, || -> bool { false }).value()?
+        let paths = sidecar_names(store, "doc", false).value()?.get()?
+        let next = stage_content(paths.content, 0o600, paths.content, LazyBlob.from_text("new!"),
+                                 || -> bool { false }).value()?
+        let absent = std.path.OsPath.from_str("not-staged")
+        assert commit_sidecars(paths, next, absent) is .Err(.ContentPublished)
+        let changed = store.get("doc").value()?.get()?
+        assert changed.content.text(4) is .Ok("new!") && changed.name == "v1"
+        let json = stage_content(paths.metadata, 0o600, paths.metadata, LazyBlob.from_text("unused"),
+                                 || -> bool { false }).value()?
+        assert commit_sidecars(paths, absent, json) is .Err(.Storage)
+        assert std.sys.Fs.list(paths.folder)?.len() == 2
+    }
+}
+
+priv layer RefuseDirectoryHost: DirectoryHost {
+    fn entries(path: str) -> Result<Vec<std.sys.DirEntry>, SaveError> {
+        if path == "shared" { return .Err(.Storage) }
+        .Ok([])
+    }
+    fn remove_empty(_path: str) -> Result<(), SaveError> { .Err(.Storage) }
+}
+
+test "directory file host failures leave portable operations available" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, RefuseDirectoryHost } {
+        let store = DirectoryFileStore.open("shared").value()?
+        let file = LazyFile { name: "entry", content: LazyBlob.from_text("hello"), last_modified: 1 }
+        store.set("doc", file, || -> bool { false }).value()?
+        assert store.list_native() is .Err(.Storage)
+        assert store.list_keys_native() is .Err(.Storage)
+        assert store.list_keys().value()?.files[0] == "doc"
+        // Empty directory removal can fail after the records are gone.
+        assert store.remove_native("doc") is .Err(.Storage)
+        assert !store.has("doc").value()? && store.remove_native("doc") is .Ok(false)
+        store.set("doc", file, || -> bool { false }).value()?
+        assert store.remove("doc") is .Ok(true)
+    }
+}

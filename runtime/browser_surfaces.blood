@@ -1,0 +1,629 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_ui_dialog_js() -> str {
+    r#"// A provider owns the requested state. The same DOM controller drives focus,
+// scroll locking, stacking and transition completion for both public APIs.
+import {dialog,DialogChangeEvent,onDialogChange as subscribe} from './choices.js'
+import {changeEvent,defaults,inserted,mixin} from './ui-control.js'
+import {createBoundary,portal} from './ui-focus.js'
+export * from './choice-controllers.js'
+
+export const onDialogChange=changeEvent('rmx:dialog-change',subscribe)
+const boundaries=new WeakMap()
+const styles=new WeakMap()
+const state=owner=>owner.open?'open':'closed'
+const overlay={
+  position:'fixed',zIndex:'calc(var(--rmx-layer-base, 0) + var(--rmx-layer-order, 0))',
+  '&:not([data-open])':{display:'none'}
+}
+
+export function Context(handle) {
+  const parent=handle.context.get(Context)
+  const depths=new Map()
+  let uncontrolled=handle.props.defaultOpen??false,opened=false
+  const owner={
+    get open(){return (handle.props.open??uncontrolled)&&(!parent||parent.open)},
+    get modal(){return handle.props.modal??true},
+    get closeOnEscape(){return handle.props.closeOnEscape!==false},
+    get closeOnOutsideClick(){return handle.props.closeOnOutsideClick!==false},
+    get nested(){return !!parent},
+    get parentSurface(){return parent?.surface??null},
+    get openDescendantDepth(){
+      let depth=0
+      if(owner.open)for(const value of depths.values())depth=Math.max(depth,value)
+      return depth
+    },
+    surfaceId:handle.id+'-dialog',titleId:handle.id+'-title',descriptionId:handle.id+'-description',
+    surface:null,backdrop:null,trigger:null,triggers:new Set(),
+    openingEvent:undefined,closingReason:undefined,showFocusTarget:null,hideFocusTarget:null,
+    isTrigger(target){
+      if(owner.trigger?.contains(target))return true
+      for(const button of owner.triggers)if(button.contains(target))return true
+      return false
+    },
+    request(open,reason,source,trigger){
+      if(handle.signal.aborted||open===owner.open)return false
+      const event=new DialogChangeEvent(open,reason,source)
+      owner.surface?.dispatchEvent(event)
+      handle.props.onOpenChange?.(open,event)
+      if(event.defaultPrevented)return false
+      owner.closingReason=open?undefined:reason
+      if(open){
+        owner.trigger=trigger??null
+        owner.openingEvent=source
+      }
+      if(handle.props.open===undefined){
+        uncontrolled=open
+        void handle.update()
+      }
+      return true
+    },
+    complete(open){handle.props.onOpenChangeComplete?.(open)},
+    syncBackdrop(){},
+    setOpenChildDepth(child,depth){
+      if((depths.get(child)??0)===depth)return
+      if(depth)depths.set(child,depth)
+      else depths.delete(child)
+      owner.syncNesting()
+    },
+    updateNestingStyles(){
+      const node=owner.surface
+      if(!node)return
+      const depth=owner.openDescendantDepth
+      node.style.setProperty('--dialog-open-descendant-depth',String(depth))
+      node.toggleAttribute('data-child-dialog-open',depth!==0)
+    },
+    syncNesting(){
+      owner.updateNestingStyles()
+      parent?.setOpenChildDepth(owner,owner.open&&owner.surface?owner.openDescendantDepth+1:0)
+    }
+  }
+  // Supply the portal's live reference without changing the context's
+  // enumerable fields or treating authored data-state as the open source.
+  Object.defineProperties(owner,{
+    triggerNode:{get:()=>owner.trigger??owner.triggers.values().next().value},
+    isOpen:{get:()=>owner.open}
+  })
+  styles.set(owner,handle[Symbol.for('plasma.component')]?.css)
+  handle.context.set(owner)
+  handle.signal.addEventListener('abort',()=>parent?.setOpenChildDepth(owner,0),{once:true})
+  handle.queueTask(()=>handle.props.ref?.({
+    get open(){return owner.open},
+    show:trigger=>{owner.request(true,'programmatic',undefined,trigger)},
+    close:()=>{owner.request(false,'programmatic')}
+  }))
+  return ()=>{
+    if(opened&&parent&&!parent.open)uncontrolled=false
+    opened||=owner.open
+    handle.queueTask(owner.syncNesting)
+    return handle.props.children
+  }
+}
+
+export function Portal(handle) {
+  const owner=handle.context.get(Context)
+  if(!owner)throw Error('dialog.Portal requires a dialog.Context ancestor')
+  return portal(handle,owner,'dialog.Portal',()=>owner.modal===false?'navigate':'trap')
+}
+
+export function SurfaceContext(handle) {
+  const owner=handle.context.get(Context)
+  if(!owner)throw Error('dialog.SurfaceContext requires a dialog.Context ancestor')
+  const boundary=createBoundary(handle,owner)
+  const scope={owner}
+  boundaries.set(scope,boundary)
+  handle.context.set(scope)
+  return boundary.render
+}
+
+function part(setup,client=false) {
+  const type=handle=>{
+    const owner=handle.context.get(Context)
+    if(!owner)throw Error('Dialog mixins require a dialog.Context ancestor')
+    return setup(handle,owner)
+  }
+  if(client)type.__rmxMixinSsr=false
+  return mixin(type)
+}
+
+function button(trigger) {
+  return part((handle,owner)=>{
+    inserted(handle,(node,signal)=>{
+      if(trigger){
+        owner.triggers.add(node)
+        signal.addEventListener('abort',()=>owner.triggers.delete(node),{once:true})
+      }
+      node.addEventListener('click',event=>{
+        if(event.defaultPrevented||node.disabled||node.getAttribute('aria-disabled')==='true')return
+        owner.request(trigger&&!owner.open,trigger?'trigger':'close',event,node)
+      },{signal})
+    })
+    return props=>defaults(handle,props,trigger?{
+      type:'button','aria-haspopup':'dialog','aria-controls':owner.surfaceId,
+      'aria-expanded':String(owner.open),'data-state':state(owner)
+    }:{type:'button'})
+  })
+}
+
+export const trigger=button(true)
+export const close=button(false)
+const label=key=>part((handle,owner)=>props=>defaults(handle,props,{id:owner[key]}))
+export const title=label('titleId')
+export const description=label('descriptionId')
+
+function target(key) {
+  return part((handle,owner)=>inserted(handle,(node,signal)=>{
+    owner[key]=node
+    signal.addEventListener('abort',()=>{if(owner[key]===node)owner[key]=null},{once:true})
+  }),true)
+}
+export const focusOnShow=target('showFocusTarget')
+export const focusOnHide=target('hideFocusTarget')
+
+export const backdrop=part((handle,owner)=>{
+  inserted(handle,(node,signal)=>{
+    owner.backdrop=node
+    owner.syncBackdrop()
+    signal.addEventListener('abort',()=>{
+      node.removeAttribute('data-open')
+      if(owner.backdrop===node){
+        owner.backdrop=null
+        owner.syncBackdrop()
+      }
+    },{once:true})
+  })
+  return props=>defaults(handle,props,{
+    'aria-hidden':'true','data-state':state(owner),'data-nested':owner.nested?'':undefined,
+    mix:styles.get(owner)({position:'fixed',inset:0,...overlay})
+  })
+})
+
+function association(node,name,id) {
+  if(node.querySelector('[id="'+id+'"]'))node.setAttribute(name,id)
+  else node.removeAttribute(name)
+}
+
+export const surface=part((handle,owner)=>{
+  const scope=handle.context.get(SurfaceContext)
+  const boundary=boundaries.get(scope)
+  if(!boundary||scope.owner!==owner)throw Error('dialog.surface() requires a dialog.SurfaceContext ancestor')
+  let controller
+  // Register once after both guards have committed. Destination updates
+  // can re-render an existing surface without inserting a new boundary.
+  handle.queueTask(node=>{
+    if(owner.surface&&owner.surface!==node)throw Error('dialog.Context supports one dialog.surface()')
+    boundary.register(node,handle.signal)
+    const depthStyle=node.style.getPropertyValue('--dialog-open-descendant-depth')
+    owner.surface=node
+    owner.syncNesting()
+    handle.signal.addEventListener('abort',()=>{
+      controller?.destroy()
+      node.style.setProperty('--dialog-open-descendant-depth',depthStyle)
+      node.removeAttribute('data-child-dialog-open')
+      if(owner.surface===node){
+        owner.surface=null
+        owner.syncBackdrop=()=>{}
+        owner.syncNesting()
+      }
+    },{once:true})
+  })
+  return (options={},props=options)=>{
+    const depth=owner.openDescendantDepth
+    handle.queueTask(node=>{
+      if(owner.surface!==node)return
+      if(!props['aria-labelledby']&&!props['aria-label'])association(node,'aria-labelledby',owner.titleId)
+      if(!props['aria-describedby'])association(node,'aria-describedby',owner.descriptionId)
+      const settings={
+        open:owner.open,modal:owner.modal,closeOnEscape:owner.closeOnEscape,
+        closeOnOutsideClick:owner.closeOnOutsideClick,onOpenChangeComplete:owner.complete,
+        initialFocus:options.initialFocus,finalFocus:options.finalFocus
+      }
+      if(controller)controller.update(settings)
+      else {
+        controller=dialog(node,settings,{owner,boundary})
+        owner.syncBackdrop=()=>controller.update({})
+      }
+      boundary.refresh()
+    })
+    return defaults(handle,props,{
+      id:owner.surfaceId,role:'dialog',tabIndex:-1,
+      'aria-modal':owner.modal===false?undefined:'true',
+      'aria-labelledby':props['aria-label']?undefined:owner.titleId,'aria-describedby':owner.descriptionId,
+      'data-state':state(owner),'data-nested':owner.nested?'':undefined,
+      'data-child-dialog-open':depth?'':undefined,
+      mix:boundary.css({'--dialog-open-descendant-depth':String(depth),...overlay})
+    })
+  }
+})
+"#
+}
+
+priv fn browser_ui_menu_js() -> str {
+    r#"// Menus delegate transport, positioning, outside clicks and layer ordering to
+// the installed popover implementation. Each branch owns its registrations.
+import {jsx} from './jsx-runtime.js'
+import {afterTransition,arrows,changeEvent,defaults,inserted,mixin,isElement} from './ui-control.js'
+import {leavePortal,portal,sharePortal} from './ui-focus.js'
+import * as popup from './ui-popover.js'
+import {MenuSelectEvent,onMenuSelect as subscribe,popover as controller,typeahead,watchApproach} from './choices.js'
+export * from './choice-controllers.js'
+
+export const onMenuSelect=changeEvent('rmx:menu-select',subscribe)
+
+function focus(node){
+  if(!node?.isConnected||node===node.ownerDocument.activeElement)return
+  node.focus()
+  node.scrollIntoView?.({block:'nearest',inline:'nearest'})
+}
+const available=item=>!!item?.node?.isConnected&&!item.hidden&&!item.disabled
+const live=signals=>!signals.some(signal=>signal.aborted)
+
+export function Context(handle){
+  const parent=handle.context.get(Context)
+  let list,surface,trigger,triggerId,grace,flash,active=null
+  let open=false,suppress=false,animation='none',state='idle'
+  const children=new Set(),items=new Map()
+  const enabled=()=>Array.from(items.values()).filter(available)
+  const child=()=>{for(const entry of children)if(entry.isOpen)return entry}
+  function closeSync(updates,{animation:kind='none'}={}){
+    animation=kind
+    for(const entry of children)entry.closeSync(updates,{animation:kind})
+    if(!open&&(kind==='fade'||active===null))return
+    open=false
+    if(kind==='none'){active=null;state='idle'}
+    else if(state==='idle')state='dismissing'
+    updates.push(handle.update())
+  }
+  function finishDismissalSync(updates){
+    for(const entry of children)entry.finishDismissalSync(updates)
+    if(open||active===null&&state==='idle'&&animation==='none')return
+    active=null
+    state='idle'
+    animation='none'
+    updates.push(handle.update())
+  }
+  async function closeAll({focusRoot=true}={}){
+    if(parent)return context.root.closeAll({focusRoot})
+    const wait=open&&surface?.isConnected
+    const updates=[]
+    closeSync(updates,{animation:'fade'})
+    // A parent render can supersede updates from a closing child portal.
+    // Only cancellation of the final root commit interrupts dismissal.
+    if(updates.length&&(await Promise.all(updates)).at(-1).aborted)return
+    if(wait&&surface?.isConnected)await afterTransition(surface,handle.signal)
+    updates.length=0
+    finishDismissalSync(updates)
+    if(updates.length&&(await Promise.all(updates)).at(-1).aborted)return
+    if(focusRoot)focus(trigger)
+  }
+  async function closeBranch({focusTrigger=false}={}){
+    const updates=[]
+    closeSync(updates)
+    if(updates.length&&!live(await Promise.all(updates)))return
+    if(focusTrigger){
+      parent?.suppressNextPointerLeaveClear()
+      focus(trigger)
+    }
+  }
+  async function show({strategy='list',focus:move=strategy!=='none'}={}){
+    if(state!=='idle')return
+    const updates=[]
+    for(const entry of children)entry.closeSync(updates)
+    const target=strategy==='first'?enabled()[0]:strategy==='last'?enabled().at(-1):null
+    const next=target?.id??null
+    if(!open||active!==next){
+      active=next
+      open=true
+      updates.push(handle.update())
+    }
+    if(updates.length&&!live(await Promise.all(updates)))return
+    if(move)focus(available(items.get(next))?items.get(next).node:list)
+  }
+  function highlight(id,{focus:move=false}={}){
+    const next=items.get(id)
+    if(state!=='idle'||id&&!available(next))return
+    const updates=[],current=child()
+    if(current&&next?.submenu!==current)current.closeSync(updates)
+    if(active!==id){
+      active=id
+      updates.push(handle.update())
+    }
+    if(!move)return
+    if(!updates.length)focus(next?.node)
+    else void Promise.all(updates).then(signals=>{if(live(signals))focus(next?.node)})
+  }
+  function navigate(strategy){
+    if(state!=='idle')return
+    const options=enabled(),i=options.findIndex(entry=>entry.id===active)
+    const index={first:0,last:options.length-1,next:Math.min(options.length-1,i+1),
+      previous:i===-1?options.length-1:i-1}[strategy]
+    if(options[index])highlight(options[index].id,{focus:true})
+  }
+  function search(text){
+    if(!text||state!=='idle')return
+    const prefix=text.toLowerCase(),options=enabled(),i=options.findIndex(entry=>entry.id===active)
+    for(let j=1;j<=options.length;j++){
+      const entry=options[(i+j)%options.length],terms=entry.searchValue??entry.label
+      if((Array.isArray(terms)?terms:[terms]).some(term=>term.toLowerCase().startsWith(prefix))){
+        highlight(entry.id,{focus:true})
+        return
+      }
+    }
+  }
+  async function activateItem(id){
+    const entry=items.get(id)
+    if(state!=='idle'||!available(entry))return
+    if(entry.submenu)return entry.submenu.open({strategy:'first'})
+    const checked=entry.type==='checkbox'?!entry.checked:entry.type==='radio'?true:undefined
+    state='selecting'
+    active=id
+    flash={id,checked}
+    if((await handle.update()).aborted)return
+    entry.node.dispatchEvent(new MenuSelectEvent({
+      checked,id,label:entry.label,name:entry.name,type:entry.type,value:entry.value??null
+    }))
+    await new Promise(resolve=>setTimeout(resolve,60))
+    if(handle.signal.aborted)return
+    flash=null
+    if((await handle.update()).aborted)return
+    await closeAll()
+    state='idle'
+    await handle.update()
+  }
+  const context={
+    get activeId(){return active??undefined},
+    get closeAnimation(){return animation},
+    get flashingId(){return flash?.id},
+    get flashingChecked(){return flash?.checked},
+    get isOpen(){return open},
+    get isRoot(){return !parent},
+    get label(){return handle.props.label},
+    get listId(){return handle.id+'-list'},
+    get parent(){return parent},
+    get root(){return parent?.root??context},
+    get state(){return state},
+    get surfaceNode(){return surface},
+    get triggerNode(){return trigger},
+    get triggerId(){return triggerId},
+    activateItem,closeAll,closeBranch,closeSync,finishDismissalSync,highlight,navigate,
+    open:show,highlightSearchMatch:search,getOpenChild:child,hasOpenChild:()=>!!child(),
+    async activateActive(){if(active)await activateItem(active)},
+    async openActiveSubmenu(){
+      const next=items.get(active)
+      if(state==='idle'&&available(next))await next.submenu?.open({strategy:'first'})
+    },
+    registerChild(branch){children.add(branch)},
+    registerItem(entry){items.set(entry.id,entry)},
+    registerTrigger(node,id){trigger=node;triggerId=id},
+    registerSurface(node){surface=node},
+    registerList(node){list=node},
+    unregisterTrigger(node){if(trigger===node)trigger=triggerId=undefined},
+    unregisterSurface(node){if(surface===node)surface=undefined},
+    unregisterList(node){if(list===node)list=undefined},
+    suppressNextPointerLeaveClear(){suppress=true},
+    consumePointerLeaveClearSuppression(){const previous=suppress;suppress=false;return previous},
+    startHoverAim(from,to,event){
+      if(!from||!to)return false
+      grace?.()
+      grace=null
+      if(!from.isConnected||!to.isConnected||event.pointerType&&event.pointerType!=='mouse')return false
+      if(event.relatedTarget instanceof Node&&to.contains(event.relatedTarget))return true
+      grace=watchApproach(from,to,event,()=>{grace=null},true)
+      return !!grace
+    },
+    allowsPointer:event=>grace?.accepts(event)??true
+  }
+  handle.context.set(context)
+  handle.signal.addEventListener('abort',()=>grace?.(),{once:true})
+  return ()=>{
+    children.clear()
+    items.clear()
+    parent?.registerChild(context)
+    return jsx(popup.Context,{children:handle.props.children})
+  }
+}
+
+export function PopoverContext(handle){
+  const owner=handle.context.get(Context)
+  if(!owner)throw Error('menu.PopoverContext requires a menu.Context ancestor')
+  handle.context.set({owner})
+  sharePortal(handle.context.get(popup.Context),owner)
+  return ()=>jsx(popup.SurfaceContext,{children:handle.props.children})
+}
+export function Portal(handle){
+  const owner=handle.context.get(Context)
+  if(!owner)throw Error('menu.Portal requires a menu.Context ancestor')
+  return portal(handle,owner,'menu.Portal','navigate',owner.parent?'group':undefined)
+}
+
+function consume(event){
+  event.preventDefault()
+  event.stopPropagation()
+}
+function register(handle,menu,name,bind){
+  inserted(handle,(node,signal)=>{
+    menu['register'+name](node,handle.id)
+    signal.addEventListener('abort',()=>menu['unregister'+name](node),{once:true})
+    bind?.(node,signal)
+  })
+}
+
+function opener(contextual){
+  return mixin(handle=>{
+    const context=handle.context.get(Context),owner=handle.context.get(popup.Context)
+    let position
+    register(handle,context,'Trigger',(node,signal)=>{
+      if(contextual){
+        const point={}
+        function open(event,x,y,width=0,height=0){
+          consume(event)
+          Object.assign(point,{x,y,width,height})
+          owner.anchor={target:point,source:node,options:position}
+          void context.open()
+        }
+        node.addEventListener('contextmenu',e=>open(e,e.clientX,e.clientY),{signal})
+        node.addEventListener('keydown',e=>{
+          if(e.key!=='ContextMenu'&&!(e.key==='F10'&&e.shiftKey))return
+          const rect=node.getBoundingClientRect()
+          open(e,rect.left,rect.top,rect.width,rect.height)
+        },{signal})
+      }else{
+        node.addEventListener('click',()=>context.isOpen?context.closeAll():context.open(),{signal})
+        node.addEventListener('keydown',e=>{
+          if(!['ArrowDown','ArrowUp','Enter',' '].includes(e.key))return
+          consume(e)
+          void context.open({strategy:e.key==='ArrowDown'?'first':e.key==='ArrowUp'?'last':'list'})
+        },{signal})
+      }
+    })
+    return (...args)=>{
+      const props=args.pop()
+      position={placement:'bottom-start',...args[0]}
+      return defaults(handle,props,{
+        id:handle.id,'aria-controls':context.listId,'aria-expanded':String(context.isOpen),
+        'aria-haspopup':'menu',mix:contextual?undefined:popup.anchor(position)
+      })
+    }
+  })
+}
+export const trigger=opener(false)
+export const contextTrigger=opener(true)
+
+const panel=mixin(handle=>{
+  const owner=handle.context.get(Context)
+  if(!owner||handle.context.get(PopoverContext)?.owner!==owner)
+    throw Error('menu.popover() requires a matching menu.PopoverContext ancestor')
+  register(handle,owner,'Surface')
+  function hide(request){
+    if(owner.parent&&request?.reason==='outside-click'&&request.target instanceof Node&&
+      owner.root.surfaceNode?.contains(request.target))
+      void owner.closeBranch()
+    else void owner.closeAll()
+  }
+  return props=>defaults(handle,props,{
+    'data-close-animation':owner.closeAnimation==='none'?'none':undefined,
+    'data-menu-submenu':owner.isRoot?undefined:'true',
+    mix:popup.surface({open:owner.isOpen,onHide:hide,closeOnAnchorClick:false,
+      restoreFocusOnHide:false,stopOutsideClickPropagation:false})
+  })
+})
+export const popover=(...args)=>isElement(args[0])?controller(...args):panel(...args)
+
+const belongs=e=>e.target?.closest?.('[role="menu"],[data-popover]')===e.currentTarget
+export const list=mixin(handle=>{
+  const context=handle.context.get(Context)
+  register(handle,context,'List',(node,signal)=>{
+    node.addEventListener('pointerleave',event=>{
+      if(event.relatedTarget instanceof Node&&node.contains(event.relatedTarget))return
+      if(!context.hasOpenChild()&&!context.consumePointerLeaveClearSuppression())context.highlight(null)
+    },{signal})
+    node.addEventListener('keydown',event=>{
+      if(!belongs(event))return
+      const key=event.key
+      if(key==='Backspace'||key.length===1&&!event.metaKey&&!event.altKey&&!event.ctrlKey){
+        event.stopPropagation()
+        return
+      }
+      if(key==='Tab'){
+        const close=()=>context.closeAll({focusRoot:false})
+        if(leavePortal(context.root,event,close))return
+        if(context.parent&&leavePortal(context,event,close,context.root.surfaceNode))return
+        void close()
+        return
+      }
+      const direction=arrows(key)
+      if(direction){consume(event);context.navigate(direction)}
+      else if(key==='Enter'||key===' '){consume(event);void context.activateActive()}
+      else if(key==='ArrowRight'){consume(event);void context.openActiveSubmenu()}
+      else if(key==='ArrowLeft'&&context.parent){consume(event);void context.closeBranch({focusTrigger:true})}
+    },{signal})
+    typeahead(node,context.highlightSearchMatch,signal,belongs)
+  })
+  return props=>defaults(handle,props,{id:context.listId,role:'menu',tabIndex:-1,
+    'aria-label':context.label,'aria-labelledby':context.label?undefined:context.triggerId})
+})
+
+function entry(branch){
+  return mixin(handle=>{
+    const provider=handle.context.get(Context),childMenu=branch?provider:undefined
+    const context=branch?childMenu.parent:provider
+    if(branch&&!context)return
+    const id=handle.id
+    let current,node,timer
+    handle.queueTask(element=>{node=element})
+    function clear(){clearTimeout(timer);timer=undefined}
+    function schedule(){
+      clear()
+      if(!childMenu||current.disabled||childMenu.isOpen)return
+      timer=setTimeout(()=>{
+        if(context.activeId===id&&!handle.signal.aborted)void childMenu.open({strategy:'none'})
+      },300)
+    }
+    if(childMenu)register(handle,childMenu,'Trigger')
+    inserted(handle,(element,signal)=>{
+      signal.addEventListener('abort',clear,{once:true})
+      element.addEventListener('focus',event=>{
+        if(current.disabled)return
+        context.highlight(id)
+        if(childMenu&&event.relatedTarget?.closest?.('[role="menu"]')?.id!==childMenu.listId)schedule()
+      },{signal})
+      if(childMenu)element.addEventListener('blur',clear,{signal})
+      element.addEventListener('click',()=>{
+        if(current.disabled)return
+        if(!childMenu)return void context.activateItem(id)
+        context.highlight(id,{focus:true})
+        void childMenu.open({strategy:'none'})
+      },{signal})
+      element.addEventListener('pointermove',event=>{
+        if(current.disabled||!context.allowsPointer(event))return
+        const delayed=childMenu&&element.ownerDocument.activeElement===element&&!timer
+        context.highlight(id,{focus:true})
+        if(delayed)schedule()
+      },{signal})
+      element.addEventListener('pointerleave',event=>{
+        if(current.disabled)return
+        clear()
+        if(childMenu?.isOpen&&context.startHoverAim(node,childMenu.surfaceNode,event))return
+        if(context.activeId!==id)return
+        const related=event.relatedTarget
+        if(related instanceof Node&&element.contains(related))return
+        const next=related?.closest?.('[role^="menuitem"]')
+        if(next&&next.closest('[role="menu"]')===element.closest('[role="menu"]'))return
+        context.highlight(null)
+      },{signal})
+    })
+    return (options,props=options)=>{
+      current=options
+      const kind=childMenu?'item':options.type??'item'
+      const flash=!childMenu&&context.flashingId===id
+      context.registerItem({
+        id,type:kind,submenu:childMenu,disabled:options.disabled,searchValue:options.searchValue,
+        value:options.value,checked:options.checked,name:options.name,
+        get node(){return node},
+        get hidden(){return node?.hidden===true},
+        get label(){return (options.label??node?.textContent??'').replace(/\s+/g,' ').trim()}
+      })
+      const role=kind==='checkbox'||kind==='radio'?'menuitem'+kind:'menuitem'
+      const attributes={id,role,tabIndex:-1}
+      if(childMenu){
+        Object.assign(attributes,{
+          'aria-controls':childMenu.listId,'aria-disabled':options.disabled?'true':undefined,
+          'aria-expanded':String(childMenu.isOpen),'aria-haspopup':'menu',
+          'data-submenu-state':childMenu.state==='idle'?undefined:childMenu.state,
+          mix:popup.anchor({placement:'right-start',relativeTo:'[role="menu"] > [role^="menuitem"]'})
+        })
+      }else{
+        if(kind!=='item')attributes['aria-checked']=String(!!(flash?context.flashingChecked:options.checked))
+        if(options.disabled)attributes['aria-disabled']='true'
+        if(flash)attributes['data-menu-flash']='true'
+      }
+      if(context.activeId===id)attributes['data-highlighted']='true'
+      return defaults(handle,props,attributes)
+    }
+  })
+}
+export const item=entry(false)
+export const submenuTrigger=entry(true)
+"#
+}

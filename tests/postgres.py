@@ -12,7 +12,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 import time
 
-from disposable_docker import require_local_docker
+from disposable_docker import fixture_image
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -56,14 +56,14 @@ def invoke(command, *, cwd=None, data=None, env=None, timeout=60):
 
 
 @contextmanager
-def fixture():
-    require_local_docker()
+def fixture(*, tls=None):
+    image = fixture_image("postgres", IMAGE)
     password = secrets.token_hex(24)
     admin = secrets.token_hex(24)
     container = invoke([
         'docker', 'run', '--pull=never', '--detach', '--rm',
         '--tmpfs', '/var/lib/postgresql:rw,nosuid,nodev,size=256m',
-        '--publish', '127.0.0.1::5432', '--env', 'POSTGRES_PASSWORD', IMAGE,
+        '--publish', '127.0.0.1::5432', '--env', 'POSTGRES_PASSWORD', image,
     ], env={**os.environ, 'POSTGRES_PASSWORD': admin})
     assert re.fullmatch('[0-9a-f]{64}', container)
 
@@ -89,6 +89,20 @@ def fixture():
             sql(f'CREATE DATABASE {name} OWNER plasma_fixture;')
             sql(SCHEMA, name, 'plasma_fixture')
             urls[name] = f'postgresql://plasma_fixture:{password}@127.0.0.1:{port}/{name}?sslmode=disable'
+        if tls:
+            # Copy only the leaf pair. The CA key stays in the test workspace.
+            for src, dest in [('private.key', 'server.key'), ('public.crt', 'server.crt')]:
+                invoke(['docker', 'exec', '-i', '-u', 'postgres', container, 'sh', '-c',
+                        f'umask 077; cat > "$PGDATA/{dest}"'], data=(tls / src).read_text())
+            sql("ALTER SYSTEM SET ssl = 'on';")
+            assert sql("SELECT pg_reload_conf();") == 't'
+            for _ in range(40):
+                if sql("SHOW ssl;") == 'on':
+                    break
+                time.sleep(.1)
+            else:
+                raise RuntimeError('PostgreSQL TLS failed to initialise')
+            urls = {name: url.replace('sslmode=disable', 'sslmode=verify-full') for name, url in urls.items()}
         yield urls, sql
     finally:
         subprocess.run(['docker', 'rm', '-f', container], check=True, capture_output=True, timeout=30)

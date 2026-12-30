@@ -1,0 +1,168 @@
+/// Conditional file responses for a caller-owned LazyFile. Unlike a mounted
+/// file the caller supplies the method policy and trusted file metadata.
+namespace plasma
+
+@derive(Copy)
+pub enum FileTag { Disabled, Weak, Strong }
+
+@derive(Copy)
+pub enum FileDigest { Sha256, Sha384, Sha512, Sha1 }
+
+pub fn FileDigest.parse(name: str) -> Option<FileDigest> {
+    match name.ascii_lower_str() {
+        "sha-1" => .Some(.Sha1), "sha-256" => .Some(.Sha256),
+        "sha-384" => .Some(.Sha384), "sha-512" => .Some(.Sha512),
+        _ => .None,
+    }
+}
+
+pub struct FileResponseOptions {
+    pub etag: FileTag = .Weak,
+    pub digest: FileDigest = .Sha256,
+    pub last_modified: bool = true,
+    pub accept_ranges: Option<bool> = .None,
+    pub cache_control: str = "",
+    pub max_bytes: u64 = MAX_FILE_BYTES,
+}
+
+priv fn request_file_field(req: Request, name: str) -> Option<str> {
+    let values = req.headers(name)
+    if values.is_empty() { return .None }
+    let parts: Vec<str> = []
+    for value in values { parts.push(fetch_value(value) ?? value.clone()) }
+    .Some(std.text.join(parts, ", "))
+}
+
+priv fn file_date_seconds(value: str) -> Option<i64> {
+    if cookie_date(value) is .Some(time) { return .Some(time.ns.div_floor(1_000_000_000)) }
+    if value.len() == 11 { return field_seconds("Thu, $value 00:00:00 GMT") }
+    field_seconds(value)
+}
+
+priv fn lazy_condition(req: Request, tag: Option<str>, modified: Option<f64>) -> u16 {
+    if request_file_field(req, "If-Match") is .Some(value) {
+        if tag is .Some(current) && !EntityTags.parse(value).if_match(current) { return 412 }
+    } else if modified is .Some(ms) && ms != 0.0 &&
+        request_file_field(req, "If-Unmodified-Since") is .Some(date) &&
+        file_date_seconds(date) is .Some(before) && (ms / 1000.0).floor().to_i64() > before { return 412 }
+    if request_file_field(req, "If-None-Match") is .Some(value) {
+        if tag is .Some(current) && EntityTags.parse(value).if_none_match(current) { return 304 }
+    } else if modified is .Some(ms) && ms != 0.0 &&
+        request_file_field(req, "If-Modified-Since") is .Some(date) &&
+        file_date_seconds(date) is .Some(since) && (ms / 1000.0).floor().to_i64() <= since { return 304 }
+    200
+}
+
+priv fn lazy_range(req: Request, size: u64, tag: Option<str>, modified: Option<i64>)
+    -> Result<Option<RangeMember>, u16> {
+    let .Some(raw) = request_file_field(req, "Range") else { return .Ok(.None) }
+    let split = raw.find("=") ?? { return .Err(400) }
+    if split == 0 || http.token_end(raw, 0, split) != split { return .Err(400) }
+    if !raw[0..split].eq_ignore_ascii_case("bytes") { return .Ok(.None) }
+    let ranges = RangeHeader.parse(raw)
+    if ranges.members.is_empty() { return .Err(400) }
+    if size == 0 { return .Ok(.None) }
+    let condition = IfRange { value: request_file_field(req, "If-Range") ?? "" }
+    if !condition.matches_millis(tag, modified) { return .Ok(.None) }
+    let resolved = ranges.normalise(size)
+    if resolved.len() != 1 { return .Err(416) }
+    .Ok(.Some(resolved[0]))
+}
+
+priv fn lazy_rejection(status: u16, size: u64) -> Response {
+    let result = file_error(status, size)
+    let _ = result.set_header("Content-Type", "text/plain;charset=UTF-8")
+    result
+}
+
+priv fn lazy_delivery(file: LazyFile, req: Request, options: FileResponseOptions, tag: Option<str>,
+                      move snapshot: Option<Vec<u8>>) -> Result<Response, str> needs { std.sys.Fs } {
+    let mime = MimeTypes.new()
+    let media = mime.content_type(file.content.media_type)
+    let size = file.content.size()
+    let modified: Option<f64> = if options.last_modified { .Some(file.modified_ms()) } else { .None }
+    let ranges = options.accept_ranges ?? !mime.is_compressible(media)
+    let status = lazy_condition(req, tag, modified)
+    let result = if status == 412 { lazy_rejection(status, size) }
+        else { Response { status, body: [], fields: http.HeaderBuf.new() } }
+    let _ = result.set_header("X-Content-Type-Options", "nosniff")
+    let start = 0u64
+    let end = size
+    if status == 200 && ranges && req.method == "GET" {
+        let stamp: Option<i64> = if modified is .Some(time) {
+            .Some((time / 1000.0).floor().to_i64() * 1000)
+        } else { .None }
+        match lazy_range(req, size, tag, stamp) {
+            .Err(code) => return .Ok(lazy_rejection(code, size)),
+            .Ok(.Some(span)) => {
+                start = span.start ?? 0
+                end = (span.end ?? (size - 1)) + 1
+                result.status = 206
+                let _ = result.set_header("Content-Range", "bytes $start-${end - 1}/$size")
+            },
+            .Ok(.None) => {},
+        }
+    }
+    if tag is .Some(text) && !result.set_header("ETag", text) { return .Err("Invalid entity tag") }
+    if modified is .Some(time_ms) {
+        let ms = time_ms.to_i64()
+        if ms < -9223372036854 || ms > 9223372036854 { return .Err("Invalid modification time") }
+        let time = std.time.Timestamp { ns: ms * 1_000_000 }
+        let _ = result.set_header("Last-Modified", http.format_date(time))
+    }
+    if ranges { let _ = result.set_header("Accept-Ranges", "bytes") }
+    if status != 200 { return .Ok(move result) }
+    for (key, value) in [("Content-Type", media), ("Cache-Control", options.cache_control.clone())] {
+        if !value.is_empty() {
+            let .Some(valid) = fetch_value(value) else { return .Err("Invalid file headers") }
+            if !result.set_header(key, valid) { return .Err("Invalid file headers") }
+        }
+    }
+    if req.method == "HEAD" && !req.file_body {
+        result.head_size = .Some(size)
+        return .Ok(move result)
+    }
+    if end - start > std.num.min<u64>(options.max_bytes, MAX_FILE_BYTES) { return .Err("File response too large") }
+    if (move snapshot) is .Some(data) {
+        result.body = if start == 0 && end == size { move data } else { data.view_of()[start..end].to_vec() }
+    } else {
+        let .Ok(bytes) = file.content.read_chunk(start, end - start) else { return .Err("File read failed") }
+        result.body = move bytes
+    }
+    .Ok(move result)
+}
+
+/// Strong responses hash and serve a single bounded snapshot, so a change
+/// between validation and delivery cannot invalidate the entity tag.
+pub fn LazyFile.respond_with(file: LazyFile, req: Request, options: FileResponseOptions,
+                             digest: |[u8]| -> Result<str, str> from {})
+    -> Result<Response, str> needs { std.sys.Fs } {
+    let snapshot: Option<Vec<u8>> = .None
+    let tag: Option<str> = match options.etag {
+        .Disabled => .None,
+        .Weak => .Some("W/\"${file.content.size()}-${field_decimal(file.modified_ms())}\""),
+        .Strong => {
+            let .Ok(bytes) = file.content.bytes(std.num.min<u64>(options.max_bytes, MAX_FILE_BYTES))
+                else { return .Err("Cannot read file for digest") }
+            let value = digest(bytes.view_of())?
+            for c in value.chars() {
+                if c <= 32 || c == '"' || c == 127 || c > 255 { return .Err("Invalid entity tag") }
+            }
+            snapshot = .Some(move bytes)
+            .Some("\"$value\"")
+        },
+    }
+    lazy_delivery(file, req, options, tag, move snapshot)
+}
+
+pub fn LazyFile.respond(file: LazyFile, req: Request, options: FileResponseOptions = FileResponseOptions {})
+    -> Result<Response, str> needs { std.sys.Fs } {
+    file.respond_with(req, options, |data: [u8]| -> Result<str, str> {
+        .Ok(match options.digest {
+            .Sha1 => std.enc.hex_str_in(std.crypto.sha1(data), .Lower),
+            .Sha256 => std.enc.hex_str_in(std.crypto.sha256(data), .Lower),
+            .Sha384 => std.enc.hex_str_in(std.crypto.sha384(data), .Lower),
+            .Sha512 => std.enc.hex_str_in(std.crypto.sha512(data), .Lower),
+        })
+    })
+}

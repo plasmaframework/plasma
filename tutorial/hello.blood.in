@@ -1,12 +1,5 @@
 namespace app
 
-fn router() -> plasma.Router {
-    let routes = plasma.Router.new()
-    routes.add("GET", "/", "home")
-    routes.add("GET", "/hello/:name", "greeting")
-    routes
-}
-
 layer Welcome: plasma.WorkerApp {
     fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
         let name = plasma.escape_html(req.param("name") ?? "Plasma")
@@ -14,6 +7,8 @@ layer Welcome: plasma.WorkerApp {
         plasma.html(plasma.render_document(move page))
     }
 }
+
+fn router() -> plasma.Router { app.route_map.build() }
 
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, Welcome } {

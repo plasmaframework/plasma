@@ -1,0 +1,82 @@
+{
+  "name": "plasma-ui",
+  "version": "0.1.0-alpha.5",
+  "private": true,
+  "type": "module",
+  "sideEffects": false,
+  "exports": {
+    "./accordion": {
+      "types": "./ui-accordion.d.ts",
+      "default": "./ui-accordion.js"
+    },
+    "./anchor": {
+      "types": "./ui-anchor.d.ts",
+      "default": "./choice-controllers.js"
+    },
+    "./animation": {
+      "types": "./ui-animation.d.ts",
+      "default": "./ui-animation.js"
+    },
+    "./autocomplete": {
+      "types": "./ui-autocomplete.d.ts",
+      "default": "./ui-autocomplete.js"
+    },
+    "./button": {
+      "types": "./ui-button.d.ts",
+      "default": "./ui-button.js"
+    },
+    "./combobox": {
+      "types": "./ui-combobox.d.ts",
+      "default": "./ui-combobox.js"
+    },
+    "./dialog": {
+      "types": "./ui-dialog.d.ts",
+      "default": "./ui-dialog.js"
+    },
+    "./form": {
+      "types": "./ui-form.d.ts",
+      "default": "./ui-form.js"
+    },
+    "./listbox": {
+      "types": "./ui-listbox.d.ts",
+      "default": "./ui-listbox.js"
+    },
+    "./menu": {
+      "types": "./ui-menu.d.ts",
+      "default": "./ui-menu.js"
+    },
+    "./popover": {
+      "types": "./ui-popover.d.ts",
+      "default": "./ui-popover.js"
+    },
+    "./select": {
+      "types": "./ui-select.d.ts",
+      "default": "./ui-select.js"
+    },
+    "./tabs": {
+      "types": "./ui-tabs.d.ts",
+      "default": "./ui-tabs.js"
+    },
+    "./toast": {
+      "types": "./ui-toast.d.ts",
+      "default": "./ui-toast.js"
+    },
+    "./toggle": {
+      "types": "./ui-toggle.d.ts",
+      "default": "./ui-toggle.js"
+    },
+    "./tooltip": {
+      "types": "./ui-tooltip.d.ts",
+      "default": "./ui-tooltip.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "imports": {
+    "#ui-component": {
+      "types": [
+        "plasma/component",
+        "./component.d.ts"
+      ]
+    }
+  }
+}

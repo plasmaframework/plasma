@@ -1,0 +1,160 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    kind: str, name: str, one: str, two: str, start: Option<u64>, end: Option<u64>, length: Option<u64>, size: u64,
+}
+
+@derive(std.Json)
+struct Output { lines: Vec<str> = [], ok: Vec<bool> = [], optional: Vec<Option<str>> = [] }
+
+fn Output.save(mut result: Output, ok: bool, fields: plasma.RawHeaders) {
+    result.ok.push(ok)
+    result.lines.push(fields.stringify())
+}
+
+fn append(mut result: Output, number: Option<u64>) {
+    if number is .Some(n) { result.optional.push(.Some("$n")) }
+    else { result.optional.push(.None) }
+}
+
+fn bounds(row: Input) -> Output {
+    let result = Output {}
+    let range = plasma.RangeHeader { unit: row.name.clone(), members: [
+        plasma.RangeMember { start: row.start, end: row.end },
+        plasma.RangeMember { start: .Some(1), end: .Some(1) },
+    ] }
+    let content = plasma.ContentRange.checked(plasma.ContentRange {
+        unit: row.name.clone(), start: row.start, end: row.end, length: row.length, unknown: row.one == "*",
+    })
+    result.lines.push(range.stringify())
+    result.lines.push(content.stringify())
+    result.lines.push(content.unit.clone())
+    append(mut result, content.start)
+    append(mut result, content.end)
+    if content.unknown { result.optional.push(.Some("*")) }
+    else { append(mut result, content.length) }
+    result.ok.push(range.can_satisfy(row.size))
+    for part in range.normalise(row.size) {
+        if part.start is .Some(a) && part.end is .Some(b) { result.lines.push("$a-$b") }
+    }
+    content.start = .Some(0)
+    content.end = .Some(1)
+    result.lines.push(content.stringify())
+    result
+}
+
+fn edit(row: Input) -> Output {
+    let result = Output {}
+    let h = plasma.RawHeaders.new()
+    let ok = h.merge(plasma.RawHeaders.parse(row.one))
+    result.save(ok, h)
+    ok = h.edit_preferences(.Media) { mut f => f.set("text/plain", 0.75) }
+    ok = (h.edit_preferences(.Encoding) { mut f => f.set("br") }) && ok
+    ok = (h.edit_preferences(.Language) { mut f => f.set("EN-AU") }) && ok
+    result.save(ok, h)
+    ok = h.edit_cache_control { mut f => f.no_store = true; f.max_age = .Some(7.0) }
+    result.save(ok, h)
+    ok = h.edit_disposition { mut f => f.kind = .Some("attachment"); f.filename = .Some(row.two.clone()) }
+    result.save(ok, h)
+    ok = h.edit_content_type { mut f => f.media_type = .Some("text/plain"); f.charset = .Some("utf-8") }
+    result.save(ok, h)
+    ok = h.edit_content_range { mut f =>
+        f.unit = "bytes"
+        f.start = .Some(0)
+        f.end = .Some(3)
+        f.length = .Some(4)
+    }
+    result.save(ok, h)
+    ok = h.edit_tags(false) { mut f => f.tags.push("\"a\"") }
+    ok = (h.edit_tags(true) { mut f => f.tags.push("W/\"b\"") }) && ok
+    ok = (h.edit_if_range { mut f => f.value = "\"c\"" }) && ok
+    result.save(ok, h)
+    ok = h.edit_cookie { mut f => f.set("app", row.two) }
+    ok = (h.edit_vary { mut f => f.add("Origin") }) && ok
+    result.save(ok, h)
+    ok = h.edit_range { mut f =>
+        f.unit = "bytes"
+        f.members.push(plasma.RangeMember { start: .Some(2), end: .Some(7) })
+        f.members[0].end = .Some(4)
+    }
+    result.save(ok, h)
+    ok = h.edit_response_cookies { mut values =>
+        values.push(plasma.SetCookie { name: .Some("user"), value: .Some(row.two.clone()) })
+        values.push(plasma.SetCookie.parse("id=two; Path=/"))
+        values[0].secure = true
+    }
+    result.save(ok, h)
+    ok = h.edit_response_cookies { mut values =>
+        let removed = try values.remove(0)
+        values.reverse()
+        if removed is .Ok(old) { old.value = .Some("stale") }
+    }
+    result.save(ok, h)
+    let stale = plasma.ContentType.parse(h.get("Content-Type") ?? "")
+    ok = h.set("Content-Type", "text/next")
+    stale.charset = .Some("stale")
+    result.save(ok, h)
+    ok = h.edit_content_type { mut f => f.media_type = .None }
+    ok = (h.edit_preferences(.Media) { mut f => f.clear() }) && ok
+    ok = (h.edit_vary { mut f => f.clear() }) && ok
+    result.save(ok, h)
+    for line in h.set_cookies() { result.lines.push(line.clone()) }
+    result
+}
+
+fn observe(row: Input) -> Output {
+    if row.kind == "bounds" { return bounds(row) }
+    if row.kind == "edit" { return edit(row) }
+    let result = Output {}
+    let h = plasma.RawHeaders.new()
+    if row.kind == "types" {
+        let ok = h.set_tag(row.one) && h.set_list("Allow", ["GET", "POST"]) &&
+                 h.set_number("Content-Length", row.size.to_f64()) &&
+                 h.set_date("Date", std.time.Timestamp { ns: 0 }) && h.set("Age", row.two)
+        result.save(ok, h)
+        result.optional.push(h.get("ETag"))
+        result.optional.push(h.get("Allow"))
+        result.optional.push(h.get("Content-Length"))
+        if h.date("Date") is .Some(date) { result.optional.push(.Some(plasma.IfRange.date(date).value)) }
+        if h.number("Age") is .Some(age) { result.optional.push(.Some("$age")) }
+        else { result.optional.push(.None) }
+        ok = h.apply("allow", .Some("PUT")) && h.set_number("Content-Length", 4.0) &&
+             h.apply("date", .None) && h.set("X-Case", row.name) && h.apply("Age", .None)
+        result.save(ok, h)
+        ok = h.apply("Allow", .None) && h.apply("Content-Length", .None) && h.apply("X-Case", .None)
+        result.save(ok, h)
+        return result
+    }
+    let ok = h.set(row.name, row.one)
+    result.save(ok, h)
+    ok = h.apply(row.name.ascii_upper_str(), .Some(row.two.clone()))
+    result.save(ok, h)
+    ok = h.append(row.name, row.one)
+    result.save(ok, h)
+    let other = plasma.RawHeaders.parse("${row.name}: ${row.one}\r\n${row.name}: ${row.two}")
+    ok = h.merge(other)
+    result.save(ok, h)
+    ok = h.set(row.name, row.two)
+    result.save(ok, h)
+    if result.ok[0] {
+        result.ok.push(h.has(row.name))
+        result.optional.push(h.get(row.name))
+        for line in h.set_cookies() { result.lines.push(line.clone()) }
+        h.delete(row.name)
+        result.lines.push(h.stringify())
+    }
+    result
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let results: Vec<Output> = []
+        for row in rows { results.push(observe(row)) }
+        std.sys.Stdio.write_out(std.json.encode(results)) catch { _ => return 4 }
+        0
+    }
+}

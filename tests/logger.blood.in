@@ -1,0 +1,84 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    origin: str, path: str, method: str, format: Option<str>, colours: bool, status: u16, reason: str,
+    length: Option<str>, media: Option<str>, agent: Option<str>, referer: Option<str>, zone: str,
+    start: i64, duration: i64, offset: i64, handler: bool, fail: str, middleware: bool,
+}
+
+@derive(std.Json)
+struct Output { messages: Vec<str>, failure: str = "" }
+
+layer Messages(fail_write: bool): plasma.LogOutput needs { std.sys.Stdio } {
+    fn write(message: str) -> Result<(), str> {
+        if fail_write { return .Err("write") }
+        std.sys.Stdio.write_out("$message\n") catch { _ => return .Err("capture") }
+        .Ok(())
+    }
+}
+
+fn run(row: Input) -> Output needs { plasma.LogOutput, std.sys.Clock.TestControl, std.sys.Clock, std.sys.Stdio.CaptureControl } {
+    let req = plasma.Request.new(row.method, row.path)
+    if row.agent is .Some(agent) { req.set_header("User-Agent", agent) }
+    if row.referer is .Some(referer) { req.set_header("Referer", referer) }
+    let options = plasma.LoggerOptions { colours: .Some(row.colours) }
+    if row.format is .Some(pattern) { options.format = pattern.clone() }
+    let .Ok(logger) = plasma.AccessLogger.new(row.origin, options) else { return Output { messages: ["bad origin"] } }
+    if !row.middleware {
+        let details = plasma.LogResponse {
+            status: row.status, status_text: row.reason.clone(), content_type: row.media.clone(),
+            content_length: row.length.clone(),
+        }
+        let start = std.time.Timestamp { ns: row.start * 1_000_000 }
+        return Output { messages: [logger.message(req, details, start, row.duration, row.offset)] }
+    }
+    let result = logger.handle(req) { current =>
+        if row.handler { assert plasma.LogOutput.write("handler").is_ok() }
+        std.sys.Clock.Test.advance(std.time.millis(row.duration))
+        if row.fail == "route" { .Err("route") } else { .Ok(plasma.text(current.path, row.status)) }
+    }
+    let failure = match result {
+        .Err(reason) => move reason,
+        .Ok(res) => {
+            assert res.status == row.status && res.body_text() == row.path
+            ""
+        },
+    }
+    let messages: Vec<str> = []
+    let lines = std.sys.Stdio.Capture.stdout_text() ?? "bad capture"
+    for item in lines.split_views("\n") {
+        if !item.is_empty() { messages.push(item.to_owned()) }
+    }
+    Output { messages: move messages, failure: move failure }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.is_empty() {
+            provide { std.sys.Stdio.Capture, plasma.LogOutput.Console } {
+                assert report_ready().is_ok()
+                let response = route(plasma.Request.new("GET", "/"))
+                assert response is .Ok(res) && res.status == 200
+            }
+            let .Ok(logger) = plasma.AccessLogger.system("https://example.test", plasma.LoggerOptions {
+                format: "%method %pathname %status",
+            }) else { return 2 }
+            provide { plasma.LogOutput.Console } {
+                let result = logger.handle(plasma.Request.new("GET", "/test")) { _ => .Ok(plasma.text("live")) }
+                if result.is_err() { return 3 }
+            }
+            return 0
+        }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 4 }
+        let results: Vec<Output> = []
+        for row in rows {
+            provide { std.sys.Clock.Test, std.sys.Stdio.Capture, Messages(row.fail == "write") } {
+                results.push(run(row))
+            }
+        }
+        std.sys.Stdio.write_out(std.json.encode(results)) catch { _ => return 5 }
+        0
+    }
+}

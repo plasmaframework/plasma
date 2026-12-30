@@ -1,0 +1,279 @@
+/// A half-open byte range. Negative indices count from the end of the source.
+namespace plasma
+
+@derive(Copy)
+pub struct BlobRange { pub start: i64 = 0, pub end: Option<i64> = .None }
+
+priv fn blob_index(size: u64, index: i64) -> u64 {
+    if index >= 0 { return std.num.min<u64>(size, index.to_u64()) }
+    // Negate only after shifting the minimum signed integer into range.
+    let reverse = (-(index + 1)).to_u64() + 1
+    if reverse >= size { 0 } else { size - reverse }
+}
+
+pub fn BlobRange.indexes(range: BlobRange, size: u64) -> (u64, u64) {
+    let start = blob_index(size, range.start)
+    let end = match range.end {
+        .Some(n) => blob_index(size, n),
+        .None => size,
+    }
+    (start, std.num.max<u64>(start, end))
+}
+
+pub fn BlobRange.byte_length(range: BlobRange, size: u64) -> u64 {
+    let (lo, hi) = range.indexes(size)
+    hi - lo
+}
+
+priv enum ExtentSource { Buffer(Vec<u8>), Path(str, u64) }
+
+priv struct BlobExtent {
+    start: u64,
+    length: u64,
+    source: ExtentSource,
+}
+
+pub struct LazyBlob {
+    pub media_type: str = "",
+    priv length: u64 = 0,
+    priv parts: Vec<BlobExtent> = [],
+}
+
+pub struct LazyFile {
+    pub name: str,
+    pub last_modified: i64,
+    pub content: LazyBlob,
+    pub fractional_ms: f64 = 0.0,
+}
+
+pub fn LazyFile.modified_ms(file: LazyFile) -> f64 { file.last_modified.to_f64() + file.fractional_ms }
+
+pub fn LazyFile.set_modified_ms(mut file: LazyFile, value: f64) -> Result<(), SaveError> {
+    if !(value >= -8640000000000000.0 && value <= 8640000000000000.0) { return .Err(.Storage) }
+    file.last_modified = value.to_i64()
+    file.fractional_ms = value - file.last_modified.to_f64()
+    .Ok(())
+}
+
+pub fn LazyBlob.new(media_type: str = "") -> LazyBlob {
+    LazyBlob { media_type: media_type.clone() }
+}
+
+pub fn LazyBlob.from_bytes(move data: Vec<u8>, media_type: str = "") -> LazyBlob {
+    let length = data.len()
+    let blob = LazyBlob.new(media_type)
+    if length > 0 {
+        blob.parts.push(BlobExtent { start: 0, length, source: .Buffer(move data) })
+        blob.length = length
+    }
+    blob
+}
+
+pub fn LazyBlob.from_text(value: str, media_type: str = "") -> LazyBlob {
+    LazyBlob.from_bytes(std.bytes.of_str(value), media_type)
+}
+
+pub fn LazyBlob.size(blob: LazyBlob) -> u64 { blob.length }
+
+/// Flatten the part list without reading files or recopying byte payloads.
+pub fn LazyBlob.append(mut blob: LazyBlob, move other: LazyBlob) -> Result<(), SaveError> {
+    if other.length > std.u64.MAX - blob.length { return .Err(.Storage) }
+    for i in 0..other.parts.len() { other.parts[i].start += blob.length }
+    blob.length += other.length
+    blob.parts.append_move(move other.parts)
+    .Ok(())
+}
+
+priv fn first_extent(blob: LazyBlob, at: u64) -> u64 {
+    let lo: u64 = 0
+    let hi = blob.parts.len()
+    while lo < hi {
+        let i = lo + (hi - lo) / 2
+        if blob.parts[i].start + blob.parts[i].length <= at { lo = i + 1 }
+        else { hi = i }
+    }
+    lo
+}
+
+/// Slices own the selected memory and keep disk extents lazy. A file slice
+/// has no filename or modification time, even for a full-length selection.
+pub fn LazyBlob.slice(blob: LazyBlob, range: BlobRange, media_type: str = "") -> LazyBlob {
+    let (start, end) = range.indexes(blob.length)
+    let out = LazyBlob.new(media_type)
+    if start == end { return out }
+    for i in first_extent(blob, start)..blob.parts.len() {
+        let part = blob.parts.get_view(i) ?? { break }
+        if part.start >= end { break }
+        let from = std.num.max<u64>(part.start, start) - part.start
+        let to = std.num.min<u64>(part.length, end - part.start)
+        let source = match part.source {
+            .Buffer(data) => ExtentSource.Buffer(data.view_of()[from..to].to_vec()),
+            .Path(path, offset) => ExtentSource.Path(path.clone(), offset + from),
+        }
+        out.parts.push(BlobExtent { start: out.length, length: to - from, source })
+        out.length += to - from
+    }
+    out
+}
+
+pub fn LazyFile.slice(file: LazyFile, range: BlobRange, media_type: str = "") -> LazyBlob {
+    file.content.slice(range, media_type)
+}
+
+/// Record metadata only. Each read opens an application-controlled regular
+/// file with no symlink following on the leaf and closes it before returning.
+pub fn open_lazy_file(path: str, name: Option<str> = .None, media_type: Option<str> = .None,
+                     modified_ms: Option<i64> = .None) -> Result<LazyFile, SaveError> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.stat(path) catch { _ => return .Err(.Storage) }
+    if stat.kind != .File { return .Err(.Storage) }
+    let content = LazyBlob.new(media_type ?? (MimeTypes.new().detect(path) ?? ""))
+    content.length = stat.len
+    if stat.len > 0 {
+        content.parts.push(BlobExtent { start: 0, length: stat.len, source: .Path(path.clone(), 0) })
+    }
+    let ms = stat.modified.ns / 1_000_000
+    let fraction = if modified_ms.is_some() { 0.0 } else { (stat.modified.ns % 1_000_000).to_f64() / 1000000.0 }
+    .Ok(LazyFile { name: (name ?? path).clone(), last_modified: modified_ms ?? ms, content, fractional_ms: fraction })
+}
+
+priv fn read_disk_extent(path: str, at: u64, length: u64) -> Result<Vec<u8>, SaveError> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => return .Err(.Storage) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) catch { _ => return .Err(.Storage) }
+    if info.kind != .File || info.len < at + length { return .Err(.Storage) }
+    let data = std.sys.Fs.read_exact_at(fd, at, length) catch { _ => return .Err(.Storage) }
+    .Ok(move data)
+}
+
+pub fn LazyBlob.read_chunk(blob: LazyBlob, offset: u64, limit: u64 = 65536)
+    -> Result<Vec<u8>, SaveError> needs { std.sys.Fs } {
+    if offset >= blob.length || limit == 0 { return .Ok([]) }
+    let length = std.num.min<u64>(limit, blob.length - offset)
+    let end = offset + length
+    let out: Vec<u8> = []
+    for i in first_extent(blob, offset)..blob.parts.len() {
+        let part = blob.parts.get_view(i) ?? { return .Err(.Storage) }
+        if part.start >= end { break }
+        let from = std.num.max<u64>(offset, part.start) - part.start
+        let to = std.num.min<u64>(end - part.start, part.length)
+        match part.source {
+            .Buffer(data) => out.push_bytes(data.view_of()[from..to]),
+            .Path(path, start) => {
+                let data = read_disk_extent(path, start + from, to - from)?
+                out.append_move(move data)
+            },
+        }
+    }
+    if out.len() != length { return .Err(.Storage) }
+    .Ok(move out)
+}
+
+pub fn LazyBlob.bytes(blob: LazyBlob, limit: u64) -> Result<Vec<u8>, SaveError> needs { std.sys.Fs } {
+    if blob.length > limit { return .Err(.Storage) }
+    blob.read_chunk(0, limit)
+}
+
+pub fn LazyBlob.text(blob: LazyBlob, limit: u64) -> Result<str, SaveError> needs { std.sys.Fs } {
+    let raw = blob.bytes(limit)?
+    let data = raw.view_of()
+    let start: u64 = if data.len >= 3 && data[0] == 239 && data[1] == 187 && data[2] == 191 { 3 } else { 0 }
+    .Ok(std.text.from_utf8_lossy(data[start..]))
+}
+
+priv enum BlobDestination { Replace(std.sys.AtomicFile), Open(std.os.Fd) }
+
+priv fn BlobDestination.write(dest: BlobDestination, bytes: [u8]) -> Result<(), SaveError> needs { std.sys.Fs } {
+    match dest {
+        .Replace(file) => file.write_all(bytes) catch { _ => return .Err(.Storage) },
+        .Open(fd) => std.sys.Fs.write_all(fd, bytes) catch { _ => return .Err(.Storage) },
+    }
+    .Ok(())
+}
+
+// A replacement between chunks cannot splice two versions of a path into
+// a single extent. Other extents stay unopened until the previous one ends.
+priv fn copy_disk_extent(dest: BlobDestination, path: str, start: u64, length: u64, cancelled: || -> bool)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch { _ => return .Err(.Storage) }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) catch { _ => return .Err(.Storage) }
+    if info.kind != .File || info.len < start + length { return .Err(.Storage) }
+    let at: u64 = 0
+    while at < length {
+        if cancelled() { return .Err(.Cancelled) }
+        let count = std.num.min<u64>(length - at, 65536)
+        let chunk = std.sys.Fs.read_exact_at(fd, start + at, count) catch { _ => return .Err(.Storage) }
+        dest.write(chunk.view_of())?
+        at += count
+    }
+    .Ok(())
+}
+
+priv fn copy_blob(blob: LazyBlob, dest: BlobDestination, cancelled: || -> bool)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    for part in blob.parts.view_of() {
+        if cancelled() { return .Err(.Cancelled) }
+        match part.source {
+            .Path(path, offset) => copy_disk_extent(dest, path, offset, part.length, cancelled)?,
+            .Buffer(bytes) => {
+                let at: u64 = 0
+                while at < part.length {
+                    if cancelled() { return .Err(.Cancelled) }
+                    let end = at + std.num.min<u64>(part.length - at, 65536)
+                    dest.write(bytes.view_of()[at..end])?
+                    at = end
+                }
+            },
+        }
+    }
+    if cancelled() { return .Err(.Cancelled) }
+    .Ok(())
+}
+
+priv fn write_blob(blob: LazyBlob, move dest: BlobDestination, cancelled: || -> bool)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    let result = copy_blob(blob, dest, cancelled)
+    match move dest {
+        .Open(file) => std.sys.Fs.close(move file) catch { _ => return .Err(.Storage) },
+        .Replace(out) => {
+            if result is .Err(reason) { out.abort(); return .Err(reason) }
+            out.commit() catch { _ => return .Err(.Storage) }
+        },
+    }
+    result
+}
+
+/// A supplied descriptor belongs to this operation. It is closed even if
+/// a source is unreadable or the copy is cancelled after a partial write.
+pub fn LazyBlob.write_to(blob: LazyBlob, move fd: std.os.Fd, cancelled: || -> bool)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    write_blob(blob, .Open(move fd), cancelled)
+}
+
+/// Use the same atomic replacement policy as Upload.save. Caller supplies
+/// the destination independently of all file metadata.
+pub fn LazyBlob.save(blob: LazyBlob, path: str, cancelled: || -> bool)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    if cancelled() { return .Err(.Cancelled) }
+    let file = std.sys.AtomicFile.create(path, 0o600) catch { _ => return .Err(.Storage) }
+    write_blob(blob, .Replace(move file), cancelled)
+}
+
+/// In-place writes retain the destination inode. A later failure or
+/// cancellation may leave a partial file. Use save() for atomic publication.
+pub fn LazyBlob.write_path(blob: LazyBlob, path: str, cancelled: || -> bool)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    if cancelled() { return .Err(.Cancelled) }
+    let .Ok(mode) = stored_mode(path) else { return .Err(.Storage) }
+    let how: std.sys.OpenHow = if mode.is_some() { .WriteOnlyNoFollow } else { .CreateNew }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600) catch { _ => return .Err(.Storage) }
+    let regular = match try std.sys.Fs.stat_fd(fd) {
+        .Ok(info) => info.kind == .File && info.nlink <= 1,
+        _ => false,
+    }
+    if !regular || (try std.sys.Fs.truncate(fd, 0)) is .Err(_) {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err(.Storage)
+    }
+    blob.write_to(move fd, cancelled)
+}

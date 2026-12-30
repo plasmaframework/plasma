@@ -1,0 +1,85 @@
+namespace plasma.sqlite
+
+test "migration reset replaces memory state and calls the seed after the journal commits" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE old(id INT)", []))?
+        let list = [first_migration()]
+        let forbidden: Result<(), str> = db.transaction() { mut tx => tx.reset(list) }
+        assert forbidden.is_err() && db.has_table("old") is .Ok(true)
+        let seeded = db.reset_with(list, "history") { mut tx =>
+            let _ = tx.execute("INSERT INTO notes VALUES (1, 'seeded')", [])?
+            .Ok(())
+        }
+        assert seeded.is_ok() && db.has_table("old") is .Ok(false)
+        assert db.has_table("history") is .Ok(true)
+        assert db.migration_status(list, "history") is .Ok(records) && records[0].state == .Applied
+        let failed = db.reset_with(list, "data_table_migrations") { mut _tx => .Err("seed failed") }
+        assert failed is .Err("seed failed") && db.has_table("notes") is .Ok(true)
+        assert db.wipe().is_ok() && db.table_names() is .Ok(names) && names.is_empty()
+    }
+}
+
+test "migration reset refuses a transaction and a non-file companion" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open_with("work.db", Options { foreign_keys: true }))?
+        defer Database.close(move db)
+        let old = first_migration()
+        let _ = expect(db.migrate([old.clone()]))?
+        let refused: Result<(), str> = db.transaction() { mut tx => tx.wipe() }
+        assert refused.is_err()
+        std.sys.Fs.make_dir_all("work.db-shm")?
+        assert db.wipe() is .Err("Expected a private SQLite database file")
+        assert std.sys.Fs.lstat("work.db-shm")?.kind == .Dir
+        std.sys.Fs.remove_tree("work.db-shm")?
+        assert db.has_table("notes") is .Ok(true)
+        expect(db.wipe())?
+        assert db.has_table("notes") is .Ok(false)
+        let settings = expect(db.one("PRAGMA foreign_keys", []))?.get()?
+        assert settings.values[0] is .Int(1)
+        expect(db.reset([old.clone()]))?
+        assert db.has_table("notes") is .Ok(true)
+        assert retry_removal(.NotPermitted, 9) && !retry_removal(.NotPermitted, 10)
+        assert retry_removal(.Other { code: 24 }, 0) && !retry_removal(.Denied, 0)
+    }
+}
+
+test "migration reset refuses read-only and newly occupied paths" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        {
+            let db = expect(Database.open("existing.db"))?
+            defer Database.close(move db)
+            let _ = expect(db.execute("CREATE TABLE data(id INT)", []))?
+            assert db.reset([first_migration(), first_migration()]).is_err()
+            assert db.has_table("data") is .Ok(true)
+        }
+        let read = expect(Database.open_read_only("existing.db"))?
+        defer Database.close(move read)
+        assert read.wipe().is_err() && read.has_table("data") is .Ok(true)
+        let db = expect(Database.open("fresh.db"))?
+        defer Database.close(move db)
+        std.sys.Fs.write("fresh.db", std.bytes.of_str("unrelated"))?
+        assert db.wipe().is_err() && std.sys.Fs.stat("fresh.db")?.len == 9
+    }
+}
+
+test "migration descriptor overrides the up directive for both directions" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let item = first_migration()
+        item.up = "-- data-table/transaction: none\n${item.up}"
+        item.down = .Some("-- data-table/transaction: none\nDROP TABLE notes; SELECT * FROM missing")
+        item.transaction = .Some(.Required)
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        assert db.migrate([item.clone()]).is_ok()
+        let down = MigrationOptions { direction: .Down, allow_unwrapped: true }
+        assert db.migrate([item.clone()], down).is_err()
+        assert db.has_table("notes") is .Ok(true)
+        item.transaction = .Some(.None)
+        assert db.migrate([item.clone()], MigrationOptions { direction: .Down }).is_err()
+        assert db.has_table("notes") is .Ok(true)
+        assert db.migrate([item.clone()], down).is_err()
+        assert db.has_table("notes") is .Ok(false)
+    }
+}

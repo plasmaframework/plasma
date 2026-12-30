@@ -1,0 +1,159 @@
+/// General values and next-request flash state. Authentication, signed
+/// identifiers and CSRF checks use the separate SessionPolicy interface.
+namespace plasma
+
+pub fn create_session_id() -> Result<str, str> needs { std.sys.Random } {
+    let raw = std.sys.Random.bytes(16) catch { _ => return .Err("Session entropy unavailable") }
+    defer std.crypto.Wipe.wipe_in_place(mut raw)
+    if raw.len() != 16 { return .Err("Session entropy unavailable") }
+    raw[6] = (raw[6] & 15) | 64
+    raw[8] = (raw[8] & 63) | 128
+    let id = std.enc.hex_str_in(raw.view_of(), .Lower)
+    .Ok("${id[0..8]}-${id[8..12]}-${id[12..16]}-${id[16..20]}-${id[20..]}")
+}
+
+priv struct ValueFields {
+    entries: Map<str, std.json.Value> = Map.new(),
+    order: Vec<str> = [],
+}
+
+priv fn ValueFields.put(mut fields: ValueFields, name: str, value: std.json.Value) {
+    if !fields.entries.contains(name) { fields.order.push(name.clone()) }
+    let _ = fields.entries.put(name.clone(), value.clone())
+}
+
+priv fn ValueFields.remove(mut fields: ValueFields, name: str) {
+    if fields.entries.remove(name) is .None { return }
+    for i in 0..fields.order.len() {
+        if fields.order[i] == name { let _ = fields.order.try_remove(i); return }
+    }
+}
+
+priv fn ValueFields.object(fields: ValueFields) -> std.json.Value {
+    let out = std.json.object()
+    for name in fields.order {
+        if fields.entries.get_view(name) is .Some(value) { out.push(name, value) }
+    }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+priv fn ValueFields.read(data: std.json.Value) -> Option<ValueFields> {
+    let .Object { keys, values } = data else { return .None }
+    let result = ValueFields {}
+    for i in 0..keys.len() { result.put(keys.get(i), values.get(i)) }
+    .Some(move result)
+}
+
+pub struct ValueSession {
+    priv binding: str = "",
+    priv original: str,
+    priv current: str,
+    priv deleted: Option<str> = .None,
+    priv values: ValueFields = ValueFields {},
+    priv incoming: ValueFields = ValueFields {},
+    priv outgoing: ValueFields = ValueFields {},
+    priv changed: bool = false,
+    priv dead: bool = false,
+}
+
+/// Supply an existing trusted identifier. For a new session use create().
+pub fn ValueSession.new(id: str) -> ValueSession {
+    ValueSession { original: id.clone(), current: id.clone() }
+}
+
+pub fn ValueSession.create() -> Result<ValueSession, str> needs { std.sys.Random } {
+    match create_session_id() {
+        .Ok(id) => .Ok(ValueSession.new(id)),
+        .Err(error) => .Err(move error),
+    }
+}
+
+/// Restore a pair of JSON objects from a trusted store.
+pub fn ValueSession.restore(id: str, data: std.json.Value) -> Result<ValueSession, str> {
+    let .List { items } = data else { return .Err("Invalid session data") }
+    if items.len() != 2 { return .Err("Invalid session data") }
+    let .Some(values) = ValueFields.read(items.get(0)) else { return .Err("Invalid session values") }
+    let .Some(incoming) = ValueFields.read(items.get(1)) else { return .Err("Invalid session flash") }
+    let session = ValueSession.new(id)
+    session.values = move values
+    session.changed = !incoming.entries.is_empty()
+    session.incoming = move incoming
+    .Ok(move session)
+}
+
+pub fn ValueSession.data(session: ValueSession) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    std.buf.push(mut items, session.values.object())
+    std.buf.push(mut items, session.outgoing.object())
+    .List { items }
+}
+
+pub fn ValueSession.id(session: ValueSession) -> str { session.current.clone() }
+pub fn ValueSession.delete_id(session: ValueSession) -> Option<str> { session.deleted.clone() }
+pub fn ValueSession.destroyed(session: ValueSession) -> bool { session.dead }
+pub fn ValueSession.dirty(session: ValueSession) -> bool { session.changed }
+pub fn ValueSession.size(session: ValueSession) -> u64 {
+    session.values.entries.len() + session.incoming.entries.len()
+}
+
+pub fn ValueSession.has(session: ValueSession, name: str) -> bool {
+    session.values.entries.contains(name) || session.incoming.entries.contains(name)
+}
+
+pub fn ValueSession.get(session: ValueSession, name: str) -> Option<std.json.Value> {
+    if session.values.entries.lookup(name) is .Some(value) {
+        if !value.is_null() { return .Some(move value) }
+    }
+    session.incoming.entries.lookup(name)
+}
+
+pub fn ValueSession.set<T: std.Json>(mut session: ValueSession, name: str, value: T) -> Result<(), str> {
+    if session.dead { return .Err("Session has been destroyed") }
+    let data = std.json.Value.parse(std.json.encode(value)) catch { _ => return .Err("Invalid session value") }
+    if data.is_null() { session.values.remove(name) } else { session.values.put(name, data) }
+    session.changed = true
+    .Ok(())
+}
+
+pub fn ValueSession.unset(mut session: ValueSession, name: str) -> Result<(), str> {
+    if session.dead { return .Err("Session has been destroyed") }
+    session.values.remove(name)
+    session.changed = true
+    .Ok(())
+}
+
+/// A new flash value is saved for the next request. An arriving one is
+/// visible for this entire request, even when the same key is flashed again.
+pub fn ValueSession.flash<T: std.Json>(mut session: ValueSession, name: str, value: T) -> Result<(), str> {
+    if session.dead { return .Err("Session has been destroyed") }
+    let data = std.json.Value.parse(std.json.encode(value)) catch { _ => return .Err("Invalid session value") }
+    session.outgoing.put(name, data)
+    session.changed = true
+    .Ok(())
+}
+
+pub fn ValueSession.regenerate_id(mut session: ValueSession, delete_old: bool = false)
+    -> Result<(), str> needs { std.sys.Random } {
+    rotate_values(mut session, delete_old, false)
+}
+
+priv fn rotate_values(mut session: ValueSession, delete_old: bool, require_fresh: bool)
+    -> Result<(), str> needs { std.sys.Random } {
+    if session.dead { return .Err("Session has been destroyed") }
+    let .Ok(id) = create_session_id() else { return .Err("Session entropy unavailable") }
+    if require_fresh && (id == session.current || id == session.original) {
+        return .Err("Authentication requires a fresh session identifier")
+    }
+    if delete_old { session.deleted = .Some(session.original.clone()) }
+    session.current = move id
+    session.changed = true
+    .Ok(())
+}
+
+pub fn ValueSession.destroy(mut session: ValueSession) {
+    session.dead = true
+    if session.current != session.original { session.deleted = .Some(session.original.clone()) }
+    session.values = ValueFields {}
+    session.incoming = ValueFields {}
+    session.outgoing = ValueFields {}
+}

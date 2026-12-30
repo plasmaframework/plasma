@@ -11,6 +11,9 @@ pub struct FileOptions {
     /// Unknown types and generic binary downloads default to byte ranges.
     /// A ranged representation never receives a content coding.
     pub ranges: Option<bool> = .None,
+    /// Only for assets guaranteed to have a distinct Last-Modified second
+    /// for every version, including replacements across restarts.
+    pub strong_last_modified: bool = false,
     pub gzip: bool = true,
     /// An application can reduce the framework's 16 MiB ceiling.
     pub max_bytes: u64 = MAX_FILE_BYTES,
@@ -99,7 +102,7 @@ priv fn plan_file(req: Request, meta: FileMeta, media: str, options: FileOptions
     let start = 0u64
     let end = meta.size
     if ranges {
-        match select_range(req, meta.size, meta.modified, meta.tag) {
+        match select_range(req, meta.size, meta.modified, meta.tag, options.strong_last_modified) {
             .Err(status) => return .Done(file_error(status, meta.size)),
             .Ok(.Some(part)) => {
                 reply.status = 206

@@ -10,10 +10,10 @@ index e15609d..9d4dd98 100644
      ]
  }
 diff --git baseline/app/main.blood edited/app/main.blood
-index c3ffac7..074bb7e 100644
+index c2297f7..6196231 100644
 --- baseline/app/main.blood
 +++ edited/app/main.blood
-@@ -43,6 +43,7 @@ fn router(protected: bool = false, files: PublicFiles = .Live) -> plasma.Router
+@@ -53,6 +53,7 @@ fn router(protected: bool = false, files: PublicFiles = .Live) -> plasma.Router
              continue
          }
          let mime = if name.ends_with(".js") { "text/javascript; charset=utf-8" }
@@ -21,7 +21,7 @@ index c3ffac7..074bb7e 100644
          else if name.ends_with(".css") { "text/css; charset=utf-8" }
          else if name.ends_with(".svg") { "image/svg+xml" }
          else if name.ends_with(".woff2") { "font/woff2" }
-@@ -84,7 +85,7 @@ priv fn policy(mut req: plasma.Request, mut res: plasma.Response) {
+@@ -94,7 +95,7 @@ priv fn policy(mut req: plasma.Request, mut res: plasma.Response) {
      if res.header("Content-Security-Policy").is_some() { return }
      if req.path == "/" || req.path.starts_with("/p/") {
          let _ = res.set_header("Content-Security-Policy",
@@ -31,7 +31,7 @@ index c3ffac7..074bb7e 100644
          // The fixed offline book carries its own code, fonts and screenshots.
          // It never incorporates page data or uploads from the workspace.
 diff --git baseline/app/package.blood edited/app/package.blood
-index 5392599..e966c2c 100644
+index 0d28968..8682b8e 100644
 --- baseline/app/package.blood
 +++ edited/app/package.blood
 @@ -2,6 +2,8 @@ Package {
@@ -40,11 +40,11 @@ index 5392599..e966c2c 100644
      deps: [
 +        Dep { name: "web", caps: [] }
 +        Dep { name: "plasma_web", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
          Dep { name: "plasma", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
          Dep { name: "plasma.sqlite", caps: [.Clock, .Fs, .Stdio] }
-     ]
 diff --git baseline/app/viewer.blood edited/app/viewer.blood
-index 6105238..6feda2f 100644
+index 8b29283..84ca077 100644
 --- baseline/app/viewer.blood
 +++ edited/app/viewer.blood
 @@ -159,9 +159,9 @@ priv fn reader_table(mut out: str, book: Reader, item: Overview, fields: [Column
@@ -60,11 +60,23 @@ index 6105238..6feda2f 100644
      if book.children.lookup(item.id) is .Some(rows) {
          for i in rows {
              let row = book.items[i]
+diff --git baseline/public/blocks.css edited/public/blocks.css
+index bb12f6b..8f1dd47 100644
+--- baseline/public/blocks.css
++++ edited/public/blocks.css
+@@ -306,6 +306,7 @@ th:first-child .col-label { padding-left: 7px; }
+   .table-tools .btn.new-row { margin-left: 4px; padding-inline: 7px; }
+   .view-options { gap: 1px; }
+   .view-tab { padding-inline: 7px; gap: 5px; font-size: 13px; }
++  .view-options:has(> :nth-child(3)) .view-tab { padding-inline: 4px; }
+   .table-scroll .primary-col { min-width: 165px; }
+   .row-link { font-size: 13.5px; }
+   .ProseMirror .b-database { margin-top: 17px; }
 diff --git baseline/public/dialogs.js edited/public/dialogs.js
-index e0d99b6..ecb520a 100644
+index a079088..6a13011 100644
 --- baseline/public/dialogs.js
 +++ edited/public/dialogs.js
-@@ -424,9 +424,12 @@ export async function exportPage(app) {
+@@ -426,9 +426,12 @@ export async function exportPage(app) {
    const { pageMarkdown } = await import('./transfers.js')
    download(nameOf(app.state) + '.md', pageMarkdown(app.state, app.index.pages), 'text/markdown;charset=utf-8')
  }
@@ -158,7 +170,7 @@ index dc23f09..6cd33cf 100644
    redraw(host, body)
  }
 diff --git baseline/workspace.blood edited/workspace.blood
-index 6f046db..9d7b751 100644
+index a030752..12fc455 100644
 --- baseline/workspace.blood
 +++ edited/workspace.blood
 @@ -1,5 +1,5 @@

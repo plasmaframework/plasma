@@ -1,0 +1,96 @@
+/// A provider owns its verifier. A negative decision stops the chain.
+/// Resolver errors are returned to the application without an identity.
+namespace plasma
+
+pub enum AuthProvider {
+    Bearer {
+        verify: fn(str, Request) -> Result<Option<Identity>, str>,
+        name: str = "bearer", header: str = "Authorization", scheme: str = "Bearer", challenge: str = "",
+    },
+    ApiKey {
+        verify: fn(str, Request) -> Result<Option<Identity>, str>,
+        name: str = "api-key", header: str = "X-Api-Key",
+    },
+    Session {
+        read: fn(ValueSession, Request) -> Result<Option<std.json.Value>, str>,
+        verify: fn(std.json.Value, Request) -> Result<Option<Identity>, str>,
+        invalidate: Option<fn(mut ValueSession, Request) -> Result<(), str>> = .None,
+        name: str = "session", code: str = "invalid_credentials", message: str = "Invalid session",
+    },
+    Custom { name: str, check: fn(Request) -> Result<AuthDecision, str> },
+}
+
+pub struct AuthProviders {
+    priv steps: Vec<AuthProvider>,
+    priv schemes: Vec<AuthScheme>,
+}
+
+pub fn AuthProviders.new(steps: [AuthProvider]) -> Result<AuthProviders, str> {
+    let schemes: Vec<AuthScheme> = []
+    for step in steps {
+        let scheme: AuthScheme = match step {
+            .Bearer { name, header, scheme, challenge, .. } => .Bearer {
+                name: name.clone(), header: header.clone(), scheme: scheme.clone(), challenge: challenge.clone(),
+            },
+            .ApiKey { name, header, .. } => .ApiKey { name: name.clone(), header: header.clone() },
+            .Session { name, .. } | .Custom { name, .. } => .Custom(name.clone()),
+        }
+        schemes.push(move scheme)
+    }
+    if !auth_valid(schemes) { return .Err("Invalid authentication configuration") }
+    .Ok(AuthProviders { steps: steps.to_vec(), schemes: move schemes })
+}
+
+priv fn check_provider(step: AuthProvider, req: Request, candidate: str, mut session: ValueSession, attached: bool)
+    -> Result<AuthDecision, str> {
+    match step {
+        .Bearer { verify, .. } | .ApiKey { verify, .. } => {
+            let user = verify(candidate, req).clone()?
+            if user is .Some(identity) { return .Ok(.Success(identity.clone())) }
+            .Ok(.Failure(AuthFailure {}))
+        },
+        .Custom { check, .. } => check(req).clone(),
+        .Session { read, verify, invalidate, code, message, .. } => {
+            if !attached { return .Err("Session middleware required") }
+            let .Some(value) = read(session, req).clone()? else { return .Ok(.Abstain) }
+            if value.is_null() { return .Ok(.Abstain) }
+            if verify(value, req).clone()? is .Some(user) { return .Ok(.Success(user.clone())) }
+            if invalidate is .Some(remove) && remove(mut session, req) is .Err(message) {
+                return .Err(message.clone())
+            }
+            .Ok(.Failure(AuthFailure { code: code.clone(), message: message.clone() }))
+        },
+    }
+}
+
+priv fn run_providers(steps: AuthProviders, mut req: Request, mut session: ValueSession, attached: bool)
+    -> Result<(), str> {
+    if req.context.contains(AUTH_KEY) { return .Err("Authentication already resolved") }
+    resolve_auth(mut req, steps.schemes) { i, _, candidate, input =>
+        check_provider(steps.steps[i], input, candidate, mut session, attached)
+    }
+}
+
+pub fn AuthProviders.authenticate(steps: AuthProviders, mut req: Request) -> Result<(), str> {
+    let none = ValueSession.new("")
+    run_providers(steps, mut req, mut none, false)
+}
+
+pub fn AuthProviders.authenticate_session(steps: AuthProviders, mut req: Request, mut session: ValueSession)
+    -> Result<(), str> {
+    run_providers(steps, mut req, mut session, true)
+}
+
+/// Parse and verify application-defined fields in order. The caller
+/// decides whether a missing result is an expected rejection.
+pub fn Request.verify_credentials_checked<Input, User>(req: Request,
+    parse: |Request| -> Result<Input, str> from {},
+    verify: |Input, Request| -> Result<Option<User>, str> from {}) -> Result<Option<User>, str> {
+    let input = parse(req)?
+    verify(input, req)
+}
+
+/// Rotate on successful authentication and invalidate the predecessor.
+pub fn ValueSession.complete_auth(mut session: ValueSession) -> Result<(), str> needs { std.sys.Random } {
+    rotate_values(mut session, true, true)
+}

@@ -25,7 +25,7 @@ async function send(request) {
   assert.equal(url.origin,endpoint)
   assert.ok(url.pathname === '/'+bucket || url.pathname.startsWith('/'+bucket+'/'))
   const body = request.body ? await request.bytes() : undefined
-  wire.push([request.method,[...url.searchParams.keys()].sort().join(','),body?.length])
+  wire.push([request.method,[...url.searchParams.keys()].sort().join(','),body?.length,url.searchParams.get('partNumber')])
   return fetch(url,{method:request.method,headers:request.headers,body,
     redirect:'error',signal:AbortSignal.timeout(15000)})
 }
@@ -76,7 +76,11 @@ async function inspect() {
   assert.equal(await store.has(large),true)
   assert.equal(await store.has('missing'),false)
   assert.equal(await store.get('missing'),null)
-  return {files,objects}
+  const unnamed = await store.get('other/untitled')
+  assert.equal(unnamed.name,'untitled')
+  assert.equal(await unnamed.text(),'untitled')
+  return {files,objects,listed:odd.files[0].key,
+    unnamed:{name:unnamed.name,type:unnamed.type,hash:await hash(unnamed)}}
 }
 // An intermediary can stream the GET without a length. The metadata probe
 // can race a delete between LIST and HEAD. Pin both results independently.
@@ -106,6 +110,24 @@ if (mode === 'compat') {
   assert.equal(file.type,"image/jpeg")
   console.log(JSON.stringify({has:await store.has(key),files,hash:await hash(file),type:file.type}))
 }
+if (mode === 'lost') {
+  const observed = {}
+  for (const key of ['lost-put','lost-final','lost-final-cleanup']) {
+    const calls = observed[key] = []
+    const failed = createS3FileStorage({...config,async fetch(request) {
+      const query = new URL(request.url).searchParams
+      calls.push(request.method)
+      await request.arrayBuffer()
+      if (query.has('uploads')) return new Response('<InitiateMultipartUploadResult><UploadId>x</UploadId></InitiateMultipartUploadResult>')
+      if (query.has('partNumber')) return new Response(null,{headers:{etag:'"ok"'}})
+      if (request.method === 'DELETE') return new Response(null,{status:key.endsWith('cleanup') ? 500 : 404})
+      throw TypeError('lost reply')
+    }})
+    await assert.rejects(failed.set(key,file(key==='lost-put'?'draft':new Uint8Array(partSize+37),'test')),/lost reply/)
+    assert.deepEqual(calls,key==='lost-put'?['PUT']:['POST','PUT','PUT','POST','DELETE'])
+  }
+  console.log(JSON.stringify(observed))
+}
 if (mode === 'init' || mode === 'oracle') await request('PUT')
 if (mode === 'oracle') {
   for (const invalid of ['', 'folder/../name', './x','a/.']) {
@@ -118,9 +140,14 @@ if (mode === 'oracle') {
   await store.set(key,file('Ocean ☁\n','Résumé (1).txt'))
   await store.set(empty,file('','blank.txt'))
   await store.set(spaced,file('spaces','odd.txt'))
+  const original = await store.put('other/untitled',file('untitled','',''))
+  assert.deepEqual([original.name,original.type,await original.text()],['','','untitled'])
   await store.set('other/filtered',file('skip','other.txt'))
   await store.set(large,file(new Uint8Array(partSize+37).fill(97),'samples.bin','application/octet-stream'))
-  assert.deepEqual(wire.filter(([,q])=>q==='partNumber,uploadId').map(([, ,len])=>len),[partSize,37])
+  // Independent HTTP requests may arrive in either order. Validate the
+  // number and exact size together, then verify the reassembled digest.
+  const parts = wire.filter(([,q])=>q==='partNumber,uploadId').map(([,,len,n])=>[n,len])
+  assert.deepEqual(parts.sort(([a],[b])=>Number(a)-Number(b)),[['1',partSize],['2',37]])
   let part=0
   const broken = createS3FileStorage({...config,fetch(req) {
     const parameters = new URL(req.url).searchParams
@@ -137,4 +164,4 @@ if (mode === 'oracle') {
 if (mode === 'oracle' || mode === 'inspect') {
   assert.doesNotMatch(await request('GET','?uploads='),/<Upload>/)
   console.log(JSON.stringify(await inspect()))
-} else if (!['init','compat'].includes(mode)) throw Error('Expected init, oracle, inspect or compat')
+} else if (!['init','compat','lost'].includes(mode)) throw Error('Expected init, oracle, inspect, compat or lost')

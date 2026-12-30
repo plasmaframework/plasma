@@ -1,0 +1,145 @@
+namespace plasma
+
+priv fn new_handle(state: RenderState, id: str) -> ServerHandle {
+    ServerHandle {
+        id: id.clone(), src: state.src.clone(), top_src: state.top.clone(),
+        nonce: state.nonce.clone(), context: state.context.clone(),
+    }
+}
+
+fn mount_component(mut state: RenderState, value: RenderNode, depth: u64) -> Result<(), str> needs { RenderHost } {
+    let .Component { name, entry, props, slots, children, .. } = value else { return .Err("Expected a component") }
+    if !props.is_null() && !props.is_object() { return .Err("Expected component properties") }
+    if state.context.len() >= 128 { return .Err("Component context depth exceeded") }
+    let client = !entry.is_empty()
+    let id = if client {
+        state.entries += 1
+        "h${std.text.fmt_hex_u64(state.seed + state.entries, 8)}"
+    } else {
+        state.counter += 1
+        "s${std.text.fmt_hex_u64(state.seed, 8)}-${state.counter}"
+    }
+    let handle = new_handle(state, id)
+    let result = RenderHost.component(name, mut handle, props, children)?
+    state.context.push(RenderContext { name: name.clone(), value: move handle.provided })
+    if client { state.page.markup.push("<!-- rmx:h:$id -->") }
+    render_node(mut state, result, depth)?
+    if client {
+        state.page.markup.push("<!-- /rmx:h -->")
+        let payload = component_fields(mut state, props, slots, children, [], depth + 1)?
+        state.assets.entries.push(ClientRecord {
+            id: id.clone(), source: entry.clone(), name: name.clone(), props: .Some(move payload),
+        })
+    }
+    if (try state.context.pop()).is_err() { return .Err("Missing component context") }
+    .Ok(())
+}
+
+priv fn child_value(mut state: RenderState, children: [RenderNode], depth: u64)
+    -> Result<std.json.Value, str> needs { RenderHost } {
+    if children.len() == 1 { return child_descriptor(mut state, children[0], depth + 1) }
+    let list = std.buf.new<std.json.Value>()
+    for child in children { std.buf.push(mut list, child_descriptor(mut state, child, depth + 1)?) }
+    .Ok(.List { items: move list })
+}
+
+priv fn component_fields(mut state: RenderState, props: std.json.Value, slots: [RenderSlot], children: [RenderNode],
+                         attributes: [Param], depth: u64, styles: [std.json.Value] = []) -> Result<std.json.Value, str> needs { RenderHost } {
+    let fields = std.json.object()
+    let names: Set<str> = Set.new()
+    if props is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let name = keys.get(i)
+            if name == "children" && children.len() > 0 { continue }
+            if names.contains(name) { return .Err("Repeated property name") }
+            names.insert(name.clone())
+            fields.push(name, protect_props(values.get(i))?)
+        }
+    }
+    for pair in attributes {
+        if names.contains(pair.name) { return .Err("Repeated attribute name") }
+        names.insert(pair.name.clone())
+        fields.push(pair.name, .Str(pair.value.clone()))
+    }
+    if styles.len() > 0 {
+        if names.contains("mix") { return .Err("Repeated mix name") }
+        names.insert("mix")
+        let list = std.buf.new<std.json.Value>()
+        for style in styles {
+            let args = std.buf.new<std.json.Value>()
+            std.buf.push(mut args, protect_props(style)?)
+            let mixin = std.json.object()
+            mixin.push("$$rmxMixin", .Str("css"))
+            mixin.push("args", .List { items: move args })
+            std.buf.push(mut list, std.json.ObjectBuilder.finish(move mixin))
+        }
+        fields.push("mix", .List { items: move list })
+    }
+    for item in slots {
+        if names.contains(item.name) { return .Err("Repeated slot name") }
+        names.insert(item.name.clone())
+        fields.push(item.name, child_descriptor(mut state, item.node, depth + 1)?)
+    }
+    if children.len() > 0 {
+        if names.contains("children") { return .Err("Repeated child name") }
+        fields.push("children", child_value(mut state, children, depth + 1)?)
+    }
+    .Ok(std.json.ObjectBuilder.finish(move fields))
+}
+
+priv fn child_descriptor(mut state: RenderState, node: RenderNode, depth: u64)
+    -> Result<std.json.Value, str> needs { RenderHost } {
+    if depth > 128 { return .Err("Component property depth exceeded") }
+    let descriptor = std.json.object()
+    let key: Option<str> = .None
+    let props = match node {
+        .Empty => return .Ok(.Null),
+        .Text(text) => return .Ok(.Str(text.clone())),
+        .Number(n) => return .Ok(std.json.Value.from_f64(n)),
+        .List(items) => {
+            let list = std.buf.new<std.json.Value>()
+            for item in items { std.buf.push(mut list, child_descriptor(mut state, item, depth + 1)?) }
+            return .Ok(.List { items: move list })
+        },
+        .Element { tag, attributes, props: data, children, key: label, styles, srcdoc } => {
+            if srcdoc.is_some() { return .Err("Document content cannot be used as a client prop") }
+            if !element_identifier(tag) { return .Err("Invalid host element name") }
+            key = label.clone()
+            descriptor.push("$$rmx", .Bool(true))
+            descriptor.push("type", .Str(tag.clone()))
+            component_fields(mut state, data, [], children, attributes, depth + 1, styles)?
+        },
+        .Portal { key: label, children } | .Fragment { key: label, children } => {
+            key = label.clone()
+            let name = if node is .Portal { .. } { "$$rmxPortal" } else { "$$rmxFragment" }
+            descriptor.push(name, .Bool(true))
+            component_fields(mut state, .Null, [], children, [], depth + 1)?
+        },
+        .Component { name, entry, props: data, slots, children, key: label } => {
+            if entry.is_empty() {
+                let handle = new_handle(state, "SERIALIZED")
+                let body = RenderHost.component(name, mut handle, data, children)?
+                state.context.push(RenderContext { name: name.clone(), value: move handle.provided })
+                let result = child_descriptor(mut state, body, depth + 1)
+                if (try state.context.pop()).is_err() { return .Err("Missing component context") }
+                return result
+            }
+            key = label.clone()
+            let id = descriptor_id(mut state.assets, entry, name, state.seed)
+            descriptor.push("$$rmxEntry", .Str(move id))
+            component_fields(mut state, data, slots, children, [], depth + 1)?
+        },
+        .Frame { src, name, .. } | .Lazy { src, name, .. } | .Deferred { src, name, .. } => {
+            descriptor.push("$$rmxFrame", .Bool(true))
+            let fields = std.json.object()
+            fields.push("src", .Str(src.clone()))
+            if name is .Some(label) { fields.push("name", .Str(label.clone())) }
+            if node is .Lazy { .. } { fields.push("loading", .Str("lazy")) }
+            std.json.ObjectBuilder.finish(move fields)
+        },
+        .Markup(_) | .ImportMap { .. } => return .Err("Document content cannot be used as a client prop"),
+    }
+    descriptor.push("props", props)
+    if key is .Some(label) { descriptor.push("key", .Str(label.clone())) }
+    .Ok(std.json.ObjectBuilder.finish(move descriptor))
+}

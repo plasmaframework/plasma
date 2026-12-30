@@ -384,6 +384,12 @@ priv fn reader_document(book: Reader, req: plasma.Request, page: Option<Page>) -
         }
         out.push("</ul>")
     }
+    if access_profile(req) is .Some(admin) && admin.role == "admin" {
+        out.push("<p><a href=\"/admin\">Workspace access</a></p>")
+    }
+    if access_profile(req) is .Some(profile) && profile.recovery {
+        out.push("<p><a href=\"/recovery\">Account recovery</a></p>")
+    }
     out.push("<a class=\"back\" href=\"#page\">Back to page</a></nav></div></body></html>")
     let reply = plasma.html(plasma.render_document(move out))
     if page.is_none() && !empty { reply.status = 404 }

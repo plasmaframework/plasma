@@ -1,0 +1,94 @@
+/// A document source may push ahead of its reader. Keep the bytes that
+/// have crossed the read boundary separate from the pending queue.
+namespace plasma
+
+pub enum HtmlRead {
+    Waiting,
+    Data(Vec<u8>),
+    End,
+    Failed(str),
+}
+
+pub struct HtmlStream {
+    priv queue: std.VecDeque<Vec<u8>> = std.VecDeque.new<Vec<u8>>(),
+    priv bytes: u64 = 0,
+    priv byte_limit: u64,
+    priv chunk_limit: u64,
+    priv first: bool = true,
+    priv closed: bool = false,
+    priv read_started: bool = false,
+    priv failure: Option<str> = .None,
+    priv cancellation: Option<str> = .None,
+}
+
+pub fn HtmlStream.new(byte_limit: u64 = 1_048_576, chunk_limit: u64 = 256) -> HtmlStream {
+    HtmlStream { byte_limit, chunk_limit }
+}
+
+pub fn HtmlStream.buffered(stream: HtmlStream) -> u64 { stream.bytes }
+pub fn HtmlStream.queued(stream: HtmlStream) -> u64 { stream.queue.len() }
+
+/// Includes the doctype in the byte budget. A full queue leaves the
+/// input with its caller, who can retry after the next read.
+pub fn HtmlStream.enqueue(mut stream: HtmlStream, data: [u8]) -> Result<(), str> {
+    if stream.closed { return .Err("Document source is closed") }
+    if stream.queue.len() >= stream.chunk_limit || data.len() > stream.byte_limit - stream.bytes {
+        return .Err("Document queue full")
+    }
+    let chunk = if stream.first { first_document_chunk(data.to_vec()) } else { data.to_vec() }
+    if chunk.len() > stream.byte_limit - stream.bytes { return .Err("Document queue full") }
+    stream.first = false
+    stream.bytes += chunk.len()
+    stream.queue.push_back(move chunk)
+    .Ok(())
+}
+
+pub fn HtmlStream.close(mut stream: HtmlStream) -> Result<(), str> {
+    if stream.closed { return .Err("Document source is closed") }
+    if stream.first { stream.enqueue([])? }
+    stream.closed = true
+    .Ok(())
+}
+
+pub fn HtmlStream.fail_with(mut stream: HtmlStream, reason: str) -> bool {
+    if stream.closed { return false }
+    stream.closed = true
+    stream.queue.clear()
+    stream.bytes = 0
+    stream.failure = .Some(reason.clone())
+    true
+}
+
+/// Cancellation discards unread output. Only an open producer receives
+/// a reason. Its owner may check cancelled() between writes.
+pub fn HtmlStream.cancel(mut stream: HtmlStream, reason: str) -> Result<(), str> {
+    if stream.failure is .Some(message) { return .Err(message.clone()) }
+    if !stream.closed { stream.cancellation = .Some(reason.clone()) }
+    stream.closed = true
+    stream.read_started = true
+    stream.queue.clear()
+    stream.bytes = 0
+    .Ok(())
+}
+
+pub fn HtmlStream.cancelled(stream: HtmlStream) -> Option<str> { stream.cancellation.clone() }
+
+pub fn HtmlStream.read(mut stream: HtmlStream) -> HtmlRead {
+    if stream.failure is .Some(message) { return .Failed(message.clone()) }
+    if stream.queue.pop_front() is .Some(data) {
+        stream.read_started = true
+        stream.bytes -= data.len()
+        return .Data(move data)
+    }
+    if stream.closed { .End } else { .Waiting }
+}
+
+/// Transfer a complete, unread queue to an ordinary HTTP response.
+pub fn HtmlStream.response(move stream: HtmlStream, status: u16 = 200, headers: RawHeaders = RawHeaders.new())
+    -> Result<Response, str> {
+    if stream.failure is .Some(message) { return .Err(message.clone()) }
+    if !stream.closed || stream.read_started { return .Err("Expected a complete unread document") }
+    let bytes: Vec<u8> = []
+    while stream.queue.pop_front() is .Some(data) { bytes.append_move(move data) }
+    html_response(.Blob(move bytes), status, headers)
+}

@@ -4,6 +4,7 @@
 #include <mysql.h>
 #include <errmsg.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,9 +49,40 @@ static int32_t stmt_error(Session *s) {
     return error_code(s, mysql_stmt_errno(s->stmt));
 }
 
-uint32_t plasma_mysql_version(void) { return (uint32_t)mysql_get_client_version(); }
+/* No thread can initialise the library while another is opening its
+ * first connection. A worker may borrow an existing handle without ever
+ * calling mysql_init itself. Tie its connector state to the OS thread. */
+static pthread_once_t once = PTHREAD_ONCE_INIT;
+static pthread_key_t thread_key;
+static int library_ready;
+
+static void end_worker(void *unused) {
+    (void)unused;
+    mysql_thread_end();
+}
+
+static void init_library(void) {
+    if (!mysql_library_init(0, NULL, NULL) && mysql_thread_safe() &&
+        !pthread_key_create(&thread_key, end_worker)) library_ready = 1;
+}
+
+static int worker_ready(void) {
+    if (pthread_once(&once, init_library) || !library_ready) return 0;
+    if (pthread_getspecific(thread_key)) return 1;
+    if (mysql_thread_init()) return 0;
+    if (pthread_setspecific(thread_key, &library_ready)) {
+        mysql_thread_end();
+        return 0;
+    }
+    return 1;
+}
+
+uint32_t plasma_mysql_version(void) {
+    return worker_ready() ? (uint32_t)mysql_get_client_version() : 0;
+}
 
 Session *plasma_mysql_create(void) {
+    if (!worker_ready()) return NULL;
     Session *s = calloc(1, sizeof(*s));
     if (s && !(s->db = mysql_init(NULL))) { free(s); return NULL; }
     return s;
@@ -105,14 +137,27 @@ int32_t plasma_mysql_finish(Session *s) {
 }
 
 void plasma_mysql_close(Session *s) {
+    (void)worker_ready();
     plasma_mysql_finish(s);
     mysql_close(s->db);
     free(s);
 }
 
 int32_t plasma_mysql_status(Session *s) {
-    if (s->closed) return PM_CLOSED;
+    if (!worker_ready() || s->closed) return PM_CLOSED;
     return (s->db->server_status & SERVER_STATUS_IN_TRANS) ? 1 : 0;
+}
+
+/* Drop per-session variables, temporary tables and remaining server state
+ * before returning a handle to another caller. Never reconnect here. */
+int32_t plasma_mysql_reset(Session *s, const char *database) {
+    if (s->closed || s->stmt) return PM_CLOSED;
+    if (mysql_reset_connection(s->db) || mysql_select_db(s->db, database) ||
+        mysql_set_character_set(s->db, "utf8mb4") || mysql_autocommit(s->db, 1)) {
+        s->closed = 1;
+        return PM_CLOSED;
+    }
+    return 0;
 }
 
 /* Used only for adapter-owned transaction commands without result sets. */

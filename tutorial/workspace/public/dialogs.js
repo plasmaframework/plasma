@@ -229,6 +229,8 @@ export function settings(app) {
       : 'Saved in this browser, along with favourites and view settings.'),
     field('Appearance', theme), separator(),
     item('keyboard', 'Keyboard shortcuts', () => shortcuts()),
+    app.member?.role === 'admin' && el('a', { href: '/admin', class: 'item', target: '_blank', rel: 'noopener' }, 'Workspace access'),
+    app.member?.recovery && el('a', { href: '/recovery', class: 'item', target: '_blank', rel: 'noopener' }, 'Account recovery'),
     app.member ? item('lock', 'Sign out', () => { close(); return app.signOut() })
       : item('history', 'Recover local drafts', () => recovery(app)),
     el('div', 'buttons', action('Cancel', () => close()), el('button', { type: 'submit', class: 'btn primary' }, 'Save settings')))

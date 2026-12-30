@@ -1,0 +1,32 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_ui_events_js() -> str {
+    r#"// Each subscription owns its current invocation. Share the reasons so a
+// retained signal cannot retain a dispatch stack or the detached control.
+const uiReentry = new DOMException('', 'EventReentry')
+const uiDetached = new DOMException('', 'AbortError')
+function subscribeUiEvent(node, type, listener, options) {
+  const owner = options?.signal
+  const capture = typeof options === 'boolean' ? options : !!options?.capture
+  let current
+  function invoke(event) {
+    current?.abort(uiReentry)
+    current = new AbortController()
+    if (typeof listener === 'function') listener.call(node, event, current.signal)
+    else listener?.handleEvent(event, current.signal)
+  }
+  function stop() {
+    node.removeEventListener(type, invoke, capture)
+    owner?.removeEventListener('abort', stop)
+    current?.abort(uiDetached)
+    current = undefined
+  }
+  node.addEventListener(type, invoke, options)
+  if (!owner?.aborted) owner?.addEventListener('abort', stop, {once:true})
+  return stop
+}
+
+export {subscribeUiEvent}
+"#
+}

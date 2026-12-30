@@ -7,7 +7,8 @@ CREATE TABLE IF NOT EXISTS folio_media(
     id TEXT PRIMARY KEY NOT NULL,
     mime TEXT NOT NULL CHECK(mime IN ('image/jpeg','image/png','image/webp')),
     size INTEGER NOT NULL CHECK(size BETWEEN 1 AND 4194304),
-    content BLOB NOT NULL CHECK(length(content)=size)
+    content BLOB NOT NULL CHECK(length(content)=size),
+    owner TEXT NOT NULL DEFAULT ''
 )
 """
 
@@ -16,7 +17,12 @@ priv struct MediaId { id: str }
 
 priv fn media_setup(mut db: plasma.sqlite.Database) -> Result<(), str> needs { std.sys.Clock, std.sys.Fs } {
     let _ = db.execute(MEDIA_TABLE, [])?
-    let _ = db.query("SELECT id,mime,size,content FROM folio_media LIMIT 0", [])?
+    // Older images have no reliable owner. They still count towards the
+    // workspace limit. Never infer ownership from the current page author.
+    if db.query("PRAGMA table_info(folio_media)", [])?.len() == 4 {
+        let _ = db.execute("ALTER TABLE folio_media ADD COLUMN owner TEXT NOT NULL DEFAULT ''", [])?
+    }
+    let _ = db.query("SELECT id,mime,size,content,owner FROM folio_media LIMIT 0", [])?
     .Ok(())
 }
 
@@ -230,8 +236,21 @@ priv fn media_add(mut db: plasma.sqlite.Database, req: plasma.Request, cancelled
         if !media_room(count, used, bytes.len.to_i64()) {
             return .Ok(plasma.error(507, "The workspace image store is full (128 MiB or 1,024 images)."))
         }
-        let n = tx.execute("INSERT INTO folio_media(id,mime,size,content) VALUES(?,?,?,?)",
-            [.Text(id.clone()), .Text(mime.clone()), .Int(bytes.len.to_i64()), .Blob(bytes.to_vec())])?
+        let owner = ""
+        if access_profile(req) is .Some(profile) {
+            owner = profile.id.clone()
+            if profile.media_bytes is .Some(limit) {
+                let .Some(usage) = tx.one("SELECT coalesce(sum(size),0) FROM folio_media WHERE owner=?", [.Text(owner.clone())])?
+                    else { return .Err("Missing member upload total") }
+                let total = usage.values[0].as_i64() ?? -1
+                if total < 0 { return .Err("Invalid member upload total") }
+                if total > limit || bytes.len.to_i64() > limit - total {
+                    return .Ok(plasma.error(507, "This image would exceed your storage allowance."))
+                }
+            }
+        }
+        let n = tx.execute("INSERT INTO folio_media(id,mime,size,content,owner) VALUES(?,?,?,?,?)",
+            [.Text(id.clone()), .Text(mime.clone()), .Int(bytes.len.to_i64()), .Blob(bytes.to_vec()), .Text(owner.clone())])?
         if n != 1 { return .Err("Cannot store image") }
         .Ok(plasma.json(MediaId { id: id.clone() }))
     }

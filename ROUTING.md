@@ -4,6 +4,8 @@ One declaration chooses an action, binds the path parameters and generates links
 
 With `serve_concurrent`, check `cancelled()` before expensive work and again after waiting for a lock. Each connection has its own atomic request ID. A delayed close from an earlier request cannot cancel its successor, even over keep-alive. Cancellation is cooperative. If a write has already committed, a disconnect does not undo it.
 
+For hostname patterns, case-insensitive matching and reusable controllers, use [mounted URL routes](MOUNTS.md). The examples below use the local router.
+
 ## A flight page with optional dates and formats
 
 Register a route when building the application's router. A variable ends at a raw slash, a raw dot or the end of the path. Put the separator inside parentheses if it belongs to the optional part.
@@ -24,6 +26,8 @@ assert target == "/flights/QF%2E1%2F2.json?q=North+Sea&layer=air&mode=map&layer=
 This produces `/flights/QF%2E1%2F2.json?q=North+Sea&layer=air&mode=map&layer=labels`. The handler sees `req.route == "flight"`, `req.param("code") == .Some("QF.1/2")` and `req.param("format") == .Some("json")`. The missing day gives `req.param("day") == .None`. A browser can use the URL directly or keep it as a bookmark.
 
 The third argument to `href` is optional. It accepts ordered search pairs, including repeated keys. Plasma keeps those pairs, then adds missing requirements in declaration order. For a redirect after a write, use `routes.redirect("flight", params, 303, search)`. An unknown name, a missing required value or an unsafe destination returns `.None` from `href` and a 500 response without a `Location` header from `redirect`.
+
+For explicit protocols, hostname variables, ports and links relative to a base URL, use the [standalone URL pattern API](URLS.md).
 
 ## Declare the shape of the URL
 

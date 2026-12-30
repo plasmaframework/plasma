@@ -11,7 +11,7 @@ from select import select
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from server import HOST, ROOT, serve, wait_for
+from server import HOST, ROOT, reset_on_close, serve, wait_for
 from workers import raw
 
 
@@ -87,6 +87,7 @@ def saturation(port, app):
             refused.read()
         # Rejections share admission with running, queued and uncollected work.
         response(direct, 'GET', '/read', 503)
+        reset_on_close(active.sock)
         active.close()
         wait_for(app / 'cancelled')
         with next(iter(clients.values())).getresponse() as queued:
@@ -123,6 +124,7 @@ def reserved(port, app):
             assert refused.status == 503 and refused.getheader('Retry-After') == '1'
             refused.read()
         response(fast, 'GET', '/read', 503)
+        reset_on_close(held.sock)
         held.close()
         wait_for(app / 'reader-cancelled')
         client = next(iter(waiting.values()))
@@ -139,6 +141,7 @@ def reserved(port, app):
             with client.getresponse() as answer:
                 assert answer.status == 200 and answer.read() == b'read'
             assert response(fast, 'GET', '/read?q=ok', 200)[0] == b'read'
+        reset_on_close(main.sock)
         main.close()
         wait_for(app / 'main-cancelled')
         assert response(fast, 'POST', '/read', 200)[0] == b'submit'

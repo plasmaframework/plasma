@@ -2,7 +2,15 @@
 /// Keys and continuation tokens can never supply the authority or a query.
 namespace plasma.s3
 
+/// MinIO uses form-style listing keys. The pinned Fetch adapter decodes
+/// percent escapes only and permits files without a name or media type.
+@derive(Copy, Eq)
+pub enum StorageMode { Native, Remix35 }
+
 pub struct Options {
+    pub mode: StorageMode = .Native,
+    /// Wire type for an untyped upload. Set this to the provider's default.
+    pub untyped_media_type: str = "application/octet-stream",
     pub endpoint: str,
     pub bucket: str,
     pub region_name: str,
@@ -20,6 +28,8 @@ pub struct Options {
 pub enum Error {
     Configuration, InvalidKey, Metadata, InvalidPage, TooLarge, LocalRead, Cancelled,
     Transport, Status(u16), InvalidReply, Completion, AbortFailed,
+    /// A PUT or final multipart POST may have succeeded at the service.
+    CommitUnconfirmed { abort_failed: bool },
 }
 
 pub struct Store {
@@ -48,6 +58,9 @@ priv fn s3_label(label: str) -> bool {
 /// Use a canonical, lower-case origin and path-style bucket addressing.
 /// Cleartext requires both explicit consent and the literal IPv4 loopback.
 pub fn Store.open(options: Options) -> Result<Store, Error> {
+    if !s3_ascii(options.untyped_media_type, 255) || !options.untyped_media_type.contains("/") {
+        return .Err(.Configuration)
+    }
     let url = http.parse_url(options.endpoint) catch { _ => return .Err(.Configuration) }
     let loopback = url.scheme == .Http && url.host == "127.0.0.1" && options.allow_loopback_http
     if !loopback && url.scheme != .Https { return .Err(.Configuration) }
@@ -144,9 +157,14 @@ fn s3_request(store: Store, move call: S3Call, now: std.time.Timestamp)
     let fields = http.ClientHeaders.new()
     let canonical = ""
     let names = ""
-    if !call.content_type.is_empty() {
-        s3_header(mut fields, "content-type", call.content_type)?
-        canonical.push("content-type:${call.content_type}\n")
+    // ClientBody.Bytes supplies application/octet-stream when no field
+    // is present. Preserve the provider's configured default on the wire.
+    let media = if call.content_type.is_empty() && call.metadata.is_some() {
+        cfg.untyped_media_type
+    } else { call.content_type }
+    if !media.is_empty() {
+        s3_header(mut fields, "content-type", media)?
+        canonical.push("content-type:$media\n")
         names.push("content-type;")
     }
     canonical.push("host:${store.authority}\nx-amz-content-sha256:$payload\nx-amz-date:$stamp\n")

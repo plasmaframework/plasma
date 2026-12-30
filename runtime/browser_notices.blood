@@ -1,0 +1,969 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_notices_js() -> str {
+    r#"let serial=0
+// A store never retains server requests. One manager may drive several regions.
+export function createToastManager(){
+  return createToastStore(EventTarget)
+}
+
+// The standalone script uses native EventTarget. An installed renderer may
+// supply its typed EventTarget subclass without duplicating store behaviour.
+export function createToastStore(Target){
+  const entries=new Map()
+  let ordinal=0
+  const server=typeof window==='undefined'
+  return new class ToastStore extends Target{
+    get items(){return Object.freeze([...entries.values()].reverse())}
+    add(data){
+      if(data.timeout!==undefined&&(!Number.isFinite(data.timeout)||data.timeout<0))
+        throw new RangeError('Toast timeout must be finite and non-negative')
+      if(server)return data.id??crypto.randomUUID?.()??String(++serial)
+      let id=data.id
+      if(id==null)do{id='toast-'+(++ordinal)}while(entries.has(id))
+      const revision=(entries.get(id)?.revision??-1)+1
+      entries.set(id,Object.freeze({...data,id,revision}))
+      this.dispatchEvent(new Event('change'))
+      return id
+    }
+    close(id){if(entries.delete(id))this.dispatchEvent(new Event('change'))}
+    closeAll(){
+      if(server)return
+      entries.clear()
+      this.dispatchEvent(new Event('change'))
+    }
+  }
+}
+
+let countdownReady=false
+function clock(node,manager,countdown){
+  let publication,handle,started,remaining,paused=false,animation
+  function clear(){
+    clearTimeout(handle)
+    animation?.cancel()
+    animation=null
+  }
+  function paint(){
+    animation?.cancel()
+    animation=null
+    const item=publication
+    if(item?.timeout===undefined)return
+    if(!countdown||typeof CSS.registerProperty!=='function')return
+    if(!countdownReady){
+      CSS.registerProperty({name:'--toast-countdown',inherits:true,syntax:'<number>',initialValue:'1'})
+      countdownReady=true
+    }
+    animation=node.animate([{'--toast-countdown':'1'},{'--toast-countdown':'0'}],
+      {fill:'both',easing:'linear',duration:item.timeout})
+    animation.currentTime=item.timeout-remaining+(paused?0:performance.now()-started)
+    if(paused)animation.pause()
+  }
+  return {
+    update(item,pause,show=countdown){
+      if(publication===item&&paused===pause){
+        if(countdown!==show){countdown=show;paint()}
+        return
+      }
+      clear()
+      if(publication!==item){
+        publication=item
+        remaining=item?.timeout
+      }else if(pause&&remaining!==undefined)remaining=Math.max(0,remaining-(performance.now()-started))
+      countdown=show
+      paused=pause
+      if(!paused&&remaining!==undefined){
+        started=performance.now()
+        handle=setTimeout(()=>{
+          if(manager.items.includes(item))manager.close(item.id)
+        },remaining)
+      }
+      paint()
+    },clear
+  }
+}
+
+function toastLimit(value){
+  if(value!==undefined&&(!Number.isInteger(value)||value<1))throw new RangeError('Toast limit must be a positive integer')
+  return value??Infinity
+}
+const toastFocus=n=>n.focus({preventScroll:true,focusVisible:true})
+// The document exposes the shadow host. Follow open roots to the focused
+// control and walk back through hosts when testing region membership.
+function toastActive(doc){
+  let el=doc.activeElement
+  while(el?.shadowRoot?.activeElement)el=el.shadowRoot.activeElement
+  return el
+}
+function toastWithin(parent,el){
+  while(el?.nodeType){
+    if(parent.contains(el))return true
+    const root=el.getRootNode()
+    el=root.nodeType===11 ? root.host : null
+  }
+  return false
+}
+
+// Follow document and shadow focus, including keyboard entry and restoration
+// after a modal scope closes. Each mounted region owns all its subscriptions.
+function watchToastRegion(region,signal,available,refresh,restored){
+  const doc=region.ownerDocument,win=doc.defaultView
+  const bind=(el,type,cb,capture=false)=>el?.addEventListener(type,cb,{signal,capture})
+  const held=new Set()
+  if(doc.hidden)held.add('hidden')
+  let origin,entering=false
+  const activeElement=()=>toastActive(doc)
+  function restore(){
+    if(!origin)return false
+    if(origin===doc.body)activeElement()?.blur()
+    else if(origin.isConnected)toastFocus(origin)
+    if(toastWithin(region,activeElement()))return false
+    origin=null
+    restored?.()
+    return true
+  }
+  function hold(reason,on){
+    if(on)held.add(reason)
+    else held.delete(reason)
+    refresh()
+  }
+  bind(doc,'plasma:scope-close',e=>{
+    const {owned,target}=e.detail
+    if(origin&&owned.some(n=>toastWithin(n,origin)))origin=target?.nodeType===1?target:doc.body
+  })
+  bind(doc,'visibilitychange',()=>hold('hidden',doc.hidden))
+  bind(win,'blur',e=>{if(e.target===win)hold('blur',true)})
+  bind(win,'focus',e=>{if(e.target===win)hold('blur',false)})
+  bind(region,'pointerenter',e=>{if(e.pointerType!=='touch')hold('hover',true)})
+  bind(region,'pointerleave',()=>hold('hover',false))
+  bind(region,'pointerdown',e=>{
+    if(e.pointerType==='touch'&&e.isPrimary&&e.button===0)hold('touch',true)
+  })
+  bind(doc,'pointerdown',e=>{
+    if(e.pointerType!=='touch'||!e.isPrimary||e.button!==0)return
+    if(held.has('touch')&&!e.composedPath().includes(region)){
+      held.delete('hover')
+      hold('touch',false)
+      const active=activeElement()
+      if(toastWithin(region,active))active.blur()
+    }
+  },true)
+  bind(region,'focusin',e=>{
+    const active=activeElement()
+    if(toastWithin(region,active)&&(entering||active.matches(':focus-visible'))){
+      if(!entering&&e.relatedTarget?.nodeType===1&&!toastWithin(region,e.relatedTarget))origin=e.relatedTarget
+      held.add('key')
+    }
+    refresh()
+  })
+  bind(region,'focusout',e=>{if(!toastWithin(region,e.relatedTarget))hold('key',false)})
+  bind(doc,'keydown',e=>{
+    if(e.defaultPrevented||e.key!=='F6'||e.altKey||e.ctrlKey||e.metaKey||e.shiftKey||
+       !available()||toastWithin(region,activeElement())||!region.getClientRects().length||region.closest('[inert]'))return
+    origin=activeElement()??doc.body
+    entering=true
+    try{toastFocus(region)}finally{entering=false}
+    if(activeElement()===region)e.preventDefault()
+  })
+  bind(region,'keydown',e=>{
+    if(e.defaultPrevented)return
+    const active=activeElement()
+    if(e.key==='F6'){
+      e.stopPropagation()
+      if(restore())e.preventDefault()
+    }else if(e.key==='Tab'&&e.shiftKey&&active===region&&!e.ctrlKey&&!e.altKey&&!e.metaKey){
+      if(restore())e.preventDefault()
+    }
+  })
+  return {held,restore,activeElement,get origin(){return origin},
+    get expanded(){return held.has('hover')||held.has('touch')||held.has('key')}}
+}
+
+function moveToastFocus(region,{held,restore,activeElement},previous,available,host){
+  const active=activeElement()
+  if(!available.size&&toastWithin(region,active)){
+    if(!restore())active?.blur()
+  }else{
+    const index=previous.findIndex(id=>host(id)&&toastWithin(host(id),active))
+    if(index>=0&&!available.has(previous[index])){
+      const order=[...previous.slice(index+1),...previous.slice(0,index).reverse()]
+      const next=order.find(id=>available.has(id)&&host(id)?.isConnected&&!host(id).inert)
+      if(!held.has('key')&&!active.matches(':focus-visible'))active.blur()
+      else if(next!==undefined)toastFocus(host(next))
+      else if(!restore())active.blur()
+    }
+  }
+}
+
+const roots=new WeakSet()
+export function mountToasts(region,manager,{label=region.getAttribute('aria-label'),limit,countdown=false,render}={}){
+  if(typeof label!=='string'||!label.trim())throw new Error('A notification region needs a label')
+  let max=toastLimit(limit)
+  if(roots.has(region))throw new Error('Region already mounted')
+  roots.add(region)
+  const doc=region.ownerDocument,win=doc.defaultView
+  const lifecycle=new AbortController(),{signal}=lifecycle
+  const bind=(el,type,cb,capture=false)=>el.addEventListener(type,cb,{signal,capture})
+  const make=(tag,attrs={})=>{
+    const n=doc.createElement(tag)
+    for(const [k,v] of Object.entries(attrs))n.setAttribute(k,v)
+    return n
+  }
+  region.setAttribute('role','region')
+  region.setAttribute('aria-label',label)
+  region.tabIndex=-1
+  region.setAttribute('data-plasma-notices','')
+  const messages=make('div',{'aria-live':'polite','aria-atomic':'false','aria-relevant':'additions text'})
+  messages.style.cssText='position:absolute;height:1px;width:1px;overflow:hidden;clip-path:inset(50%)'
+  region.after(messages)
+  const rows=new Map()
+  let previous=[],updating=false,repeat=false
+  const interaction=watchToastRegion(region,signal,()=>rows.size>0,refresh,()=>{
+    startGuard.remove()
+    endGuard.remove()
+  })
+  const {held,restore,activeElement}=interaction
+  // Follow the browser's actual Tab order. Platform settings can skip
+  // buttons even when they are visible and have a non-negative tabIndex.
+  function boundary(){
+    const guard=make('span',{'data-rmx-focus-guard':'','aria-hidden':'true',tabindex:'0'})
+    guard.style.cssText='position:fixed;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)'
+    bind(guard,'focus',e=>{
+      const first=rows.get(previous[0])?.host
+      if(e.relatedTarget===region&&first?.isConnected&&!first.inert)toastFocus(first)
+      else restore()
+    })
+    return guard
+  }
+  const startGuard=boundary(),endGuard=boundary()
+  // Clone published content separately for each region. Nodes remain
+  // owned by the publisher. Strings are always inserted as text.
+  function content(parent,value){
+    if(value==null||typeof value==='boolean')return
+    if(Array.isArray(value)){
+      for(const part of value)content(parent,part)
+    }else if(value instanceof win.Node || value instanceof Node){
+      parent.append(doc.importNode(value,true))
+    }else parent.append(String(value))
+  }
+  // Preserve published nodes, focus and listeners when only their contents
+  // change. Diff against the preceding publication, so an unchanged property
+  // does not undo an application edit made between notifications.
+  function patchPart(parent,previous,desired){
+    const before=[...parent.childNodes]
+    const old=[...previous.childNodes]
+    const next=[...desired.childNodes]
+    for(let i=0;i<next.length;i++){
+      const node=before[i],prior=old[i],source=next[i]
+      const same=other=>other&&other.nodeType===source.nodeType&&other.nodeName===source.nodeName&&
+        other.namespaceURI===source.namespaceURI
+      if(!same(prior)||!same(node)){
+        const replacement=source.cloneNode(true)
+        if(node)node.replaceWith(replacement)
+        else parent.append(replacement)
+      }else if(source.nodeType===1){
+        for(const attr of prior.attributes){
+          if(!source.hasAttributeNS(attr.namespaceURI,attr.localName))
+            node.removeAttributeNS(attr.namespaceURI,attr.localName)
+        }
+        for(const attr of source.attributes){
+          if(prior.getAttributeNS(attr.namespaceURI,attr.localName)!==attr.value){
+            if(attr.namespaceURI)node.setAttributeNS(attr.namespaceURI,attr.name,attr.value)
+            else node.setAttribute(attr.name,attr.value)
+          }
+        }
+        patchPart(node,prior,source)
+      }else if(source.nodeValue!==prior.nodeValue)node.nodeValue=source.nodeValue
+    }
+    for(let i=next.length;i<before.length;i++)before[i].remove()
+  }
+  function publishPart(parent,previous,value){
+    if(render){
+      parent.replaceChildren()
+      content(parent,value)
+      return
+    }
+    const next=doc.createDocumentFragment()
+    content(next,value)
+    patchPart(parent,previous??doc.createDocumentFragment(),next)
+    return next
+  }
+  function announcement(item){
+    const live=make('div',{'aria-atomic':'true'})
+    if(item.announcement!==undefined)live.textContent=item.announcement
+    else{
+      for(const value of [item.title,item.description]){
+        const part=make('div')
+        content(part,value)
+        // The live copy must not duplicate IDs or add tab stops.
+        for(const node of part.querySelectorAll('[id]'))node.removeAttribute('id')
+        for(const node of part.querySelectorAll('a[href],button,input,textarea,select,[tabindex],[contenteditable]'))
+          node.tabIndex=-1
+        live.append(part)
+      }
+    }
+    return live
+  }
+  function row(id){
+    const host=make('article',{'data-toast':'',role:'dialog','aria-modal':'false',tabindex:'0'})
+    const heading=make('div',{id:'title-'+(++serial)})
+    const description=make('div',{id:'description-'+(++serial)})
+    const close=make('button',{type:'button'})
+    close.textContent='Dismiss'
+    const dismiss=e=>{if(!e.defaultPrevented)manager.close(id)}
+    close.addEventListener('click',dismiss)
+    host.append(heading,description,close)
+    const sync=()=>{
+      for(const [part,attr] of [[heading,'aria-labelledby'],[description,'aria-describedby']]){
+        if(part.textContent||part.querySelector('[aria-label],img[alt]'))host.setAttribute(attr,part.id)
+        else host.removeAttribute(attr)
+      }
+    }
+    const observer=new MutationObserver(sync)
+    for(const part of [heading,description])
+      observer.observe(part,{subtree:true,characterData:true,childList:true,attributeFilter:['id','aria-label','alt']})
+    const timer=clock(host,manager,countdown)
+    let revision,live,titleTree,descriptionTree
+    return {host,timer,dispose(){
+        close.removeEventListener('click',dismiss)
+        host.inert=true
+        timer.clear()
+        observer.disconnect()
+        live?.remove()
+        host.remove()
+      },
+      paint(item,show){
+        if(revision!==item){
+          revision=item
+          titleTree=publishPart(heading,titleTree,item.title)
+          descriptionTree=publishPart(description,descriptionTree,item.description)
+          render?.(item,{host,heading,description,close})
+          sync()
+          live?.remove()
+          live=announcement(item)
+        }
+        if(!show)live.remove()
+        return live
+      }}
+  }
+  function refresh(){
+    if(signal.aborted)return
+    if(updating){repeat=true;return}
+    updating=true
+    try{
+      const items=manager.items
+      const ids=items.map(t=>t.id),available=new Set(ids.slice(0,max))
+      moveToastFocus(region,interaction,previous,available,id=>rows.get(id)?.host)
+      if(repeat||signal.aborted)return
+      const removed=previous.length>0
+      previous=ids
+      for(const [id,r] of rows){
+        if(ids.includes(id))continue
+        r.dispose()
+        rows.delete(id)
+      }
+      if(!ids.length&&rows.size===0&&removed){held.delete('hover');held.delete('touch')}
+      const expanded=interaction.expanded
+      region.toggleAttribute('data-expanded',expanded)
+      const focused=toastWithin(region,activeElement())
+      const guarded=interaction.origin&&items.length>0
+      if(guarded){
+        if(region.firstElementChild!==startGuard)region.prepend(startGuard)
+        if(region.lastElementChild!==endGuard)region.append(endGuard)
+      }else{
+        startGuard.remove()
+        endGuard.remove()
+      }
+      for(const [i,item] of items.entries()){
+        if(!rows.has(item.id))rows.set(item.id,row(item.id))
+        const r=rows.get(item.id),node=r.host
+        const live=r.paint(item,!focused)
+        if(signal.aborted)return
+        if(!focused&&messages.children[i]!==live)messages.insertBefore(live,messages.children[i]??null)
+        const slot=region.children[guarded?i+1:i]
+        if(slot!==node)region.insertBefore(node,slot??null)
+        node.inert=i>=max
+        node.toggleAttribute('data-limited',node.inert)
+        if(node.inert||!focused)node.setAttribute('aria-hidden','true')
+        else node.removeAttribute('aria-hidden')
+        r.timer.update(item,held.size>0)
+      }
+    }finally{
+      updating=false
+      if(repeat){repeat=false;refresh()}
+    }
+  }
+  bind(manager,'change',refresh)
+  bind(region,'keydown',e=>{
+    if(e.defaultPrevented||e.key!=='Escape')return
+    const active=activeElement()
+    for(const [id,r] of rows)if(toastWithin(r.host,active)){
+      e.preventDefault()
+      e.stopPropagation()
+      manager.close(id)
+      break
+    }
+  })
+  refresh()
+  return {
+    limit(value){max=toastLimit(value);refresh()},
+    destroy(){
+      if(signal.aborted)return
+      lifecycle.abort()
+      startGuard.remove()
+      endGuard.remove()
+      for(const r of rows.values())r.dispose()
+      rows.clear()
+      roots.delete(region)
+      messages.remove()
+      region.removeAttribute('data-expanded')
+      region.removeAttribute('data-plasma-notices')
+    }
+  }
+}
+
+// Shared with the component presentation. These helpers stay private to the
+// installed package and are omitted from its public toast entry point.
+export {clock as toastClock,toastLimit,toastActive,toastWithin,toastFocus,watchToastRegion,moveToastFocus}
+"#
+}
+
+priv fn browser_ui_toast_js() -> str {
+    r#"// Present the same store and clocks as the direct browser API.
+import {toastClock,toastLimit,toastActive,toastWithin,toastFocus,watchToastRegion,moveToastFocus} from './notices.js'
+import {createToastStore} from './notices.js'
+import {TypedEventTarget} from './typed-target.js'
+export {mountToasts} from './notices.js'
+import {jsx} from './jsx-runtime.js'
+import {defaults,inserted,mixin} from './ui-control.js'
+
+export function createToastManager(){
+  return createToastStore(TypedEventTarget)
+}
+
+function Scope(handle){
+  handle.context.set(handle.props.state)
+  return ()=>handle.props.children
+}
+
+export function Context(handle){
+  const host=handle[Symbol.for('plasma.component')]
+  if(typeof host?.css!=='function')throw Error('toast.Context requires a compatible plasma/component renderer')
+  const hidden=host.css({position:'absolute',width:'1px',height:'1px',padding:0,margin:'-1px',
+    overflow:'hidden',clipPath:'inset(50%)',whiteSpace:'nowrap',border:0})
+  const guardStyle=host.css({position:'fixed',width:1,height:1,padding:0,
+    overflow:'hidden',clipPath:'inset(50%)',whiteSpace:'nowrap'})
+  const {manager}=handle.props
+  const presented=new Map()
+  let previous=manager.items.map(item=>item.id)
+  let interaction,region,limit,mounted=false
+  const visible=()=>manager.items.slice(0,limit).map(item=>item.id)
+  const nodeFor=id=>presented.get(id)?.node
+  const update=()=>{if(!handle.signal.aborted)void handle.update()}
+  function refresh(){
+    if(region)moveToastFocus(region,interaction,previous,new Set(visible()),nodeFor)
+    // Focus handlers may have published or closed further items.
+    previous=manager.items.map(item=>item.id)
+    const shown=new Set(previous.slice(0,limit))
+    const focused=state.focused
+    for(const [id,{node}] of presented){
+      node.inert=!shown.has(id)
+      if(node.inert||!focused)node.setAttribute('aria-hidden','true')
+      else node.removeAttribute('aria-hidden')
+    }
+  }
+  function sync(){
+    refresh()
+    update()
+  }
+  function changed(){
+    for(const entry of presented.values())entry.pause(state.paused)
+    sync()
+  }
+  const state={
+    manager,guardStyle,
+    get focused(){return !!region&&toastWithin(region,interaction.activeElement())},
+    get expanded(){return interaction?.expanded??false},
+    get paused(){return !!interaction?.held.size},
+    get limit(){return limit},
+    guards(id){
+      if(!interaction?.origin)return [false,false]
+      const ids=visible()
+      return [id===ids[0],id===ids.at(-1)]
+    },
+    guard(previous){
+      const target=previous===region&&visible().map(nodeFor).find(n=>n?.isConnected&&!n.inert)
+      if(target)toastFocus(target)
+      else interaction?.restore()
+    },
+    mount(node,signal){
+      if(region&&region!==node)throw Error('Mount only one toast.root() per Context')
+      region=node
+      const marked=node.hasAttribute('data-plasma-notices')
+      if(!marked)node.setAttribute('data-plasma-notices','')
+      interaction=watchToastRegion(node,signal,()=>manager.items.length>0,changed)
+      signal.addEventListener('abort',()=>{
+        if(!marked)node.removeAttribute('data-plasma-notices')
+        region=interaction=undefined
+        changed()
+      },{once:true})
+      changed()
+    },
+    register(id,node,pause){
+      presented.set(id,{node,pause})
+      pause(state.paused)
+      sync()
+    },
+    unregister(id,node){
+      if(nodeFor(id)!==node)return
+      presented.delete(id)
+      if(interaction&&!manager.items.length){
+        interaction.held.delete('hover')
+        interaction.held.delete('touch')
+      }
+      sync()
+    }
+  }
+  handle.queueTask(()=>{
+    manager.addEventListener('change',sync,{signal:handle.signal})
+    mounted=true
+    sync()
+  })
+  return ()=>{
+    const next=toastLimit(handle.props.limit)
+    if(next!==limit){
+      limit=next
+      refresh()
+    }
+    const entries=mounted?manager.items:[]
+    const children=handle.props.children(entries)
+    const announcements=!state.focused&&entries.filter(entry=>presented.has(entry.id)).map(entry=>
+      jsx('div',{'aria-atomic':'true',children:entry.announcement!==undefined?entry.announcement:
+        [jsx('div',{children:entry.title}),jsx('div',{children:entry.description})]
+      },JSON.stringify([entry.id,entry.revision])))
+    return jsx(Scope,{state,children:[children,jsx('div',{'aria-live':'polite','aria-atomic':'false',
+      'aria-relevant':'additions text',mix:hidden,children:announcements})]})
+  }
+}
+
+export const root=mixin(handle=>{
+  const state=handle.context.get(Scope)
+  if(!state)throw Error('toast.root() must be rendered inside toast.Context')
+  inserted(handle,state.mount)
+  return (options,props)=>{
+    if(typeof options?.label!=='string'||!options.label.trim())throw Error('toast.root() requires a non-empty label')
+    return defaults(handle,props,{role:'region','aria-label':options.label,tabIndex:-1,
+      'data-expanded':state.expanded?'':undefined})
+  }
+})
+
+const boundary=mixin(handle=>{
+  let focus,attach
+  inserted(handle,(node,signal)=>{
+    attach(node.ownerDocument.defaultView)
+    node.addEventListener('focus',event=>focus(event.relatedTarget),{signal})
+  })
+  return (callback,setup)=>{focus=callback;attach=setup;return handle.element}
+})
+
+function Guard(handle){
+  let button=false
+  function platform(win){
+    // VoiceOver dispatches virtual cursor focus on guards exposed as buttons.
+    if(/^(mac|i(os$|p))/i.test(win?.navigator.platform??'')&&win.CSS?.supports?.('-webkit-backdrop-filter:none')){
+      button=true
+      void handle.update()
+    }
+  }
+  return ()=>{
+    const {active,state}=handle.props
+    const role=active&&button?'button':undefined
+    return jsx('span',{tabIndex:active?0:-1,role,'aria-hidden':role?undefined:'true',
+      'data-rmx-focus-guard':'',mix:[state.guardStyle,boundary(state.guard,platform)]})
+  }
+}
+
+export function ItemContext(handle){
+  const state=handle.context.get(Scope)
+  if(!state)throw Error('toast.ItemContext must be rendered inside toast.Context')
+  const parts=new Map()
+  function updatePart(part,node){
+    const current=parts.get(part)
+    if(node.textContent||node.querySelector('[aria-label],img[alt]')){
+      if(current?.node===node&&current.id===node.id)return
+      parts.set(part,{node,id:node.id})
+    }else{
+      if(current?.node!==node)return
+      parts.delete(part)
+    }
+    void handle.update()
+  }
+  handle.context.set({
+    get id(){return handle.props.value},
+    get titleId(){return parts.get('title')?.id},
+    get descriptionId(){return parts.get('description')?.id},
+    updatePart,
+    registerPart(part,node,signal){
+      const sync=()=>{if(!signal.aborted)updatePart(part,node)}
+      sync()
+      const Observer=node.ownerDocument.defaultView?.MutationObserver
+      const observer=Observer&&new Observer(sync)
+      observer?.observe(node,{childList:true,characterData:true,subtree:true,attributeFilter:['id','aria-label','alt']})
+      signal.addEventListener('abort',()=>{
+        observer?.disconnect()
+        if(parts.get(part)?.node!==node)return
+        parts.delete(part)
+        if(!handle.signal.aborted)void handle.update()
+      },{once:true})
+    }
+  })
+  return ()=>{
+    const [first,last]=state.guards(handle.props.value)
+    return [jsx(Guard,{state,active:first}),handle.props.children,jsx(Guard,{state,active:last})]
+  }
+}
+
+function scoped(handle,part){
+  const current=handle.context.get(ItemContext)
+  if(!current)throw Error(`toast.${part}() must be rendered inside toast.ItemContext`)
+  return current
+}
+
+export const item=mixin(handle=>{
+  const current=scoped(handle,'item')
+  const state=handle.context.get(Scope)
+  let node,timer,publication,countdown=false
+  const sync=paused=>timer?.update(publication,paused,countdown)
+  function connect(event){
+    node=event.node
+    publication=state.manager.items.find(entry=>entry.id===current.id)
+    timer=toastClock(node,state.manager,countdown)
+    state.register(current.id,node,sync)
+  }
+  function stop(){timer?.clear();timer=undefined}
+  function detach(){
+    stop()
+    if(node)state.unregister(current.id,node)
+    node=publication=undefined
+  }
+  handle.addEventListener('insert',connect)
+  handle.addEventListener('reclaimed',connect)
+  handle.addEventListener('beforeRemove',stop)
+  handle.addEventListener('remove',detach)
+  handle.signal.addEventListener('abort',detach,{once:true})
+  inserted(handle,(host,signal)=>host.addEventListener('keydown',event=>{
+    if(event.defaultPrevented||event.key!=='Escape'||!toastWithin(host,toastActive(host.ownerDocument)))return
+    event.preventDefault()
+    event.stopPropagation()
+    state.manager.close(current.id)
+  },{signal}))
+  return (...args)=>{
+    const props=args.at(-1)
+    const options=args.length>1?args[0]:undefined
+    countdown=!!options?.countdown
+    const entries=state.manager.items
+    const index=entries.findIndex(entry=>entry.id===current.id)
+    const limited=index>=state.limit
+    publication=entries[index]
+    sync(state.paused)
+    return defaults(handle,props,{
+      inert:limited||!publication?true:undefined,
+      'aria-hidden':limited||!publication||!state.focused?'true':undefined,
+      'data-limited':limited?'':undefined,
+      role:'dialog','aria-modal':'false',
+      'aria-labelledby':current.titleId,'aria-describedby':current.descriptionId,
+      tabIndex:0,'data-toast':''
+    })
+  }
+})
+
+function part(name){
+  return mixin(handle=>{
+    const current=scoped(handle,name)
+    inserted(handle,(node,signal)=>current.registerPart(name,node,signal))
+    return props=>{
+      // Reconcile relationships in the same commit as a publication. The
+      // observer also covers direct mutations between renders.
+      handle.queueTask(node=>current.updatePart(name,node))
+      return defaults(handle,props,{id:handle.id+'-'+name})
+    }
+  })
+}
+export const title=part('title')
+export const description=part('description')
+export const close=mixin(handle=>{
+  const current=scoped(handle,'close')
+  const state=handle.context.get(Scope)
+  inserted(handle,(node,signal)=>node.addEventListener('click',event=>{
+    if(!event.defaultPrevented)state.manager.close(current.id)
+  },{signal}))
+  return props=>defaults(handle,props,{type:'button'})
+})
+"#
+}
+
+priv fn browser_ui_tooltip_js() -> str {
+    r#"// The owner tracks requested state. Only a mounted popup owns positioning,
+// timers for an exit animation, and a place in the document's layer stack.
+import {changeEvent,defaults,inserted,mixin} from './ui-control.js'
+import {tooltip,tooltipGroup,TooltipOpenChangeEvent,onTooltipOpenChange as subscribe} from './choices.js'
+export * from './choice-controllers.js'
+
+export const onTooltipOpenChange=changeEvent('rmx:tooltip-open-change',subscribe)
+const popups=new WeakMap()
+
+export function GroupContext(handle) {
+  const group=tooltipGroup({get timeout(){return handle.props.timeout}})
+  const members=new WeakMap()
+  let finalWarm
+  handle.context.set({
+    get delay(){return handle.props.delay},
+    get closeDelay(){return handle.props.closeDelay},
+    get warm(){return finalWarm??group.warm},
+    opened(member){
+      if (!members.has(member)) members.set(member,{replace:()=>member.close('group')})
+      group.join(members.get(member))
+    },
+    closed(member){group.leave(members.get(member))}
+  })
+  // Preserve the last observable state without retaining the current member
+  // or letting a cooling timer change the detached context later.
+  handle.signal.addEventListener('abort',()=>{
+    finalWarm=group.warm
+    group.destroy()
+  },{once:true})
+  return ()=>handle.props.children
+}
+
+function active(doc) {
+  let node=doc.activeElement
+  while(node?.shadowRoot?.activeElement)node=node.shadowRoot.activeElement
+  return node
+}
+function within(container,node) {
+  if(!container||!node?.getRootNode)return false
+  for(let n=node;n;n=n.getRootNode().host)if(container.contains(n))return true
+  return false
+}
+
+export function Context(handle) {
+  const group=handle.context.get(GroupContext)
+  let trigger=null,popup=null,arrow=null
+  let internal=handle.props.defaultOpen===true,instant=false,reported=false,joined=false
+  let hovering=false,suppressed=false,timer,stop
+  const requested=()=>handle.props.open??internal
+  const member={
+    close(reason){
+      if(value.open)change(false,reason,true)
+      else {
+        // Another member may arrive after this popup has begun its exit.
+        instant=true
+        popups.get(value)?.flush()
+      }
+    }
+  }
+  function sync(){
+    if(!group||handle.signal.aborted||joined===value.open)return
+    joined=value.open
+    if(joined)group.opened(member)
+    else group.closed(member)
+  }
+  function cancel(){
+    clearTimeout(timer)
+    stop?.()
+    stop=undefined
+  }
+  function change(next,reason,immediate=false,force=false){
+    cancel()
+    if(handle.signal.aborted || next&&value.disabled || !force&&next===value.open)return
+    instant=immediate
+    if(handle.props.open===undefined)internal=next
+    reported=next
+    void handle.update()
+    sync()
+    handle.props.onOpenChange?.(next,reason)
+    trigger?.dispatchEvent(new TooltipOpenChangeEvent(next,reason))
+  }
+  function schedule(next){
+    cancel()
+    const delay=next?handle.props.delay??group?.delay??600:handle.props.closeDelay??group?.closeDelay??0
+    const run=()=>change(next,'trigger-hover')
+    if(delay<=0)run()
+    else timer=setTimeout(run,delay)
+  }
+  const value={
+    get open(){return requested()&&!value.disabled},
+    get disabled(){return handle.props.disabled===true},
+    get instant(){return instant},
+    get trigger(){return trigger},
+    get popup(){return popup},
+    get arrow(){return arrow},
+    registerTrigger(node){trigger=node},
+    registerPopup(node){popup=node},
+    registerArrow(ref){arrow=ref},
+    show:reason=>change(true,reason),
+    hide:reason=>change(false,reason),
+    dismiss(reason){
+      if(hovering||trigger&&within(trigger,active(trigger.ownerDocument)))suppressed=true
+      change(false,reason)
+    },
+    focusStart(){if(!suppressed)change(true,'trigger-focus')},
+    focusEnd(related){
+      if(within(trigger,related)||within(popup,related))return
+      suppressed=false
+      change(false,'trigger-focus')
+    },
+    hoverStart(){
+      hovering=true
+      if(suppressed||value.disabled)return
+      if(value.open)cancel()
+      else if(group?.warm)change(true,'trigger-hover',true)
+      else schedule(true)
+    },
+    hoverEnd(event){
+      hovering=suppressed=false
+      cancel()
+      if(!value.open)return
+      const layer=popups.get(value)?.layer
+      if(layer)stop=layer.approach(event,()=>schedule(false))
+      else schedule(false)
+    },
+    popupHoverEnd(event){
+      if(within(trigger,event.relatedTarget))return
+      suppressed=false
+      schedule(false)
+    }
+  }
+  handle.context.set(value)
+  handle.signal.addEventListener('abort',()=>{
+    cancel()
+    if(joined)group.closed(member)
+  },{once:true})
+  return ()=>{
+    if(value.disabled){
+      cancel()
+      if(reported&&requested())queueMicrotask(()=>{
+        if(value.disabled&&requested())change(false,'disabled',false,true)
+      })
+    }
+    reported=value.open
+    if(group)queueMicrotask(sync)
+    return handle.props.children
+  }
+}
+
+function hover(node,signal,context,end) {
+  node.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch')context.hoverStart()},{signal})
+  node.addEventListener('pointerleave',e=>{if(e.pointerType!=='touch')end(e)},{signal})
+}
+
+export const trigger=mixin(handle=>{
+  const context=handle.context.get(Context)
+  inserted(handle,(node,signal)=>{
+    context.registerTrigger(node)
+    let returning=false
+    node.ownerDocument.defaultView?.addEventListener('blur',()=>{
+      if(active(node.ownerDocument)===node&&!context.open)returning=true
+    },{signal})
+    hover(node,signal,context,context.hoverEnd)
+    node.addEventListener('focus',()=>{
+      if(returning)returning=false
+      else if(node.matches(':focus-visible'))context.focusStart()
+    },{signal})
+    node.addEventListener('blur',e=>context.focusEnd(e.relatedTarget),{signal})
+    node.addEventListener('pointerdown',e=>{
+      if(e.pointerType==='touch')context.hide('trigger-press')
+      else context.dismiss('trigger-press')
+    },{signal})
+    signal.addEventListener('abort',()=>{
+      if(context.trigger===node)context.registerTrigger(null)
+    },{once:true})
+  })
+  return props=>defaults(handle,props,{'data-state':context.open?'open':'closed'})
+})
+
+function style(handle,values){
+  const host=handle[Symbol.for('plasma.component')]
+  if(typeof host?.css!=='function')throw Error('Tooltip mixins require a plasma/component renderer with css support')
+  return host.css(values)
+}
+const popupStyle={
+  position:'fixed',width:'max-content',
+  zIndex:'calc(var(--rmx-layer-base, 0) + var(--rmx-layer-order, 0))',
+  '&:not([data-open])':{display:'none'}
+}
+export const popup=mixin(handle=>{
+  const context=handle.context.get(Context)
+  let shown=false,finish
+  const session={layer:null,flush(){finish?.()}}
+  popups.set(context,session)
+  function release(node){
+    finish=undefined
+    node.removeAttribute('data-open')
+    session.layer?.destroy()
+    session.layer=null
+  }
+  inserted(handle,(node,signal)=>{
+    context.registerPopup(node)
+    hover(node,signal,context,context.popupHoverEnd)
+    node.addEventListener('focusout',e=>context.focusEnd(e.relatedTarget),{signal})
+    signal.addEventListener('abort',()=>{
+      release(node)
+      if(context.popup===node)context.registerPopup(null)
+      if(popups.get(context)===session)popups.delete(context)
+    },{once:true})
+  })
+  function open(node,position){
+    finish=undefined
+    const target=context.trigger
+    if(!target||node.hasAttribute('data-open'))return
+    session.layer=tooltip(target,node,{
+      position,get arrow(){return context.arrow?.node},get padding(){return context.arrow?.padding}
+    },{
+      get open(){return context.open},
+      dismiss:()=>context.dismiss('escape-key'),
+      outside:()=>context.hide('outside-press'),
+      detach(){
+        release(node)
+        if(context.open)context.hide(within(target,active(target.ownerDocument))?'trigger-focus':'trigger-hover')
+      }
+    })
+  }
+  function close(node){
+    const pending=context.instant?[]:node.getAnimations().filter(a=>a.effect?.getComputedTiming().endTime!==Infinity)
+    if(!pending.length)return release(node)
+    // A cancelled or completed animation cannot hide a subsequently reopened popup.
+    const complete=()=>{if(finish===complete)release(node)}
+    finish=complete
+    void Promise.allSettled(pending.map(a=>a.finished)).then(complete)
+  }
+  return (...args)=>{
+    const props=args.pop(),position=args[0],visible=context.open
+    if(visible!==shown){
+      shown=visible
+      handle.queueTask(node=>visible?open(node,position):close(node))
+    }
+    return defaults(handle,props,{'data-instant':context.instant?'':undefined,
+      'data-state':visible?'open':'closed',tabIndex:-1,mix:style(handle,popupStyle)})
+  }
+})
+
+export const arrow=mixin(handle=>{
+  const context=handle.context.get(Context)
+  let ref,padding
+  inserted(handle,(node,signal)=>{
+    context.registerArrow(ref={node,padding})
+    signal.addEventListener('abort',()=>{
+      if(context.arrow?.node===node)context.registerArrow(null)
+      ref=undefined
+    },{once:true})
+  })
+  return (...args)=>{
+    const props=args.pop()
+    padding=args[0]?.padding??5
+    if(ref)ref.padding=padding
+    return defaults(handle,props,{'aria-hidden':'true',mix:style(handle,{position:'absolute',pointerEvents:'none'})})
+  }
+})
+"#
+}

@@ -14,7 +14,7 @@ from threading import Barrier
 from urllib.parse import urlsplit
 
 from history_windows import START, client, seed
-from server import HOST, ROOT, serve
+from server import HOST, ROOT, reset_on_close, serve
 
 
 def date(index):
@@ -87,6 +87,7 @@ def saturated(writer, url, fetch):
         # Checked failures obey the same in-flight bound as accepted reads.
         assert fetch('/api/notes?day=2023-02-29', 503) == 'Service Unavailable'
         for index in (0, 2, 9, 23):
+            reset_on_close(active[index][0].sock)
             active[index][0].close()
         assert fetch('/weather.css', raw=True) == (ROOT / 'public/weather.css').read_bytes()
         yield posting, active

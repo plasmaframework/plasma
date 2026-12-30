@@ -1,0 +1,150 @@
+namespace app
+
+fn field(value: std.json.Value, name: str) -> std.json.Value { value.get(name) ?? .Null }
+fn string(value: std.json.Value, name: str) -> str { field(value, name).as_str() ?? "" }
+
+fn children(value: std.json.Value) -> Vec<plasma.RenderNode> {
+    let nodes: Vec<plasma.RenderNode> = []
+    if value is .List { items } { for i in 0..items.len() { nodes.push(node(items.get(i))) } }
+    nodes
+}
+
+fn node(value: std.json.Value) -> plasma.RenderNode {
+    if value is .Str(text) { return .Text(text.clone()) }
+    if value.is_number() { return .Number(value.as_f64() ?? 0.0) }
+    if value.is_array() { return .List(children(value)) }
+    if !value.is_object() { return .Empty }
+    let tag = string(value, "tag")
+    let props = field(value, "props")
+    let body = children(field(value, "children"))
+    let key = field(value, "key").as_str()
+    match tag {
+        "Fragment" => .Fragment { children: move body, key },
+        "Portal" => .Portal { children: move body, key },
+        "Frame" => {
+            let fallback: Option<plasma.SafeHtml> = .None
+            if field(props, "fallback") is .Str(text) { fallback = .Some(plasma.SafeHtml.text(text)) }
+            .Lazy { src: string(props, "src"), name: field(props, "name").as_str(), fallback }
+        },
+        "ImportMap" => {
+            let attrs: Vec<plasma.Param> = []
+            if field(props, "id") is .Str(id) { attrs.push(plasma.Param { name: "id", value: id.clone() }) }
+            .ImportMap { value: field(props, "value"), attributes: attrs }
+        },
+        "Component" => {
+            let slots: Vec<plasma.RenderSlot> = []
+            if field(value, "slots") is .Object { keys, values } {
+                for i in 0..keys.len() {
+                    slots.push(plasma.RenderSlot { name: keys.get(i).clone(), node: node(values.get(i)) })
+                }
+            }
+            .Component { name: string(value, "name"), entry: string(value, "entry"), props, children: move body, key, slots }
+        },
+        _ => {
+            let styles: Vec<std.json.Value> = []
+            if field(value, "styles") is .List { items } {
+                for i in 0..items.len() { styles.push(items.get(i).clone()) }
+            }
+            let srcdoc: Option<plasma.SafeHtml> = .None
+            if field(value, "srcdoc") is .Str(text) { srcdoc = .Some(plasma.SafeHtml.raw([text.clone()], []).value() ?? plasma.SafeHtml.text("")) }
+            if field(value, "html") is .Str(raw) { body.push(.Markup(plasma.SafeHtml.raw([raw.clone()], []).value() ?? plasma.SafeHtml.text(""))) }
+            .Element { tag, props, styles, srcdoc, children: move body, key }
+        },
+    }
+}
+
+layer Components: plasma.RenderHost {
+    fn component(name: str, mut handle: plasma.ServerHandle, props: std.json.Value, kids: [plasma.RenderNode])
+        -> Result<plasma.RenderNode, str> {
+        if name == "Provider" { handle.provide_value(field(props, "value")) }
+        if name == "Consumer" { return .Ok(.Text((handle.get("Provider") ?? .Null).as_str() ?? "missing")) }
+        if name == "Probe" { return .Ok(.Text("${handle.id}|${handle.src}|${handle.top_src}")) }
+        if name == "Fail" { return .Err("setup failed") }
+        if name == "Counter" {
+            let style = std.json.decode<std.json.Value>(r#"{"color":"rgb(22, 44, 66)"}"#) ?? .Null
+            return .Ok(.Element { tag: "button", styles: [style], children: [.Text("${string(props, "label")} 0")] })
+        }
+        if name == "Box" { return .Ok(.Element { tag: "section", children: kids.to_vec() }) }
+        .Ok(.List(kids.to_vec()))
+    }
+    fn script(server: str, source: str) -> Result<plasma.ScriptEntry, str> {
+        let data = std.json.decode<std.json.Value>(server) ?? .Null
+        let record = field(data, source)
+        let links: Vec<str> = []
+        if field(record, "preloads") is .List { items } {
+            for i in 0..items.len() { links.push(items.get(i).as_str() ?? "") }
+        }
+        let map = field(record, "importMap")
+        .Ok(plasma.ScriptEntry {
+            href: string(record, "href"), preloads: links,
+            import_map: if map.is_null() { .None } else { .Some(move map) },
+        })
+    }
+}
+
+fn render(row: std.json.Value) -> Option<str> needs { std.sys.Fs, plasma.RenderHost, plasma.RequestScope } {
+    let router = plasma.Router.new()
+    router.add("GET", "/show", "show")
+    let chain = plasma.Chain.new()
+    chain.add(.Render(plasma.Renderer { origin: "https://app.invalid", asset_server: field(row, "entries").encode() }))
+    let req = plasma.Request.new("GET", "/show?tab=1")
+    let res = router.fetch_child(req, chain, || -> bool { false }) { input, _ =>
+        let parent = input.clone()
+        if field(row, "nonce") is .Str(nonce) { assert parent.inherit_csp_nonce(nonce) }
+        let mode: plasma.MarkupMode = if field(row, "trusted") is .Bool(true) { .TrustedRemix35 } else { .Checked }
+        let tree = node(field(row, "tree"))
+        if field(row, "stream") is .Bool(true) {
+            match parent.render_to_stream(tree, plasma.RenderInit {}, mode) { .Ok(res) => move res, .Err(_) => plasma.text("failed", 500) }
+        } else {
+            match parent.render_to_string(tree, mode) { .Ok(text) => plasma.text(text), .Err(_) => plasma.text("failed", 500) }
+        }
+    }
+    if res.status == 200 { .Some(res.body_text()) } else { .None }
+}
+
+layer Hooks: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.Render(plasma.Renderer {}))
+        chain
+    }
+}
+
+layer App: plasma.WorkerApp needs { plasma.RenderHost, std.sys.Random } {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        if req.route == "modules" { return req.browser_module(req.param("name") ?? "") }
+        let tree = std.json.decode<std.json.Value>(r#"{"tag":"html","children":[
+            {"tag":"head","children":[{"tag":"ImportMap","props":{"value":{"imports":{"counter":"/counter.js"}}}}]},
+            {"tag":"body","children":[{"tag":"Component","name":"Box","entry":"/entry.js#Box",
+              "props":{"data":{"$rmx":true,"$rmxObject":{"$rmxEntry":"hidden"},"__proto__":"own"}},
+              "slots":{"detail":{"tag":"Component","name":"Counter","entry":"/entry.js#Counter","props":{"label":"More"}}},
+              "children":[{"tag":"Component","name":"Counter","entry":"/entry.js#Counter","props":{"label":"Click"}}]}]}
+        ]}"#) ?? .Null
+        let parent = req.clone()
+        parent.with_csp(plasma.Csp { policy: "script-src 'self' 'nonce-{nonce}'; style-src 'nonce-{nonce}'" }) { mut page =>
+            match page.render(node(tree)) { .Ok(res) => move res, .Err(_) => plasma.text("failed", 500) }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Components } {
+        if std.os.args().is_empty() { return provide { App, Hooks } {
+            let router = plasma.Router.new()
+            router.add("GET", "/", "show")
+            router.add("GET", "/modules/*name", "modules")
+            match plasma.serve_pipeline(router, "Render", "127.0.0.1", 0, plasma.Workers { count: 2, producers: 2 }) {
+                .Ok(_) => 0,
+                .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+            }
+        }}
+        let rows = std.json.decode<Vec<std.json.Value>>(std.os.args()[0]) catch { _ => return 1 }
+        let output: Vec<Option<str>> = []
+        for row in rows {
+            let log = plasma.Request.new("GET", "/trace")
+            provide { plasma.RequestScope.Bound(log) } { output.push(render(row)) }
+        }
+        std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 2 }
+        0
+    }
+}

@@ -8,6 +8,7 @@ from http.client import HTTPConnection
 import json
 from pathlib import Path
 from select import select
+import socket
 import sqlite3
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -15,7 +16,7 @@ from urllib.parse import urlsplit
 
 from observations import START, seed
 from responses import verify_note
-from server import HOST, ROOT, serve
+from server import HOST, ROOT, reset_on_close, serve
 from weather import client, competing_writers
 
 
@@ -52,7 +53,10 @@ def blocked_writes(binary):
                 cancelled = {active[i][1] for i in (0, 1, 7, 22)}
                 for connection, day, _ in active:
                     if day in cancelled:
+                        reset_on_close(connection.sock)
                         connection.close()
+                # A complete request followed by FIN still needs its full reply.
+                active[3][0].sock.shutdown(socket.SHUT_WR)
                 # A prepared asset still progresses while every worker is busy.
                 assert fetch('/weather.css', raw=True) == (root / 'public/weather.css').read_bytes()
                 changed = active[2][1]

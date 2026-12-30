@@ -1,0 +1,533 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_tar_parser_js() -> str {
+    r#"// Incremental TAR decoding only. No filesystem access or decompression.
+const blockSize = 512
+const utf8 = new TextDecoder()
+const types = new Map([
+  [0, 'file'], [48, 'file'], [49, 'link'], [50, 'symlink'], [51, 'character-device'],
+  [52, 'block-device'], [53, 'directory'], [54, 'fifo'], [55, 'contiguous-file'],
+  [75, 'gnu-long-link-path'], [76, 'gnu-long-path'], [78, 'gnu-long-path'],
+  [103, 'pax-global-header'], [120, 'pax-header']
+])
+
+export class TarParseError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'TarParseError'
+  }
+}
+export class MaxEntrySizeExceededError extends TarParseError {
+  constructor(limit) {
+    super('Tar entry size exceeds maximum allowed size of ' + limit + ' bytes')
+    this.name = 'MaxEntrySizeExceededError'
+  }
+}
+export class MaxTotalSizeExceededError extends TarParseError {
+  constructor(limit) {
+    super('Tar archive size exceeds maximum allowed size of ' + limit + ' bytes')
+    this.name = 'MaxTotalSizeExceededError'
+  }
+}
+export class MaxEntriesExceededError extends TarParseError {
+  constructor(limit) {
+    super('Tar entry count exceeds maximum allowed count of ' + limit)
+    this.name = 'MaxEntriesExceededError'
+  }
+}
+
+function stringField(block, offset, width, decoder = utf8) {
+  const bytes = block.subarray(offset, offset + width)
+  const nul = bytes.indexOf(0)
+  return decoder.decode(nul < 0 ? bytes : bytes.subarray(0, nul))
+}
+
+function numericField(block, start, width) {
+  let end = start + width
+  if (block[start] & 128) {
+    const sign = block[start]
+    if (sign !== 128 && sign !== 255) return null
+    let value = 0, factor = 1
+    for (let i = end - 1; i > start; i--) {
+      value += (sign === 255 ? 255 - block[i] : block[i]) * factor
+      factor *= 256
+    }
+    return sign === 255 ? -value : value
+  }
+  while (start < end && block[start] === 32) start++
+  const space = block.subarray(start, end).indexOf(32)
+  if (space >= 0) end = start + space
+  while (start < end && block[start] === 0) start++
+  return start === end ? 0 : Number.parseInt(utf8.decode(block.subarray(start, end)), 8)
+}
+
+// Unlike the other numeric fields, sizes control the framing. Reject
+// partially parsed values, negative base-256 encodings and rounding.
+function entrySize(block, override) {
+  let size
+  if (override) {
+    if (/^[0-9]+$/.test(override)) size = Number(override)
+  } else if (block[124] === 128) size = numericField(block, 124, 12)
+  else if (block[124] < 128) {
+    const octal = utf8.decode(block.subarray(124, 136)).replace(/^[\0 ]+|[\0 ]+$/g, '')
+    if (/^[0-7]*$/.test(octal)) size = Number.parseInt(octal || '0', 8)
+  }
+  if (!Number.isSafeInteger(size) || size < 0) throw new TarParseError('Invalid tar entry size')
+  return size
+}
+
+function decodeHeader(block, options) {
+  if (block.length !== blockSize) throw new TarParseError('Invalid tar header size')
+  // The checksum is computed with eight ASCII spaces in its own field.
+  let sum = 8 * 32
+  for (let i = 0; i < 148; i++) sum += block[i]
+  for (let i = 156; i < blockSize; i++) sum += block[i]
+  if (numericField(block, 148, 8) !== sum) {
+    throw new TarParseError('Invalid tar header. Maybe the tar is corrupted or needs to be gunzipped?')
+  }
+  const encoding = options?.filenameEncoding
+  const decoder = encoding == null ? utf8 : new TextDecoder(encoding)
+  let name = stringField(block, 0, 100, decoder)
+  const magic = utf8.decode(block.subarray(257, 265))
+  if (magic === 'ustar\0' + '00') {
+    if (block[345]) name = stringField(block, 345, 155) + '/' + name
+  } else if (magic !== 'ustar  \0' && !(options?.allowUnknownFormat ?? true)) {
+    throw new TarParseError('Invalid tar header, unknown format')
+  }
+  return {
+    name,
+    mode: numericField(block, 100, 8),
+    uid: numericField(block, 108, 8),
+    gid: numericField(block, 116, 8),
+    mtime: numericField(block, 136, 12),
+    type: types.get(block[156]) ?? 'unknown',
+    linkname: block[157] ? stringField(block, 157, 100, decoder) : null,
+    uname: stringField(block, 265, 32),
+    gname: stringField(block, 297, 32),
+    devmajor: numericField(block, 329, 8),
+    devminor: numericField(block, 337, 8),
+    pax: null
+  }
+}
+
+// Walk the components in place. A very long GNU or PAX name need not
+// allocate an array of every component just to check its depth.
+function pathDepth(path, depth, link) {
+  if (!path || path[0] === '/' || /[\\\0]|^(?:\.\/+)*[a-z]:/i.test(path)) return -1
+  for (let at = 0; at < path.length;) {
+    const slash = path.indexOf('/', at)
+    const length = (slash < 0 ? path.length : slash) - at
+    if (length === 2 && path[at] === '.' && path[at + 1] === '.') {
+      if (!link || !depth) return -1
+      depth--
+    } else if (length && (length !== 1 || path[at] !== '.')) depth++
+    if (slash < 0) break
+    at = slash + 1
+  }
+  return depth
+}
+
+function validate(header, policy, cache) {
+  if (policy === 'preserve') return
+  // A single multi-megabyte global PAX path may apply to every entry.
+  const depth = cache?.name === header.name ? cache.depth : pathDepth(header.name, 0, false)
+  if (depth < 0) throw new TarParseError('Invalid tar entry name')
+  if (cache) {
+    cache.name = header.name
+    cache.depth = depth
+  }
+  if (header.type === 'link' || header.type === 'symlink') {
+    const base = header.type === 'link' ? 0 : Math.max(0, depth - 1)
+    if (cache?.base === base && cache.link === header.linkname) return
+    if (pathDepth(header.linkname, base, true) < 0) throw new TarParseError('Invalid tar link target')
+    if (cache) {
+      cache.base = base
+      cache.link = header.linkname
+    }
+  }
+}
+
+export function parseTarHeader(block, options) {
+  const header = decodeHeader(block, options)
+  validate(header, options?.pathPolicy)
+  header.size = entrySize(block)
+  return header
+}
+
+function pax(bytes) {
+  const fields = Object.create(null)
+  for (let at = 0; at < bytes.length;) {
+    const space = bytes.indexOf(32, at)
+    if (space < 0) break
+    const prefix = utf8.decode(bytes.subarray(at, space))
+    if (!/^[0-9]+$/.test(prefix)) break
+    const length = Number(prefix)
+    // A length includes its own decimal prefix, space and newline. Stop
+    // at a malformed record rather than revisiting the same bytes.
+    if (!Number.isSafeInteger(length) || length <= space - at + 2) break
+    const pair = utf8.decode(bytes.subarray(space + 1, at + length - 1))
+    const eq = pair.indexOf('=')
+    if (eq < 0) break
+    const key = pair.slice(0, eq)
+    if (key !== '__proto__') fields[key] = pair.slice(eq + 1)
+    at += length
+  }
+  return fields
+}
+
+// Retain the history as deltas. Alternating global updates and files
+// must not copy all previous fields for every header in the archive.
+function attachPax(header, global, local) {
+  if (!global) {
+    header.pax = { ...local }
+    return
+  }
+  let snapshot, stored = false
+  function store(value) {
+    if (Object.isSealed(header)) {
+      snapshot = value
+      stored = true
+    }
+    else Object.defineProperty(header, 'pax', { value, writable: true, configurable: true, enumerable: true })
+    return value
+  }
+  Object.defineProperty(header, 'pax', {
+    configurable: true, enumerable: true,
+    get() {
+      if (stored) return snapshot
+      const history = []
+      for (let cursor = global; cursor; cursor = cursor.previous) history.push(cursor.fields)
+      const fields = {}
+      while (history.length) Object.assign(fields, history.pop())
+      return store(Object.assign(fields, local))
+    },
+    set(value) {
+      if (Object.isFrozen(header)) throw new TypeError('Cannot assign to read only property pax')
+      store(value)
+    }
+  })
+}
+
+class Extensions {
+  #path
+  #link
+  #local
+  #global
+
+  update(type, bytes) {
+    if (type === 'pax-global-header') {
+      const previous = this.#global, fields = pax(bytes)
+      this.#global = {
+        previous, fields,
+        path: fields.path ?? previous?.path,
+        linkpath: fields.linkpath ?? previous?.linkpath,
+        size: fields.size ?? previous?.size
+      }
+    } else if (type === 'pax-header') this.#local = pax(bytes)
+    else {
+      const path = utf8.decode(bytes.at(-1) === 0 ? bytes.subarray(0, -1) : bytes)
+      if (type === 'gnu-long-path') this.#path = path
+      else this.#link = path
+    }
+  }
+
+  apply(header) {
+    if (this.#path !== undefined) header.name = this.#path
+    if (this.#link !== undefined) header.linkname = this.#link
+    this.#path = this.#link = undefined
+    const local = this.#local, global = this.#global
+    if (!local && !global) return
+    const path = local?.path ?? global?.path
+    const target = local?.linkpath ?? global?.linkpath
+    if (path) header.name = path
+    if (target) header.linkname = target
+    attachPax(header, global, local)
+    this.#local = undefined
+    return local?.size ?? global?.size
+  }
+}
+
+// Grow only for received bytes, even if an untrusted header advertises
+// petabytes and the caller explicitly disabled the size limits.
+class Bytes {
+  data = new Uint8Array(0)
+  length = 0
+  append(chunk) {
+    const end = this.length + chunk.length
+    if (end > this.data.length) {
+      const bytes = new Uint8Array(Math.max(end, 2 * this.data.length))
+      bytes.set(this.data)
+      this.data = bytes
+    }
+    this.data.set(chunk, this.length)
+    this.length = end
+  }
+  take() {
+    return this.length === this.data.length ? this.data : this.data.slice(0, this.length)
+  }
+}
+
+// Synchronous input can outrun the handler. Preserve source chunk boundaries
+// without queuing a stream record and a typed array for every individual byte.
+class Backlog extends Bytes {
+  #ends = new Uint8Array(0)
+  at = 0
+  push(chunk) {
+    if (this.at > this.data.length / 2) {
+      this.data.copyWithin(0, this.at, this.length)
+      this.#ends.copyWithin(0, this.at, this.length)
+      this.length -= this.at
+      this.#ends.fill(0, this.length)
+      this.at = 0
+    }
+    this.append(chunk)
+    if (this.#ends.length < this.length) {
+      const ends = new Uint8Array(this.data.length)
+      ends.set(this.#ends)
+      this.#ends = ends
+    }
+    this.#ends[this.length - 1] = 1
+  }
+  shift() {
+    const begin = this.at
+    this.at = this.#ends.indexOf(1, begin) + 1
+    return this.data.slice(begin, this.at)
+  }
+}
+
+class EntryBody {
+  #controller
+  #queue
+  #done = false
+  stream = new ReadableStream({
+    start: controller => { this.#controller = controller },
+    pull: controller => {
+      if (!this.#queue) return
+      controller.enqueue(this.#queue.shift())
+      if (this.#queue.at === this.#queue.length) {
+        this.#queue = undefined
+        if (this.#done) controller.close()
+      }
+    },
+    cancel: () => {
+      this.#controller = this.#queue = undefined
+    }
+  })
+
+  write(chunk) {
+    if (!this.#controller) return
+    if (this.#controller.desiredSize > 0 && !this.#queue) this.#controller.enqueue(new Uint8Array(chunk))
+    else (this.#queue ??= new Backlog()).push(chunk)
+  }
+  finish() {
+    this.#done = true
+    if (!this.#queue) this.#controller?.close()
+  }
+  fail(error) {
+    this.#queue = undefined
+    this.#controller?.error(error)
+  }
+}
+
+export class TarEntry {
+  #header
+  #body
+  #used = false
+  constructor(header, body) {
+    this.#header = header
+    this.#body = body
+  }
+  async arrayBuffer() { return (await this.bytes()).buffer }
+  get body() { return this.#body }
+  get bodyUsed() { return this.#used }
+  async bytes() {
+    if (this.#used) throw new Error('Body is already consumed or is being consumed')
+    this.#used = true
+    const reader = this.#body.getReader()
+    const bytes = new Bytes()
+    try {
+      for (;;) {
+        const { value, done } = await reader.read()
+        if (done) return bytes.take()
+        bytes.append(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+  }
+  get header() { return this.#header }
+  get name() { return this.header.name }
+  get size() { return this.header.size }
+  async text() { return utf8.decode(await this.bytes()) }
+}
+
+// Every parse owns its framing state, including when a handler starts
+// another parse with the same parser. Extension headers count as entries.
+class Archive {
+  #total = 0
+  #count = 0
+  #zeroes = 0
+  #block = new Uint8Array(blockSize)
+  #filled = 0
+  #remaining = 0
+  #padding = 0
+  #extensions = new Extensions()
+  #cache = {}
+  #metadata
+  #body
+  #tasks = []
+  constructor(limits, options, handler) {
+    this.limits = limits
+    this.options = options
+    this.handler = handler
+  }
+
+  write(chunk) {
+    if (!(chunk instanceof Uint8Array)) throw new TypeError('Expected a Uint8Array tar chunk')
+    const { maxTotalSize } = this.limits
+    if (chunk.byteLength > maxTotalSize - this.#total) throw new MaxTotalSizeExceededError(maxTotalSize)
+    this.#total += chunk.byteLength
+    let at = 0
+    while (at < chunk.length && this.#zeroes < 2) {
+      if (this.#remaining) {
+        const n = Math.min(chunk.length - at, this.#remaining)
+        const data = chunk.subarray(at, at + n)
+        if (this.#metadata) this.#metadata.bytes.append(data)
+        else this.#body.write(data)
+        this.#remaining -= n
+        at += n
+        if (!this.#remaining) {
+          if (this.#metadata) {
+            const { type, bytes } = this.#metadata
+            this.#extensions.update(type, bytes.take())
+            this.#metadata = undefined
+          } else {
+            this.#body.finish()
+            this.#body = undefined
+          }
+        }
+      } else if (this.#padding) {
+        const n = Math.min(chunk.length - at, this.#padding)
+        this.#padding -= n
+        at += n
+      } else if (!this.#filled && chunk.length - at >= blockSize) {
+        this.#start(chunk.subarray(at, at + blockSize))
+        at += blockSize
+      } else {
+        const n = Math.min(chunk.length - at, blockSize - this.#filled)
+        this.#block.set(chunk.subarray(at, at + n), this.#filled)
+        at += n
+        this.#filled += n
+        if (this.#filled === blockSize) {
+          this.#filled = 0
+          this.#start(this.#block)
+        }
+      }
+    }
+  }
+
+  #start(block) {
+    if (block.every(byte => !byte)) {
+      this.#zeroes++
+      return
+    }
+    this.#zeroes = 0
+    const { maxEntries, maxEntrySize } = this.limits
+    if (++this.#count > maxEntries) throw new MaxEntriesExceededError(maxEntries)
+    const header = decodeHeader(block, this.options)
+    const metadata = header.type.startsWith('gnu-') || header.type.startsWith('pax-')
+    const override = metadata ? undefined : this.#extensions.apply(header)
+    if (override && override === this.#cache.override) header.size = this.#cache.size
+    else {
+      header.size = entrySize(block, override)
+      if (override) {
+        this.#cache.override = override
+        this.#cache.size = header.size
+      }
+    }
+    if (header.size > maxEntrySize) throw new MaxEntrySizeExceededError(maxEntrySize)
+    this.#remaining = header.type === 'directory' ? 0 : header.size
+    this.#padding = (blockSize - this.#remaining % blockSize) % blockSize
+    if (metadata) {
+      if (this.#remaining) this.#metadata = { type: header.type, bytes: new Bytes() }
+      return
+    }
+    validate(header, this.options.pathPolicy, this.#cache)
+    const body = new EntryBody()
+    if (this.#remaining) this.#body = body
+    else body.finish()
+    // Invoke synchronously, then observe rejections while input is still
+    // arriving. Archive errors take precedence over pending handler errors.
+    const handler = this.handler
+    const task = Promise.resolve(handler(new TarEntry(header, body.stream)))
+    task.catch(() => {})
+    this.#tasks.push(task)
+  }
+
+  async finish() {
+    // A partial trailing header is tolerated. A promised body or padding
+    // must be complete, even if its consumer skipped the entry.
+    if (this.#remaining || this.#padding) throw new TarParseError('Unexpected end of archive')
+    await Promise.all(this.#tasks)
+  }
+  fail(error) { this.#body?.fail(error) }
+}
+
+function limit(key, value) {
+  if (value !== Infinity && (!Number.isSafeInteger(value) || value < 0)) {
+    throw new TypeError(key + ' must be a non-negative safe integer or Infinity')
+  }
+  return value
+}
+
+export class TarParser {
+  #options
+  constructor(options = {}) {
+    const { maxEntrySize = 2 * 1024 * 1024, maxTotalSize = 20 * 1024 * 1024, maxEntries = 5000 } = options
+    this.maxEntrySize = limit('maxEntrySize', maxEntrySize)
+    this.maxTotalSize = limit('maxTotalSize', maxTotalSize)
+    this.maxEntries = limit('maxEntries', maxEntries)
+    this.#options = options
+  }
+
+  async parse(archive, handler) {
+    const state = new Archive(this, this.#options, handler)
+    try {
+      if (archive instanceof ReadableStream) {
+        const reader = archive.getReader()
+        try {
+          for (;;) {
+            const { done, value } = await reader.read()
+            if (done) break
+            state.write(value)
+          }
+        } catch (error) {
+          void reader.cancel(error).catch(() => {})
+          throw error
+        } finally {
+          reader.releaseLock()
+        }
+      } else if (typeof archive === 'object' && archive?.[Symbol.asyncIterator]) {
+        for await (const chunk of archive) state.write(chunk)
+      } else if (archive instanceof Uint8Array) state.write(archive)
+      else if (typeof archive === 'object' && archive?.[Symbol.iterator]) {
+        for (const chunk of archive) state.write(chunk)
+      } else throw new TypeError('Cannot parse tar archive; expected a stream or buffer')
+      await state.finish()
+    } catch (error) {
+      state.fail(error)
+      throw error
+    }
+  }
+}
+
+export async function parseTar(archive, options, handler) {
+  if (typeof options === 'function') {
+    handler = options
+    options = undefined
+  }
+  await new TarParser(options).parse(archive, handler)
+}
+"#
+}

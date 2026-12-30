@@ -137,7 +137,7 @@ def series(root, peer, command, batches, different=False):
     with closing(sqlite3.connect(':memory:')) as direct:
         direct.executescript(CREATE)
         for batch in batches:
-            error = '' if different and peer == 'remix' else batch.error
+            error = '' if different and (peer == 'remix' or '--remix35' in command) else batch.error
             expected = model(direct, batch, error)
             rows = [[field(k, v) for k, v in row.items()] for row in batch.rows]
             data = json.dumps(dict(name=batch.name, rows=rows))
@@ -162,8 +162,11 @@ def compare(root, binary):
     assert len(DIFFERENCES) == 6
     compare_peer(root, 'remix', ['node', ORACLE])
     compare_peer(root, 'plasma', [binary])
+    alternate = root / 'explicit'
+    alternate.mkdir()
+    compare_peer(alternate, 'plasma', [binary, '--remix35'])
     print('36 createMany cases matched, including 17 refusals. Six differences checked separately.')
-    print('Checked every table, integrity and foreign keys after 84 calls, reopening each file every time.')
+    print('Checked every table, integrity and foreign keys after 126 calls including 42 in explicit Remix mode, reopening each file every time.')
 
 
 def build(root):

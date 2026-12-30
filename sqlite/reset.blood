@@ -1,0 +1,110 @@
+/// Rebuild an exclusively owned test or development database. The caller
+/// reserves the file and its SQLite companions and closes all other handles.
+namespace plasma.sqlite
+
+@derive(Copy, Eq)
+priv struct FileIdentity { dev: u64, inode: u64, high: u64 }
+
+priv enum ResetSource { Unavailable, Memory(Options), File(str, Options, Option<FileIdentity>) }
+
+priv fn reset_file(path: str) -> Result<Option<FileIdentity>, str> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.lstat(path) catch { e => {
+        if e.kind is .NotFound { return .Ok(.None) }
+        return .Err("Cannot check SQLite reset path")
+    }}
+    if stat.kind != .File || stat.nlink > 1 { return .Err("Expected a private SQLite database file") }
+    .Ok(.Some(FileIdentity { dev: stat.dev, inode: stat.inode, high: stat.inode_hi }))
+}
+
+priv fn reset_source(path: str, options: Options) -> ResetSource needs { std.sys.Fs } {
+    if path == ":memory:" { return .Memory(options) }
+    let .Ok(id) = reset_file(path) else { return .Unavailable }
+    .File(path.clone(), options, id)
+}
+
+// bsqlite materialises a new file on its first commit. Remember the
+// identity then. A file that appeared between calls is not ours to wipe.
+priv fn observe_reset_path(mut db: Database, after: bool) needs { std.sys.Fs } {
+    let .File(path, options, .None) = db.reset_source else { return }
+    match reset_file(path) {
+        .Ok(.None) => {},
+        .Ok(.Some(id)) if after => db.reset_source = .File(path.clone(), options, .Some(id)),
+        _ => db.reset_source = .Unavailable,
+    }
+}
+
+priv fn check_files(path: str, expected: Option<FileIdentity>) -> Result<(), str> needs { std.sys.Fs } {
+    if reset_file(path)? != expected { return .Err("SQLite reset path changed") }
+    for suffix in ["-wal", "-shm", "-journal"] { let _ = reset_file("$path$suffix")? }
+    .Ok(())
+}
+
+priv fn retry_removal(kind: std.sys.IoKind, attempt: i64) -> bool {
+    if attempt >= 10 { return false }
+    match kind {
+        .NotPermitted => true,
+        .Other { code } => code == 16 || code == 23 || code == 24 ||
+            (std.os.windows() && (code == 32 || code == 33)),
+        _ => false,
+    }
+}
+
+priv fn remove_database_file(path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let attempt = 0i64
+    loop {
+        match try std.sys.Fs.remove(path) {
+            .Ok(_) => return .Ok(()),
+            .Err(reason) => {
+                if reason.kind is .NotFound { return .Ok(()) }
+                if !retry_removal(reason.kind, attempt) { return .Err("Cannot remove SQLite database file") }
+                attempt += 1
+                std.sys.Clock.sleep(std.time.millis(100 * attempt))
+            },
+        }
+    }
+}
+
+/// Destructive. Refuse read-only, replaced, linked or transaction-owned
+/// files. If replacement fails after close, only close the failed handle.
+pub fn Database.wipe(mut db: Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    ready(db)?
+    if db.depth != 0 || db.is_in_transaction() { return .Err("Cannot wipe during a transaction") }
+    match db.reset_source.clone() {
+        .Unavailable => .Err("SQLite connection cannot be wiped"),
+        .Memory(options) => {
+            let fresh = Database.open_with(":memory:", options)?
+            Database.close(std.mem.replace<Database>(mut db, move fresh))
+            .Ok(())
+        },
+        .File(path, options, id) => {
+            check_files(path, id)?
+            let spare = Database.open(":memory:")?
+            spare.failed = true
+            Database.close(std.mem.replace<Database>(mut db, move spare))
+            check_files(path, id)?
+            if id.is_some() { remove_database_file(path)? }
+            for suffix in ["-wal", "-shm", "-journal"] { remove_database_file("$path$suffix")? }
+            let fresh = Database.open_with(path, options)?
+            Database.close(std.mem.replace<Database>(mut db, move fresh))
+            .Ok(())
+        },
+    }
+}
+
+/// Wipe, migrate forward, then run the optional seed. A later failure
+/// preserves completed migrations. Wrap a multi-step seed in a transaction
+/// if its writes must succeed together.
+pub fn Database.reset_with(mut db: Database, entries: [Migration], journal_table: str,
+                           seed: |mut Database| -> Result<(), str>)
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let options = MigrationOptions { journal_table: journal_table.clone() }
+    let _ = register(entries, options)?
+    db.wipe()?
+    let _ = db.migrate(entries, options)?
+    seed(mut db)
+}
+
+pub fn Database.reset(mut db: Database, entries: [Migration], journal_table: str = "data_table_migrations")
+    -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    db.reset_with(entries, journal_table) { mut _tx => .Ok(()) }
+}

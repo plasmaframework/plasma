@@ -1,0 +1,135 @@
+namespace plasma
+
+priv struct SelectValues {
+    active: bool = false,
+    many: bool = false,
+    values: Set<str> = Set.new(),
+}
+
+priv fn current_value(fields: HostAttrs) -> std.json.Value {
+    let value = attr_value(fields, "value")
+    if value.is_null() { return attr_value(fields, "defaultValue") }
+    value
+}
+
+priv fn selection(fields: HostAttrs) -> SelectValues {
+    let value = current_value(fields)
+    if value.is_null() { return SelectValues {} }
+    let multiple = attr_value(fields, "multiple")
+    let many = !multiple.is_null() && !(multiple is .Bool(false)) && (multiple.as_f64() ?? 1.0) != 0.0
+    let selected = SelectValues { active: true, many: many && (attr_value(fields, "value").is_null() || value.is_array()) }
+    if value is .List { items } {
+        for i in 0..items.len() { selected.values.insert(js_prop_string(items.get(i))) }
+    } else { selected.values.insert(js_prop_string(value)) }
+    selected
+}
+
+priv fn option_label(text: str) -> str {
+    let label = ""
+    let space = false
+    for ch in text.chars() {
+        if ch == 9 || ch == 10 || ch == 12 || ch == 13 || ch == 32 { space = !label.is_empty() }
+        else {
+            if space { label.push(" "); space = false }
+            label.push_char(ch)
+        }
+    }
+    label
+}
+
+priv fn render_option(mut state: RenderState, mut fields: HostAttrs, children: [RenderNode], depth: u64)
+    -> Result<(), str> needs { RenderHost } {
+    let previous = std.mem.replace(mut state.label, .Some(""))
+    let buffer = std.mem.replace(mut state.page.markup, "")
+    let value = attr_value(fields, "value")
+    for child in children {
+        if child is .Markup(_) && value.is_null() { return .Err("Raw option labels need an explicit value") }
+        render_node(mut state, child, depth + 1)?
+    }
+    let label = std.mem.replace(mut state.label, move previous) ?? ""
+    let actual = if value.is_null() { option_label(label) } else { js_prop_string(value) }
+    let selected = state.selection.values.contains(actual)
+    if selected && !state.selection.many { state.selection.values = Set.new() }
+    put_attr(mut fields, "selected", .Bool(selected))
+    let attrs = host_attributes(fields, "option", false, state.trusted_markup)
+    let content = std.mem.replace(mut state.page.markup, move buffer)
+    state.page.markup.push("<option$attrs>$content</option>")
+    .Ok(())
+}
+
+priv fn script_child(mut state: RenderState, fields: HostAttrs, text: str) {
+    let src = attr_value(fields, "src")
+    if state.in_head && (attr_value(fields, "type").as_str() ?? "").ascii_lower_str() == "importmap" &&
+        (src.is_null() || src is .Bool(false)) {
+        if (try std.json.decode<std.json.Value>(text)) is .Ok(map) {
+            let copy = state.assets.authored.clone()
+            if merge_imports(mut copy, map, true).is_ok() { state.assets.authored = move copy }
+        }
+    }
+    let lower = text.ascii_lower_str()
+    let start = 0u64
+    while (try lower[start..].find("<")) is .Ok(i) {
+        let at = start + i
+        let tail = lower[at..]
+        if tail.starts_with("<script") || tail.starts_with("</script") {
+            let letter = at + if tail.starts_with("</") { 2u64 } else { 1u64 }
+            state.page.markup.push(text[start..letter])
+            state.page.markup.push(if text[letter..letter + 1] == "s" { "\\u0073" } else { "\\u0053" })
+            start = letter + 1
+        } else {
+            state.page.markup.push(text[start..at + 1])
+            start = at + 1
+        }
+    }
+    state.page.markup.push(text[start..])
+}
+
+fn render_element(mut state: RenderState, value: RenderNode, depth: u64) -> Result<(), str> needs { RenderHost } {
+    let .Element { tag, attributes, props, styles, srcdoc, children, .. } = value else { return .Err("Expected element") }
+    if !element_identifier(tag, state.trusted_markup) { return .Err("Invalid element name") }
+    let svg = state.svg || tag == "svg"
+    let fields = host_fields(mut state, tag, svg, attributes, props, styles, srcdoc)?
+    if !svg && tag == "option" && state.selection.active { return render_option(mut state, mut fields, children, depth) }
+    let attrs = host_attributes(fields, tag, svg, state.trusted_markup)
+    if view_token("area base br col embed hr img input link meta param source track wbr", tag) {
+        state.page.markup.push("<$tag$attrs />")
+        return .Ok(())
+    }
+    state.page.markup.push("<$tag$attrs>")
+    let doc = tag == "html" && !state.document
+    if doc {
+        state.document = true
+        state.html_depth = depth
+        state.html_at = .Some(state.page.markup.len())
+    }
+    let direct = state.document && depth == state.html_depth + 1
+    let in_head = state.in_head
+    let previous_svg = state.svg
+    state.svg = svg && tag != "foreignObject"
+    if tag == "head" { state.in_head = true }
+    let prior = SelectValues {}
+    if !svg && tag == "select" { prior = std.mem.replace(mut state.selection, selection(fields)) }
+    if !svg && tag == "textarea" {
+        let data = current_value(fields)
+        if !data.is_null() { state.page.markup.push(node_text(js_prop_string(data))) }
+    } else if tag == "script" {
+        if children.len() == 1 && children[0] is .Text(text) { script_child(mut state, fields, text) }
+        else if children.len() == 1 && children[0] is .Markup(html) { state.page.markup.push(html.markup) }
+        else if !children.is_empty() { RenderHost.on_warning("Script children must be a single string") }
+    } else {
+        for child in children {
+            if child is .Markup(_) && state.selection.active && (tag == "select" || tag == "optgroup") {
+                return .Err("Select with a value requires structured children")
+            }
+            render_node(mut state, child, depth + 1)?
+        }
+    }
+    if !svg && tag == "select" { state.selection = move prior }
+    state.in_head = in_head
+    state.svg = previous_svg
+    if doc { state.html_end = .Some(state.page.markup.len()) }
+    if direct && tag == "head" && state.head_at.is_none() { state.head_at = .Some(state.page.markup.len()) }
+    if direct && tag == "body" && state.body_end.is_none() { state.body_end = .Some(state.page.markup.len()) }
+    state.page.markup.push("</$tag>")
+    .Ok(())
+}

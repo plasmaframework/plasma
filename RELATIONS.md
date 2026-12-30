@@ -65,4 +65,12 @@ After [building the CLI and installing the locked development packages](CONTRIBU
 
 The 54 matching cases include ten refusals. The comparison sets page sizes explicitly. Seven differences are checked separately. Plasma validates the target fields and direction even for an empty source page. It refuses pages above 1,000 rows, requires an explicit target order and accepts exact column names without table qualifiers.
 
-The comparison covers direct links with one explicit integer or text key, equality filters, ordered pages and reads after edits. Composite keys, inferred names, projections, hooks, type conversions, nested and through relations remain outside this comparison. See [two levels of relations](NESTED.md) for nested groups and [through relations](THROUGH.md) for distinct matches across a join table.
+This comparison covers direct links with one explicit integer or text key, equality filters, ordered pages and reads after edits. It excludes inferred names and type conversions. Separate comparisons cover [composite keys](#composite-links), [projections](PROJECTION.md), [table hooks](RECORDS.md), [two levels of relations](NESTED.md) and [distinct matches across a join table](THROUGH.md).
+
+## Composite links
+
+Use `Relation.keys` when a link needs more than one field. For example, `plasma.sqlite.Relation.keys(.HasMany, ["owner", "shelf"], ["tenant", "id"], page)` returns a relation or a configuration error. A shelf in tenant A can then match only books whose owner is A and whose shelf identifier equals that shelf's ID. For the reverse link choose `.BelongsTo` with the same field order. Supply 1 to 16 matching pairs. Include every key in the input row and retain the next link's fields unchanged in an intermediate projection.
+
+Pass the result to `db.related`, `db.related_nested` or `db.related_through`. Plasma binds complete tuples and keeps one output group for each source position. A composite equality can match two SQL null components. A one-column list skips nulls. Text components are case sensitive even if a database column uses `NOCASE`. A through query first pages links, then chooses the first row for each target primary key in the requested order, then pages those distinct targets. For one-column links to a target with a composite primary key, pass `.Remix35` as the last argument of `related_through`.
+
+The [comparison](tests/composite.py) runs the same 110 requests before and after editing and reopening a disposable SQLite file. It includes repeated links, tenant isolation, nullable identities, reverse and nested loads, offsets and invalid declarations.

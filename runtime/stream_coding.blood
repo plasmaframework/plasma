@@ -1,0 +1,75 @@
+/// Each stream can have one outstanding encoding job. A separate task
+/// does the work outside the shared table lock and in delivery order.
+namespace plasma
+
+priv struct CodingWork {
+    meta: http.RequestMeta,
+    encoder: ContentEncoder,
+    input: Vec<u8>,
+    last: bool,
+}
+
+priv struct StreamCoding {
+    encoder: Option<ContentEncoder> = .None,
+    pending: Option<Vec<u8>> = .None,
+    active: bool = false,
+    last: bool = false,
+    output: Vec<u8> = [],
+    failed: bool = false,
+}
+
+priv fn code_next(move work: CodingWork) -> StreamCoding {
+    let output: Vec<u8> = []
+    let status = if work.last { work.encoder.finish(mut output) }
+        else { work.encoder.write(work.input.view_of(), mut output) }
+    StreamCoding { encoder: .Some(move work.encoder), last: work.last, failed: status.is_err(), output }
+}
+
+priv fn source_step(mut pool: StreamTable, meta: http.RequestMeta, jobs: std.sync.Channel<StreamJob>,
+                    heartbeat_ms: u64, mut out: std.bytes.Bytes) -> http.PullStep needs { Events, std.sys.Clock } {
+    if pool.events.remove(meta.request_id) is .Some(listener) {
+        let step = listener.step(heartbeat_ms, mut out)
+        let _ = pool.events.put(meta.request_id, move listener)
+        return step
+    }
+    let .Some(state) = pool.streams.remove(meta.request_id) else { return .Abort }
+    let step = state.step(meta, jobs, mut out)
+    if step is .Wait || step is .More { let _ = pool.streams.put(meta.request_id, move state) }
+    step
+}
+
+priv fn coded_step(mut coding: StreamCoding, mut pool: StreamTable, meta: http.RequestMeta,
+                   jobs: std.sync.Channel<StreamJob>, heartbeat_ms: u64,
+                   codes: std.sync.Channel<CodingWork>, mut out: std.bytes.Bytes)
+    -> http.PullStep needs { Events, std.sys.Clock } {
+    if coding.failed { return .Abort }
+    if coding.active { return .Wait }
+    if !coding.output.is_empty() {
+        out.push_bytes(coding.output.view_of())
+        coding.output.clear()
+        return .More
+    }
+    if coding.pending.is_none() {
+        if coding.last { return .Done }
+        let raw = std.bytes.Bytes.new()
+        match source_step(mut pool, meta, jobs, heartbeat_ms, mut raw) {
+            .More => {},
+            .Done => coding.last = true,
+            .Wait => return .Wait,
+            .Abort => return .Abort,
+        }
+        coding.pending = .Some(raw.into_vec())
+    }
+    let .Some(input) = std.mem.replace<Option<Vec<u8>>>(mut coding.pending, .None) else { return .Abort }
+    let .Some(encoder) = std.mem.replace<Option<ContentEncoder>>(mut coding.encoder, .None) else { return .Abort }
+    let work = CodingWork { meta, encoder, input, last: coding.last }
+    match codes.try_send(move work) {
+        .Ok(_) => coding.active = true,
+        .Err(.Full { item }) => {
+            coding.encoder = .Some(move item.encoder)
+            coding.pending = .Some(move item.input)
+        },
+        .Err(.Closed { .. }) => return .Abort,
+    }
+    .Wait
+}

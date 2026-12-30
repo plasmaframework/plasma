@@ -1,0 +1,29 @@
+namespace plasma
+
+test "URL patterns describe separate origin and path captures and constraints" {
+    let p = UrlPattern.parse("http(s)://(:tenant.)store.test:8080/albums/:id(.:format)?mode&lang=en").value()?
+    let fields = p.parts()
+    assert fields.hostname == "(:tenant.)store.test" && fields.port == "8080"
+    assert fields.pathname == "albums/:id(.:format)" && fields.search == "mode=&lang=en"
+    let captures = p.captures()
+    assert captures.len() == 3 && captures[0].optional && captures[0].part == "hostname"
+    assert captures[1].name == "id" && !captures[1].optional && captures[2].optional
+    let args = [Param { name: "id", value: "A.B/1" }]
+    assert p.href(args).value()? == "https://store.test:8080/albums/A%2EB%2F1?mode=&lang=en"
+    let child = UrlPattern.parse("http://media.test/cover?lang=fr").value()?
+    let cover = p.join(child)
+    assert cover.href(args).value()? == "http://media.test:8080/albums/A%2EB%2F1/cover?mode=&lang=en&lang=fr"
+}
+
+test "URL patterns preserve local redirect restrictions and report parameter failures" {
+    let pattern = UrlPattern.parse("https://:org.example/:item").value()?
+    let args = [Param { name: "org", value: "gallery" }, Param { name: "item", value: "next" }]
+    assert pattern.href(args, [], "https://gallery.example/first").value()? == "next"
+    let link = pattern.href(args).value()?
+    assert redirect(link).status == 500
+    let bad = [Param { name: "org", value: "guest@example" }]
+    let .Err(issue) = pattern.href(bad) else { assert false; return }
+    assert issue.kind == "invalid-hostname-variable" && issue.detail == "@"
+    let .Err(error) = UrlPattern.parse("😀/:") else { assert false; return }
+    assert error.kind == "missing variable name" && error.index == 3
+}

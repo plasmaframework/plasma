@@ -1,0 +1,79 @@
+/// Streaming RFC 7932 meta-blocks. Send literal spans verbatim and long
+/// copies with single-symbol trees. All distances are explicit, so the
+/// short-distance cache need not be reset at a worker or flush boundary.
+namespace plasma
+
+priv const BR_LENGTH: [u16; 24] = [
+    2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 14, 18, 22, 30, 38, 54,
+    70, 102, 134, 198, 326, 582, 1094, 2118,
+]
+priv const BR_LENGTH_BITS: [u8; 24] = [
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 7, 8, 9, 10, 24,
+]
+
+priv fn br_header(state: ContentEncoder, mut bits: CodingBits, mut out: Vec<u8>) {
+    if state.started { return }
+    let w = state.window.to_u64()
+    if w == 16 { emit_bits(mut bits, mut out, 0, 1) }
+    else if w >= 18 { emit_bits(mut bits, mut out, 1 + (w - 17) * 2, 4) }
+    else if w == 17 { emit_bits(mut bits, mut out, 1, 7) }
+    else { emit_bits(mut bits, mut out, 1 + (w - 8) * 16, 7) }
+}
+
+priv fn br_literals(mut bits: CodingBits, mut out: Vec<u8>, data: [u8]) {
+    if data.len() == 0 { return }
+    emit_bits(mut bits, mut out, 0, 3)
+    emit_bits(mut bits, mut out, data.len() - 1, 16)
+    emit_bits(mut bits, mut out, 1, 1)
+    pad_bits(mut bits, mut out)
+    out.push_bytes(data)
+}
+
+priv fn br_tree(mut bits: CodingBits, mut out: Vec<u8>, symbol: u64, width: u64) {
+    // Simple code, one symbol, no payload bits for symbols from this tree.
+    emit_bits(mut bits, mut out, 1, 4)
+    emit_bits(mut bits, mut out, symbol, width)
+}
+
+priv fn br_run(mut bits: CodingBits, mut out: Vec<u8>, run: CopyRun) {
+    // Non-final block, 16-bit length, no insert, no context or block
+    // switching. Use one literal tree, one command tree and one distance tree.
+    emit_bits(mut bits, mut out, 0, 3)
+    emit_bits(mut bits, mut out, run.length - 1, 16)
+    emit_bits(mut bits, mut out, 0, 14)
+    let ci = coding_index(BR_LENGTH, run.length)
+    let command = if ci < 8 { 128 + ci } else if ci < 16 { 192 + ci - 8 } else { 384 + ci - 16 }
+    let width = 1u64
+    while run.distance + 3 >= (4u64 << width) { width += 1 }
+    let odd = if run.distance + 3 >= (3u64 << width) { 1u64 } else { 0u64 }
+    let base = ((2 + odd) << width) - 3
+    br_tree(mut bits, mut out, 0, 8)
+    br_tree(mut bits, mut out, command, 10)
+    br_tree(mut bits, mut out, 16 + (width - 1) * 2 + odd, 6)
+    emit_bits(mut bits, mut out, run.length - BR_LENGTH[ci].to_u64(), BR_LENGTH_BITS[ci].to_u64())
+    emit_bits(mut bits, mut out, run.distance - base, width)
+}
+
+priv fn br_block(state: ContentEncoder, data: [u8], runs: [CopyRun], mut out: Vec<u8>) {
+    let bits = CodingBits {}
+    br_header(state, mut bits, mut out)
+    let pos = 0u64
+    for run in runs {
+        br_literals(mut bits, mut out, data[pos..run.start])
+        br_run(mut bits, mut out, run)
+        pos = run.start + run.length
+    }
+    br_literals(mut bits, mut out, data[pos..])
+    if bits.count > 0 {
+        // A zero-length metadata block is an explicit alignment point.
+        emit_bits(mut bits, mut out, 6, 6)
+        pad_bits(mut bits, mut out)
+    }
+}
+
+priv fn br_end(state: ContentEncoder, mut out: Vec<u8>) {
+    let bits = CodingBits {}
+    br_header(state, mut bits, mut out)
+    emit_bits(mut bits, mut out, 3, 2)
+    pad_bits(mut bits, mut out)
+}

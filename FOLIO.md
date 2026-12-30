@@ -2,7 +2,7 @@
 
 [Folio](tutorial/workspace/README.md) is a local workspace for notes, linked pages and databases. Open the sample studio in two windows to try collaboration. This guide follows one edit from a browser to SQLite and back.
 
-[Build the CLI from this checkout](README.md#get-started) or install Plasma v0.1.0-alpha.4. The [Blood Web tutorial](https://plasmaweb.dev/blood-web/) adds an optional Status view to a fresh starter. To add your own template and a progress report, follow the [eight-lesson tutorial](tutorial/folio.md). You can also [try Folio](https://plasmaweb.dev/studio/) with a sample that stays in this browser. Blood 0.0.24 and Plasma are experimental. The default server lets anyone who can reach it read and edit the workspace. Keep it on a trusted network with disposable data.
+[Build the CLI from this checkout](README.md#get-started) with Blood 0.0.26. Use the matching alpha.5 CLI for the new workspace features. The [Blood Web tutorial](https://plasmaweb.dev/blood-web/) adds an optional Status view to a fresh starter. To add your own template and a progress report, follow the [eight-lesson tutorial](tutorial/folio.md). You can also [try Folio](https://plasmaweb.dev/studio/) with a sample that stays in this browser. Blood and Plasma are experimental. The default server lets anyone who can reach it read and edit the workspace. Keep it on a trusted network with disposable data.
 
 ## 1. Create the app
 
@@ -25,7 +25,23 @@ For a read-only copy, open `/read` or follow a page at `/read/home`. The [native
 
 To restrict access, follow [Private workspace on the native server](tutorial/workspace/README.md#private-workspace-on-the-native-server). Use a separate SQLite file and access file for each workspace. Viewers always receive a read-only document. Editors and admins can save and comment. Private tabs check for changes every five seconds while visible and keep drafts in memory. Wait for **Saved** before leaving. The examples below use the default open workspace.
 
+The local starter also supports [shared role limits](tutorial/workspace/README.md#coordinate-roles-across-workspaces). One operator can restrict accounts across several private processes without sharing account keys. Each database that opts in requires a roles file on subsequent starts.
+
+The operator can [revoke sessions, suspend one account or recover it with a fresh key](tutorial/workspace/README.md#revoke-sessions-and-recover-an-account) locally. Suspension and recovery survive a restart. A change to a shared roles file alone can go unnoticed between requests.
+
+For several local databases, [join a revocation group](tutorial/workspace/README.md#revoke-access-across-databases). One operator command can invalidate every participating session for an account, including those on a stopped server. For workspaces on separate hosts, use the [read-only authority](tutorial/workspace/README.md#check-roles-and-revocations-across-hosts).
+
+With [self-service recovery](tutorial/workspace/README.md#save-a-recovery-code) enabled, a signed-in member can save a single-use recovery code in advance. The [recovery checks](tests/workspace_recovery.py) exercise the no-script forms, concurrent redemption, expiry, rollback, suspension and restart. Optional [recovery notifications](tutorial/workspace/README.md#notify-members-about-recovery) use a transactional queue and a separate HTTPS sender.
+
+The [workspace access page](tutorial/workspace/README.md#limit-stored-images-per-member) reports local grants and persistent image usage to administrators. The [quota check](tests/workspace_quota.py) races two native processes for the last bytes in a member's allowance. This checks SQLite accounting only. Use one server per workspace for live notifications.
+
 The [private workspace checks](tests/workspace_access.py) use two accounts in separate browser profiles. The admin changes a status in a phone-sized window. The editor sees the change, begins an Owner edit and loses edit access. After signing in again, the new viewer sees the saved status and the original owner. An unsaved draft disappears when access changes.
+
+### Retaining images, comments and deleted pages
+
+Folio keeps stored images when a page changes. The [read-only inventory](tutorial/workspace/README.md#inventory-retained-data) scans current and retained revisions, including trashed pages and descendants. The [inventory test](tests/workspace_inventory.py) checks an uncommitted write, a corrupt earlier revision, owner totals, missing targets and threads. An upload can precede its first page save.
+
+A future purge needs an explicit retention policy for unused uploads, trash and discussion threads. Preserve a restorable backup. Recheck the references and retention cut-off inside the write transaction, keep parent comments with replies, and skip anything changed since the inventory. Verify restored history and exact media bytes before and after an interrupted purge. No purge runs today.
 
 ## 2. Add content
 
@@ -75,7 +91,9 @@ The [version store](REVISIONS.md) returns one of three outcomes.
 
 Give each window a different profile name by using separate browser profiles. Open the same page in both and edit one paragraph. Once the first window reports **Saved**, the second follows the change. After a disconnect, Folio asks for changes since the last index it applied.
 
-The [application](tutorial/workspace/public/app.js) creates one [draft](DRAFTS.md) per active page. It stores unsent edits and their base revision in a per-tab journal. A pending save coalesces later edits. [Server-sent events](EVENTS.md) carry the page ID and revision, so clients can fetch current data after missed notifications.
+When you leave the page, Folio cancels pending background reads for changes, the current page, backlinks and comment counts. If the browser restores an open workspace from its history cache, Folio starts fresh reads straight away. It advances the cursor only after the index and any updated page have both arrived. A [browser test](tests/workspace_changes.py) holds the old responses until the restored page shows a newer edit. Private workspaces require a fresh access check on return.
+
+The [application](tutorial/workspace/public/app.js) creates one [draft](DRAFTS.md) per active page. It stores unsent edits and their base revision in a per-tab journal. A pending save coalesces later edits. When you switch away, Folio sends an edit that is still waiting for the save timer. It leaves a failed save in the journal. A lost reply can mean the server has already saved your edit. Check the latest version, use **Retry** or open **Recover local drafts** in the workspace settings. [Server-sent events](EVENTS.md) carry the page ID and revision, so clients can fetch current data after missed notifications.
 
 In the Network panel, find `GET /api/pages`. The [index handler](tutorial/workspace/app/changes.blood.in) returns the complete `{space, pages}` index with an `X-Folio-Cursor` header. The browser checks `GET /api/changes?after=…&watch=…` when the stream opens, after an event and on reconnect. This covers edits between the first response and opening the stream. Rename another page and watch for a single updated row. If the watched page has new comments, `X-Folio-Discussion: 1` tells the editor to refresh its discussion.
 

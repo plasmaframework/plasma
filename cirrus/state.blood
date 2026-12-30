@@ -13,12 +13,12 @@ struct Waiting {
 
 enum Saved { Changed(std.json.Value), Conflict, Cancelled, Failed }
 
-// One optional read-only connection. The slot stays empty until a note
-// read overlaps our own active write transaction. Never open it on startup,
-// for read-only traffic or while BEGIN IMMEDIATE is waiting on another app.
+// One optional read-only connection. Open lazily on the first overlapping
+// note read, or on the first note read at all in independent mode.
 struct MixedReads {
     epoch: std.sync.Atomic<u64>,
     spare: Vec<ReadSlot>,
+    independent: bool = false,
 }
 
 struct ReadSlot {
@@ -37,10 +37,11 @@ fn MixedReads.disabled() -> MixedReads {
     MixedReads { epoch: std.sync.Atomic.new<u64>(0), spare: Vec.new_linear<ReadSlot>() }
 }
 
-fn MixedReads.for_archive(path: str, original: Option<std.sys.FileId>) -> MixedReads needs { std.sys.Fs } {
+fn MixedReads.for_archive(path: str, original: Option<std.sys.FileId>, independent: bool = false) -> MixedReads needs { std.sys.Fs } {
     let reads = MixedReads.disabled()
     let .Some(id) = file_id(path) else { return move reads }
     if original.is_some() && original != .Some(id) { return move reads }
+    reads.independent = independent
     reads.spare.push_linear(ReadSlot {
         path: path.clone(), id,
         cached: std.sync.Mutex.new<Vec<plasma.sqlite.Database>>(Vec.new_linear<plasma.sqlite.Database>()),
@@ -75,7 +76,9 @@ fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.s
     let templates = cirrus.cards.Templates.load()?
     let forecasts = Forecasts.load(offline)?
     if !dev { templates.prepare(forecasts) }
-    let mixed = std.sys.Env.var("WEATHER_MIXED_READS") == .Some("1")
+    let policy = std.sys.Env.var("WEATHER_MIXED_READS")
+    let independent = policy == .Some("independent")
+    let mixed = independent || policy == .Some("1")
     let original: Option<std.sys.FileId> = if mixed { file_id(path) } else { .None }
     let archive = match open_archive(path, "data/history.csv.gz") {
         .Ok(a) => move a,
@@ -99,7 +102,7 @@ fn Weather.load() -> Result<Weather, str> needs { std.sys.Env, std.sys.Fs, std.s
         full_history,
         observations: archive.observations.share(),
         archive: std.sync.Mutex.new<Archive>(move archive),
-        reads: if mixed { MixedReads.for_archive(path, original) } else { MixedReads.disabled() },
+        reads: if mixed { MixedReads.for_archive(path, original, independent) } else { MixedReads.disabled() },
         journal: plasma.CommitQueue.new<Waiting, Saved>(),
     })
 }

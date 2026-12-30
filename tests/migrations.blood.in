@@ -49,11 +49,60 @@ fn run(mut db: plasma.sqlite.Database, input: Input) -> Result<str, str> needs {
             id: spec.id.clone(), name: spec.name.clone(), up: spec.up.clone(), down: spec.down.clone(),
         })
     }
+    if input.action == "parse" {
+        let names: Vec<Option<str>> = []
+        for item in entries {
+            let name = plasma.sqlite.Migration.from_directory(item.name, item.up)
+            if name is .Ok(m) { names.push(.Some("${m.id}=${m.name}")) }
+            else { names.push(.None) }
+        }
+        return .Ok(std.json.encode(names))
+    }
+    if input.action == "registry" {
+        let registry = plasma.sqlite.MigrationRegistry.new()?
+        for item in entries { registry.register(item)? }
+        let names: Vec<str> = []
+        for m in registry.list() { names.push("${m.id}=${m.name}") }
+        return .Ok(std.json.encode(names))
+    }
+    if input.action == "local" {
+        let statuses = db.migration_status(entries, input.journal)?
+        let rows = report(statuses)
+        for i in 0..statuses.len() {
+            if statuses[i].applied_time(.Local)? is .Some(t) {
+                let stamp = plasma.sqlite.Value.timestamp(t).as_str() ?? ""
+                let iso = stamp.replace(" ", "T")
+                rows[i].appliedAt = .Some(if iso.contains(".") { "${iso}Z" } else { "$iso.000Z" })
+            }
+        }
+        return .Ok(std.json.encode(rows))
+    }
+    if input.action == "wipe" { db.wipe()?; return .Ok("true") }
+    if input.action == "transaction" {
+        let refused: Result<(), str> = db.transaction() { mut tx => tx.wipe() }
+        return .Ok(std.json.encode(refused.is_err()))
+    }
+    if input.action == "replace" {
+        std.sys.Fs.rename("fixture.sqlite", "original.sqlite") catch { _ => return .Err("Rename failed") }
+        std.sys.Fs.write("fixture.sqlite", std.bytes.of_str("outside")) catch { _ => return .Err("Replacement failed") }
+        return .Ok(std.json.encode(db.wipe().is_err()))
+    }
+    if input.action == "reset" || input.action == "seed" || input.action == "seed-error" {
+        db.reset_with(entries, input.journal) { mut tx =>
+            if input.action != "reset" {
+                let _ = tx.execute("INSERT INTO notes VALUES (41,'after migration')", [])?
+            }
+            if input.action == "seed-error" { return .Err("Seed failed") }
+            .Ok(())
+        }?
+        return .Ok("true")
+    }
     if input.action == "status" {
         return .Ok(std.json.encode(report(db.migration_status(entries, input.journal)?)))
     }
     let options = plasma.sqlite.MigrationOptions {
-        direction: if input.action == "up" { .Up } else { .Down },
+        direction: if input.action == "up" || input.action == "unwrapped" { .Up } else { .Down },
+        allow_unwrapped: input.action == "unwrapped",
         step: input.step, to: input.to.clone(), dry_run: input.dry, journal_table: input.journal.clone(),
     }
     let result = db.migrate(entries, options)?

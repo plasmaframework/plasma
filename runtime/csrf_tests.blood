@@ -1,0 +1,129 @@
+namespace plasma
+
+priv fn csrf_origin_error(_origin: str, _req: Request) -> Result<bool, str> { .Err("origin failed") }
+priv fn csrf_token_error(_req: Request) -> Result<Option<str>, str> { .Err("value failed") }
+
+test "CSRF policy validates configuration and isolates callbacks from the session" {
+    let site = "https://app.test"
+    assert Csrf.new("https://app.test/").is_err()
+    assert Csrf.new(site, CsrfOptions { header_names: ["a", "A"] }).is_err()
+    assert Csrf.new(site, CsrfOptions { safe_methods: ["ANY"] }).is_err()
+    assert Csrf.new(site, CsrfOptions { origins: .Some(["https://other.test/path"]) }).is_err()
+    assert Csrf.new(site, CsrfOptions { token_key: "" }).is_err()
+    assert Csrf.new(site, CsrfOptions { origins: .Some([]), resolve_origin: .Some(csrf_origin_error) }).is_err()
+    provide { std.sys.Random.Fixed } {
+        let first = Csrf.new(site, CsrfOptions { resolve_origin: .Some(csrf_origin_error) }).value()?
+        let second = Csrf.new(site, CsrfOptions { resolve_value: .Some(csrf_token_error) }).value()?
+        let state = ValueSession.new("local")
+        let req = Request.new("POST", "/")
+        req.set_header("Host", "app.test")
+        req.set_header("Origin", site)
+        let .Err(a) = first.guard(req, mut state) else { assert false; return }
+        assert a == "origin failed"
+        let .Err(b) = second.guard(req, mut state) else { assert false; return }
+        assert b == "value failed"
+    }
+}
+
+test "CSRF tokens are persistent, explicitly rotated and unavailable after destruction" {
+    provide { std.sys.Random.Fixed } {
+        let policy = Csrf.new("https://app.test").value()?
+        let session = ValueSession.new("local")
+        assert session.set("_csrf", SESSION_TEST_CSRF).is_ok()
+        assert policy.token(mut session).value()? == SESSION_TEST_CSRF
+        let next = policy.rotate(mut session).value()?
+        assert next != SESSION_TEST_CSRF && session_token_ok(next)
+        assert policy.rotate(mut session).is_err()
+        let restored = ValueSession.restore("local", session.data()).value()?
+        assert policy.token(mut restored).value()? == next && !restored.dirty()
+        let req = Request.new("POST", "/")
+        req.set_header("Host", "app.test")
+        req.set_header("Origin", "https://app.test")
+        req.set_header("X-CSRF-Token", SESSION_TEST_CSRF)
+        assert policy.guard(req, mut restored).value()?.get()?.status == 403
+        req.set_header("X-CSRF-Token", next)
+        assert policy.guard(req, mut restored).value()?.is_none()
+        restored.destroy()
+        assert policy.rotate(mut restored).is_err()
+        assert policy.guard(req, mut restored).is_err()
+        let flash = ValueSession.new("short")
+        assert flash.flash("_csrf", SESSION_TEST_CSRF).is_ok()
+        let later = ValueSession.restore("short", flash.data()).value()?
+        assert policy.token(mut later).value()? != SESSION_TEST_CSRF
+    }
+}
+
+test "CSRF guard checks original methods, host, repeated headers and parsed form data" {
+    provide { std.sys.Random.Fixed } {
+        let policy = Csrf.new("https://app.test").value()?
+        let session = ValueSession.new("local")
+        let req = Request.new("GET", "/")
+        assert policy.guard(req, mut session).value()?.get()?.status == 403 && !session.dirty()
+        req.set_header("Host", "app.test")
+        assert policy.guard(req, mut session).value()?.is_none() && session.dirty()
+        let token = policy.token(mut session).value()?
+        let submit = Request.new("POST", "/")
+        submit.method = "GET"
+        submit.set_header("Host", "app.test")
+        submit.set_header("Origin", "https://app.test")
+        assert policy.guard(submit, mut session).value()?.get()?.status == 403
+        submit.method = "POST"
+        submit.set_header("Content-Type", FORM_TYPE)
+        submit.set_body("_csrf=$token")
+        assert policy.guard(submit, mut session).value()?.get()?.status == 403
+        submit.form = submit.form_data()
+        assert policy.guard(submit, mut session).value()?.is_none()
+        let ambiguous = submit.clone()
+        ambiguous.fields.append("origin", "https://app.test")?
+        assert policy.guard(ambiguous, mut session).value()?.get()?.status == 403
+        submit.fields.append("X-CSRF-Token", token)?
+        submit.fields.append("x-csrf-token", token)?
+        assert policy.guard(submit, mut session).value()?.get()?.status == 403
+    }
+}
+
+// Random.Fixed repeats the same bytes for equal lengths. Vary the test
+// stream so the transition includes a different session ID and token.
+priv layer CsrfTestSequence: std.sys.Random {
+    let count: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn bytes(n: u64) -> Vec<u8> fails { std.os.Errno } {
+        std.rand.stream_bytes(count.fetch_add(1, .Relaxed), n)
+    }
+}
+
+test "CSRF guard composes with signed session middleware and server side storage" {
+    provide { CsrfTestSequence, std.sys.Clock.Test, std.sys.Stdio.Capture,
+        LogOutput.Console, ValueStorage.Memory(ValueStorageOptions {}, 10) } {
+        let key = "private key for a disposable signed session test"
+        let cookie = CookieCodec.new("state", CookieProperties {}, [key]).value()?
+        let sessions = ValueSessions.new(cookie, "https://app.test").value()?
+        let csrf = Csrf.new("https://app.test").value()?
+        let get = Request.new("GET", "/edit")
+        get.set_header("Host", "app.test")
+        let issued = sessions.handle(get) { req, mut state =>
+            if csrf.guard(req, mut state)? is .Some(denied) { return .Ok(denied.clone()) }
+            .Ok(text(csrf.token(mut state)?))
+        }
+        let result = issued.value()?
+        let token = result.body_text()
+        assert result.status == 200 && session_token_ok(token)
+        let submit = Request.new("POST", "/edit")
+        submit.set_header("Host", "app.test")
+        submit.set_header("Origin", "https://app.test")
+        submit.set_header("Cookie", result.header("Set-Cookie").get()?.split_views(";")[0].clone())
+        submit.set_header("X-CSRF-Token", token)
+        let saved = sessions.handle(submit) { req, mut state =>
+            if csrf.guard(req, mut state)? is .Some(denied) { return .Ok(denied.clone()) }
+            state.regenerate_id(true)?
+            .Ok(text(csrf.rotate(mut state)?))
+        }
+        let after = saved.value()?
+        assert after.status == 200 && session_token_ok(after.body_text()) && after.body_text() != token
+        assert after.header("Set-Cookie").is_some()
+        let prior = sessions.handle(submit) { req, mut state =>
+            if csrf.guard(req, mut state)? is .Some(denied) { return .Ok(denied.clone()) }
+            .Ok(text("unexpected"))
+        }
+        assert prior.value()?.status == 403
+    }
+}

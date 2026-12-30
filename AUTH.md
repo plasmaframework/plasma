@@ -31,6 +31,16 @@ Return a `plasma.AuthDecision` from the verifier.
 
 Return any response from `authenticate` immediately. It reports setup errors such as an empty list, duplicate names, repeated initialisation or trying a session scheme outside a loaded session. A refused credential records a failure for the next guard. It never falls through to a weaker scheme.
 
+## Compose separate providers
+
+Build an ordered list with `AuthProviders.new`. Each bearer or API key provider has its own verifier. A custom provider can explicitly abstain, identify the caller, challenge or record a failure. The first decision ends the search. Provider names must be unique. The configuration checks header names, scheme names and challenges before running any provider.
+
+Use `providers.authenticate(mut request)` for stateless providers. Inside a [value session](SESSIONS.md#store-general-session-values) use `providers.authenticate_session(mut request, mut session)`. A session provider reads a JSON value and verifies it against the application. A missing or null value abstains. Zero and false reach the verifier. The optional invalidation callback receives the same session when verification returns no identity. Missing session middleware is an error if the chain reaches a session provider.
+
+Use `req.require_auth_checked` for a denial handler that can fail. It receives the request and recorded state. An explicit response challenge wins over a provider challenge. Handle errors before dispatching a protected action. A failed lookup provides no identity. The shorter `authenticate` and `require_auth_with` methods still translate configuration errors into a 500 response.
+
+For a form login, `req.verify_credentials_checked` calls the parser and then the verifier. Either callback can return an application error. Call `session.complete_auth()` on a successful sign-in to rotate the identifier and mark its predecessor for deletion. Keep authorisation checks on every protected operation. The [generated provider example](tests/auth_providers.blood.in) uses synthetic decisions for comparison.
+
 ## Choose optional and required routes
 
 Register the identifier after routing for the routes that need it. Add the guard only where a verified caller is mandatory. The example also installs CORS before routing so preflights can finish before authentication and ordinary errors receive the configured headers.
@@ -93,15 +103,44 @@ Implement the [plasma.SessionStore service](runtime/session_store.blood) as a sh
 * `replace(change)` saves `change.record` for `change.ttl_seconds`. A non-empty `change.previous` must still be live. Consume it and write the new record, including any notice, atomically. Reject duplicate IDs.
 * `revoke(id)` removes the live record. Report any failure to the caller.
 
-The contract stores an ID, CSRF proof, subject, scope and one text notice. It retains the existing [cookie format and key rotation](SESSIONS.md#configure-the-server). Arbitrary session data, OAuth or OpenID Connect flows, account management, throttling and distributed storage protocols remain application concerns.
+The contract stores an ID, CSRF proof, subject, scope and one text notice. It retains the existing [cookie format and key rotation](SESSIONS.md#configure-the-server). Use [value sessions](SESSIONS.md#store-general-session-values) for structured state and external sign-in. Account management, authorisation and throttling remain application concerns.
+
+## External sign-in
+
+Construct an `OAuthProvider` with an `OAuthService` and `OAuthOptions`. Services cover GitHub, Facebook, Google, X, Auth0, Microsoft, Okta and a configurable OIDC issuer. Supply the client ID, secret and HTTPS callback URL from trusted server configuration. Override scopes with a list. OIDC also accepts extra authorisation parameters, explicit metadata, a discovery URL and a profile mapper. See the [offline example](tests/external_auth.blood.in) for registration and callback code.
+
+Use `ValueSessions.handle` with server-side storage. A signed, readable cookie is unsuitable for a private verifier. The server supplies the HTTP client, clock and operating system randomness. The [test client](tests/external_auth.py) intercepts **every** provider call in memory. Real providers require appropriate TLS roots and a deployment review. The development compiler and its TLS implementation remain unaudited.
+
+1. Start with `provider.start(mut session, return_to)`. The response redirects the browser. Only a local destination survives normalisation. A fresh transaction stores the provider name, state, verifier and return destination under `__auth`. Use a distinct application key for independent login flows. The challenge uses [S256](https://www.rfc-editor.org/rfc/rfc7636.html#section-4.2) with a [transaction-specific verifier](https://www.rfc-editor.org/rfc/rfc9700.html#section-2.1.1).
+2. On the callback use `provider.finish(mut session, request)` with the same key. The transaction is consumed before any exchange. **Convert failures into a generic response inside the session handler** so the consumed transaction is saved. Returning an error from the handler discards session changes. Keep provider diagnostics, codes, tokens and query strings out of user responses and logs. Serialise competing updates to the same session in the application store.
+3. Identify an external account by the configured provider and account ID. The OIDC adapter reads the subject from UserInfo. It carries the ID token as opaque data and performs no ID-token verification. Never use that field as an authenticated claim. Decide whether to allow the account, then call `session.complete_auth()` and save the local identity. Use the returned local destination or a fixed fallback.
+4. When supported, call `provider.refresh(tokens)` on the server. A partial refresh keeps existing optional token fields. The application owns token storage and expiry. Use the lower-level `session.start_external_auth` and `session.finish_external_auth` callbacks for custom providers.
+
+The client uses one bounded HTTP request per exchange, with no automatic redirect. Discovery caches successful metadata on the provider instance. Recreate the instance to reload metadata. Provider endpoints must use HTTPS. Discovered issuers are checked against [the configured issuer](https://openid.net/specs/openid-connect-discovery-1_0.html#ProviderConfigValidation). The built-in Microsoft shared tenants recognise their tenant placeholder. The configured discovery source is trusted to nominate the token and profile hosts. The caller must supply trusted configuration.
+
+The [provider comparison](tests/external_auth.py) checks redirects, callback errors, transaction removal, S256, exact form submissions, profile requests, verified email selection, discovery, custom scopes, profile mapping, missing claims and refresh. The [native tests](runtime/external_auth_tests.blood) also cover failed discovery, repeated entropy and signed session persistence across callback success and refusal.
+
+## Check browser origins
+
+Build the guard at startup with `plasma.CrossOriginProtection.new("https://app.example")`. Handle a configuration error before serving. Add the resulting policy with `chain.add(.CrossOrigin(move policy))` for all requests or supply a route name as the second argument. A handler can also inspect `policy.check(req)` or return the response from `policy.guard(req)` on denial.
+
+The guard checks the transport method, including after a form override. It allows GET, HEAD and OPTIONS. For other methods it accepts `Sec-Fetch-Site` values of `same-origin` or `none`. Other non-empty values require an explicit exemption. Without that signal it accepts requests with no Origin or an Origin whose host and non-default port match the configured public host. The fallback ignores the scheme. Use the actual public origin in configuration. Forwarding headers never select the trusted host.
+
+The second argument is a `plasma.CopOptions` value. Use `trusted_origins` for exact origin exceptions. `insecure_bypass_patterns` disables this check on matching paths. An optional method narrows a rule. For example, `POST /events/{id}` matches one segment, `/events/` includes descendants and `/events/{tail...}` includes the root without a trailing slash. Only use exceptions on endpoints with independent protection. An `on_deny` callback receives a `plasma.CopFailure`, the request and a mutable 403 response. The reason distinguishes a Fetch Metadata refusal from the older Origin check.
+
+Plasma restricts origin configuration to serialised HTTP and HTTPS origins without paths, query strings or fragments. A malformed Origin cannot earn an origin exception. It refuses ambiguous path exemptions and repeated signal fields. The [comparison](tests/origins.py) checks these differences from Remix. Keep [session and CSRF checks](SESSIONS.md#protect-a-handler) on authenticated forms. Missing browser signals are allowed by this guard.
 
 ## Cross-origin requests
 
-`plasma.Cors {}` shares nothing by default. Supply exact serialised HTTP or HTTPS origins in `origins`. Use `["*"]` explicitly for public, credential-free access. Wildcards with `credentials: true` are rejected. The pinned reference defaults to public access. Plasma accepts static lists and requires explicit opt-in.
+`plasma.Cors {}` shares nothing by default. Supply exact serialised HTTP or HTTPS origins in `origins`. Use `["*"]` explicitly for public, credential-free access. Wildcards with `credentials: true` are rejected. The pinned reference defaults to public access. Plasma requires explicit opt-in.
 
 An unlisted origin on a regular request reaches the handler without a CORS grant. CORS controls whether a browser may expose the response. It does not authenticate the caller or relax the origin and CSRF checks on session writes.
 
 For an OPTIONS request with `Access-Control-Request-Method`, an unlisted origin gets 403. A missing origin gets an empty response without a grant. Allowed preflights advertise `methods` and either fixed `allowed_headers` or the validated requested headers. The browser checks the advertised list, including when the requested method is absent from it. Choose 204 or 200 with `preflight_status`. Set `preflight_continue` to let the normal route answer instead. Use `exposed_headers` for actual responses, `max_age` for preflight caching and `private_network` only when needed. Applicable `Vary` fields merge with the handler's existing values.
+
+For dynamic decisions add `.CorsWith(policy, resolvers)`. Build `plasma.CorsResolvers` on each worker. Its `resolve_origin` callback receives the origin string and the request. Return `.Deny`, `.Reflect` for a validated requesting origin, `.Public` for a credential-free wildcard, or `.Fixed(origin)` for a particular serialised origin. The callback replaces the static origins. Its counterpart `resolve_headers` receives the preflight request. Return `.Some(names)` for a list, `.Some([])` to omit the grant or `.None` to reflect validated requested headers. This decision varies on Access-Control-Request-Headers, including when the field was absent.
+
+Keep the static settings on the shared `plasma.Cors` value. Configuring both a callback and its corresponding static list fails closed. Choose origins using application policy. Reflecting every caller on a credentialed route would make the response readable by any requesting site.
 
 ## Apply a content security policy
 
@@ -117,9 +156,15 @@ fn profile(mut req: plasma.Request) -> plasma.Response needs { std.sys.Random } 
 }
 ```
 
-Nested scopes reuse the same nonce. The default response filter covers `text/html` including error pages. Supply `filter: .Some(predicate)` to choose other responses. A 304 always skips policy emission. Existing policies remain in force. `report_only_policy` adds a report-only header, and `reporting_endpoints` merges named `plasma.Param` entries with existing endpoints. Malformed templates fail before rendering. An unavailable random source returns 503. The API supports static policy strings with nonce substitution.
+The outer policy selects the encoding. Use `nonce_format: .Base64` to match the Fetch adapter’s 16 random bytes with standard Base64 padding. The default `.Hex` uses 32 random bytes. Nested scopes reuse the same nonce. The default response filter covers `text/html` including error pages. Supply `filter: .Some(predicate)` to choose other responses. A 304 always skips policy emission. Existing policies remain in force. `report_only_policy` adds a report-only header, and `reporting_endpoints` merges named `plasma.Param` entries with existing endpoints. Malformed templates fail before rendering. An unavailable random source returns 503. The API supports static policy strings with nonce substitution.
 
 For large multipart bodies, apply [the upload access checks](UPLOADS.md#check-access-before-receipt-and-again-before-a-write) before accepting the body and again before persisting it.
+
+### Vary a policy and share a document nonce
+
+`plasma.Csp` accepts `configure` and `configure_report` callbacks. Each receives the request, the document nonce and a mutable [policy field](HEADERS.md). The field starts with the configured directives. Use `set` to add or replace a directive. Return false on failure to stop rendering. Both callbacks run before the handler. The response filter runs afterwards. A 304 never gains policy headers.
+
+When a child handler renders into the current document, use `router.fetch_document_child(parent, move child, chain, cancelled, handle)`. The new request gets the parent's nonce if one exists. Its form, route parameters and other request context start afresh. Ordinary `fetch_child` and wire requests never inherit the document nonce. The [policy comparison](tests/policies.blood.in) exercises both paths.
 
 ## Reproduce the checks
 

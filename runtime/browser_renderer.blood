@@ -1,0 +1,311 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_csp_middleware_js() -> str {
+    r#"import {createContextKey} from './package-router.js'
+
+// Keep a document nonce out of request headers and tie it to the exact
+// internal Request, so clones and unrelated router calls stay independent.
+const documents=new WeakMap()
+export const CspNonce=createContextKey()
+export function inheritCspNonce(request,nonce){documents.set(request,nonce)}
+export function getCspNonce(context){return documents.get(context.request)??context.get(CspNonce)}
+
+function validate(name,tokens){
+  if(!/^[a-z0-9-]+$/i.test(name))throw TypeError('Invalid CSP directive: '+name)
+  if(name==='report-to'){
+    if(tokens.length!==1)throw TypeError('CSP report-to requires exactly one endpoint')
+    if(!/^[!#$%&'*+.^_`|~a-z0-9-]+$/i.test(tokens[0]))
+      throw TypeError('Invalid CSP report-to endpoint: '+tokens[0])
+  }
+  for(const token of tokens){
+    if(!/^[\x21-\x2b\x2d-\x3a\x3c-\x7e]+$/.test(token))throw TypeError('Invalid CSP directive token: '+token)
+  }
+}
+
+// One policy per field. A repeated directive in a string keeps its first
+// value. In an initialiser, two aliases address the same directive.
+function serialise(value){
+  // A policy object keeps its directives in private state. Validate its
+  // serialisation instead of treating it as an empty directive record.
+  if(value&&typeof value.get==='function'&&typeof value.set==='function'&&typeof value.delete==='function')
+    value=String(value)
+  const fields=new Map()
+  if(typeof value==='string'){
+    if(value.includes(','))throw TypeError('Expected a single Content Security Policy, not a policy list')
+    for(const segment of value.split(';')){
+      const [raw,...tokens]=segment.match(/[^\t\n\f\r ]+/g)??[]
+      if(!raw)continue
+      const key=raw.toLowerCase()
+      if(fields.has(key))continue
+      validate(key,tokens)
+      fields.set(key,tokens)
+    }
+  }else{
+    for(const [name,setting] of Object.entries(value??{})){
+      if(setting===false||setting===undefined)continue
+      const key=name.replace(/[A-Z]/g,letter=>'-'+letter.toLowerCase())
+      const tokens=setting===true?[]:typeof setting==='string'?[setting]:setting
+      validate(key,tokens)
+      fields.set(key,tokens)
+    }
+  }
+  return Array.from(fields,([key,tokens])=>[key,...tokens].join(' ')).join('; ')
+}
+
+function endpointList(endpoints){
+  const fields=[]
+  for(const [key,url] of Object.entries(endpoints??{})){
+    if(!/^[a-z*][a-z0-9.*_-]*$/.test(key))throw TypeError('Invalid reporting endpoint name: '+JSON.stringify(key))
+    if(/[^\x20-\x7e]/.test(url))throw TypeError('Invalid reporting endpoint URL for '+key+': use printable ASCII or percent-encoding')
+    fields.push(key+'='+JSON.stringify(url))
+  }
+  return fields.join(', ')
+}
+
+const html=response=>response.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase()==='text/html'
+
+// Static values are validated before dispatch. Factories are awaited and
+// serialised before moving on to the next policy or downstream middleware.
+function prepare(source){
+  if(typeof source!=='function')return serialise(source)
+  return async options=>serialise(await source(options))
+}
+
+export function csp({policy,reportOnlyPolicy,reportingEndpoints,filter=html}){
+  if(policy===undefined&&reportOnlyPolicy===undefined)
+    throw TypeError('csp() requires policy, reportOnlyPolicy, or both')
+  const policies=[['content-security-policy',policy],['content-security-policy-report-only',reportOnlyPolicy]]
+    .map(([key,source])=>[key,prepare(source)])
+  const endpoints=endpointList(reportingEndpoints)
+  return async (context,next)=>{
+    const nonce=getCspNonce(context)??btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(16))))
+    context.set(CspNonce,nonce)
+    const fields=[]
+    for(const [key,source] of policies){
+      const field=await (typeof source==='function'?source({nonce,context}):source)
+      if(field)fields.push([key,field])
+    }
+    const response=await next()
+    // A cache revalidation keeps the nonce already embedded in the document.
+    if(!filter(response)||response.status===304)return response
+    const headers=new Headers(response.headers)
+    for(const [key,value] of fields)headers.append(key,value)
+    if(endpoints){
+      const prior=headers.get('reporting-endpoints')?.trim()
+      headers.set('reporting-endpoints',prior?prior+', '+endpoints:endpoints)
+    }
+    return new Response(response.body,{headers,status:response.status,statusText:response.statusText})
+  }
+}
+"#
+}
+
+priv fn browser_render_middleware_js() -> str {
+    r#"// Fetch hosts use the same server renderer as the component module.
+// The router handles all frame requests locally, including redirect targets.
+import {rendererKey as Renderer} from './client.js'
+import {CspNonce,getCspNonce,inheritCspNonce} from './csp-middleware.js'
+import {renderToStream} from './component-server.js'
+
+export {Renderer}
+export function renderWith(factory){
+  return (context,next)=>{
+    context.set(Renderer,factory(context),{property:'render'})
+    return next()
+  }
+}
+
+const internal=new WeakMap()
+// Only finite replay follows a previously rendered Request or body across
+// invocations. Weak keys keep this history tied to the live Fetch objects.
+const rendered=new WeakSet(),shells=new WeakMap()
+const doctype=new TextEncoder().encode('<!DOCTYPE html>')
+const skip=new Set(('connection content-encoding content-language content-length content-location '+
+  'content-type expect host if-match if-modified-since if-none-match if-range if-unmodified-since '+
+  'keep-alive range te trailer transfer-encoding upgrade x-remix-target').split(' '))
+
+function frameHeaders(context,{topFrameSrc},name){
+  const headers=new Headers()
+  for(const [key,value] of context.headers){
+    if(!skip.has(key)&&!key.startsWith('sec-fetch-'))headers.append(key,value)
+  }
+  headers.set('accept','text/html')
+  headers.set('accept-encoding','identity')
+  headers.set('x-remix-frame','true')
+  headers.set('x-remix-top-frame-src',topFrameSrc)
+  if(name!=null)headers.set('x-remix-target',name)
+  return headers
+}
+
+// A replacement request can own cancellation independently of the request
+// which installed the renderer. The default also observes the caller.
+function frameSignal(context,request,owner){
+  const live=context.request.signal
+  if(!owner||request.signal===live)return live
+  return AbortSignal.any([request.signal,live])
+}
+
+async function frame(context,request,depth,src,name,scope,owner){
+  if(depth>=64)throw Error('Frame nesting limit reached')
+  const initial=new URL(src,scope.currentFrameSrc)
+  const origin=new URL(request.url).origin
+  let target=initial,headers=frameHeaders(context,scope,name)
+  // Once private fields are removed no later redirect may restore them.
+  let restricted=false
+  for(let hop=0;;hop++){
+    const dispatchSignal=frameSignal(context,request,owner)
+    if(owner)dispatchSignal.throwIfAborted()
+    // Headers can be copied lazily from a replacement Request. Check both
+    // the installed request and the current one, even if ctx.url is unchanged.
+    if(!restricted&&(target.origin!==origin||context.url.origin!==origin||
+       context.request!==request&&new URL(context.request.url).origin!==origin)){
+      restricted=true
+      const minimal=new Headers()
+      for(const key of ['accept','accept-encoding','x-remix-frame','x-remix-target']){
+        if(headers.has(key))minimal.set(key,headers.get(key))
+      }
+      headers=minimal
+    }
+    const child=new Request(target,{headers,signal:dispatchSignal})
+    internal.set(child,depth+1)
+    if(scope.nonce!==undefined)inheritCspNonce(child,scope.nonce)
+    const response=await context.router.fetch(child)
+    const location=response.headers.get('location')
+    if(location!=null&&[301,302,303,307,308].includes(response.status)){
+      if(hop===20){
+        // The final response is discarded. A stalled or rejecting cleanup
+        // must not replace the redirect limit error.
+        response.body?.cancel().catch(()=>{})
+        throw Error('Too many frame redirects while resolving '+initial.href)
+      }
+      const cleanup=response.body?.cancel()
+      if(owner&&cleanup){
+        // Keep cleanup failures observable while this response is live.
+        // Once replaced, a stalled cleanup cannot hold the whole request
+        // indefinitely or resume a discarded redirect chain.
+        const signal=AbortSignal.any([dispatchSignal,owner.signal])
+        if(signal.aborted){
+          cleanup.catch(()=>{})
+          return ''
+        }
+        const {promise,resolve,reject}=Promise.withResolvers()
+        cleanup.then(resolve,reject)
+        signal.addEventListener('abort',resolve,{once:true})
+        try{await promise}finally{signal.removeEventListener('abort',resolve)}
+      }else await cleanup
+      if(owner&&owner.signal.aborted)return ''
+      target=new URL(location,target)
+      continue
+    }
+    if(response.headers.get('content-type')?.split(';',1)[0].trim().toLowerCase()!=='text/html'){
+      response.body?.cancel().catch(()=>{})
+      throw Error('Frame response must be HTML')
+    }
+    if(response.body)return response.body.pipeThrough(new TransformStream(),{signal:frameSignal(context,request,owner)})
+    if(response.ok)return ''
+    throw Error(('Failed to resolve frame: '+response.status+' '+response.statusText).trimEnd())
+  }
+}
+
+function entry(assets,id,component){
+  const index=id.lastIndexOf('#')
+  const href=index<0?id:id.slice(0,index)
+  const exportName=(index>=0&&id.slice(index+1))||component.name
+  const file=href.startsWith('file:')
+  if(file&&!assets)throw Error('clientEntry() cannot use a file: source entry ID without an asset server. Pass the asset server to render({ assets }).')
+  if(!exportName){
+    const example=assets?'import.meta.url + \x22#ExportName"':'"/js/module.js#ExportName"'
+    throw Error('clientEntry() requires either an export name in the entry ID (e.g., '+example+') or a named component function. Received "'+id+'".')
+  }
+  if(!file)return {href,exportName}
+  return assets.getScriptEntry(href).then(({href,preloads,importMap})=>({href,exportName,preloads,importMap}))
+}
+
+// Decode only the beginning of a typical shell. Preserve the original bytes
+// even for malformed UTF-8 or a split code point.
+function prefix(chunk){
+  const decoder=new TextDecoder()
+  let start=decoder.decode(chunk.subarray(0,64),{stream:true}).trimStart()
+  if(start.length<14&&chunk.length>64)start=(start+decoder.decode(chunk.subarray(64),{stream:true})).trimStart()
+  if(/^<!doctype html/i.test(start))return chunk
+  const combined=new Uint8Array(doctype.length+chunk.length)
+  combined.set(doctype)
+  combined.set(chunk,doctype.length)
+  return combined
+}
+
+function responseFor(source,init,checks,dispose){
+  const reader=source.getReader()
+  let first=reader.read()
+  const ready=first.then(()=>{})
+  // An inner layer may consume or abandon this body before returning another.
+  // Its rejection remains observable by both the reader and the outer layer.
+  ready.catch(dispose)
+  const body=new ReadableStream({
+    async pull(controller){
+      const shell=first
+      first=undefined
+      const {done,value}=await (shell??reader.read())
+      if(!done)controller.enqueue(shell?prefix(value):value)
+      else{
+        if(shell)controller.enqueue(doctype.slice())
+        controller.close()
+      }
+    },
+    cancel(reason){
+      dispose()
+      return reader.cancel(reason).catch(()=>{})
+    }
+  })
+  try{
+    const headers=new Headers(init?.headers)
+    if(!headers.has('content-type'))headers.set('content-type','text/html; charset=UTF-8')
+    const response=new Response(body,{...init,headers})
+    checks.set(response.body,ready)
+    return response
+  }catch(error){
+    dispose()
+    void reader.cancel(error).catch(()=>{})
+    throw error
+  }
+}
+
+export function render(options={}){
+  const compatibility=Object.hasOwn(options,'compatibility')?options.compatibility:undefined
+  if(compatibility!==undefined&&compatibility!=='remix-3.5.0')throw TypeError('Unsupported renderer compatibility version')
+  return (context,next)=>{
+    const {request}=context
+    const depth=internal.get(request)??0
+    const inherited=getCspNonce(context)
+    if(inherited!==undefined)context.set(CspNonce,inherited)
+    let checks
+    function render(node,init){
+      let owner
+      const top=request.headers.get('x-remix-frame')==='true'&&request.headers.get('x-remix-top-frame-src')
+      const source=renderToStream(node,{
+        frameSrc:request.url,topFrameSrc:typeof top==='string'?top:request.url,
+        nonce:getCspNonce(context),signal:request.signal,compatibility,
+        onError:depth?()=>{}:options.onError,
+        resolveFrame:(src,name,scope)=>frame(context,request,depth,src,name,scope,
+          compatibility?undefined:owner??=new AbortController()),
+        resolveClientEntry:(id,component)=>entry(options.assets,id,component)
+      })
+      const response=responseFor(source,init,compatibility?shells:checks??=new WeakMap(),()=>owner?.abort())
+      if(compatibility)rendered.add(request)
+      return response
+    }
+    context.set(Renderer,render,{property:'render'})
+    const finish=response=>{
+      // The pinned middleware only checks the shell if the final request
+      // has rendered before. A fresh request passes errors to the reader.
+      if(compatibility&&!rendered.has(context.request))return response
+      const ready=(compatibility?shells:checks)?.get(response.body)
+      return ready?ready.then(()=>response):response
+    }
+    const result=next()
+    return result instanceof Response?finish(result):result.then(finish)
+  }
+}
+"#
+}

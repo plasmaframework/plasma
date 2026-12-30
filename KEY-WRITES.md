@@ -54,6 +54,16 @@ A top-level write uses an immediate transaction. Inside a Plasma transaction the
 
 The returned row from `INSERT … RETURNING *` or `UPDATE … RETURNING *` describes the statement before `AFTER` triggers. For example, a trigger can move a booking to a new key or remove it after that row was produced. Use [a fresh lookup](LOOKUP.md) if you need to check the resulting state. Triggers and foreign key actions can affect other rows. Set `foreign_keys: true` in `Database.open_with` to enable SQLite reference checks on that connection.
 
+## Choose the key rules
+
+The examples use `TableMode.Guarded`. Leave this default in place when your operation depends on exactly one complete key. For applications migrating the table API, pass `.Remix35` as the final argument to `db.find`, `db.create`, `db.create_many`, `db.update_by_key` or `db.delete_by_key`. The mode applies to that call alone.
+
+- Supply binary keys by name. An unnamed byte array is interpreted as a record missing the required field. A top-level null lookup still returns no row.
+- Only declared key fields constrain a change. Other fields in a key object are ignored. Do not put tenancy or permission checks there. Key changes are allowed. A null key component uses `IS NULL`, which can match several rows in an ordinary SQLite table. All matches change, with the first returned for an update and a boolean for deletion.
+- Inserts can return unkeyed rows and null keys. If a trigger ignores an insert, its preceding work can commit. A single insert then reports a missing result. A batch returns the rows that actually reached `RETURNING`. Use an outer transaction if you want to reject a short result and roll back its effects.
+
+Both modes recheck the table inside the write transaction. The [comparison](tests/key_writes.py) exercises all 86 cases in both modes with independent SQL readback.
+
 ## Comparison scope
 
 The [generated project comparison](tests/key_writes.py) calls Remix 3.5.0 with its pinned SQLite adapter. It compares the returned row or deletion result and checks each file after every operation against independent SQL. The cases include composite keys, Unicode, binary data, missing rows, constraints and triggers that move or remove the target.

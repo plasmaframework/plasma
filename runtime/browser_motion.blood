@@ -1,0 +1,603 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_ui_animation_js() -> str {
+    r#"// Web Animations drives both the direct DOM API and component mixins. The
+// renderer owns node retention and removal when it supplies a mixin handle.
+import * as direct from './motion.js'
+import {isElement} from './ui-control.js'
+export {prefersReducedMotion, spring, tween, easings} from './motion.js'
+
+const live=new WeakMap(), appeared=new WeakMap()
+const timingKeys=new Set(['duration','delay','easing','composite','initial','transition'])
+const css=key => key.includes('-') ? key : key.replace(/[A-Z]/g, letter=>'-'+letter.toLowerCase())
+const running=effects=>effects?.some(effect=>effect.playState==='running')
+const cancel=effects=>effects?.forEach(effect=>effect.cancel())
+
+function settings(value, exit) {
+  return value===true ? {opacity:0,duration:150,easing:exit?'ease-in':'ease-out'} : value
+}
+
+// One effect per distinct timing. On exit, apply zero-duration changes
+// before another host measures layout, without writing inline styles.
+function play(node, config, phase, from) {
+  const exit=phase==='exit'
+  const outputs=new Map()
+  let offset
+  for (const key in from ?? config) {
+    const value=(from ?? config)[key]
+    if (timingKeys.has(key) || !['number','string'].includes(typeof value)) continue
+    // Keyframe offsets apply to every timing group. Never snapshot CSS
+    // motion-path shorthand as a numeric offset when reclaiming the host.
+    if (key==='offset') {offset=value;continue}
+    const params=config.transition?.[key]
+    const duration=params?.duration ?? config.duration
+    const delay=params?.delay ?? config.delay ?? (config.transition ? 0 : undefined)
+    const easing=params?.easing ?? config.easing ?? (config.transition ? 'linear' : undefined)
+    const composite=params?.composite ?? config.composite ?? (config.transition ? 'replace' : undefined)
+    const id=JSON.stringify([duration,delay,easing,composite])
+    if (!outputs.has(id)) outputs.set(id,{timing:{duration,delay,easing,composite},styles:{}})
+    outputs.get(id).styles[key]=value
+  }
+  if (!outputs.size) {
+    const {duration,delay,easing,composite}=config
+    outputs.set('',{timing:{duration,delay,easing,composite},styles:{}})
+  }
+  const instant=[], effects=[], keys=[]
+  const previous=live.get(node)
+  const reverse=exit && running(previous?.effects)
+  const fill=exit ? 'forwards' : from ? 'none' : 'backwards'
+  const pending=[]
+  try {
+    for (const {timing,styles} of outputs.values()) {
+      const properties=Object.keys(styles)
+      if (offset!==undefined) styles.offset=offset
+      if (exit && timing.duration===0 && !(timing.delay>0) && properties.length) {
+        instant.push(node.animate([styles],{...timing,fill}))
+      } else pending.push({styles,timing,properties})
+    }
+    for (const effect of instant) effect.finish()
+    if (reverse) {
+      keys.push(...previous.keys)
+      effects.push(...previous.effects)
+      for (const effect of effects) effect.reverse()
+    } else {
+      for (const {styles,timing,properties} of pending) {
+        keys.push(...properties)
+        effects.push(node.animate(exit ? [{},styles] : [styles,{}],{...timing,fill}))
+      }
+    }
+  } catch(error) {
+    cancel(effects)
+    cancel(instant)
+    throw error
+  }
+  const batch={effects,keys,instant,config}
+  // Capture finished before any other removal callback can cancel playback.
+  batch.done=Promise.allSettled([...effects,...instant].map(effect=>effect.finished))
+  if (effects.length) {
+    live.set(node,batch)
+    batch.done.then(()=>{if (live.get(node)===batch) live.delete(node)})
+  }
+  return batch
+}
+
+function entrance(handle) {
+  let current
+  handle.addEventListener('insert',({node,parent,key})=>{
+    if (!current || running(live.get(node)?.effects)) return
+    if (current.initial===false && key!=null) {
+      if (!appeared.has(parent)) appeared.set(parent,new Set())
+      const seen=appeared.get(parent)
+      if (!seen.has(key)) {seen.add(key);return}
+    }
+    play(node,current,'enter')
+  })
+  return value=>{current=settings(value,false);return handle.element}
+}
+
+function releaseInstant(batch) {
+  if (!batch?.instant.length) return
+  cancel(batch.instant)
+  batch.instant.length=0
+}
+
+// Removal and reclamation can race a retention signal, including when
+// another owner keeps the host alive after the last effect has finished.
+function release(batch) {
+  if (!batch || batch.released) return
+  batch.released=true
+  batch.unsubscribe?.()
+  cancel(batch.effects)
+  releaseInstant(batch)
+}
+
+function freeze(node, batch, commit) {
+  const style=node.style
+  if (commit) {
+    for (const effect of batch.effects) {
+      // Engines may reject commitStyles for a detached or hidden target.
+      try {effect.commitStyles()} catch {}
+    }
+    release(batch)
+  }
+  const frame={}, computed=getComputedStyle(node)
+  for (const key of batch.keys) {
+    const property=css(key)
+    const value=(commit && style.getPropertyValue(property)) || computed.getPropertyValue(property)
+    if (value || !commit) frame[key]=value
+    if (commit) style.removeProperty(property)
+  }
+  return frame
+}
+
+function retain(node, batch, connected, signal) {
+  if (batch.released || signal.aborted || (connected && !node.isConnected)) {
+    release(batch)
+    return
+  }
+  return new Promise(resolve=>{
+    const abort=()=>{
+      releaseInstant(batch)
+      if (batch.config.transition && batch.effects.some(effect=>effect.playState!=='finished')) {
+        batch.frame=freeze(node,batch,false)
+        release(batch)
+      }
+      resolve()
+    }
+    signal.addEventListener('abort',abort,{once:true})
+    batch.unsubscribe=()=>signal.removeEventListener('abort',abort)
+    batch.done.then(resolve)
+  })
+}
+
+function exit(handle) {
+  let node, current, pending
+  function clear() {
+    release(pending)
+    pending=undefined
+  }
+  handle.addEventListener('insert',event=>{node=event.node})
+  handle.addEventListener('beforeRemove',event=>{
+    if (!node) return
+    clear()
+    try {
+      const value=typeof current==='function' ? current(node) : current
+      if (!value) return
+      const connected=node.isConnected
+      const batch=play(node,settings(value,true),'exit')
+      pending=batch
+      event.persistNode(signal=>retain(node,batch,connected,signal))
+    } catch(error) {
+      event.persistNode(()=>{throw error})
+    }
+  })
+  handle.addEventListener('reclaimed',event=>{
+    node=event.node
+    const previous=live.get(node)
+    const config=typeof current==='function' ? pending?.config : current
+    releaseInstant(pending)
+    let frame=pending?.frame
+    if (!frame && running(previous?.effects)) frame=freeze(node,previous,true)
+    clear()
+    if (frame) play(node,settings(config || true,false),'reclaim',frame)
+  })
+  handle.addEventListener('remove',clear)
+  return value=>{current=value;return handle.element}
+}
+
+function natural(node) {
+  const {transform,transformOrigin}=node.style
+  try {
+    node.style.transform='none'
+    node.style.transformOrigin=''
+    return node.getBoundingClientRect()
+  } finally {
+    Object.assign(node.style,{transform,transformOrigin})
+  }
+}
+
+function projection(before, after, size) {
+  const origin=size ? .5 : 0
+  const near=(value,target,tolerance)=>Math.abs(value-target)<=tolerance || Number.isNaN(value) ? target : value
+  const shift=(pos,len)=>near(before[pos]+origin*before[len]-(after[pos]+origin*after[len]),0,.01)
+  const scale=len=>size && after[len] ? near(before[len]/after[len],1,.0001) : 1
+  const x=shift('left','width'), y=shift('top','height'), w=scale('width'), h=scale('height')
+  const parts=[]
+  if (x || y) parts.push('translate3d('+x+'px, '+y+'px, 0)')
+  if (w!==1 || h!==1) parts.push('scale('+w+', '+h+')')
+  if (parts.length) return {transform:parts.join(' '),transformOrigin:size?'50% 50%':'0% 0%'}
+}
+
+function layout(handle) {
+  let config, before, target, active
+  const clear=()=>{
+    active?.cancel()
+    active=before=target=undefined
+  }
+  handle.addEventListener('beforeUpdate',({node})=>{
+    if (config) before=active?.playState==='running' ? node.getBoundingClientRect() : natural(node)
+  })
+  handle.addEventListener('commit',({node})=>{
+    const size=config?.size!==false
+    let after
+    if (config && active?.playState==='running') {
+      const time=active.currentTime
+      active.currentTime=active.effect.getTiming().duration
+      after=natural(node)
+      active.currentTime=time
+      if (active.playState!=='running') active.play()
+      const edges=size ? ['left','right','top','bottom'] : ['left','top']
+      if (edges.every(edge=>Math.abs(after[edge]-target[edge])<=.01)) {before=undefined;return}
+    }
+    const initial=before
+    clear()
+    node.style.transform=node.style.transformOrigin=''
+    if (!config || !initial) return
+    after ??= natural(node)
+    const first=projection(initial,after,size)
+    if (!first) return
+    Object.assign(node.style,first)
+    const last={transform:'none',transformOrigin:first.transformOrigin}
+    const animation=node.animate([first,last],{
+      duration:config.duration ?? 200,easing:config.easing ?? 'ease-out',fill:'forwards'
+    })
+    active=animation
+    target=after
+    animation.finished.then(()=>{
+      if (active!==animation) return
+      clear()
+      node.style.transform=node.style.transformOrigin=''
+    },()=>{})
+  })
+  handle.addEventListener('remove',clear)
+  return value=>{config=value;return handle.element}
+}
+
+function dual(type, imperative) {
+  type.__rmxMixinSsr=false
+  return (value=true,...args)=>isElement(value) ? imperative(value,...args) : {type,args:[value]}
+}
+export const animateEntrance=dual(entrance,direct.animateEntrance)
+export const animateExit=dual(exit,direct.animateExit)
+export const animateLayout=dual(layout,direct.animateLayout)
+"#
+}
+
+priv fn browser_motion_js() -> str {
+    r#"// CSS and Web Animations share one sampled, damped response.
+export function prefersReducedMotion(){
+  return typeof window!=='undefined' && typeof window.matchMedia==='function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+export function spring(input,overrides){
+  let settings=input || spring.presets.snappy
+  if(typeof input==='string'){
+    const preset=spring.presets[input]
+    settings={duration:overrides?.duration??preset.duration,bounce:preset.bounce,velocity:overrides?.velocity}
+  }
+  const {duration=300,bounce=0,velocity=0}=settings
+  const w=2*Math.PI/(duration/1000)/1000,v=velocity/1000
+  const b=Math.min(.95,Math.max(-1,bounce))
+  const z=b<0?1/(1+b):1-b
+  const factor=Math.sqrt(Math.abs(1-z*z)),freq=w*factor
+  const fast=w*(-z-factor),slow=w*(-z+factor),a=(fast-v)/(fast-slow)
+  function at(t){
+    if(z>1)return 1-a*Math.exp(slow*t)-(1-a)*Math.exp(fast*t)
+    if(!(z<1))return 1-Math.exp(-w*t)*(1+(w-v)*t)
+    return 1-Math.exp(-w*z*t)*(Math.cos(freq*t)+(w*z-v)/freq*Math.sin(freq*t))
+  }
+  let end=0
+  while(end<20000){
+    const t=Math.max(end,.5)
+    if(Math.abs(at(end)-1)<=.005&&Math.abs(at(t)-at(t-.5))*2000<=.01)break
+    end+=50
+  }
+  const stops=[]
+  function segment(x,y){
+    const mid=(x+y)/2
+    if(y-x>8&&Math.abs(at(mid)-(at(x)+at(y))/2)>.002){
+      segment(x,mid)
+      segment(mid,y)
+    }else if(x<end){
+      stops.push(Math.round(at(x)*1e4)/1e4+(x?' '+Math.round(x/end*1000)/10+'%':''))
+    }
+  }
+  segment(0,end)
+  const easing='linear('+[...stops,1].join(', ')+')'
+  function* samples(){
+    for(let t=0;t<end;t+=1000/60)yield at(t)
+    yield 1
+  }
+  return Object.defineProperties(samples(),{
+    duration:{value:end,enumerable:true},easing:{value:easing,enumerable:true},
+    toString:{value:()=>end+'ms '+easing}
+  })
+}
+spring.presets={smooth:{duration:400,bounce:-.3},snappy:{duration:200,bounce:0},bouncy:{duration:400,bounce:.3}}
+spring.transition=(names,...args)=>{
+  const timing=spring(...args)
+  return [names].flat().map(name=>name+' '+timing).join(', ')
+}
+const curve=(x1,y1,x2,y2)=>({x1,y1,x2,y2})
+export const easings={linear:curve(0,0,1,1),ease:curve(.25,.1,.25,1),
+  easeIn:curve(.42,0,1,1),easeOut:curve(0,0,.58,1),easeInOut:curve(.42,0,.58,1)}
+export function* tween({from,to,duration,curve:{x1,y1,x2,y2}}){
+  const point=(a,b,t)=>t*(3*a+t*(3*(b-2*a)+t*(1+3*(a-b))))
+  let value=from,start
+  for(;;){
+    const time=yield value
+    start??=time
+    const x=(time-start)/duration
+    if(x>=1)return to
+    let t=x
+    for(let i=0;i<8;i++){
+      const err=point(x1,x2,t)-x
+      const gradient=3*(x1+t*(2*(x2-2*x1)+t*(1+3*(x1-x2))))
+      if(Math.abs(err)<1e-6||Math.abs(gradient)<1e-6)break
+      t-=err/gradient
+    }
+    value=from+(to-from)*point(y1,y2,Math.max(0,Math.min(1,t)))
+  }
+}
+
+// An exit owns removal only until the same element is reclaimed.
+const live=new WeakMap(),seen=new WeakMap()
+function groups(config,frame){
+  const result=new Map()
+  for(const name in frame){
+    if(name==='offset')continue
+    const timing={}
+    for(const key of ['duration','delay','easing','composite'])
+      timing[key]=config.transition?.[name]?.[key]??config[key]??(config.transition?{delay:0,easing:'linear',composite:'replace'}[key]:undefined)
+    const id=JSON.stringify(timing)
+    if(!result.has(id))result.set(id,{timing,styles:{}})
+    result.get(id).styles[name]=frame[name]
+  }
+  if(!result.size&&frame.offset!==undefined){
+    const {duration,delay,easing,composite}=config
+    return [{timing:{duration,delay,easing,composite},styles:{}}]
+  }
+  return [...result.values()]
+}
+function animate(node,config,exit){
+  const prev=live.get(node)
+  if(prev?.exit===exit)return prev.done
+  if(prev&&!exit&&config)config=prev.reclaim
+  const reclaim=config
+  if(config===true)config={opacity:0,duration:150,easing:exit?'ease-in':'ease-out'}
+  const frame={},effects=[],immediate=[]
+  const reverse=exit&&prev?.effects.some(a=>a.playState==='running')
+  if(prev&&!exit){
+    for(const a of prev.immediate)a.cancel()
+    const computed=getComputedStyle(node)
+    for(const name of prev.keys)frame[name]=computed[name]||computed.getPropertyValue(name)
+    for(const a of prev.effects)a.cancel()
+    live.delete(node)
+  }
+  if(!config){
+    if(exit){
+      for(const a of prev?.effects??[])a.cancel()
+      live.delete(node)
+      node.remove()
+    }
+    return Promise.resolve()
+  }
+  if(!prev||exit){
+    const {duration,easing,delay,composite,initial,transition,...props}=config
+    for(const [key,value] of Object.entries(props))
+      if(['number','string'].includes(typeof value))frame[key]=value
+  }
+  const keys=[]
+  try{
+    for(const {styles,timing} of groups(config,frame)){
+      // offset belongs to every WAAPI keyframe. Only style properties
+      // should be read back from computed CSS after an interruption.
+      const properties=Object.keys(styles)
+      if(frame.offset!==undefined)styles.offset=frame.offset
+      if(exit&&properties.length&&timing.duration===0&&!(timing.delay>0)){
+        const a=node.animate([styles],{...timing,fill:'forwards'})
+        immediate.push(a)
+        a.finish()
+      }else if(!reverse){
+        keys.push(...properties)
+        effects.push(node.animate(exit?[{},styles]:[styles,{}],
+          {...timing,fill:exit?'forwards':prev?'none':'backwards'}))
+      }
+    }
+    if(reverse){
+      keys.push(...prev.keys)
+      effects.push(...prev.effects)
+      for(const a of effects)a.reverse()
+    }
+  }catch(error){
+    for(const a of [...effects,...immediate])a.cancel()
+    throw error
+  }
+  const batch={exit,effects,immediate,keys,reclaim}
+  live.set(node,batch)
+  batch.done=Promise.allSettled([...effects,...immediate].map(a=>a.finished)).then(()=>{
+    if(live.get(node)!==batch)return
+    live.delete(node)
+    if(exit){
+      node.remove()
+      for(const a of [...effects,...immediate])a.cancel()
+    }
+  })
+  return batch.done
+}
+export function animateEntrance(node,config=true,key){
+  if(config?.initial===false&&key!=null&&node.parentNode){
+    const parent=node.parentNode
+    if(!seen.has(parent))seen.set(parent,new Set())
+    const keys=seen.get(parent)
+    if(!keys.has(key)){
+      keys.add(key)
+      if(!live.has(node))return Promise.resolve()
+    }
+  }
+  return animate(node,config,false)
+}
+export function animateExit(node,config=true){
+  return animate(node,typeof config==='function'?config(node):config,true)
+}
+
+const projections=new WeakMap(),disabled=new WeakSet()
+export function animateLayout(node,mutate,config=true){
+  const prior=projections.get(node)
+  if(!config){
+    disabled.add(node)
+    prior?.animation.cancel()
+    projections.delete(node)
+    mutate()
+    return
+  }
+  if(disabled.delete(node)){mutate();return}
+  const before=node.getBoundingClientRect()
+  mutate()
+  // Read the new box without the old projection, preserving its time.
+  const old=prior?.animation
+  const time=old?.currentTime
+  if(old)old.currentTime=old.effect.getTiming().duration
+  const after=node.getBoundingClientRect()
+  if(old&&(config.size===false?['x','y']:['x','y','right','bottom']).every(k=>Math.abs(after[k]-prior.after[k])<=.01)){
+    old.currentTime=time
+    if(old.playState!=='running')old.play()
+    return old
+  }
+  old?.cancel()
+  projections.delete(node)
+  const size=config.size!==false
+  const near=(x,target,epsilon)=>Math.abs(x-target)<=epsilon?target:x
+  const project=k=>size&&after[k]?near(before[k]/after[k],1,.0001):1
+  const delta=(k,len)=>near(before[k]-after[k]+(size?(before[len]-after[len])/2:0),0,.01)
+  const x=delta('x','width'),y=delta('y','height'),sx=project('width'),sy=project('height')
+  if(!x&&!y&&sx===1&&sy===1)return
+  const transform=[x||y?'translate3d('+x+'px, '+y+'px, 0)':'',sx!==1||sy!==1?'scale('+sx+', '+sy+')':''].filter(Boolean).join(' ')
+  const transformOrigin=size?'50% 50%':'0% 0%'
+  const animation=node.animate([{transform,transformOrigin},{transform:'none',transformOrigin}],
+    {duration:config.duration??200,easing:config.easing??'ease-out',fill:'forwards'})
+  projections.set(node,{animation,after})
+  const clear=()=>{
+    if(projections.get(node)?.animation===animation){
+      projections.delete(node)
+      animation.cancel()
+    }
+  }
+  animation.finished.then(clear,clear)
+  return animation
+}
+"#
+}
+
+priv fn browser_ui_control_js() -> str {
+    r#"// A control is a regular host mixin. Keep the descriptor data-only until a
+// renderer supplies a handle. Standalone DOM controllers need no renderer.
+import {jsx} from './jsx-runtime.js'
+
+export const mixin = type => (...args) => ({type, args})
+export const patch = (handle, props) => jsx(handle.element, props)
+export const isTrue = value => value === true || value === '' || value === 'true'
+export const isElement = value => value?.nodeType === 1 && typeof value.addEventListener === 'function'
+
+export function defaults(handle, authored, values) {
+  for (const key of Object.keys(values)) if (authored[key] !== undefined) delete values[key]
+  return patch(handle, values)
+}
+
+// Bind listeners once to a host. Its handle owns removal even when only the
+// descriptor, rather than the whole DOM node, is being replaced.
+export function inserted(handle, bind) {
+  handle.addEventListener('insert', ({node}) => bind(node, handle.signal), {once:true})
+}
+
+export function changeEvent(type, subscribe) {
+  const listen = mixin(handle => {
+    let target, stop, callback, capturing
+    const bind = () => {
+      stop?.()
+      stop = subscribe(target, (event, signal) => callback(event, signal), {
+        capture:capturing, signal:handle.signal
+      })
+    }
+    inserted(handle, node => { target=node; bind() })
+    // Settle in descriptor order, before a later ref releases its node.
+    handle.addEventListener('remove',()=>stop?.(),{once:true})
+    return (_, handler, capture=false) => {
+      callback=handler
+      const next=capture===true
+      if (capturing!==next) {
+        capturing=next
+        if (target) bind()
+      }
+      return handle.element
+    }
+  })
+  return (...args) => typeof args[0]==='function' ? listen(type, args[0], args[1]) : subscribe(...args)
+}
+
+export function groupRoot(provider, state) {
+  return mixin(handle => {
+    const context=handle.context.get(provider)
+    handle.queueTask((node, signal) => {
+      context.registerRoot(node)
+      signal.addEventListener('abort', () => context.unregisterRoot(node), {once:true})
+    })
+    return props => defaults(handle, props, state(context))
+  })
+}
+
+// The registered order, including keyed reorders, defines keyboard navigation.
+// Disabled or detached entries do not participate.
+export function move(items, current, direction, name, node) {
+  const controls=items.filter(item => !item.disabled && node(item))
+  if (!controls.length) return
+  const i=controls.findIndex(item => name(item)===current)
+  const end=controls.length-1
+  const index=direction==='last' ? end :
+    direction==='next' ? (i===end ? 0 : i+1) :
+    direction==='previous' ? (i<=0 ? end : i-1) : 0
+  const target=controls[index]
+  node(target)?.focus()
+  return target
+}
+
+export function arrows(key) {
+  switch (key) {
+    case 'ArrowDown': return 'next'
+    case 'ArrowUp': return 'previous'
+    case 'Home': return 'first'
+    case 'End': return 'last'
+  }
+}
+
+// Keep the list expanded until its own exit settles. Two frames let the
+// browser start a transition before treating a style change as immediate.
+export function afterTransition(node,signal){
+  if(!node||signal.aborted)return
+  const win=node.ownerDocument.defaultView
+  if(!win)return
+  return new Promise(resolve=>{
+    const events=new AbortController()
+    let frame,started=false
+    const finish=()=>{
+      win.cancelAnimationFrame(frame)
+      events.abort()
+      resolve()
+    }
+    const observe=event=>{
+      if(event.target!==node)return
+      if(event.type==='transitionrun')started=true
+      else finish()
+    }
+    for(const type of ['transitionrun','transitionend','transitioncancel']){
+      node.addEventListener(type,observe,{signal:events.signal})
+    }
+    signal.addEventListener('abort',finish,{once:true,signal:events.signal})
+    frame=win.requestAnimationFrame(()=>{
+      frame=win.requestAnimationFrame(()=>{if(!started)finish()})
+    })
+  })
+}
+"#
+}

@@ -6,9 +6,17 @@ Plasma’s original code, templates and documentation text are covered by the [M
 
 ## Blood
 
-The [workspace](package.lock) and [tutorial](tutorial/package.lock) pin packages from [Blood 0.0.24](https://github.com/anomalyco/blood/tree/41b020de0f8213cccfbd1d538d937ca0eb4b9c1a). The build fetches those dependencies. We include the upstream [MIT licence](licenses/blood/LICENSE), [third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md) and [Unicode licence](licenses/blood/UNICODE-LICENSE.txt) with the source and generated projects. The upstream inventory covers Blood as a whole. Individual builds use a subset.
+The [workspace](package.lock) and [tutorial](tutorial/package.lock) pin packages from [Blood 0.0.26](https://github.com/anomalyco/blood/tree/5e39bf1df33b6f948a10ad29dc8060682bf0233d). The build fetches those dependencies. We include the upstream [MIT licence](licenses/blood/LICENSE), [third-party notices](licenses/blood/THIRD-PARTY-NOTICES.md) and [Unicode licence](licenses/blood/UNICODE-LICENSE.txt) with the source and generated projects. The upstream inventory covers Blood as a whole. Individual builds use a subset.
 
 Keep the applicable notices with redistributed builds. The static site includes the texts in `notices.txt`. Its file references use paths from the source repository.
+
+## Import maps
+
+The optional [browser loader](runtime/browser_applications.blood) includes the minimal JavaScript build of `es-module-lexer` 2.3.2, copyright 2018–2022 Guy Bedford. Keep the MIT licence and copyright notice at the start of `module-lexer.js` when redistributing it.
+
+## MIME catalogue
+
+The [portable defaults](runtime/mime_data.blood) include the MIT licence and attribution for the data from `@remix-run/mime` 1.0.1. The [generator](tools/mime_catalogue.py) reads the [existing licensed table](framework/src/mime.json). Applications need only the Blood sources. Preserve the notice when redistributing the table.
 
 ## Weather data
 

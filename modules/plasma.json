@@ -1,0 +1,556 @@
+{
+  "name": "plasma",
+  "version": "0.1.0-alpha.5",
+  "private": true,
+  "type": "module",
+  "sideEffects": [
+    "./import-maps.js",
+    "./bun-hmr-runtime.mjs",
+    "./node-components.mjs",
+    "./node-hmr-runtime.mjs",
+    "./node-tsx.mjs"
+  ],
+  "exports": {
+    ".": {
+      "types": "./package.d.ts"
+    },
+    "./assets/types/hmr": {
+      "types": "./hot-context.d.ts"
+    },
+    "./node-hmr/types": {
+      "types": "./hot-context.d.ts"
+    },
+    "./bun-hmr/types": {
+      "types": "./hot-context.d.ts"
+    },
+    "./route-pattern": {
+      "types": "./route-pattern.d.ts",
+      "default": "./route-pattern.js"
+    },
+    "./route-pattern/href": {
+      "types": "./route-href.d.ts",
+      "default": "./route-href.js"
+    },
+    "./route-pattern/join": {
+      "types": "./route-join.d.ts",
+      "default": "./route-join.js"
+    },
+    "./route-pattern/match": {
+      "types": "./route-match.d.ts",
+      "default": "./route-match.js"
+    },
+    "./route-pattern/specificity": {
+      "types": "./route-specificity.d.ts",
+      "default": "./route-specificity.js"
+    },
+    "./routes": {
+      "types": "./package-routes.d.ts",
+      "default": "./package-routes.js"
+    },
+    "./router": {
+      "types": "./package-router.d.ts",
+      "default": "./package-router.js"
+    },
+    "./spa": {
+      "types": "./spa.d.ts",
+      "default": "./spa.js"
+    },
+    "./assert": {
+      "types": "./assert.d.ts",
+      "default": "./assert.js"
+    },
+    "./component": {
+      "types": "./component.d.ts",
+      "default": "./component.js"
+    },
+    "./component/server": {
+      "types": "./component-server.d.ts",
+      "default": "./component-server.js"
+    },
+    "./component/test": {
+      "types": "./component-test.d.ts",
+      "default": "./component-test.js"
+    },
+    "./component/jsx-runtime": {
+      "types": "./jsx-runtime.d.ts",
+      "default": "./jsx-runtime.js"
+    },
+    "./component/jsx-dev-runtime": {
+      "types": "./jsx-dev-runtime.d.ts",
+      "default": "./jsx-dev-runtime.js"
+    },
+    "./component/dev/refresh": {
+      "types": "./refresh.d.ts",
+      "default": "./refresh.js"
+    },
+    "./component-hmr/runtime/browser": {
+      "types": "./hot-browser.d.ts",
+      "default": "./hot-browser.js"
+    },
+    "./component-hmr/runtime/server": {
+      "types": "./hot-server.d.ts",
+      "default": "./hot-server.js"
+    },
+    "./multiple-import-maps-polyfill": {
+      "types": "./import-maps.d.ts",
+      "default": "./import-maps.js"
+    },
+    "./data-schema": {
+      "types": "./data-schema.d.ts",
+      "default": "./data-schema.js"
+    },
+    "./data-schema/checks": {
+      "types": "./data-schema-checks.d.ts",
+      "default": "./data-schema-checks.js"
+    },
+    "./data-schema/coerce": {
+      "types": "./data-schema-coerce.d.ts",
+      "default": "./data-schema-coerce.js"
+    },
+    "./data-schema/lazy": {
+      "types": "./data-schema-lazy.d.ts",
+      "default": "./data-schema-lazy.js"
+    },
+    "./data-schema/experimental": {
+      "types": "./data-schema-experimental.d.ts",
+      "default": "./data-schema-experimental.js"
+    },
+    "./data-schema/form-data": {
+      "types": "./data-schema-form-data.d.ts",
+      "default": "./data-schema-form-data.js"
+    },
+    "./data-schema/experimental/form": {
+      "types": "./data-schema-experimental-form.d.ts",
+      "default": "./data-schema-experimental-form.js"
+    },
+    "./middleware/csp": {
+      "types": "./csp-middleware.d.ts",
+      "default": "./csp-middleware.js"
+    },
+    "./middleware/render": {
+      "types": "./render-middleware.d.ts",
+      "default": "./render-middleware.js"
+    },
+    "./file-storage": {
+      "types": "./file-storage.d.ts",
+      "default": "./file-storage.js"
+    },
+    "./file-storage/memory": {
+      "types": "./file-storage-memory.d.ts",
+      "default": "./file-storage-memory.js"
+    },
+    "./lazy-file": {
+      "types": "./lazy-file.d.ts",
+      "default": "./lazy-file.js"
+    },
+    "./tar-parser": {
+      "types": "./tar-parser.d.ts",
+      "default": "./tar-parser.js"
+    },
+    "./headers": {
+      "types": "./headers.d.ts",
+      "default": "./headers.js"
+    },
+    "./headers/accept": {
+      "types": "./header-accept.d.ts",
+      "default": "./header-accept.js"
+    },
+    "./headers/accept-encoding": {
+      "types": "./header-accept-encoding.d.ts",
+      "default": "./header-accept-encoding.js"
+    },
+    "./headers/accept-language": {
+      "types": "./header-accept-language.d.ts",
+      "default": "./header-accept-language.js"
+    },
+    "./headers/cache-control": {
+      "types": "./header-cache-control.d.ts",
+      "default": "./header-cache-control.js"
+    },
+    "./headers/content-disposition": {
+      "types": "./header-content-disposition.d.ts",
+      "default": "./header-content-disposition.js"
+    },
+    "./headers/content-range": {
+      "types": "./header-content-range.d.ts",
+      "default": "./header-content-range.js"
+    },
+    "./headers/content-security-policy": {
+      "types": "./header-content-security-policy.d.ts",
+      "default": "./header-content-security-policy.js"
+    },
+    "./headers/content-type": {
+      "types": "./header-content-type.d.ts",
+      "default": "./header-content-type.js"
+    },
+    "./headers/cookie": {
+      "types": "./header-cookie.d.ts",
+      "default": "./header-cookie.js"
+    },
+    "./headers/if-match": {
+      "types": "./header-if-match.d.ts",
+      "default": "./header-if-match.js"
+    },
+    "./headers/if-none-match": {
+      "types": "./header-if-none-match.d.ts",
+      "default": "./header-if-none-match.js"
+    },
+    "./headers/if-range": {
+      "types": "./header-if-range.d.ts",
+      "default": "./header-if-range.js"
+    },
+    "./headers/range": {
+      "types": "./header-range.d.ts",
+      "default": "./header-range.js"
+    },
+    "./headers/raw-headers": {
+      "types": "./header-raw-headers.d.ts",
+      "default": "./header-raw-headers.js"
+    },
+    "./headers/set-cookie": {
+      "types": "./header-set-cookie.d.ts",
+      "default": "./header-set-cookie.js"
+    },
+    "./headers/vary": {
+      "types": "./header-vary.d.ts",
+      "default": "./header-vary.js"
+    },
+    "./mime": {
+      "types": "./mime.d.ts",
+      "default": "./mime.js"
+    },
+    "./html-template": {
+      "types": "./html-template.d.ts",
+      "default": "./html-template.js"
+    },
+    "./response/file": {
+      "types": "./response-file.d.ts",
+      "default": "./response-file.js"
+    },
+    "./response/html": {
+      "types": "./response-html.d.ts",
+      "default": "./response-html.js"
+    },
+    "./response/redirect": {
+      "types": "./response-redirect.d.ts",
+      "default": "./response-redirect.js"
+    },
+    "./middleware/method-override": {
+      "types": "./method-override-middleware.d.ts",
+      "default": "./method-override-middleware.js"
+    },
+    "./multipart-parser": {
+      "types": "./multipart-parser.d.ts",
+      "default": "./multipart-parser.js"
+    },
+    "./multipart-parser/future": {
+      "types": "./multipart-future.d.ts",
+      "default": "./multipart-future.js"
+    },
+    "./form-data-parser": {
+      "types": "./form-data-parser.d.ts",
+      "default": "./form-data-parser.js"
+    },
+    "./form-data-parser/future": {
+      "types": "./form-data-future.d.ts",
+      "default": "./form-data-future.js"
+    },
+    "./middleware/form-data": {
+      "types": "./form-data-middleware.d.ts",
+      "default": "./form-data-middleware.js"
+    },
+    "./middleware/form-data/future": {
+      "types": "./form-data-future-middleware.d.ts",
+      "default": "./form-data-future-middleware.js"
+    },
+    "./multipart-parser/node": {
+      "types": "./multipart-node.d.ts",
+      "default": "./multipart-node.js"
+    },
+    "./node-fetch-server": {
+      "types": "./node-fetch-server.d.mts",
+      "default": "./node-fetch-server.mjs"
+    },
+    "./node-fetch-server/test": {
+      "types": "./node-fetch-test.d.mts",
+      "default": "./node-fetch-test.mjs"
+    },
+    "./fetch-proxy": {
+      "types": "./fetch-proxy.d.ts",
+      "default": "./fetch-proxy.js"
+    },
+    "./fs": {
+      "types": "./package-fs.d.ts",
+      "default": "./package-fs.js"
+    },
+    "./file-storage/fs": {
+      "types": "./file-storage-fs.d.ts",
+      "default": "./file-storage-fs.js"
+    },
+    "./middleware/static": {
+      "types": "./static-middleware.d.ts",
+      "default": "./static-middleware.js"
+    },
+    "./auth": {
+      "types": "./package-auth.d.ts",
+      "default": "./package-auth.js"
+    },
+    "./middleware/auth": {
+      "types": "./auth-middleware.d.ts",
+      "default": "./auth-middleware.js"
+    },
+    "./middleware/cop": {
+      "types": "./cop-middleware.d.ts",
+      "default": "./cop-middleware.js"
+    },
+    "./middleware/cors": {
+      "types": "./cors-middleware.d.ts",
+      "default": "./cors-middleware.js"
+    },
+    "./middleware/csrf": {
+      "types": "./csrf-middleware.d.ts",
+      "default": "./csrf-middleware.js"
+    },
+    "./middleware/logger": {
+      "types": "./logger-middleware.d.ts",
+      "default": "./logger-middleware.js"
+    },
+    "./middleware/async-context": {
+      "types": "./async-context-middleware.d.ts",
+      "default": "./async-context-middleware.js"
+    },
+    "./middleware/compression": {
+      "types": "./compression-middleware.d.ts",
+      "default": "./compression-middleware.js"
+    },
+    "./response/compress": {
+      "types": "./response-compress.d.ts",
+      "default": "./response-compress.js"
+    },
+    "./terminal": {
+      "types": "./terminal.d.ts",
+      "default": "./terminal.js"
+    },
+    "./cookie": {
+      "types": "./cookie.d.ts",
+      "default": "./cookie.js"
+    },
+    "./session": {
+      "types": "./session.d.ts",
+      "default": "./session.js"
+    },
+    "./middleware/session": {
+      "types": "./session-middleware.d.ts",
+      "default": "./session-middleware.js"
+    },
+    "./session-storage/memory": {
+      "types": "./session-storage-memory.d.ts",
+      "default": "./session-storage-memory.js"
+    },
+    "./session-storage/cookie": {
+      "types": "./session-storage-cookie.d.ts",
+      "default": "./session-storage-cookie.js"
+    },
+    "./session-storage/fs": {
+      "types": "./session-storage-fs.d.ts",
+      "default": "./session-storage-fs.js"
+    },
+    "./session-storage/redis": {
+      "types": "./session-storage-redis.d.ts",
+      "default": "./session-storage-redis.js"
+    },
+    "./session-storage/memcache": {
+      "types": "./session-storage-memcache.d.ts",
+      "default": "./session-storage-memcache.js"
+    },
+    "./data-table": {
+      "types": "./data-table.d.ts",
+      "default": "./data-table.js"
+    },
+    "./data-table/cli": {
+      "types": "./table-cli.d.ts",
+      "default": "./table-cli.js"
+    },
+    "./data-table/migrations": {
+      "types": "./table-migrations-api.d.ts",
+      "default": "./table-migrations-api.js"
+    },
+    "./data-table/migrations/node": {
+      "types": "./table-migrations-node.d.ts",
+      "default": "./table-migrations-node.js"
+    },
+    "./data-table/mysql": {
+      "types": "./table-driver-mysql.d.ts",
+      "default": "./table-driver-mysql.js"
+    },
+    "./data-table/operators": {
+      "types": "./table-operators.d.ts",
+      "default": "./table-operators.js"
+    },
+    "./data-table/postgres": {
+      "types": "./table-driver-postgres.d.ts",
+      "default": "./table-driver-postgres.js"
+    },
+    "./data-table/sql-helpers": {
+      "types": "./table-sql-helpers.d.ts",
+      "default": "./table-sql-helpers.js"
+    },
+    "./data-table/sqlite": {
+      "types": "./table-driver-sqlite.d.ts",
+      "default": "./table-driver-sqlite.js"
+    },
+    "./component-hmr": {
+      "types": "./transform.d.mts",
+      "default": "./transform.mjs"
+    },
+    "./component-hmr/assets": {
+      "types": "./asset-components.d.mts",
+      "default": "./asset-components.mjs"
+    },
+    "./component-hmr/node": {
+      "types": "./node-components.d.mts",
+      "default": "./node-components.mjs"
+    },
+    "./component-hmr/bun-hmr": {
+      "types": "./bun-components.d.mts",
+      "default": "./bun-components.mjs"
+    },
+    "./node-tsx": {
+      "types": "./node-tsx.d.mts",
+      "default": "./node-tsx.mjs"
+    },
+    "./node-tsx/load-module": {
+      "types": "./load-entry.d.mts",
+      "default": "./load-entry.mjs"
+    },
+    "./node-hmr": {
+      "types": "./node-hmr.d.mts",
+      "default": "./node-hmr.mjs"
+    },
+    "./node-hmr/runtime": {
+      "types": "./node-hmr-runtime.d.mts",
+      "default": "./node-hmr-runtime.mjs"
+    },
+    "./bun-hmr": {
+      "types": "./bun-hmr.d.mts",
+      "default": "./bun-hmr.mjs"
+    },
+    "./bun-hmr/runtime": {
+      "types": "./bun-hmr-runtime.d.mts",
+      "default": "./bun-hmr-runtime.mjs"
+    },
+    "./test": {
+      "types": "./test.d.ts",
+      "default": "./test.js"
+    },
+    "./test/cli": {
+      "types": "./test-cli.d.mts",
+      "default": "./test-cli.mjs"
+    },
+    "./file-storage/s3": {
+      "types": "./file-storage-s3.d.ts",
+      "default": "./file-storage-s3.js"
+    },
+    "./assets": {
+      "types": "./package-assets.d.ts",
+      "default": "./package-assets.js"
+    },
+    "./cli": {
+      "types": "./package-cli.d.ts",
+      "default": "./package-cli.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "semver": "^7.8.6",
+    "pg": "^8.16.3",
+    "mysql2": "^3.15.3",
+    "typescript": "^6.0.3",
+    "source-map-js": "^1.2.1",
+    "magic-string": "^0.30.21",
+    "oxc-parser": "^0.121.0",
+    "get-tsconfig": "^4.14.7",
+    "oxc-transform": "^0.121.0",
+    "@oxc-project/runtime": "^0.121.0",
+    "jsonc-parser": "^3.3.1",
+    "playwright": "^1.60.0",
+    "esbuild": "^0.27.7",
+    "v8-to-istanbul": "^9.3.0",
+    "istanbul-lib-coverage": "^3.2.2",
+    "istanbul-lib-report": "^3.0.1",
+    "istanbul-reports": "^3.2.0",
+    "picomatch": "^4.0.4",
+    "oxc-resolver": "^11.25.0",
+    "oxc-minify": "^0.121.0",
+    "lightningcss": "^1.33.0",
+    "@typescript-eslint/scope-manager": "^8.76.0"
+  },
+  "peerDependenciesMeta": {
+    "semver": {
+      "optional": true
+    },
+    "pg": {
+      "optional": true
+    },
+    "mysql2": {
+      "optional": true
+    },
+    "typescript": {
+      "optional": true
+    },
+    "source-map-js": {
+      "optional": true
+    },
+    "magic-string": {
+      "optional": true
+    },
+    "oxc-parser": {
+      "optional": true
+    },
+    "get-tsconfig": {
+      "optional": true
+    },
+    "oxc-transform": {
+      "optional": true
+    },
+    "@oxc-project/runtime": {
+      "optional": true
+    },
+    "jsonc-parser": {
+      "optional": true
+    },
+    "playwright": {
+      "optional": true
+    },
+    "esbuild": {
+      "optional": true
+    },
+    "v8-to-istanbul": {
+      "optional": true
+    },
+    "istanbul-lib-coverage": {
+      "optional": true
+    },
+    "istanbul-lib-report": {
+      "optional": true
+    },
+    "istanbul-reports": {
+      "optional": true
+    },
+    "picomatch": {
+      "optional": true
+    },
+    "oxc-resolver": {
+      "optional": true
+    },
+    "oxc-minify": {
+      "optional": true
+    },
+    "lightningcss": {
+      "optional": true
+    },
+    "@typescript-eslint/scope-manager": {
+      "optional": true
+    }
+  }
+}

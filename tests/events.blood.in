@@ -53,7 +53,7 @@ pub fn main() -> u8 {
     let options = plasma.EventOptions {
         history: 3, channels: 8, subscribers: 4, heartbeat_ms: if background { 15000 } else { 250 },
     }
-    provide { std.sys.Host, std.tasks.PoolTasks, plasma.Events.Memory(options), Demo } {
+    provide { std.sys.Host, std.tasks.PoolTasks, plasma.Events.Memory(options), Demo, plasma.Pipeline.Empty } {
         let router = plasma.Router.new()
         router.add("GET", "/", "home")
         router.add("GET", "/chunk", "chunk")
@@ -62,9 +62,11 @@ pub fn main() -> u8 {
         router.add("POST", "/burst/:topic", "burst")
         let producers = if std.sys.Env.var("PRODUCERS") == .Some("1") { 1u64 } else { 0u64 }
         let workers = plasma.Workers { count: 2, max_in_flight: 3, producers }
+        let signals = std.sys.Signals.open([.Int, .Term]) catch { _ => return 2 }
+        defer { let _ = try signals.close() }
         let result = scope {
             let job = fork { if background { from_background() } }
-            let code = plasma.serve_live(router, "Events", "127.0.0.1", 0, workers)
+            let code = plasma.serve_live_watched(router, "Events", "127.0.0.1", 0, signals, workers)
             std.tasks.Task.join_ok<()>(move job)
             code
         }

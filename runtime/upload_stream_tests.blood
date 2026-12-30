@@ -6,7 +6,7 @@ priv fn upload_splits() -> UploadRoute {
     } }
 }
 
-priv fn inspect_split(data: [u8], cut: u64) -> Result<(), MultipartError> needs { std.sys.Fs } {
+priv fn inspect_split(data: [u8], cut: u64) -> Result<(), MultipartError> needs { std.sys.Fs, Staging } {
     let parser = IncomingForm.start(upload_splits(), "multipart/form-data; boundary=\"demo\"")?
     defer { assert IncomingForm.close(move parser) }
     let bytes = std.bytes.Bytes.new()
@@ -28,7 +28,7 @@ priv fn inspect_split(data: [u8], cut: u64) -> Result<(), MultipartError> needs 
 }
 
 test "upload stream accepts every two-chunk split through UTF-8, headers and partial markers" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, StagingLimit(0, std.sync.Atomic.new<u64>(0)) } {
         std.sys.Fs.make_dir_all("stage")?
         let content = SAMPLE.replace("one", "café 🍋").replace("two", "two\r\n--demx")
         let sample = "preface\r\n$content \t\r\ntrailer"
@@ -40,7 +40,7 @@ test "upload stream accepts every two-chunk split through UTF-8, headers and par
 }
 
 test "upload stream leaves no partial data on disconnect, late syntax errors and cancellation" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, StagingLimit(0, std.sync.Atomic.new<u64>(0)) } {
         std.sys.Fs.make_dir_all("stage")?
         for ending in ["", "\r\n--demo-", "\r\n--demo--!", "\r\n--demo--\r", "\r\n--demo--"] {
             let .Ok(parser) = IncomingForm.start(upload_splits(), "multipart/form-data; boundary=demo")
@@ -66,7 +66,7 @@ test "upload stream leaves no partial data on disconnect, late syntax errors and
 }
 
 test "upload stream enforces file, named text and aggregate allowances before publication" {
-    provide { std.sys.MemFs } {
+    provide { std.sys.MemFs, StagingLimit(0, std.sync.Atomic.new<u64>(0)) } {
         std.sys.Fs.make_dir_all("stage")?
         for kind in [0u64, 1, 2] {
             let policy = upload_splits()
@@ -84,5 +84,34 @@ test "upload stream enforces file, named text and aggregate allowances before pu
             assert IncomingForm.close(move parser)
             assert std.sys.Fs.list("stage")?.is_empty()
         }
+    }
+}
+
+test "staging charges only file bytes and releases the full reservation on refusal" {
+    provide { std.sys.MemFs, StagingLimit(6, std.sync.Atomic.new<u64>(0)) } {
+        std.sys.Fs.make_dir_all("stage")?
+        let .Ok(first) = IncomingForm.start(upload_splits(), "multipart/form-data; boundary=demo")
+            else { assert false; return }
+        let data = std.bytes.Bytes.new()
+        data.push_str(SAMPLE)
+        assert IncomingForm.feed(mut first, mut data, true, active_upload).is_ok()
+        assert first.reserved == 3
+        let .Ok(other) = IncomingForm.start(upload_splits(), "multipart/form-data; boundary=demo")
+            else { assert IncomingForm.close(move first); assert false; return }
+        data.push_str(SAMPLE.replace("\r\n--demo--", ""))
+        assert IncomingForm.feed(mut other, mut data, false, active_upload).is_ok()
+        assert other.reserved == 3
+        data.push_str("x\r\n--demo--")
+        assert IncomingForm.feed(mut other, mut data, true, active_upload) is .Err(.StagingFull)
+        assert IncomingForm.close(move other)
+        assert Staging.reserve(4, 0) is .Err(.StagingFull)
+        assert Staging.reserve(3, 0).is_ok()
+        Staging.release(3)
+        assert IncomingForm.close(move first)
+        assert Staging.reserve(7, 0) is .Err(.Total)
+        assert Staging.reserve(6, 0).is_ok()
+        assert Staging.reserve(1, 6) is .Err(.Total)
+        Staging.release(6)
+        assert std.sys.Fs.list("stage")?.is_empty()
     }
 }

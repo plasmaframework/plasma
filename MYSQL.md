@@ -1,10 +1,12 @@
 # MySQL in Blood
 
-[The optional MySQL workspace](adapters/mysql/workspace.blood) targets Blood 0.0.24. It has its own [lockfile](adapters/mysql/package.lock). The default Plasma runtime, SQLite applications and generated starter have no Connector/C dependency. This developer alpha is for disposable development databases.
+[The optional MySQL workspace](adapters/mysql/workspace.blood) targets Blood 0.0.26. It has its own [lockfile](adapters/mysql/package.lock). The default Plasma runtime, SQLite applications and generated starter have no Connector/C dependency. This developer alpha is for disposable development databases.
 
 ## Try the notebook
 
 Install the MariaDB Connector/C development package (3.4.3 or later), a C11 compiler, Python 3 and `pkg-config`. The [build helper](adapters/mysql/connector.py) looks up `libmariadb` on 64-bit macOS and Linux. On a keg-only Homebrew installation, set `PKG_CONFIG_PATH` to the connector's `lib/pkgconfig` directory and, if needed, `MARIADB_PLUGIN_DIR` to its `lib/mariadb/plugin` directory. Use a connector with TLS and the authentication plugin for your server. On Linux, install the runtime library where the system loader can find `libmariadb.so.3`. The native test runner does not inherit `LD_LIBRARY_PATH`.
+
+For a private Linux installation outside the loader search path, set `PKG_CONFIG_PATH` to the private package configuration directory and, for an extracted sysroot, set `PKG_CONFIG_SYSROOT_DIR` to its root. With `patchelf` available, `PLASMA_MYSQL_PRIVATE_CONNECTOR=1` gives only the disposable linker copy an absolute library name. Binaries built this way depend on the private library remaining at that exact path. Unset the option before making portable builds. The helper detects `mariadb/plugin` and Debian or Ubuntu’s `libmariadb3/plugin` beside the library, preserving an explicit `MARIADB_PLUGIN_DIR`.
 
 Set `PLASMA_MYSQL_USER`, `PLASMA_MYSQL_PASSWORD` and `PLASMA_MYSQL_DATABASE` in the environment. Set `PLASMA_MYSQL_HOST` to the server's DNS name and `PLASMA_MYSQL_CA` to the trusted CA file. The port defaults to 3306. Set `PLASMA_MYSQL_PORT` to override it. Keep credentials out of source files, browser responses and shell history.
 
@@ -37,7 +39,7 @@ CREATE TABLE notes (
 ) ENGINE=InnoDB;
 ```
 
-Build the Plasma CLI and start in the Plasma checkout root. Keep the MySQL settings from the notebook in your environment.
+Build the Plasma CLI and start in the checkout root. Keep the MySQL settings from the notebook in your environment.
 
 ```sh
 export PATH="$PWD/bin:$PATH"
@@ -108,6 +110,24 @@ Pass the resulting `TableInfo` to `create`, `find`, `update_by_key` or `delete_b
 
 Use `Key.Scalar(.Int(id))` or `Key.Named([("room", .Text("blue")), ("part no", .Int(4))])`. Supply every non-null key field exactly once. These helpers support signed-range integers, character strings and binary strings as keys. Omit generated and auto-increment fields. Inserts use the statement's generated ID and any supplied primary key fields for readback. Updates cannot change primary keys. Missing rows return `.Ok(.None)` from `find`, an error from `update_by_key` and `.Ok(false)` from `delete_by_key`. Check authorisation in the application.
 
+## Reuse connections
+
+Open a [pool](adapters/mysql/mysql/pool.blood) once and share it with the workers in its scope. Each callback borrows one exclusive connection. A transaction and its savepoints stay on it. Close the pool after joining the workers.
+
+```blood
+let pool = plasma.mysql.Pool.new(config, plasma.mysql.PoolOptions { capacity: 4, wait_ms: 250 })?
+defer plasma.mysql.Pool.close(move pool)
+let rows = pool.with_connection() { mut db =>
+    db.all("SELECT title FROM pages ORDER BY id LIMIT 10", [])
+}?
+```
+
+Pass a `plasma.mysql.Config` and set `PoolOptions.connection` for per-connection limits. The default is four lazy connections. Choose 1 to 128. `available()` counts spare capacity, including unopened connections. The default wait of zero refuses a full pool immediately. A positive wait of at most 120,000 ms bounds admission only. Use the borrowed connection for nested work. Asking the same full pool for another connection can time out.
+
+The pool checks an idle connection before handing it out and replaces it on failure. The adapter calls `mysql_reset_connection` and restores the database, utf8mb4 and autocommit. The C bridge [initialises Connector/C](https://mariadb.com/docs/connectors/mariadb-connector-c/api-functions/mysql_library_init) once and checks [thread support](https://mariadb.com/docs/connectors/mariadb-connector-c/api-functions/mysql_thread_safe) before allowing use. A failed reset discards that connection. The pool returns the original callback outcome, including any error. It never retries application work. If a connection fails after submitting a write, check the stored result before retrying.
+
+The [live comparison](tests/database_pools.py) checks certificate trust on a DNS name routed to a private loopback server, two simultaneous borrowers, admission limits, handoff, temporary table cleanup, loss before and during a callback, transaction rollback and sharing the migration journal with Remix. It leaves system trust unchanged.
+
 ## Migrations
 
 Supply the full history of `Migration { id, name, up, down }` entries to `db.migration_status(entries)` or `db.migrate(entries, options)`. Use fixed-width numeric IDs such as `001`. Status reports pending, applied, drifted and missing entries. Checksums cover the exact up script with SHA-256. `MigrationOptions` accepts `direction`, `step`, `to`, `dry_run` and `journal_table`. Choose either a step count or a target. Down includes the target. Dry runs leave a missing journal absent.
@@ -120,10 +140,10 @@ Each non-empty script is one server-preparable statement. The default journal is
 
 The defaults are 1,024 rows, 8 MiB of result names and values, 15 seconds for connector connect, read and write timeouts, and 5 seconds for acquiring the migration lock. Network timeouts do not give a total query deadline. The bridge fetches one row at a time and checks lengths before copying variable-width values into Blood. Connector/C has its own buffers.
 
-Each statement accepts 64 KiB of SQL and 1,024 parameters with a 4 MiB text and binary budget. Results accept 256 columns. Table inspection accepts 128 columns, transactions 32 nested scopes and migration histories 256 entries. There is no connection pool, relation loader, general query builder or multi-statement script runner.
+Each statement accepts 64 KiB of SQL and 1,024 parameters with a 4 MiB text and binary budget. Results accept 256 columns. Table inspection accepts 128 columns, transactions 32 nested scopes and migration histories 256 entries. Use bound SQL for relations and custom queries. Supply one statement per migration script.
 
 From the checkout root, run `python3 tests/mysql.py` with the [development lockfile](framework/parity/package-lock.json) installed and the [pinned MySQL 8.4 image](tests/mysql.py) available on a local Docker daemon. The harness builds the example and a [separate probe](tests/mysql.blood.in). It creates two disposable databases on a random loopback port, compares 74 operations with the [Remix 3.5.0 oracle](framework/parity/blood-mysql.mjs) and checks rows and journals independently with the MySQL client.
 
 The comparison checks the signed 64-bit maximum as text from mysql2 and an integer from Blood. It checks diagnostic categories, validates independent timestamps and accounts for absent JavaScript fields represented as null in Blood. Additional checks cover stale metadata, malformed keys, limits, lock contention, failed unlock and the loss of a disposable connection during rollback. The full adapter replay used macOS and Connector/C 3.4.12 with local TLS.
 
-An isolated Linux arm64 replay of `de0c22f0` passed all four adapter tests, the notebook, 74 paired operations, adapter guards and independent SQL readback. It used Debian 12, Blood 0.0.24, Connector/C 3.4.10 and MySQL 8.4.13. A forced disconnect during rollback retired the connection and left no uncommitted row. The [generated HTTP app](tests/mysql_app.py) passed test, build and development mode. The MySQL client confirmed rollback of the duplicate pair and successful later writes. The notebook and HTTP app used a local account requiring TLS. Remote CA verification and other server versions remain unverified.
+An isolated Linux arm64 replay during alpha.4 development passed all four adapter tests, the notebook, 74 paired operations, adapter guards and independent SQL readback. It used Debian 12, Blood 0.0.24, Connector/C 3.4.10 and MySQL 8.4.13. A forced disconnect during rollback retired the connection and left no uncommitted row. The [generated HTTP app](tests/mysql_app.py) passed test, build and development mode. The MySQL client confirmed rollback of the duplicate pair and successful later writes. The notebook and HTTP app used a local account requiring TLS. See the [separate verified TLS and pool comparison](#reuse-connections) on Linux x86_64. Other server versions remain outside this replay.

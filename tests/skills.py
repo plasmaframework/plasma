@@ -123,8 +123,9 @@ def check_examples(cli, tmp):
     routes = (app / path('plasma-routes')).read_text()
     additions = re.findall(r'`(routes\.add\([^\n`]*\)|if req\.route == [^\n`]*)`', routes)
     add, handle = additions
-    body = source.read_text().replace('    routes\n}', f'    {add}\n    routes\n}}')
-    source.write_text(body.replace('        let name = ', f'        {handle}\n        let name = '))
+    catalogue = app / 'app/route_map.blood'
+    catalogue.write_text(catalogue.read_text().replace('    routes\n}', f'    {add}\n    routes\n}}'))
+    source.write_text(source.read_text().replace('        let name = ', f'        {handle}\n        let name = '))
     command(cli, app, 'test')
     command(cli, app, 'build')
     with serve(app, app / 'bin/app', name='Plasma', clean_path=True) as origin:

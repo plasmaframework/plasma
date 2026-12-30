@@ -1,0 +1,255 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_file_storage_js() -> str {
+    r#"// The public contract consists entirely of types. Import the store from its
+// own entry point so a type import never loads or initialises a backend.
+export {}
+"#
+}
+
+priv fn browser_file_storage_memory_js() -> str {
+    r#"// Only publish the new File after reading the entire source. A failed
+// read leaves both the previous value and its insertion position intact.
+export function createMemoryFileStorage() {
+  const entries = new Map()
+  async function store(key, source) {
+    const bytes = await source.arrayBuffer()
+    const snapshot = new File([bytes], source.name, {
+      lastModified: source.lastModified, type: source.type,
+    })
+    entries.set(key, snapshot)
+    return snapshot
+  }
+  return {
+    get(key) { return entries.get(key) ?? null },
+    has(key) { return entries.has(key) },
+    list(options) {
+      const {cursor, includeMetadata, limit = Infinity, prefix} = options ?? {}
+      const files = []
+      const keys = entries.keys()
+      // Cursors are exact insertion-order positions, even when they
+      // belong to another prefix. A deleted cursor exhausts the iterator.
+      if (cursor !== undefined) for (const key of keys) {
+        if (key === cursor) break
+      }
+      for (const key of keys) {
+        if (prefix != null && !key.startsWith(prefix)) continue
+        if (files.length >= limit) return {cursor: files.at(-1)?.key, files}
+        if (includeMetadata) {
+          const {lastModified, name, size, type} = entries.get(key)
+          files.push({key, lastModified, name, size, type})
+        } else files.push({key})
+      }
+      return {cursor: undefined, files}
+    },
+    put(key, file) { return store(key, file) },
+    remove(key) { entries.delete(key) },
+    async set(key, file) { await store(key, file) },
+  }
+}
+"#
+}
+
+priv fn browser_lazy_file_js() -> str {
+    r#"// Resolve signed, half-open ranges before addressing the backing content.
+export function getIndexes(range, size) {
+  const index = offset => Math.min(size, Math.max(0, offset < 0 ? size + offset : offset))
+  const start = index(range.start)
+  return [start, Math.max(start, index(range.end))]
+}
+
+export function getByteLength(range, size) {
+  const [start, end] = getIndexes(range, size)
+  return end - start
+}
+
+const encode = new TextEncoder()
+function asPart(part) {
+  if (typeof part === 'string') return encode.encode(part)
+  if (part instanceof Blob || part instanceof LazyBlob || part instanceof LazyFile) return part
+  // A view stays live until a read. Respect its byte offset and extent,
+  // including for DataView and multi-byte typed arrays.
+  if (ArrayBuffer.isView(part)) return new Uint8Array(part.buffer, part.byteOffset, part.byteLength)
+  return new Uint8Array(part)
+}
+
+function content(parts, options) {
+  const compatibility = options != null && Object.hasOwn(options, 'compatibility') ? options.compatibility : undefined
+  if (compatibility !== undefined && compatibility !== 'remix-3.5.0') {
+    throw new TypeError('Unsupported lazy file compatibility version')
+  }
+  let source = parts, length = 0
+  if (Array.isArray(parts)) {
+    source = []
+    for (const input of parts) {
+      const part = asPart(input)
+      source.push(part)
+      length += part instanceof Uint8Array ? part.byteLength : part.size
+    }
+  } else length = parts.byteLength
+  return {source, length, range:options?.range, type:options?.type ?? '', compatibility}
+}
+
+function size({range, length}) {
+  return range == null ? length : getByteLength(range, length)
+}
+
+function slice({source, range, length, compatibility}, start = 0, end, type) {
+  const [base, limit] = range == null ? [0, length] : getIndexes(range, length)
+  const available = limit - base
+  const [from, to] = getIndexes({start, end:end ?? available}, available)
+  return new LazyBlob(source, {type, range:{start:base + from, end:base + to}, compatibility})
+}
+
+// Open at most one nested reader, and only after exhausting earlier parts.
+// A downstream cancellation must also interrupt an outstanding nested read.
+function concatenate(parts, eager, start = 0, end = Infinity) {
+  let index = 0, position = 0, active, cancelled = false
+
+  async function discard(reason) {
+    const reader = active
+    if (!reader) return
+    active = undefined
+    try { await reader.cancel(reason) }
+    finally { reader.releaseLock() }
+  }
+
+  return new ReadableStream({
+    async pull(controller) {
+      let delivered = false
+      try {
+        while (!cancelled) {
+          let chunk
+          if (!active) {
+            if (index === parts.length) return controller.close()
+            const part = parts[index++]
+            if (part instanceof Uint8Array) chunk = part
+            else {
+              const limit = position + part.size
+              if (limit <= start) {
+                position = limit
+                if (position >= end) return controller.close()
+                continue
+              }
+              active = part.stream().getReader()
+            }
+          }
+          if (active) {
+            const result = await active.read()
+            if (cancelled) return
+            if (result.done) {
+              active.releaseLock()
+              active = undefined
+              if (position >= end) return controller.close()
+              if (delivered) return
+              continue
+            }
+            chunk = result.value
+          }
+          const offset = position
+          position += chunk.byteLength
+          // A byte chunk ending exactly at the requested start contributes
+          // an empty chunk. Whole skipped blobs have no observable chunks.
+          const emit = !(position < start || offset >= end)
+          if (emit) {
+            const from = Math.max(0, start - offset)
+            const to = Math.min(chunk.byteLength, end - offset)
+            controller.enqueue(chunk.subarray(from, to))
+            delivered = true
+          }
+          if (position >= end) {
+            if (active) await discard()
+            if (!cancelled) controller.close()
+            return
+          }
+          if (emit && (!eager || !active)) return
+        }
+      } catch (error) {
+        void discard(error).catch(() => {})
+        throw error
+      }
+    },
+    cancel(reason) {
+      cancelled = true
+      return discard(reason)
+    }
+  })
+}
+
+function open({source, range, length, compatibility}) {
+  const eager = compatibility !== undefined
+  if (range == null) return Array.isArray(source) ? concatenate(source, eager) : source.stream()
+  const [from, to] = getIndexes(range, length)
+  return Array.isArray(source) ? concatenate(source, eager, from, to) : source.stream(from, to)
+}
+
+async function bytes(data) {
+  const output = new Uint8Array(size(data))
+  const reader = open(data).getReader()
+  let offset = 0
+  try {
+    for (;;) {
+      const {value, done} = await reader.read()
+      if (done) return output
+      output.set(value, offset)
+      offset += value.length
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  } finally {
+    reader.releaseLock()
+  }
+}
+
+const buffer = value => value.buffer
+const text = value => new TextDecoder().decode(value)
+function noString(name, conversion, target) {
+  throw new TypeError('Cannot convert ' + name + ' to string. Use .stream() to get a ReadableStream for Response and other streaming APIs, or ' +
+    conversion + ' for non-streaming APIs that require a complete ' + target + ' (e.g. FormData). Always prefer .stream() when possible.')
+}
+
+// Both facades share range and stream handling. Neither claims the native
+// Blob or File brand, and slicing a file always drops its file metadata.
+export class LazyBlob {
+  #data
+  constructor(parts, options) { this.#data = content(parts, options) }
+  get [Symbol.toStringTag]() { return 'LazyBlob' }
+  arrayBuffer() { return bytes(this.#data).then(buffer) }
+  bytes() { return bytes(this.#data) }
+  get size() { return size(this.#data) }
+  get type() { return this.#data.type }
+  slice(start, end, type) { return slice(this.#data, start, end, type) }
+  stream() { return open(this.#data) }
+  text() { return bytes(this.#data).then(text) }
+  async toBlob() { return new Blob([await this.bytes()], {type:this.type}) }
+  toString() { noString('LazyBlob', '.toBlob()', 'Blob') }
+}
+
+export class LazyFile {
+  #data
+  name
+  lastModified
+  webkitRelativePath = ''
+  constructor(parts, name, options) {
+    this.#data = content(parts, options)
+    this.name = name
+    this.lastModified = options?.lastModified ?? Date.now()
+  }
+  get [Symbol.toStringTag]() { return 'LazyFile' }
+  arrayBuffer() { return bytes(this.#data).then(buffer) }
+  bytes() { return bytes(this.#data) }
+  get size() { return size(this.#data) }
+  get type() { return this.#data.type }
+  slice(start, end, type) { return slice(this.#data, start, end, type) }
+  stream() { return open(this.#data) }
+  text() { return bytes(this.#data).then(text) }
+  async toBlob() { return new Blob([await this.bytes()], {type:this.type}) }
+  async toFile() {
+    return new File([await this.bytes()], this.name, {type:this.type, lastModified:this.lastModified})
+  }
+  toString() { noString('LazyFile', '.toFile()/.toBlob()', 'File/Blob') }
+}
+"#
+}

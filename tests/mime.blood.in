@@ -1,0 +1,44 @@
+namespace app
+
+@derive(std.Json)
+struct Definition {
+    extensions: Vec<str>, mime: str, charset: Option<str>, coding: Option<bool>,
+}
+
+@derive(std.Json)
+struct Stage { definitions: Vec<Definition>, names: Vec<str>, types: Vec<str> }
+
+@derive(std.Json)
+struct File { mime: Option<str>, content: Option<str> }
+
+@derive(std.Json)
+struct Media { content: str, compressible: bool }
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let stages = std.json.decode<Vec<Stage>>(std.os.args()[0]) catch { _ => return 1 }
+        let registry = plasma.MimeTypes.new()
+        let out: Vec<str> = []
+        for stage in stages {
+            for d in stage.definitions {
+                registry.define(plasma.MimeDefinition {
+                    extensions: d.extensions.clone(), mime_type: d.mime.clone(),
+                    charset: d.charset.clone(), compressible: d.coding,
+                })
+            }
+            for name in stage.names {
+                out.push(std.json.encode(File {
+                    mime: registry.detect(name), content: registry.detect_content_type(name),
+                }))
+            }
+            for media in stage.types {
+                out.push(std.json.encode(Media {
+                    content: registry.content_type(media), compressible: registry.is_compressible(media),
+                }))
+            }
+        }
+        let values = std.text.join(out, ",")
+        std.sys.Stdio.write_out("[$values]") catch { _ => return 2 }
+        0
+    }
+}

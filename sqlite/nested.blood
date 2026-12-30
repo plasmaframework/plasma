@@ -10,6 +10,16 @@ pub struct NestedRow {
 // Do not follow a different column supplied under the source key's name.
 priv fn preserves_key(projection: Projection, relation: Relation) -> bool {
     let key = if relation.kind == .BelongsTo { relation.foreign_key.clone() } else { relation.target_key.clone() }
+    if !preserves_field(projection, key) { return false }
+    for pair in relation.additional_keys {
+        if relation.kind == .BelongsTo {
+            if !preserves_field(projection, pair.0) { return false }
+        } else if !preserves_field(projection, pair.1) { return false }
+    }
+    true
+}
+
+priv fn preserves_field(projection: Projection, key: str) -> bool {
     match projection {
         .All => return true,
         .Columns(fields) => {

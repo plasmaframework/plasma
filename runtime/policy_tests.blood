@@ -8,12 +8,14 @@ priv layer PolicyPage: App {
     }
 }
 
-priv fn with_cors(req: Request, move policy: Cors) -> Response needs { std.sys.Fs } {
+priv fn with_cors(req: Request, move policy: Cors, callbacks: CorsResolvers = CorsResolvers {}) -> Response needs { std.sys.Fs } {
     let router = Router.new()
     router.add("GET", "/", "home")
     router.add("OPTIONS", "/", "options")
     let chain = Chain.new()
-    chain.add(.Cors(move policy))
+    if callbacks.resolve_origin.is_some() || callbacks.resolve_headers.is_some() {
+        chain.add(.CorsWith(move policy, callbacks))
+    } else { chain.add(.Cors(move policy)) }
     provide { PolicyPage } { router.fetch(req, chain) }
 }
 
@@ -76,6 +78,22 @@ test "CSP validates trusted policy templates before entering a handler" {
     }
 }
 
+test "CSP base64 documents keep the outer nonce across nested scopes" {
+    provide { std.sys.Random.Fixed } {
+        let req = Request.new("GET", "/")
+        let options = Csp { nonce_format: .Base64, policy: "script-src 'nonce-{nonce}'" }
+        let outer = req.with_csp(options) { mut current =>
+            current.with_csp(Csp { report_only_policy: "style-src 'nonce-{nonce}'" }) { mut inner =>
+                html(inner.csp_nonce() ?? "")
+            }
+        }
+        let nonce = outer.body_text()
+        assert nonce.len() == 24 && nonce.ends_with("==")
+        assert outer.header("Content-Security-Policy") == .Some("script-src 'nonce-$nonce'")
+        assert outer.header("Content-Security-Policy-Report-Only") == .Some("style-src 'nonce-$nonce'")
+    }
+}
+
 priv layer MissingEntropy: std.sys.Random {
     fn bytes(_n: u64) -> Vec<u8> fails { std.os.Errno } { fail std.os.Errno { code: std.os.EIO } }
 }
@@ -87,5 +105,86 @@ test "CSP does not render when the nonce cannot be obtained" {
             html("Unexpected content")
         }
         assert res.status == 503 && req.csp_nonce().is_none()
+        let other = req.with_csp(Csp { policy: "sandbox", nonce_format: .Base64 }) { mut _current =>
+            html("Unexpected content")
+        }
+        assert other.status == 503 && req.csp_nonce().is_none()
+    }
+}
+
+test "cross-origin decisions use transport method and configured authority" {
+    let guard = CrossOriginProtection.new("https://public.example").value()?
+    let req = Request.new("POST", "/notes")
+    req.method = "GET"
+    req.set_header("Host", "other.example")
+    req.set_header("X-Forwarded-Host", "other.example")
+    req.set_header("Origin", "https://other.example")
+    assert guard.check(req) == .Some(.LegacyOrigin)
+    req.set_header("Origin", "https://public.example")
+    assert guard.check(req).is_none()
+    req.set_header("Sec-Fetch-Site", "same-site")
+    assert guard.check(req) == .Some(.CrossOrigin)
+    req.set_header("Sec-Fetch-Site", "same-origin")
+    assert guard.check(req).is_none()
+    req.fields.append("Sec-Fetch-Site", "same-origin")?
+    assert guard.check(req) == .Some(.CrossOrigin)
+}
+
+test "cross-origin exceptions are explicit and reject ambiguous paths and origins" {
+    let config = CopOptions {
+        trusted_origins: ["https://trusted.example:443"], insecure_bypass_patterns: ["POST /api/{id}", "/files/"],
+    }
+    let guard = CrossOriginProtection.new("https://public.example", config).value()?
+    let req = Request.new("POST", "/api/test")
+    req.set_header("Sec-Fetch-Site", "cross-site")
+    assert guard.check(req).is_none()
+    for path in ["/api/", "/api/test/", "/files", "/files//x", "/files/%2e%2E/x", "/files/../x"] {
+        req.path = path.clone()
+        assert guard.check(req) == .Some(.CrossOrigin)
+    }
+    req.set_header("Origin", "https://trusted.example/not-an-origin")
+    assert guard.check(req) == .Some(.CrossOrigin)
+    req.set_header("Origin", "HTTPS://TRUSTED.EXAMPLE")
+    assert guard.check(req).is_none()
+    req.fields.append("Origin", "https://trusted.example")?
+    assert guard.check(req) == .Some(.CrossOrigin)
+}
+
+priv fn grant_public(_origin: str, _req: Request) -> CorsOrigin { .Public }
+
+priv fn bad_headers(_req: Request) -> Option<Vec<str>> { .Some(["Invalid Header"]) }
+
+test "dynamic CORS decisions preserve credential and token restrictions" {
+    provide { std.sys.Fs.Empty } {
+        let req = Request.new("OPTIONS", "/")
+        req.set_header("Origin", "https://app.example")
+        req.set_header("Access-Control-Request-Method", "POST")
+        let dynamic = CorsResolvers { resolve_origin: .Some(grant_public) }
+        let bad = CorsResolvers { resolve_headers: .Some(bad_headers) }
+        assert with_cors(req, Cors {}, dynamic).status == 204
+        for (policy, callbacks) in [
+            (Cors { credentials: true }, dynamic),
+            (Cors { origins: ["*"] }, dynamic),
+            (Cors { origins: ["*"] }, bad),
+            (Cors { origins: ["*"], allowed_headers: .Some(["X-Test"]) }, bad),
+        ] {
+            let res = with_cors(req, policy.clone(), callbacks)
+            assert res.status == 500 && res.header("Access-Control-Allow-Origin").is_none()
+        }
+    }
+}
+
+priv fn refuse_csp(_req: Request, _nonce: str, mut field: ContentSecurityPolicy) -> bool {
+    field.set("script-src", ["bad; directive"]).is_ok()
+}
+
+test "failed dynamic policies do not render a page" {
+    provide { std.sys.Random.Fixed } {
+        let req = Request.new("GET", "/")
+        let res = req.with_csp(Csp { configure: .Some(refuse_csp) }) { mut _current =>
+            assert false
+            html("Unexpected content")
+        }
+        assert res.status == 500 && res.header("Content-Security-Policy").is_none()
     }
 }

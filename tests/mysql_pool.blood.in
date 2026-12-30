@@ -1,0 +1,16 @@
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, plasma.mysql.Native } {
+        if !(std.sys.Fs.exists(".plasma-pool-test") ?? false) { return 2 }
+        let password = std.sys.Env.var("PLASMA_MYSQL_PASSWORD") ?? { return 2 }
+        let port = std.num.parse_u32(std.sys.Env.var("PLASMA_MYSQL_PORT") ?? "") catch { _ => return 2 }
+        if port < 1024 || port > 65535 || password.len() != 48 { return 2 }
+        let ca = std.sys.Env.var("PLASMA_POOL_CA") ?? { return 2 }
+        let host = std.sys.Env.var("PLASMA_POOL_HOST") ?? { return 2 }
+        let config = plasma.mysql.Config {
+            host, port, user: "plasma_fixture", password: move password,
+            database: "plasma_candidate", ca_file: ca.clone(),
+        }
+        if exercise(config, ca == "unrelated.pem") is .Err(reason) { std.sys.Stdio.eprintln(reason); return 3 }
+        0
+    }
+}

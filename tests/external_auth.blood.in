@@ -1,0 +1,127 @@
+namespace app
+
+@derive(std.Json)
+struct Wire { url: str, status: u16, body: std.json.Value }
+
+@derive(std.Json)
+struct Case {
+    service: str, issuer: str, custom: bool, metadata: Option<std.json.Value>, wires: Vec<Wire>,
+    callback: str, returnTo: str, key: str, refresh: Option<Wire>,
+}
+
+@derive(std.Json)
+struct Trace {
+    status: u16 = 0, location: str = "", account: str = "", provider: str = "", profile: std.json.Value = .Null,
+    target: Option<str> = .None, pending: bool = false, calls: Vec<Vec<str>> = [], error: str = "",
+    tokens: Option<plasma.OAuthTokens> = .None, refreshed: Option<plasma.OAuthTokens> = .None,
+}
+
+fn map_profile(data: std.json.Value, tokens: plasma.OAuthTokens, metadata: std.json.Value, req: plasma.Request)
+    -> Result<std.json.Value, str> {
+    assert !tokens.access_token.is_empty() && req.path == "/callback" && metadata.get_view("issuer").is_some()
+    .Ok(.Str("member:${(data.get("sub") ?? .Null).as_str() ?? ""}"))
+}
+
+fn create(row: Case) -> Result<plasma.OAuthProvider, str> {
+    let options = plasma.OAuthOptions {
+        client_id: "example", client_secret: "synthetic", redirect_uri: "https://app.invalid/callback",
+        metadata: row.metadata.clone(),
+    }
+    if row.custom {
+        options.scopes = .Some(["profile", "list:read"])
+        options.parameters = [plasma.Param { name: "prompt", value: "select account" },
+                              plasma.Param { name: "scope", value: "replaced" }]
+        options.map_profile = .Some(map_profile)
+    }
+    let service: plasma.OAuthService = match row.service {
+        "github" => .GitHub, "google" => .Google, "facebook" => .Facebook, "x" => .X,
+        "microsoft" => .Microsoft {}, "auth0" => .Auth0 { domain: "login.invalid" },
+        "okta" => .Okta { issuer: row.issuer.clone() }, _ => .Oidc { issuer: row.issuer.clone() },
+    }
+    plasma.OAuthProvider.new(service, options)
+}
+
+fn calls(verifier: str) -> Vec<Vec<str>> needs { http.ClientStubCtrl } {
+    let rows: Vec<Vec<str>> = []
+    for req in http.ClientStubCtrl.requests() {
+        let body = ""
+        if req.body is .Bytes { data } {
+            body = std.text.from_utf8(data) ?? ""
+            if body.contains("code_verifier=") {
+                assert !verifier.is_empty() && body.contains("code_verifier=$verifier&")
+                body = body.replace(verifier, "VERIFIER")
+            }
+        }
+        let auth = req.headers.get("Authorization") ?? ""
+        if auth.starts_with("Basic ") {
+            assert auth == "Basic ${std.enc.base64_str("example:synthetic", .Standard)}"
+            auth = "basic"
+        } else if !auth.is_empty() { assert auth == "Bearer sample"; auth = "bearer" }
+        rows.push([req.url.clone(), if req.method == .Get { "GET" } else { "POST" },
+                   req.headers.get("Accept") ?? "", req.headers.get("Content-Type") ?? "",
+                   req.headers.get("User-Agent") ?? "", auth, body.replace("client_secret=synthetic", "client_secret=TEST")])
+    }
+    rows
+}
+
+fn add(row: Wire, post: bool) needs { http.ClientStubCtrl } {
+    http.ClientStubCtrl.on(if post { .Post } else { .Get }, .Url { url: row.url.clone() }, row.status, row.body.encode())
+}
+
+fn run(row: Case, mut trace: Trace, mut session: plasma.ValueSession, mut verifier: str)
+    -> Result<(), str> needs { std.sys.Random, std.sys.Clock, http.Client, http.ClientStubCtrl } {
+    let provider = create(row)?
+    trace.provider = provider.name()
+    for item in row.wires { add(item, item.url.ends_with("token")) }
+    let start = provider.start(mut session, row.returnTo, row.key)?
+    trace.status = start.status
+    let data = session.get(row.key) ?? .Null
+    let tx = std.json.decode<plasma.OAuthTransaction>(data.encode()) ?? { return .Err("transaction missing") }
+    verifier = tx.codeVerifier.clone()
+    let location = start.header("Location") ?? ""
+    let challenge = std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
+    assert tx.state.len() == 43 && verifier.len() == 64 && tx.provider == provider.name()
+    assert location.contains("state=${tx.state}&") && location.contains("code_challenge=$challenge&")
+    assert !location.contains(verifier) && !location.contains("synthetic")
+    trace.location = location.replace(tx.state, "STATE").replace(challenge, "CHALLENGE")
+    if row.callback == "missing" { session.unset(row.key)? }
+    let query = match row.callback {
+        "state" => "state=wrong", "absent" => "code=ok", "denied" => "error=denied&error_description=declined",
+        "code" => "state=${tx.state}", _ => "code=demo%2Bvalue&state=${tx.state}",
+    }
+    let req = plasma.Request.new("GET", "/callback?$query")
+    let result = provider.finish(mut session, req, row.key)?
+    trace.target = result.return_to.clone()
+    trace.account = result.account_id.clone()
+    trace.profile = result.profile.clone()
+    trace.tokens = .Some(result.tokens.clone())
+    if row.refresh is .Some(wire) {
+        http.ClientStubCtrl.clear_routes()
+        add(wire, true)
+        trace.refreshed = .Some(provider.refresh(result.tokens)?)
+    }
+    .Ok(())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let rows = std.json.decode<Vec<Case>>(std.os.args()[0]) catch { _ => return 1 }
+        let output: Vec<Trace> = []
+        for row in rows {
+            let config = http.ClientStubConfig.empty()
+            provide { http.Client.Stub(move config), std.sys.Clock.Fixed } {
+                let trace = Trace {}
+                let session = plasma.ValueSession.new("local")
+                let verifier = ""
+                let status = run(row, mut trace, mut session, mut verifier)
+                if status is .Err(message) { trace.error = message.clone() }
+                trace.pending = session.has(row.key)
+                trace.calls = calls(verifier)
+                assert http.ClientStubCtrl.open_body_count() == 0
+                output.push(move trace)
+            }
+        }
+        std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 2 }
+        0
+    }
+}

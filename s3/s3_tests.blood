@@ -10,6 +10,9 @@ priv fn test_bucket() -> Options {
 test "S3 restricts credentials to the configured authority" {
     let cfg = test_bucket()
     assert Store.open(cfg).is_ok()
+    cfg.untyped_media_type = "text/plain\r\n"
+    assert Store.open(cfg).is_err()
+    cfg.untyped_media_type = "binary/octet-stream"
     cfg.allow_loopback_http = true
     cfg.endpoint = "http://127.0.0.1:32105"
     assert Store.open(cfg).is_ok()
@@ -61,6 +64,8 @@ test "S3 rejects incomplete, duplicate and embedded error replies" {
     let .Ok(page) = s3_reply(ok, "ListBucketResult") else { assert false; return }
     assert page.objects.len() == 1 && page.objects[0].key == "dir/a + b"
     assert page.truncated == .Some(true) && page.cursor == .Some("a+b&z")
+    let .Ok(legacy) = s3_reply(ok, "ListBucketResult", .Remix35) else { assert false; return }
+    assert legacy.objects[0].key == "dir/a++ b" && legacy.cursor == page.cursor
     let namespaced = r#"<s3:Result xmlns:s3="urn:s3"><s3:UploadId>x&amp;y</s3:UploadId></s3:Result>"#
     let .Ok(named) = s3_reply(namespaced, "Result") else { assert false; return }
     assert named.upload_id == .Some("x&y")
@@ -72,4 +77,10 @@ test "S3 rejects incomplete, duplicate and embedded error replies" {
                   "<Result><Contents><Key>../x</Key></Contents></Result>"] {
         assert s3_reply(reply, "Result").is_err()
     }
+}
+
+test "S3 marks uncertain transport only for requests that can commit" {
+    assert commit_error(.Transport) == .CommitUnconfirmed { abort_failed: false }
+    assert commit_error(.TooLarge) == .CommitUnconfirmed { abort_failed: false }
+    assert commit_error(.Configuration) == .Configuration
 }

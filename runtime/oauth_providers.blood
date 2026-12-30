@@ -1,0 +1,214 @@
+namespace plasma
+
+pub enum OAuthService {
+    GitHub, Facebook, Google, X,
+    Oidc { issuer: str, name: str = "oidc" },
+    Auth0 { domain: str },
+    Okta { issuer: str },
+    Microsoft { tenant: str = "common" },
+}
+
+pub struct OAuthOptions {
+    pub client_id: str,
+    pub client_secret: str,
+    pub redirect_uri: str,
+    pub scopes: Option<Vec<str>> = .None,
+    pub parameters: Vec<Param> = [],
+    pub discovery_url: Option<str> = .None,
+    pub metadata: Option<std.json.Value> = .None,
+    pub map_profile: Option<fn(std.json.Value, OAuthTokens, std.json.Value, Request) -> Result<std.json.Value, str>> = .None,
+}
+
+@derive(Copy, Eq)
+priv enum OAuthKind { GitHub, Facebook, X, Oidc }
+
+priv struct OAuthEndpoints {
+    authorisation: str,
+    token: str,
+    profile: str,
+    metadata: std.json.Value = .Null,
+}
+
+pub struct OAuthProvider {
+    priv name: str,
+    priv options: OAuthOptions,
+    priv kind: OAuthKind,
+    priv scopes: str,
+    priv issuer: str = "",
+    priv endpoints: Option<OAuthEndpoints> = .None,
+}
+
+pub fn OAuthProvider.name(provider: OAuthProvider) -> str { provider.name.clone() }
+
+priv fn oauth_endpoint(value: str) -> Result<std.url.Url, str> {
+    let invalid = "Expected a trusted HTTPS provider URL"
+    if !value.starts_with("https://") || value.contains("\\") || value.contains("#") ||
+        !auth_printable(value) || value.contains(" ") { return .Err(invalid) }
+    let url = std.url.parse(value) catch { _ => return .Err(invalid) }
+    if url.host.is_empty() || !url.userinfo.is_empty() { return .Err(invalid) }
+    let _ = http.parse_url(value) catch { _ => return .Err(invalid) }
+    .Ok(move url)
+}
+
+priv fn pinned_endpoints(kind: OAuthKind) -> OAuthEndpoints {
+    match kind {
+        .GitHub => OAuthEndpoints {
+            authorisation: "https://github.com/login/oauth/authorize",
+            token: "https://github.com/login/oauth/access_token",
+            profile: "https://api.github.com/user",
+        },
+        .Facebook => OAuthEndpoints {
+            authorisation: "https://www.facebook.com/dialog/oauth",
+            token: "https://graph.facebook.com/oauth/access_token",
+            profile: "https://graph.facebook.com/me?fields=id,name,email,picture",
+        },
+        .X => OAuthEndpoints {
+            authorisation: "https://x.com/i/oauth2/authorize",
+            token: "https://api.x.com/2/oauth2/token",
+            profile: "https://api.x.com/2/users/me?user.fields=profile_image_url,verified,description,url",
+        },
+        .Oidc => OAuthEndpoints {
+            authorisation: "https://accounts.google.com/o/oauth2/v2/auth",
+            token: "https://oauth2.googleapis.com/token",
+            profile: "https://openidconnect.googleapis.com/v1/userinfo",
+            metadata: std.json.decode<std.json.Value>(r#"{"issuer":"https://accounts.google.com","authorization_endpoint":"https://accounts.google.com/o/oauth2/v2/auth","token_endpoint":"https://oauth2.googleapis.com/token","userinfo_endpoint":"https://openidconnect.googleapis.com/v1/userinfo"}"#) ?? .Null,
+        },
+    }
+}
+
+pub fn OAuthProvider.new(service: OAuthService, options: OAuthOptions) -> Result<OAuthProvider, str> {
+    if options.client_id.is_empty() || options.client_secret.is_empty() {
+        return .Err("Expected OAuth client settings")
+    }
+    let _ = oauth_endpoint(options.redirect_uri)?
+    let issuer = ""
+    let (name, kind, defaults) = match service {
+        .GitHub => ("github", OAuthKind.GitHub, "read:user user:email"),
+        .Facebook => ("facebook", OAuthKind.Facebook, "public_profile email"),
+        .X => ("x", OAuthKind.X, "tweet.read users.read"),
+        .Google => ("google", OAuthKind.Oidc, "openid email profile"),
+        .Oidc { issuer: site, name } => {
+            issuer = site.clone()
+            (name.clone(), OAuthKind.Oidc, "openid profile email")
+        },
+        .Okta { issuer: site } => {
+            issuer = site.clone()
+            ("okta", OAuthKind.Oidc, "openid profile email")
+        },
+        .Microsoft { tenant } => {
+            if tenant.is_empty() { return .Err("Invalid Microsoft tenant") }
+            for ch in tenant.chars() {
+                if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' || ch >= '0' && ch <= '9' ||
+                     ch == '.' || ch == '-') { return .Err("Invalid Microsoft tenant") }
+            }
+            if tenant == "." || tenant == ".." { return .Err("Invalid Microsoft tenant") }
+            issuer = "https://login.microsoftonline.com/$tenant/v2.0"
+            ("microsoft", OAuthKind.Oidc, "openid profile email")
+        },
+        .Auth0 { domain } => {
+            if domain.contains("://") && !domain.starts_with("https://") { return .Err("Expected HTTPS domain") }
+            let site = if domain.starts_with("https://") { domain.clone() } else { "https://$domain" }
+            let parsed = oauth_endpoint(site)?
+            issuer = "${parsed.origin()}/"
+            ("auth0", OAuthKind.Oidc, "openid profile email")
+        },
+    }
+    if !auth_token(name) { return .Err("Invalid OAuth provider name") }
+    let scopes = match options.scopes { .Some(list) => std.text.join(list, " "), .None => defaults.clone() }
+    let provider = OAuthProvider { name: name.clone(), options: options.clone(), kind, scopes, issuer }
+    if kind != .Oidc || service is .Google { provider.endpoints = .Some(pinned_endpoints(kind)) }
+    else {
+        let parsed = oauth_endpoint(provider.issuer)?
+        if parsed.query.is_some() { return .Err("Invalid OIDC issuer") }
+        if options.discovery_url is .Some(url) { let _ = oauth_endpoint(url)? }
+    }
+    .Ok(move provider)
+}
+
+priv fn oauth_field(value: std.json.Value, name: str) -> Option<str> {
+    let .Some(item) = value.get_view(name) else { return .None }
+    item.as_str().clone()
+}
+
+priv fn resolve_oauth(mut provider: OAuthProvider) -> Result<OAuthEndpoints, str> needs { http.Client } {
+    if provider.endpoints is .Some(cached) { return .Ok(cached.clone()) }
+    let data = match provider.options.metadata {
+        .Some(value) => value.clone(),
+        .None => {
+            let base = provider.issuer.clone()
+            if !base.ends_with("/") { base.push("/") }
+            let url = provider.options.discovery_url ?? "${base}.well-known/openid-configuration"
+            let input = oauth_request(url, false)?
+            oauth_fetch(input, "Failed to load OIDC metadata for \"${provider.name}\".")?
+        },
+    }
+    let issuer = oauth_field(data, "issuer") ?? ""
+    let authorisation = oauth_field(data, "authorization_endpoint") ?? ""
+    let token = oauth_field(data, "token_endpoint") ?? ""
+    let profile = oauth_field(data, "userinfo_endpoint") ?? ""
+    let prefix = "OIDC metadata for \"${provider.name}\" did not include"
+    if issuer.is_empty() { return .Err("$prefix an issuer.") }
+    if authorisation.is_empty() { return .Err("$prefix an authorization_endpoint.") }
+    if token.is_empty() { return .Err("$prefix a token_endpoint.") }
+    let common = provider.name == "microsoft" && issuer == "https://login.microsoftonline.com/{tenantid}/v2.0" &&
+        view_token("https://login.microsoftonline.com/common/v2.0 https://login.microsoftonline.com/organizations/v2.0 https://login.microsoftonline.com/consumers/v2.0", provider.issuer)
+    if issuer != provider.issuer && !common { return .Err("OIDC issuer does not match configuration") }
+    let _ = oauth_endpoint(authorisation)?
+    let _ = oauth_endpoint(token)?
+    if !profile.is_empty() { let _ = oauth_endpoint(profile)? }
+    let endpoints = OAuthEndpoints { authorisation, token, profile, metadata: move data }
+    provider.endpoints = .Some(endpoints.clone())
+    .Ok(move endpoints)
+}
+
+priv fn oauth_set(mut fields: Vec<Param>, name: str, value: str) {
+    for i in 0..fields.len() {
+        if fields[i].name == name {
+            fields[i].value = value.clone()
+            let found = false
+            fields.retain(|pair: Param| -> bool {
+                if pair.name != name { return true }
+                if found { return false }
+                found = true
+                true
+            })
+            return
+        }
+    }
+    fields.push(Param { name: name.clone(), value: value.clone() })
+}
+
+priv fn oauth_form(fields: [Param]) -> str {
+    let form = ""
+    for pair in fields {
+        if !form.is_empty() { form.push("&") }
+        std.url.encode_form(mut form, pair.name)
+        form.push("=")
+        std.url.encode_form(mut form, pair.value)
+    }
+    form
+}
+
+priv fn authorisation_url(provider: OAuthProvider, endpoint: str, tx: OAuthTransaction) -> Result<str, str> {
+    let fields: Vec<Param> = []
+    let end = endpoint.find("?") ?? endpoint.len()
+    if end < endpoint.len() {
+        let at = 0u64
+        let query = endpoint[end + 1..].clone()
+        while at < query.len() {
+            let param = std.url.next_param(query, mut at) catch { _ => return .Err("Invalid authorisation query") }
+            fields.push(Param { name: param.key.clone(), value: param.value.clone() })
+        }
+    }
+    if provider.kind == .Oidc {
+        for pair in provider.options.parameters { oauth_set(mut fields, pair.name, pair.value) }
+    }
+    oauth_set(mut fields, "client_id", provider.options.client_id)
+    oauth_set(mut fields, "redirect_uri", provider.options.redirect_uri)
+    if provider.kind != .GitHub { oauth_set(mut fields, "response_type", "code") }
+    oauth_set(mut fields, "scope", provider.scopes)
+    oauth_set(mut fields, "state", tx.state)
+    oauth_set(mut fields, "code_challenge", tx.challenge())
+    oauth_set(mut fields, "code_challenge_method", "S256")
+    .Ok("${endpoint[0..end]}?${oauth_form(fields)}")
+}

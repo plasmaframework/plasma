@@ -46,19 +46,3 @@ pub fn bw_flush(handle: u64, mut out: [u8]) -> u32 {
     let _ = std.hot.try_box_put<web.IslandHost<State, Msg>>(handle, move h)
     n
 }
-
-// Keep all ABI entry points reachable from the compiler's single build root.
-@export("bw_root")
-pub fn root(flag: u32) -> u32 {
-    if flag == 0x4257_4f50u32 {
-        let input: [u8; 2] = ['{', '}']
-        let out: [u8; 64] = [0; 64]
-        let h = bw_open(input)
-        let _ = bw_mount(h, mut out)
-        let _ = bw_resume(h, mut out)
-        let _ = bw_event(h, 0, input, mut out)
-        let _ = bw_flush(h, mut out)
-        let _ = bw_close(h)
-    }
-    0x4257_4f50u32
-}

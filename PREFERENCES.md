@@ -45,3 +45,13 @@ Six additional cases accept a weight in Remix that Plasma rejects. These include
 A ninth difference concerns repeated weights. For `gzip;q=0.5;q=oops` both implementations score 500. For `gzip;q=oops;q=0.5` Plasma rejects the field. Remix gives the offer a non-numeric weight and leaves it unselected.
 
 Three more cases cover invalid names in an existing `Vary` field. Remix keeps `Bad Name` or drops it if it sees `*`. Plasma returns `false` and leaves the original fields intact, including when the wildcard comes first.
+
+## Edit standalone fields
+
+Use `plasma.WeightedHeader.parse(.Media, "text/*, text/html;q=0")` to read editable application metadata. Supply `.Language` or `.Encoding` for other choices. Use `from_items` with a slice of `Weight` values for structured input. An omitted weight defaults to 1.
+
+- Read `names()`, `weights()` or `entries()` in descending order. `get` returns only an explicitly listed weight. `get_weight` also resolves wildcards and related language tags. Both use floating-point values.
+- `set` updates a name and sorts again. `delete` removes one and `clear` removes them all. Use `stringify` to write the current ordering.
+- `preferred` keeps the caller’s original spelling. `accepts` honours the implicit identity coding separately.
+
+This reader follows the loose metadata API. Only lower-case `q` introduces a weight. A malformed number can yield NaN. Its ordering against other values is a JavaScript engine detail. The [editing test](tests/weighted.py) exercises all 120 orders of four numbers and one invalid value for each class. Use finite weights for predictable ordering, especially in long lists. Use the bounded request reader above on incoming HTTP requests.

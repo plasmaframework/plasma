@@ -1,0 +1,162 @@
+/// Bounded single-command transports. Use a trusted private network or a
+/// local tunnel. Every request gets its own socket and absolute deadline.
+namespace plasma
+
+@derive(Copy)
+pub struct SessionCacheEndpoint {
+    priv address: std.sys.SocketAddr,
+    priv timeout_ms: u64,
+}
+
+fn cache_address(server: str, fallback: u16) -> Result<(str, u16), str> {
+    let authority = if server.ends_with("/") { server[0..server.len() - 1].clone() } else { server.clone() }
+    if authority.is_empty() || authority.contains("/") || authority.contains("@") || authority.contains("\\") ||
+        authority.contains("#") || authority.contains("?") { return .Err("Expected a cache host and port") }
+    let url = http.parse_url("http://$authority") catch { _ => return .Err("Invalid cache address") }
+    let host = if url.host.starts_with("[") && url.host.ends_with("]") {
+        url.host[1..url.host.len() - 1].clone()
+    } else { url.host.clone() }
+    if host.is_empty() || host.contains("%") { return .Err("Invalid cache host") }
+    let explicit = if authority.starts_with("[") { authority.contains("]:") } else { authority.contains(":") }
+    let port = if explicit { url.port } else { fallback }
+    if port == 0 { return .Err("Invalid cache port") }
+    .Ok((move host, port))
+}
+
+/// Resolve once during application setup. Redis defaults to 6379 and
+/// Memcached defaults to 11211. Pass only a host or host:port.
+pub fn SessionCacheEndpoint.new(server: str, default_port: u16, timeout_ms: u64 = 5000)
+    -> Result<SessionCacheEndpoint, str> needs { std.sys.Dns } {
+    if timeout_ms < 1 || timeout_ms > 60000 { return .Err("Invalid cache timeout") }
+    let (host, port) = cache_address(server, default_port)?
+    if (try std.sys.SocketAddr.parse_ip(host, port)) is .Ok(address) {
+        return .Ok(SessionCacheEndpoint { address, timeout_ms })
+    }
+    let ips = std.sys.Dns.resolve(host) catch { _ => return .Err("Cannot resolve session cache") }
+    for ip in ips {
+        if (try std.sys.SocketAddr.parse_ip(ip, port)) is .Ok(address) {
+            return .Ok(SessionCacheEndpoint { address, timeout_ms })
+        }
+    }
+    .Err("No session cache address")
+}
+
+pub fn SessionCacheEndpoint.redis(server: str, timeout_ms: u64 = 5000)
+    -> Result<SessionCacheEndpoint, str> needs { std.sys.Dns } {
+    SessionCacheEndpoint.new(server, 6379, timeout_ms)
+}
+
+pub fn SessionCacheEndpoint.memcache(server: str, timeout_ms: u64 = 5000)
+    -> Result<SessionCacheEndpoint, str> needs { std.sys.Dns } {
+    SessionCacheEndpoint.new(server, 11211, timeout_ms)
+}
+
+priv enum CacheReply { RedisRead, RedisWrite, Count, MemRead(str), MemWrite, MemDelete }
+
+fn cache_count(raw: str) -> Result<u64, str> {
+    if raw.is_empty() { return .Err("Missing cache length") }
+    for c in raw.chars() {
+        if c < '0' || c > '9' { return .Err("Invalid cache length") }
+    }
+    let n = std.num.parse_u64(raw) catch { _ => return .Err("Invalid cache length") }
+    .Ok(n)
+}
+
+/// None denotes a complete line with no remaining payload.
+priv fn CacheReply.length(reply: CacheReply, line: str) -> Result<Option<u64>, str> {
+    match reply {
+        .RedisRead => {
+            if line == "\u{24}-1" { return .Ok(.None) }
+            if line.starts_with("\u{24}") { return .Ok(.Some(cache_count(line[1..])?)) }
+        },
+        .RedisWrite => { if line == "+OK" { return .Ok(.None) } },
+        .Count => { if line == ":0" || line == ":1" { return .Ok(.None) } },
+        .MemRead(key) => {
+            if line == "END" { return .Ok(.None) }
+            let fields = line.split_views(" ")
+            if fields.len() == 4 && fields[0] == "VALUE" && fields[1] == key {
+                let _ = cache_count(fields[2])?
+                return .Ok(.Some(cache_count(fields[3])?))
+            }
+        },
+        .MemWrite => { if line == "STORED" { return .Ok(.None) } },
+        .MemDelete => { if line == "DELETED" || line == "NOT_FOUND" { return .Ok(.None) } },
+    }
+    .Err("Unexpected session cache response")
+}
+
+fn cache_receive(mut socket: http.Socket, reply: CacheReply, until: u64, limit: u64)
+    -> Result<Option<str>, str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let data = std.bytes.Bytes.new()
+    let end = 0u64
+    while end == data.len() && data.len() < 512 {
+        let read = socket.read(mut data, 512 - end, until) catch { _ => return .Err("Cannot read session cache") }
+        if read == 0 { return .Err("Truncated cache reply") }
+        end = std.bytes.find_byte(data.view_of(), end, data.len(), '\n')
+    }
+    if end >= data.len() || end == 0 || data.byte(end - 1) != '\r' { return .Err("Invalid cache line") }
+    let line = data.to_str_range(0, end - 1) catch { _ => return .Err("Invalid cache response") }
+    let start = end + 1
+    let .Some(n) = reply.length(line)? else {
+        if data.len() != start || socket.buffered() != 0 { return .Err("Trailing cache response") }
+        return .Ok(.None)
+    }
+    if n > limit || n > 1_073_741_824 { return .Err("Cache record too large") }
+    let trailer = if reply is .MemRead(_) { "\r\nEND\r\n" } else { "\r\n" }
+    let target = start + n + trailer.len()
+    while data.len() < target {
+        let remaining = target - data.len()
+        let read = socket.read(mut data, std.num.min<u64>(remaining, 65536), until) catch { _ => return .Err("Cannot read session cache") }
+        if read == 0 { return .Err("Truncated cache value") }
+    }
+    if data.len() != target || socket.buffered() != 0 || !std.bytes.ends_with(data.view_of(), trailer) {
+        return .Err("Invalid cache value terminator")
+    }
+    let value = data.to_str_range(start, start + n) catch { _ => return .Err("Invalid cache text") }
+    .Ok(.Some(move value))
+}
+
+priv fn session_cache_exchange(endpoint: SessionCacheEndpoint, command: str, reply: CacheReply,
+    limit: u64 = 0) -> Result<Option<str>, str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let ms = endpoint.timeout_ms.to_i64()
+    let timeout = std.os.Timespec { sec: ms / 1000, nsec: (ms % 1000) * 1_000_000 }
+    let until = std.sys.Clock.now() + endpoint.timeout_ms * 1_000_000
+    let fd = std.sys.Net.connect(endpoint.address, .Some(timeout)) catch { _ => return .Err("Cannot connect to session cache") }
+    let socket = http.Socket.from_fd(move fd) catch { _ => return .Err("Cannot open session cache connection") }
+    defer socket.close()
+    socket.write_all(command, until) catch { _ => return .Err("Cannot write to session cache") }
+    cache_receive(mut socket, reply, until, limit)
+}
+
+fn redis_command(parts: [str]) -> str {
+    let command = "*${parts.len}\r\n"
+    for part in parts { command.push("\u{24}${part.len()}\r\n$part\r\n") }
+    command
+}
+
+pub layer RedisSessionClient.Tcp(endpoint: SessionCacheEndpoint): RedisSessionClient
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    fn expiry() -> RedisExpiry { .SetEx }
+
+    fn get(key: str, limit: u64) -> Result<Option<str>, str> {
+        session_cache_exchange(endpoint, redis_command(["GET", key.clone()]), .RedisRead, limit)
+    }
+
+    fn set(key: str, value: str, ttl: Option<u64>) -> Result<(), str> {
+        let command = if ttl is .Some(seconds) {
+            redis_command(["SETEX", key.clone(), "$seconds", value.clone()])
+        } else { redis_command(["SET", key.clone(), value.clone()]) }
+        let _ = session_cache_exchange(endpoint, command, .RedisWrite)?
+        .Ok(())
+    }
+
+    fn expire(key: str, ttl: u64) -> Result<(), str> {
+        let _ = session_cache_exchange(endpoint, redis_command(["EXPIRE", key.clone(), "$ttl"]), .Count)?
+        .Ok(())
+    }
+
+    fn delete(key: str) -> Result<(), str> {
+        let _ = session_cache_exchange(endpoint, redis_command(["DEL", key.clone()]), .Count)?
+        .Ok(())
+    }
+}

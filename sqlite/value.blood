@@ -53,3 +53,51 @@ priv fn decode(value: bsqlite.OwnedVal) -> Result<Value, str> {
         .Blob(bytes) => .Blob(bytes.clone())
     })
 }
+
+/// SQLite uses integer bindings for booleans.
+pub fn Value.boolean(flag: bool) -> Value { .Int(if flag { 1 } else { 0 }) }
+
+pub fn Value.as_boolean(value: Value) -> Option<bool> {
+    match value { .Int(n) => .Some(n != 0), .Real(n) => .Some(n != 0.0), _ => .None }
+}
+
+/// Encode a JSON column. SQL NULL remains distinct from the string "null".
+pub fn Value.json(data: std.json.Value) -> Value {
+    if data is .Null { return .Null }
+    .Text(data.encode())
+}
+
+/// Read legacy JSON columns without discarding text from before encoding.
+pub fn Value.as_json(value: Value) -> Option<std.json.Value> {
+    match value {
+        .Null => .Some(.Null),
+        .Text(text) => .Some(std.json.Value.parse(text) ?? .Str(text.clone())),
+        _ => .None,
+    }
+}
+
+/// UTC timestamp text sorts with SQLite current_timestamp. Round down to
+/// milliseconds, retaining exactly three fractional digits if non-zero.
+pub fn Value.timestamp(stamp: std.time.Timestamp) -> Value {
+    let civil = std.time.utc(stamp)
+    let clock = std.time.format_time(civil.time)
+    let out = "${std.time.format_date(civil.date)} ${clock[0..8]}"
+    let ms = stamp.ns.rem_floor(1_000_000_000) / 1_000_000
+    if ms != 0 {
+        if ms < 10 { out.push(".00") }
+        else if ms < 100 { out.push(".0") }
+        else { out.push(".") }
+        out.push("$ms")
+    }
+    .Text(move out)
+}
+
+/// Recognise only text that binds back to exactly the same column value.
+pub fn Value.as_timestamp(value: Value) -> Option<std.time.Timestamp> {
+    let .Text(text) = value else { return .None }
+    if text.len() != 19 && text.len() != 23 { return .None }
+    let iso = text.replace(" ", "T")
+    let .Ok(stamp) = (try std.time.parse_rfc3339("${iso}Z")) else { return .None }
+    let .Text(check) = Value.timestamp(stamp) else { return .None }
+    if check == text { .Some(stamp) } else { .None }
+}

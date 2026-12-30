@@ -27,7 +27,7 @@ fn row_key(probe: Probe) -> plasma.sqlite.Key {
     .Named(move fields)
 }
 
-fn probe_all(mut db: plasma.sqlite.Database, batches: [Batch])
+fn probe_all(mut db: plasma.sqlite.Database, mode: plasma.sqlite.TableMode, batches: [Batch])
     -> Result<Vec<Answer>, str> needs { std.sys.Fs, std.sys.Clock } {
     let out: Vec<Answer> = []
     for batch in batches {
@@ -41,7 +41,7 @@ fn probe_all(mut db: plasma.sqlite.Database, batches: [Batch])
             }
         }
         for probe in batch.probes {
-            let record = db.find(plan, row_key(probe))
+            let record = db.find(plan, row_key(probe), mode)
             let values: Option<Vec<Field>> = .None
             if record is .Ok(.Some(row)) {
                 let fields: Vec<Field> = []
@@ -64,12 +64,14 @@ fn probe_all(mut db: plasma.sqlite.Database, batches: [Batch])
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 1 || !(std.sys.Fs.exists(".lookup-test") ?? false) ||
+        let mode: plasma.sqlite.TableMode = if args.len() == 2 && args[0] == "--remix35" { .Remix35 }
+            else if args.len() == 1 { .Guarded } else { return 2 }
+        if !(std.sys.Fs.exists(".lookup-test") ?? false) ||
             !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
-        let batches = std.json.decode<Vec<Batch>>(args[0]) catch { _ => return 3 }
+        let batches = std.json.decode<Vec<Batch>>(args[args.len() - 1]) catch { _ => return 3 }
         let .Ok(db) = plasma.sqlite.Database.open("fixture.sqlite") else { return 4 }
         defer plasma.sqlite.Database.close(move db)
-        let rows = probe_all(mut db, batches)
+        let rows = probe_all(mut db, mode, batches)
         if db.is_in_transaction() { return 5 }
         let .Ok(report) = rows else { std.sys.Stdio.eprintln(rows.error() ?? "Failed"); return 6 }
         std.sys.Stdio.write_out(std.json.encode(report)) catch { _ => return 7 }

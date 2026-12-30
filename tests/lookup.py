@@ -124,6 +124,7 @@ def compare(root, binary):
         reference = corpus + [(name, key, error) for name, key, _, error in differences]
         data = json.dumps(list(cases(native)))
         for command, env, expected in [(['node', ORACLE], None, reference),
+                                       ([binary, '--remix35'], dict(os.environ, PATH=''), reference),
                                        ([binary], dict(os.environ, PATH=''), native)]:
             output = subprocess.check_output([*command, data], cwd=root, timeout=30, env=env)
             assert path.read_bytes() == before, command
@@ -133,7 +134,7 @@ def compare(root, binary):
     assert sum(isinstance(value, str) for value in outcomes) == 7
     assert len(DIFFERENCES) == 2
     print('33 primary-key cases matched including 9 missing rows and 7 refused lookups.')
-    print('Two scalar blob differences checked separately for a hit and a miss.')
+    print('35 Remix-mode cases matched, including scalar blob rejections. Both guarded alternatives passed.')
 
 
 def build(root):

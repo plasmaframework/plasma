@@ -1,0 +1,212 @@
+/// Form a link without treating application parameters as URL syntax.
+/// A successful link can be absolute. Only local links belong in redirect().
+namespace plasma
+
+@derive(std.Json)
+pub struct HrefError {
+    pub kind: str,
+    pub missing: Vec<str> = [],
+    pub param_name: str = "",
+    pub value: str = "",
+    /// Offending hostname character or wildcard path segment.
+    pub detail: str = "",
+}
+
+priv fn check_host_param(value: str, wildcard: bool) -> Result<(), HrefError> {
+    for c in value.chars() {
+        if c < 32 || c == 127 || c == '@' || c == ':' || c == '/' || c == '\\' || c == '?' ||
+            c == '#' || c == '%' || (!wildcard && c == '.') {
+            let detail = ""
+            detail.push_char(c)
+            return .Err(HrefError {
+                kind: if wildcard { "invalid-hostname-wildcard" } else { "invalid-hostname-variable" },
+                value: value.clone(), detail,
+            })
+        }
+    }
+    .Ok(())
+}
+
+priv struct PathVariable { offset: u64, name: str, value: str }
+
+// A variable can complete a dot segment that begins or ends in literal
+// text. A dot in a filename or a dotted extension remains valid.
+priv fn check_variable_segments(href: str, variables: Vec<PathVariable>, before: u64, after: u64,
+                                prefix: u64, special: bool) -> Result<(), HrefError> {
+    if variables.is_empty() { return .Ok(()) }
+    let end = href.len()
+    while end > 0 && href.byte(end - 1) <= 32 { end -= 1 }
+    end = std.text.find_byte_in(href, 0, end, '?')
+    end = std.text.find_byte_in(href, 0, end, '#')
+    let next = 0u64
+    let start = 0u64
+    for i in 0..end + 1 {
+        if i < end && href.byte(i) != '/' && (!special || href.byte(i) != '\\') { continue }
+        if start >= prefix && i > start {
+            while next < variables.len() && variables[next].offset + after < start + before { next += 1 }
+            if next == variables.len() { break }
+            if variables[next].offset + after < i + before {
+                let pos = start
+                if pos == 0 { while pos < i && href.byte(pos) <= 32 { pos += 1 } }
+                let text = href[pos..i].clone().replace("\t", "").replace("\n", "").replace("\r", "")
+                if unsafe_route_segment(text.ascii_upper_str()) {
+                    let v = variables[next]
+                    return .Err(HrefError { kind: "invalid-pathname-variable", param_name: v.name.clone(), value: v.value.clone() })
+                }
+            }
+        }
+        start = i + 1
+    }
+    .Ok(())
+}
+
+priv fn url_part_href(tokens: [RouteToken], params: [Param], host: bool, mut variables: Vec<PathVariable>)
+    -> Result<str, HrefError> {
+    let separator = if host { "." } else { "/" }
+    let result = ""
+    let stack: Vec<(u64, u64, u64)> = []
+    let missing: Vec<str> = []
+    let seen: Set<str> = []
+    let i = 0u64
+    while i < tokens.len() {
+        let t = tokens[i]
+        match t.op {
+            .Open => stack.push((t.jump, result.len(), variables.len())),
+            .Close => stack.truncate(stack.len() - 1),
+            .Slash => result.push(separator),
+            .Text => result.push(t.text),
+            .Capture | .Rest => {
+                let .Some(value) = lookup(params, t.text) else {
+                    if (try stack.pop()) is .Ok(group) {
+                        result = result[0..group.1].clone()
+                        variables.truncate(group.2)
+                        i = group.0
+                        let parent = if stack.is_empty() { 0u64 } else { stack[stack.len() - 1].1 }
+                        if result.len() > parent && result.ends_with(separator) && i < tokens.len() &&
+                            tokens[i].op == .Slash { i += 1 }
+                        continue
+                    }
+                    if t.text == "*" { return .Err(HrefError { kind: "nameless-wildcard" }) }
+                    if !seen.contains(t.text) { seen.insert(t.text.clone()); missing.push(t.text.clone()) }
+                    i += 1
+                    continue
+                }
+                if host {
+                    check_host_param(value, t.op == .Rest)?
+                    result.push(value)
+                } else if t.op == .Rest {
+                    if !encode_rest(mut result, value) {
+                        for segment in value.split_views("/") {
+                            if segment == "." || segment == ".." {
+                                return .Err(HrefError { kind: "invalid-pathname-wildcard", value: value.clone(),
+                                    detail: segment.to_owned() })
+                            }
+                        }
+                    }
+                } else {
+                    if value.is_empty() {
+                        return .Err(HrefError { kind: "invalid-pathname-variable", param_name: t.text.clone() })
+                    }
+                    if value.len() <= 6 {
+                        variables.push(PathVariable { offset: result.len(), name: t.text.clone(), value: value.clone() })
+                    }
+                    route_encode(mut result, value, true)
+                }
+            },
+        }
+        i += 1
+    }
+    if !missing.is_empty() { return .Err(HrefError { kind: "missing-params", missing }) }
+    .Ok(move result)
+}
+
+priv fn relative_url_path(base: str, target: str, mut prefix: u64) -> str {
+    let from = base.split_views("/")
+    let to = target.split_views("/")
+    let shared = 1u64
+    while shared + 1 < from.len() && shared + 1 < to.len() && from[shared] == to[shared] { shared += 1 }
+    let path = ""
+    for _ in shared + 1..from.len() { path.push("../") }
+    if path.is_empty() && shared < to.len() &&
+        (to[shared].is_empty() || to[shared].contains(":") || to[shared].starts_with("\\")) { path.push("./") }
+    prefix = path.len()
+    for i in shared..to.len() {
+        if i > shared { path.push("/") }
+        path.push(to[i])
+    }
+    if path.is_empty() { "./" } else { move path }
+}
+
+/// The base URL, when present, selects relative links for same-origin
+/// destinations. A scheme without a hostname is only a match constraint.
+pub fn UrlPattern.href(pattern: UrlPattern, params: [Param], search: Vec<Param> = [], base_url: str = "")
+    -> Result<str, HrefError> {
+    let origin = ""
+    let variables: Vec<PathVariable> = []
+    let prefix = 0u64
+    let special = true
+    if !pattern.protocol.is_empty() || !pattern.port.is_empty() || !pattern.hostname.is_empty() {
+        if pattern.hostname.is_empty() { return .Err(HrefError { kind: "missing-hostname" }) }
+        origin.push(if pattern.protocol == "http" { "http://" } else { "https://" })
+        origin.push(url_part_href(pattern.hostname, params, true, mut variables)?)
+        if !pattern.port.is_empty() { origin.push(":${pattern.port}") }
+    }
+    let rendered = url_part_href(pattern.path.tokens, params, false, mut variables)?
+    let start = 0u64
+    while start < rendered.len() && rendered.byte(start) == '/' { start += 1 }
+    let path = "/${rendered[start..]}"
+    if !base_url.is_empty() {
+        let .Ok(base) = try std.url.parse(base_url) else { return .Err(HrefError { kind: "invalid-base-url" }) }
+        if !base.path.starts_with("/") { return .Err(HrefError { kind: "invalid-base-url" }) }
+        let same = origin.is_empty()
+        if !same {
+            let .Ok(target) = try std.url.parse(origin) else { return .Err(HrefError { kind: "invalid-target-url" }) }
+            same = base.origin() == target.origin()
+        }
+        if same {
+            origin = ""
+            special = base.scheme == "https" || base.scheme == "http" || base.scheme == "ftp" ||
+                base.scheme == "file" || base.scheme == "ws" || base.scheme == "wss"
+            path = relative_url_path(base.path, path, mut prefix)
+        }
+    }
+    let size = path.len()
+    add_search(mut path, pattern.path, search)
+    check_variable_segments(path, variables, rendered.len(), size, prefix, special)?
+    origin.push(path)
+    .Ok(move origin)
+}
+
+/// Detailed developer diagnostics. This includes application values. Never
+/// put the resulting message into a public response or an access log.
+pub fn HrefError.message(error: HrefError, pattern: UrlPattern, params: [Param]) -> str {
+    let value = std.json.encode(error.value)
+    let detail = std.json.encode(error.detail)
+    match error.kind {
+        "missing-hostname" => "pattern requires hostname\n\nPattern: ${pattern.source()}",
+        "nameless-wildcard" => "pattern contains nameless wildcard\n\nPattern: ${pattern.source()}",
+        "missing-params" => {
+            let names: Vec<str> = []
+            for name in error.missing { names.push("'$name'") }
+            let values: Vec<str> = []
+            let seen: Set<str> = []
+            for pair in params {
+                if seen.contains(pair.name) { continue }
+                seen.insert(pair.name.clone())
+                values.push("${std.json.encode(pair.name)}:${std.json.encode(pair.value)}")
+            }
+            let object = "{"
+            object.push(std.text.join(values, ","))
+            object.push("}")
+            "missing param(s): ${std.text.join(names, ", ")}\n\nPattern: ${pattern.source()}\nParams: $object"
+        },
+        "invalid-hostname-variable" => "invalid hostname variable param: $value contains $detail",
+        "invalid-hostname-wildcard" => "invalid hostname wildcard param: $value contains $detail",
+        "invalid-pathname-variable" => {
+            let why = if error.value.is_empty() { "cannot be empty" } else { "cannot produce a dot segment" }
+            "invalid pathname variable param: '${error.param_name}' $why\n\nPattern: ${pattern.source()}\nValue: $value"
+        },
+        "invalid-pathname-wildcard" => "invalid pathname wildcard param: $value contains dot segment $detail",
+        _ => error.kind.clone(),
+    }
+}

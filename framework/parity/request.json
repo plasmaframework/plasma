@@ -1,0 +1,714 @@
+{
+  "logs": [
+    {
+      "colors": false,
+      "method": "GET",
+      "url": "http://localhost/",
+      "status": 200,
+      "ms": 0,
+      "size": null,
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|0|-|-|localhost|localhost|GET|/|/||http:||-||200|Example|http://localhost/|-|-"
+      ]
+    },
+    {
+      "colors": false,
+      "method": "HEAD",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 204,
+      "ms": 99,
+      "size": "1023",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|99|1023|text/html|app.test:8443|app.test|HEAD|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|204|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": false,
+      "method": "OPTIONS",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 301,
+      "ms": 100,
+      "size": "1024",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|100|1024|text/html|app.test:8443|app.test|OPTIONS|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|301|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": false,
+      "method": "POST",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 400,
+      "ms": 499,
+      "size": "102400",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|499|102400|text/html|app.test:8443|app.test|POST|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|400|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": false,
+      "method": "PATCH",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 503,
+      "ms": 500,
+      "size": "1048576",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|500|1048576|text/html|app.test:8443|app.test|PATCH|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|503|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": false,
+      "method": "DELETE",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 302,
+      "ms": 999,
+      "size": "-1",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|999|-1|text/html|app.test:8443|app.test|DELETE|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|302|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": false,
+      "method": "PUT",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 201,
+      "ms": 1000,
+      "size": "bad",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|1000|bad|text/html|app.test:8443|app.test|PUT|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|201|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": false,
+      "method": "PROPFIND",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 418,
+      "ms": 1200,
+      "size": "9007199254740992",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|1200|9007199254740992|text/html|app.test:8443|app.test|PROPFIND|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|418|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": true,
+      "method": "GET",
+      "url": "http://localhost/",
+      "status": 200,
+      "ms": 0,
+      "size": null,
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|\u001b[32m0\u001b[39m|-|-|localhost|localhost|\u001b[32mGET\u001b[39m|/|/||http:||-||\u001b[32m200\u001b[39m|Example|http://localhost/|-|-"
+      ]
+    },
+    {
+      "colors": true,
+      "method": "HEAD",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 204,
+      "ms": 99,
+      "size": "1023",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|\u001b[32m99\u001b[39m|1023|text/html|app.test:8443|app.test|\u001b[32mHEAD\u001b[39m|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|\u001b[32m204\u001b[39m|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": true,
+      "method": "OPTIONS",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 301,
+      "ms": 100,
+      "size": "1024",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|\u001b[33m100\u001b[39m|\u001b[36m1024\u001b[39m|text/html|app.test:8443|app.test|\u001b[35mOPTIONS\u001b[39m|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|\u001b[36m301\u001b[39m|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": true,
+      "method": "POST",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 400,
+      "ms": 499,
+      "size": "102400",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|\u001b[33m499\u001b[39m|\u001b[33m102400\u001b[39m|text/html|app.test:8443|app.test|\u001b[36mPOST\u001b[39m|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|\u001b[33m400\u001b[39m|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": true,
+      "method": "PATCH",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 503,
+      "ms": 500,
+      "size": "1048576",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|\u001b[35m500\u001b[39m|\u001b[31m1048576\u001b[39m|text/html|app.test:8443|app.test|\u001b[33mPATCH\u001b[39m|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|\u001b[31m503\u001b[39m|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": true,
+      "method": "DELETE",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 302,
+      "ms": 999,
+      "size": "-1",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|\u001b[35m999\u001b[39m|-1|text/html|app.test:8443|app.test|\u001b[31mDELETE\u001b[39m|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|\u001b[36m302\u001b[39m|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": true,
+      "method": "PUT",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 201,
+      "ms": 1000,
+      "size": "bad",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|\u001b[31m1000\u001b[39m|bad|text/html|app.test:8443|app.test|\u001b[33mPUT\u001b[39m|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|\u001b[32m201\u001b[39m|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    },
+    {
+      "colors": true,
+      "method": "PROPFIND",
+      "url": "https://app.test:8443/a%20b?q=1&b=yes",
+      "status": 418,
+      "ms": 1200,
+      "size": "9007199254740992",
+      "output": [
+        "handler",
+        "21/Oct/2015:07:28:00 +0000|2015-10-21T07:28:00.123Z|\u001b[31m1200\u001b[39m|9007199254740992|text/html|app.test:8443|app.test|PROPFIND|/a%20b?q=1&b=yes|/a%20b|8443|https:|?q=1&b=yes|https://ref.test/|?q=1&b=yes|\u001b[33m418\u001b[39m|Example|https://app.test:8443/a%20b?q=1&b=yes|Plasma|-"
+      ]
+    }
+  ],
+  "format": "%date|%dateISO|%duration|%contentLength|%contentType|%host|%hostname|%method|%path|%pathname|%port|%protocol|%query|%referer|%search|%status|%statusText|%url|%userAgent|%unknown",
+  "time": 1445412480123,
+  "policies": [
+    {
+      "mode": "both",
+      "type": "text/html",
+      "status": 200,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox, script-src 'nonce-inherited'",
+        "content-security-policy-report-only": "default-src 'none'; report-to test",
+        "content-type": "text/html",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "both",
+      "type": "text/html",
+      "status": 304,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "text/html",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "both",
+      "type": "TEXT/HTML ; charset=utf-8",
+      "status": 200,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox, script-src 'nonce-inherited'",
+        "content-security-policy-report-only": "default-src 'none'; report-to test",
+        "content-type": "TEXT/HTML ; charset=utf-8",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "both",
+      "type": "TEXT/HTML ; charset=utf-8",
+      "status": 304,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "TEXT/HTML ; charset=utf-8",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "both",
+      "type": "application/json",
+      "status": 200,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "application/json",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "both",
+      "type": "application/json",
+      "status": 304,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "application/json",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "both",
+      "type": null,
+      "status": 200,
+      "events": [
+        "enforce",
+        "report",
+        "existing"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "both",
+      "type": null,
+      "status": 304,
+      "events": [
+        "enforce",
+        "report",
+        "existing"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "report",
+      "type": "text/html",
+      "status": 200,
+      "events": [
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-security-policy-report-only": "default-src 'none'; report-to test",
+        "content-type": "text/html",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "report",
+      "type": "text/html",
+      "status": 304,
+      "events": [
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "text/html",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "report",
+      "type": "TEXT/HTML ; charset=utf-8",
+      "status": 200,
+      "events": [
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-security-policy-report-only": "default-src 'none'; report-to test",
+        "content-type": "TEXT/HTML ; charset=utf-8",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "report",
+      "type": "TEXT/HTML ; charset=utf-8",
+      "status": 304,
+      "events": [
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "TEXT/HTML ; charset=utf-8",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "report",
+      "type": "application/json",
+      "status": 200,
+      "events": [
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "application/json",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "report",
+      "type": "application/json",
+      "status": 304,
+      "events": [
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "application/json",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "report",
+      "type": null,
+      "status": 200,
+      "events": [
+        "report",
+        "existing"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "report",
+      "type": null,
+      "status": 304,
+      "events": [
+        "report",
+        "existing"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "force",
+      "type": "text/html",
+      "status": 200,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox, script-src 'nonce-inherited'",
+        "content-security-policy-report-only": "default-src 'none'; report-to test",
+        "content-type": "text/html",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "force",
+      "type": "text/html",
+      "status": 304,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "text/html",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "force",
+      "type": "TEXT/HTML ; charset=utf-8",
+      "status": 200,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox, script-src 'nonce-inherited'",
+        "content-security-policy-report-only": "default-src 'none'; report-to test",
+        "content-type": "TEXT/HTML ; charset=utf-8",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "force",
+      "type": "TEXT/HTML ; charset=utf-8",
+      "status": 304,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "TEXT/HTML ; charset=utf-8",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "force",
+      "type": "application/json",
+      "status": 200,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox, script-src 'nonce-inherited'",
+        "content-security-policy-report-only": "default-src 'none'; report-to test",
+        "content-type": "application/json",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "force",
+      "type": "application/json",
+      "status": 304,
+      "events": [
+        "enforce",
+        "report",
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "application/json",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "force",
+      "type": null,
+      "status": 200,
+      "events": [
+        "enforce",
+        "report",
+        "existing"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox, script-src 'nonce-existing'",
+        "content-security-policy-report-only": "default-src 'none'; report-to test",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "force",
+      "type": null,
+      "status": 304,
+      "events": [
+        "enforce",
+        "report",
+        "existing"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "empty",
+      "type": "text/html",
+      "status": 200,
+      "events": [
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "text/html",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "empty",
+      "type": "text/html",
+      "status": 304,
+      "events": [
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "text/html",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "empty",
+      "type": "TEXT/HTML ; charset=utf-8",
+      "status": 200,
+      "events": [
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "TEXT/HTML ; charset=utf-8",
+        "reporting-endpoints": "prior=\"/p\", test=\"https://app.test/r\", *b=\"/a\\\"b\""
+      }
+    },
+    {
+      "mode": "empty",
+      "type": "TEXT/HTML ; charset=utf-8",
+      "status": 304,
+      "events": [
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "TEXT/HTML ; charset=utf-8",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "empty",
+      "type": "application/json",
+      "status": 200,
+      "events": [
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "application/json",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "empty",
+      "type": "application/json",
+      "status": 304,
+      "events": [
+        "inherited"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "content-type": "application/json",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "empty",
+      "type": null,
+      "status": 200,
+      "events": [
+        "existing"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    },
+    {
+      "mode": "empty",
+      "type": null,
+      "status": 304,
+      "events": [
+        "existing"
+      ],
+      "headers": {
+        "content-security-policy": "sandbox",
+        "reporting-endpoints": "prior=\"/p\""
+      }
+    }
+  ],
+  "errors": [
+    {
+      "key": "missing",
+      "value": "",
+      "error": "csp() requires policy, reportOnlyPolicy, or both"
+    },
+    {
+      "key": "policy",
+      "value": "script-src bad,other",
+      "error": "Expected a single Content Security Policy, not a policy list"
+    },
+    {
+      "key": "name",
+      "value": "Bad",
+      "error": "Invalid reporting endpoint name: \"Bad\""
+    },
+    {
+      "key": "name",
+      "value": "1x",
+      "error": "Invalid reporting endpoint name: \"1x\""
+    },
+    {
+      "key": "url",
+      "value": "https://é.test",
+      "error": "Invalid reporting endpoint URL for csp: use printable ASCII or percent-encoding"
+    },
+    {
+      "key": "url",
+      "value": "a\nb",
+      "error": "Invalid reporting endpoint URL for csp: use printable ASCII or percent-encoding"
+    }
+  ],
+  "context": {
+    "before": "No request context found. Make sure the asyncContext middleware is installed.",
+    "nested": [
+      [
+        1,
+        11,
+        1
+      ],
+      [
+        2,
+        12,
+        2
+      ],
+      [
+        3,
+        13,
+        3
+      ],
+      [
+        4,
+        14,
+        4
+      ]
+    ],
+    "after": "No request context found. Make sure the asyncContext middleware is installed."
+  }
+}

@@ -1,0 +1,123 @@
+namespace plasma
+
+/// New files request owner access only. A managed directory may also
+/// preserve existing read, write and execute bits on replacement.
+@derive(Copy, Eq)
+pub enum StorageMode { Private, Preserve }
+
+priv fn stored_mode(path: str) -> Result<Option<u32>, str> needs { std.sys.Fs } {
+    let info = std.sys.Fs.lstat(path) catch { err => {
+        if err.kind is .NotFound { return .Ok(.None) }
+        return .Err("Cannot inspect stored file")
+    }}
+    if info.kind != .File || info.nlink > 1 { return .Err("Expected a private regular file") }
+    .Ok(.Some(info.mode.to_u32() & 0o777))
+}
+
+priv fn replacement_mode(path: str, policy: StorageMode, fallback: Option<u32> = .None)
+    -> Result<u32, str> needs { std.sys.Fs } {
+    let existing = stored_mode(path)?
+    if policy == .Private || std.os.windows() { return .Ok(0o600) }
+    .Ok(existing ?? fallback ?? 0o600)
+}
+
+// Node maps sharing violations to EPERM, EBUSY or EACCES. Blood also
+// exposes the two underlying Windows sharing and lock violation codes.
+priv fn retry_storage(kind: std.sys.IoKind, delay: u64, windows: bool) -> bool {
+    if !windows || delay > 640 { return false }
+    match kind {
+        .Denied | .NotPermitted => true,
+        .Other { code } => code == 16 || code == 32 || code == 33,
+        _ => false,
+    }
+}
+
+priv fn remove_record(path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let delay = 10u64
+    loop {
+        if (try std.sys.Fs.remove(path)) is .Err(e) {
+            if e.kind is .NotFound { return .Ok(()) }
+            if !retry_storage(e.kind, delay, std.os.windows()) { return .Err("Cannot remove stored file") }
+            std.sys.Clock.sleep(std.time.millis(delay.to_i64()))
+            delay *= 2
+        } else { return .Ok(()) }
+    }
+}
+
+priv fn discard_staging(path: std.path.OsPath) -> Result<(), str> needs { std.sys.Fs } {
+    std.sys.Fs.remove_os(path) catch { err => {
+        if err.kind is .NotFound { return .Ok(()) }
+        return .Err("Cannot remove staging file")
+    }}
+    .Ok(())
+}
+
+priv struct StagedRecord {
+    name: std.path.OsPath,
+    output: BlobDestination,
+}
+
+// Normal creation honours umask. If it masked an existing permission,
+// use the filesystem's mode-preserving copy operation on a private sibling
+// and empty that sibling before writing. No process-wide umask changes.
+priv fn stage_record(path: str, mode: u32, template: str) -> Result<StagedRecord, str> needs { std.sys.Fs } {
+    let file = std.sys.AtomicFile.create(path, mode) catch { _ => return .Err("Cannot stage file") }
+    let (name, fd) = file.into_parts()
+    if !std.os.windows() && mode != 0o600 {
+        let stat = std.sys.Fs.stat_fd(fd) catch { _ => {
+            std.sys.Fs.close_quiet(move fd)
+            discard_staging(name)?
+            return .Err("Cannot inspect stage")
+        }}
+        if (stat.mode.to_u32() & 0o777) != mode {
+            std.sys.Fs.close_quiet(move fd)
+            let temp = name.to_str() catch { _ => { discard_staging(name)?; return .Err("Invalid staging file") } }
+            if (try std.sys.Fs.copy_file_with(template, temp, std.sys.CopyOptions {})) is .Err(_) {
+                discard_staging(name)?
+                return .Err("Cannot retain file mode")
+            }
+            let fresh = std.sys.Fs.open(temp, .WriteOnlyNoFollow) catch { _ => {
+                discard_staging(name)?
+                return .Err("Cannot open file copy")
+            }}
+            let valid = match try std.sys.Fs.stat_fd(fresh) {
+                .Ok(details) => details.kind == .File && details.nlink <= 1 && (details.mode.to_u32() & 0o777) == mode,
+                _ => false,
+            }
+            if !valid || (try std.sys.Fs.truncate(fresh, 0)) is .Err(_) {
+                std.sys.Fs.close_quiet(move fresh)
+                discard_staging(name)?
+                return .Err("Cannot prepare file copy")
+            }
+            return .Ok(StagedRecord { name, output: .Open(move fresh) })
+        }
+    }
+    .Ok(StagedRecord { name, output: .Open(move fd) })
+}
+
+priv fn stage_content(path: str, mode: u32, template: str, blob: LazyBlob, cancelled: || -> bool)
+    -> Result<std.path.OsPath, SaveError> needs { std.sys.Fs } {
+    if cancelled() { return .Err(.Cancelled) }
+    let .Ok(record) = stage_record(path, mode, template) else { return .Err(.Storage) }
+    let StagedRecord { name, output } = move record
+    if write_blob(blob, move output, cancelled) is .Err(reason) {
+        if discard_staging(name).is_err() { return .Err(.Storage) }
+        return .Err(reason)
+    }
+    .Ok(move name)
+}
+
+priv fn publish_record(staging: std.path.OsPath, path: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let destination = std.path.OsPath.from_str(path)
+    let delay = 10u64
+    loop {
+        if (try std.sys.Fs.rename_os(staging, destination)) is .Err(e) {
+            if !retry_storage(e.kind, delay, std.os.windows()) {
+                discard_staging(staging)?
+                return .Err("Cannot replace stored file")
+            }
+            std.sys.Clock.sleep(std.time.millis(delay.to_i64()))
+            delay *= 2
+        } else { return .Ok(()) }
+    }
+}

@@ -1,0 +1,195 @@
+/// Opt-in access logs. Choose a public origin and a format suitable for
+/// the sensitivity of the route. Logging never reads credentials or bodies.
+namespace plasma
+
+pub shareable service LogOutput {
+    fn write(message: str) -> Result<(), str>
+}
+
+pub layer LogOutput.Console: LogOutput needs { std.sys.Stdio } {
+    fn write(message: str) -> Result<(), str> {
+        std.sys.Stdio.write_out("$message\n") catch { _ => return .Err("Unable to write access log") }
+        .Ok(())
+    }
+}
+
+pub struct LoggerOptions {
+    pub format: str = "[%date] %method %path %status %contentLength",
+    pub colours: Option<bool> = .None,
+}
+
+/// Adapters may know response metadata before transmission. Leave size
+/// absent when the transport will choose framing later.
+pub struct LogResponse {
+    pub status: u16,
+    pub status_text: str = "",
+    pub content_type: Option<str> = .None,
+    pub content_length: Option<str> = .None,
+}
+
+pub fn LogResponse.read(res: Response) -> LogResponse {
+    LogResponse {
+        status: res.status, status_text: res.status_text(), content_type: res.header("Content-Type"), content_length: res.header("Content-Length"),
+    }
+}
+
+pub struct AccessLogger {
+    priv origin: str,
+    priv host: str,
+    priv hostname: str,
+    priv port: str,
+    priv protocol: str,
+    priv format: str,
+    priv styles: TerminalStyles,
+}
+
+pub fn AccessLogger.new(origin: str, options: LoggerOptions = LoggerOptions {}) -> Result<AccessLogger, str> {
+    let .Some((base, host)) = web_origin(origin) else { return .Err("Invalid log origin") }
+    let .Ok(url) = try http.parse_url(base) else { return .Err("Invalid log origin") }
+    .Ok(AccessLogger {
+        origin: move base, host: move host, hostname: url.host.clone(),
+        port: if url.port == http.default_port(url.scheme) { "" } else { "${url.port}" },
+        protocol: if url.scheme == .Https { "https:" } else { "http:" },
+        format: options.format.clone(), styles: TerminalStyles { enabled: options.colours ?? false },
+    })
+}
+
+pub fn AccessLogger.system(origin: str, options: LoggerOptions = LoggerOptions {})
+    -> Result<AccessLogger, str> needs { std.sys.Env, std.sys.Stdio } {
+    let settings = options.clone()
+    settings.colours = .Some(Terminal.system(options.colours).styles.enabled)
+    AccessLogger.new(origin, settings)
+}
+
+priv fn log_clean(raw: str) -> str {
+    let result = ""
+    for c in raw.chars() {
+        if c < ' ' || c >= '\u{7f}' && c <= '\u{9f}' || c == '\u{2028}' || c == '\u{2029}' {
+            result.push("?")
+        } else { result.push_char(c) }
+    }
+    result
+}
+
+priv fn log_pad(value: u64) -> str {
+    if value < 10 { "0$value" } else { "$value" }
+}
+
+priv fn log_date(start: std.time.Timestamp, seconds: i64, iso: bool) -> str {
+    let stamp = std.time.at_offset(start, if iso { 0i64 } else { seconds })
+    let day = log_pad(stamp.date.day.to_u64())
+    let year = stamp.date.year
+    let hour = log_pad(stamp.time.hour.to_u64())
+    let minute = log_pad(stamp.time.minute.to_u64())
+    let second = log_pad(stamp.time.second.to_u64())
+    let time = "$hour:$minute:$second"
+    if iso {
+        let month = log_pad(stamp.date.month.to_u64())
+        let ms = stamp.time.nano.to_u64() / 1_000_000
+        return "$year-$month-${day}T$time.${ms / 100}${log_pad(ms % 100)}Z"
+    }
+    let month = std.time.month_short(stamp.date.month)
+    let sign = if seconds < 0 { "-" } else { "+" }
+    let minutes = if seconds < 0 { (-seconds).to_u64() / 60 } else { seconds.to_u64() / 60 }
+    "$day/$month/$year:$time $sign${log_pad(minutes / 60)}${log_pad(minutes % 60)}"
+}
+
+priv fn TerminalStyles.log(styles: TerminalStyles, text: str, colour: str) -> str {
+    if colour.is_empty() || !styles.enabled { return text.clone() }
+    styles.format(text, [colour.clone()]).unwrap_or(text.clone())
+}
+
+priv fn length_colour(text: str) -> str {
+    let size = field_number(text)
+    if !size.is_finite() || size != size.trunc() || size > 9007199254740991.0 { return "" }
+    if size >= 1048576.0 { return "red" }
+    if size >= 102400.0 { return "yellow" }
+    if size >= 1024.0 { return "cyan" }
+    ""
+}
+
+priv fn AccessLogger.token(logger: AccessLogger, key: str, req: Request, res: LogResponse,
+    start: std.time.Timestamp, ms: i64, offset: i64) -> str {
+    match key {
+        "date" | "dateISO" => log_date(start, offset, key == "dateISO"),
+        "duration" => {
+            let colour = if ms >= 1000 { "red" } else if ms >= 500 { "magenta" }
+                else if ms >= 100 { "yellow" } else { "green" }
+            logger.styles.log("$ms", colour)
+        },
+        "contentLength" => {
+            let value = res.content_length ?? "-"
+            logger.styles.log(log_clean(value), length_colour(value))
+        },
+        "contentType" => log_clean(res.content_type ?? "-"),
+        "host" => logger.host.clone(),
+        "hostname" => logger.hostname.clone(),
+        "port" => logger.port.clone(),
+        "protocol" => logger.protocol.clone(),
+        "method" => {
+            let colour = match req.method.ascii_upper_str() {
+                "GET" | "HEAD" => "green",
+                "POST" => "cyan",
+                "PUT" | "PATCH" => "yellow",
+                "DELETE" => "red",
+                "OPTIONS" => "magenta",
+                _ => "",
+            }
+            logger.styles.log(log_clean(req.method), colour)
+        },
+        "path" | "pathname" | "query" | "search" | "url" => {
+            let result = if key == "url" { logger.origin.clone() } else { "" }
+            if key != "query" && key != "search" { result.push(req.path) }
+            if key != "pathname" && !req.query_string.is_empty() { result.push("?${req.query_string}") }
+            log_clean(result)
+        },
+        "referer" => log_clean(req.header("Referer") ?? "-"),
+        "userAgent" => log_clean(req.header("User-Agent") ?? "-"),
+        "statusText" => log_clean(res.status_text),
+        "status" => {
+            let status = res.status
+            let colour = if status >= 500 { "red" } else if status >= 400 { "yellow" }
+                else if status >= 300 { "cyan" } else if status >= 200 { "green" } else { "" }
+            logger.styles.log("$status", colour)
+        },
+        _ => "-",
+    }
+}
+
+pub fn AccessLogger.message(logger: AccessLogger, req: Request, res: LogResponse,
+    start: std.time.Timestamp, duration_ms: i64, offset_seconds: i64 = 0) -> str {
+    let offset = if offset_seconds >= -86400 && offset_seconds <= 86400 { offset_seconds } else { 0i64 }
+    let pattern = logger.format
+    let output = ""
+    let copy = 0u64
+    let i = 0u64
+    while i < pattern.len() {
+        if pattern.byte(i) != '%' { i += 1; continue }
+        i += 1
+        let start_key = i
+        while i < pattern.len() && (pattern.byte(i) == '_' || std.text.is_ascii_alnum(pattern.byte(i))) { i += 1 }
+        if start_key == i { continue }
+        output.push(pattern[copy..start_key - 1])
+        output.push(logger.token(pattern[start_key..i], req, res, start, duration_ms, offset))
+        copy = i
+    }
+    output.push(pattern[copy..])
+    output
+}
+
+/// A returned HTTP error is a response. A failed handler has no access line.
+/// Bind LogOutput once around this middleware and any downstream calls.
+pub fn AccessLogger.handle(logger: AccessLogger, req: Request, next: |Request| -> Result<Response, str> from {})
+    -> Result<Response, str> needs { LogOutput, std.sys.Clock } {
+    let start = std.sys.Clock.wall()
+    let res = match next(req) {
+        .Ok(response) => move response,
+        .Err(reason) => return .Err(move reason),
+    }
+    let ms = std.sys.Clock.wall().ns / 1_000_000 - start.ns / 1_000_000
+    let offset = std.sys.Clock.zone_offset(start) ?? 0
+    if LogOutput.write(logger.message(req, LogResponse.read(res), start, ms, offset)) is .Err(error) {
+        return .Err(move error)
+    }
+    .Ok(move res)
+}

@@ -4,6 +4,7 @@ from contextlib import ExitStack
 from hashlib import sha256
 from http.client import HTTPResponse
 import json
+import os
 from pathlib import Path
 from select import select
 import shutil
@@ -13,6 +14,7 @@ import sys
 import subprocess
 from tempfile import TemporaryDirectory
 import time
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from server import ROOT, request, wait_for, serve
@@ -231,17 +233,98 @@ def parcels(app):
     print('Restart, cross-site refusal, deletion, SIGINT replacement and SIGTERM upload cleanup passed')
 
 
-def full_pool(app):
+def staging_quota(app):
+    """Hold three submissions open, then contend for the last MiB on the fourth worker."""
+    private = app / 'out/parcel'
+    stage, objects = private / 'staging', private / 'files'
+    mib = 1024 * 1024
+    with serve(app, app / 'bin/app', name='Parcel', clean_path=True,
+               check_exit=True) as origin, ExitStack() as peers:
+        assert post(origin, '/store', TYPE, upload(b'previous'))['status'] == 303
+        saved, = objects.iterdir()
+        before = saved.read_bytes()
+        payload = upload(b'x' * (5 * mib))
+        held = []
+        for count in range(1, 4):
+            held.append(peers.enter_context(start(origin, payload.removesuffix(b'\r\n--xY--\r\n'),
+                                                  '/store', length=len(payload))))
+            eventually(lambda: sum(p.stat().st_size for p in stage.iterdir()) == count * 5 * mib)
+        for chunked in (False, True):
+            body = upload(b'y' * (mib + 1))
+            if chunked:
+                with socket.create_connection(('127.0.0.1', urlsplit(origin).port), timeout=7) as peer:
+                    peer.sendall(f'POST /store HTTP/1.1\r\nHost: local\r\nContent-Type: {TYPE}\r\n'
+                                 'Transfer-Encoding: chunked\r\n\r\n'.encode() + block(body) + b'0\r\n\r\n')
+                    assert response(peer)[0] == 503
+            else:
+                assert post(origin, '/store', TYPE, body)['status'] == 503
+            assert saved.read_bytes() == before and len(list(stage.iterdir())) == 3
+        assert post(origin, '/store', TYPE, upload(b'z' * mib))['status'] == 303
+        assert saved.read_bytes().endswith(b'z' * mib)
+        held.pop().close()
+        eventually(lambda: len(list(stage.iterdir())) == 2)
+        assert post(origin, '/store', TYPE, payload)['status'] == 303
+        assert saved.read_bytes().endswith(b'x' * (5 * mib))
+        print('Shared 16 MiB staging quota passed for fixed and chunked bodies, exact fit and released space')
+    assert not any(stage.iterdir())
+
+
+def listener_group(app):
+    """A second port shares admission, outstanding bytes, published files and shutdown."""
+    stage = app / 'out/parcel/staging'
+    objects = app / 'out/parcel/files'
+    binary = app / 'bin/app'
+    with socket.socket() as occupied:
+        occupied.bind(('127.0.0.1', 0))
+        occupied.listen()
+        port = str(occupied.getsockname()[1])
+        for primary, secondary in [('0', port), (port, port), ('0', '65536')]:
+            env = dict(os.environ, HOST='127.0.0.1', PORT=primary, PARCEL_SECOND_PORT=secondary)
+            refusal = subprocess.run([binary], cwd=app, env=env, capture_output=True, timeout=10)
+            assert refusal.returncode == 1 and not refusal.stdout, (refusal.returncode, refusal.stdout)
+    mib = 1024 * 1024
+    payload = upload(b'u' * (5 * mib))
+    with patch.dict(os.environ, PARCEL_SECOND_PORT=port), ExitStack() as peers:
+        with serve(app, binary, name='Parcel', clean_path=True, check_exit=True) as first:
+            second = 'http://127.0.0.1:' + port
+            assert post(second, '/store', TYPE, upload(b'previous'))['status'] == 303
+            assert b'../outside' in request(first, '/store')
+            saved, = objects.iterdir()
+            before = saved.read_bytes()
+            active = []
+            for i, origin in enumerate([first, second, first], 1):
+                active.append(peers.enter_context(start(origin, payload.removesuffix(b'\r\n--xY--\r\n'),
+                                                       '/store', length=len(payload))))
+                eventually(lambda: sum(p.stat().st_size for p in stage.iterdir()) == i * 5 * mib)
+            assert post(second, '/store', TYPE, upload(b'y' * (mib + 1)))['status'] == 503
+            with raw(first, 'Transfer-Encoding: chunked', '/store') as peer:
+                peer.sendall(block(upload(b'z' * (mib + 1))) + b'0\r\n\r\n')
+                assert response(peer)[0] == 503
+            assert saved.read_bytes() == before
+            assert post(second, '/store', TYPE, upload(b'z' * mib))['status'] == 303
+            active[0].close()
+            eventually(lambda: len(list(stage.iterdir())) == 2)
+            assert post(second, '/store', TYPE, payload)['status'] == 303
+            assert saved.read_bytes().endswith(b'u' * (5 * mib))
+        assert not any(stage.iterdir())
+        for origin in (first, second):
+            with socket.socket() as sock:
+                assert sock.connect_ex(('127.0.0.1', urlsplit(origin).port)) != 0
+    print('Parcel • two listeners, failed bind, shared allowance, retry and shutdown passed.')
+
+
+def full_pool(app, file_kib=4096):
     """Check admission and shutdown on a host with all four Parcel workers."""
     private = app / 'out/parcel'
     stage, objects = private / 'staging', private / 'files'
-    body = upload(b'x' * (1024 * 1024))
+    file_bytes = file_kib * 1024
+    body = upload(b'x' * file_bytes)
     for stop in (signal.SIGINT, signal.SIGTERM):
         # Leave peers connected until after shutdown. A local close would
         # otherwise hide a worker failing to notice cancellation.
         with ExitStack() as peers:
             with serve(app, app / 'bin/app', clean_path=True, name='Parcel',
-                       check_exit=True, shutdown=stop) as origin:
+                       check_exit=True, shutdown=stop, with_pid=True) as (origin, pid):
                 address = ('127.0.0.1', urlsplit(origin).port)
                 assert post(origin, '/store', TYPE, upload(b'saved'))['status'] == 303
                 saved, = objects.iterdir()
@@ -249,8 +332,9 @@ def full_pool(app):
                 assert original.endswith(b'saved')
 
                 def partial(count):
-                    peer = peers.enter_context(start(origin, body[:524288], '/store', length=len(body)))
-                    eventually(lambda: sum(path.stat().st_size > 0 for path in stage.iterdir()) == count)
+                    data = body.removesuffix(b'\r\n--xY--\r\n')
+                    peer = peers.enter_context(start(origin, data, '/store', length=len(body)))
+                    eventually(lambda: sum(path.stat().st_size for path in stage.iterdir()) == count * file_bytes)
                     return peer
 
                 def fill_queue():
@@ -263,6 +347,10 @@ def full_pool(app):
 
                 active = [partial(i) for i in range(1, 5)]
                 queued = fill_queue()
+                if sys.platform.startswith('linux'):
+                    proc = Path(f'/proc/{pid}/status').read_text().splitlines()
+                    peak = next(line.split()[1] for line in proc if line.startswith('VmHWM:'))
+                    print(f'{stop.name} · four {file_kib} KiB staged files, four queued sockets, peak server RSS {peak} KiB')
                 for peer in queued:
                     peer.sendall(b'GET /store HTTP/1.1\r\nHost: local\r\nConnection: close\r\n\r\n')
                 active[0].close()
@@ -331,9 +419,21 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--http-only', action='store_true', help='Run the native and HTTP checks without Playwright')
     parser.add_argument('--full-pool', action='store_true', help='Check the queue on a host with four Parcel workers')
+    parser.add_argument('--memory-only', action='store_true', help='Compare three staged payload sizes on Linux with four workers')
     args = parser.parse_args()
+    if args.memory_only and (not sys.platform.startswith('linux') or args.full_pool):
+        parser.error('--memory-only requires Linux and runs its own queue checks')
     with TemporaryDirectory(prefix='plasma-stream-upload-') as tmp:
         base = Path(tmp)
+        if args.memory_only:
+            subprocess.run([CLI, 'new', 'parcel', '--uploads'], cwd=base, check=True)
+            parcel = base / 'parcel'
+            subprocess.run(['blood', 'pkg', 'fetch', '--offline'], cwd=parcel, check=True)
+            subprocess.run([CLI, 'build'], cwd=parcel, check=True, timeout=600)
+            print('Parcel SHA-256', sha256((parcel / 'bin/app').read_bytes()).hexdigest())
+            for kib in (64, 1024, 4096):
+                full_pool(parcel, kib)
+            raise SystemExit(0)
         subprocess.run([CLI, 'new', 'app'], cwd=base, check=True)
         app = base / 'app'
         for name in ['file_store', 'file_store_tests', 'multipart', 'upload_server', 'upload_stream',
@@ -352,4 +452,6 @@ if __name__ == '__main__':
         else:
             browsers(parcel)
         if args.full_pool:
+            staging_quota(parcel)
+            listener_group(parcel)
             full_pool(parcel)

@@ -54,14 +54,14 @@ def initialise(args):
                     shutil.copyfile(source, root / folder / source.name)
         members = ', '.join(f'"{name}"' for name in PACKAGES)
         (root / 'workspace.blood').write_text(
-            'Workspace {\n    members: [' + members + ']\n    toolchain: "0.0.24"\n}\n')
+            'Workspace {\n    members: [' + members + ']\n    toolchain: "0.0.26"\n}\n')
         (root / 'BLOOD-WEB').write_text(REVISION + '\n')
         (root / '.gitignore').write_text('.blood/\ntarget/\ndist/\nworker/handler.wasm\nworker/.cloudflare/\nnode_modules/\n')
         root.rename(args.workspace)
 
 
 def wasm(root, package, dest):
-    subprocess.run(['blood', 'build', package + '.root', '-o', dest, '--emit', 'cdylib',
+    subprocess.run(['blood', 'build', package, '-o', dest, '--emit', 'cdylib',
                     '--target', 'wasm32-unknown-unknown', '--opt', 'z'], cwd=root, check=True)
 
 

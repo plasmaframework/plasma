@@ -1,0 +1,219 @@
+[
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"imports\":{\"kept\":\"/auth.js\"}}"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "kept": "/discovered.js",
+          "added": "/added.js"
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\">{\"imports\":{\"kept\":\"/auth.js\"}}</script><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"added\":\"/added.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"imports\":{\"disabled\":null,\"invalid\":7}}"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "disabled": "/enabled.js",
+          "invalid": "/valid.js",
+          "added": null
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\">{\"imports\":{\"disabled\":null,\"invalid\":7}}</script><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"added\":null}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"scopes\":{\"/app/\":{\"kept\":\"/auth.js\",\"invalid\":false}}}"
+        }
+      ],
+      "discovered": {
+        "scopes": {
+          "/app/": {
+            "kept": "/other.js",
+            "invalid": "/valid.js",
+            "added": "/added.js"
+          },
+          "/new/": {
+            "pkg": "/pkg.js"
+          }
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\">{\"scopes\":{\"/app/\":{\"kept\":\"/auth.js\",\"invalid\":false}}}</script><script data-rmx-import-map type=\"importmap\">{\"scopes\":{\"/app/\":{\"added\":\"/added.js\"},\"/new/\":{\"pkg\":\"/pkg.js\"}}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"integrity\":{\"/same.js\":\"sha384-auth\",\"/ignored.js\":12}}"
+        }
+      ],
+      "discovered": {
+        "integrity": {
+          "/same.js": "sha384-new",
+          "/ignored.js": "sha384-valid",
+          "/added.js": "sha384-added"
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\">{\"integrity\":{\"/same.js\":\"sha384-auth\",\"/ignored.js\":12}}</script><script data-rmx-import-map type=\"importmap\">{\"integrity\":{\"/ignored.js\":\"sha384-valid\",\"/added.js\":\"sha384-added\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"imports\":{\"first\":\"/one.js\"}}"
+        },
+        {
+          "text": "{\"imports\":{\"first\":\"/two.js\",\"second\":\"/auth-two.js\"}}"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "first": "/discovered.js",
+          "second": "/discovered-two.js",
+          "third": "/three.js"
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\">{\"imports\":{\"first\":\"/one.js\"}}</script><script type=\"importmap\">{\"imports\":{\"first\":\"/two.js\",\"second\":\"/auth-two.js\"}}</script><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"third\":\"/three.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{bad json"
+        },
+        {
+          "text": "{\"imports\":{\"valid\":\"/auth.js\"}}"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "valid": "/other.js",
+          "fresh": "/fresh.js"
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\">{bad json</script><script type=\"importmap\">{\"imports\":{\"valid\":\"/auth.js\"}}</script><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"fresh\":\"/fresh.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"imports\":4}"
+        },
+        {
+          "text": "{\"imports\":{\"fresh\":\"/auth.js\"}}"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "fresh": "/other.js",
+          "later": "/later.js"
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\">{\"imports\":4}</script><script type=\"importmap\">{\"imports\":{\"fresh\":\"/auth.js\"}}</script><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"later\":\"/later.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"imports\":{\"upper\":\"/auth.js\"}}",
+          "type": "IMPORTMAP"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "upper": "/other.js",
+          "lower": "/lower.js"
+        }
+      }
+    },
+    "html": "<html><head><script type=\"IMPORTMAP\">{\"imports\":{\"upper\":\"/auth.js\"}}</script><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"lower\":\"/lower.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"imports\":{\"remote\":\"/auth.js\"}}",
+          "src": "/map.json"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "remote": "/discovered.js"
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\" src=\"/map.json\">{\"imports\":{\"remote\":\"/auth.js\"}}</script><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"remote\":\"/discovered.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"imports\":{\"wrong\":\"/auth.js\"}}",
+          "type": "text/javascript"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "wrong": "/discovered.js"
+        }
+      }
+    },
+    "html": "<html><head><script type=\"text/javascript\">{\"imports\":{\"wrong\":\"/auth.js\"}}</script><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"wrong\":\"/discovered.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"scopes\":{\"/skip/\":3,\"/good/\":{\"x\":\"/auth.js\"}}}"
+        }
+      ],
+      "discovered": {
+        "scopes": {
+          "/skip/": {
+            "x": "/discovered.js"
+          },
+          "/good/": {
+            "x": "/other.js",
+            "y": "/y.js"
+          }
+        }
+      }
+    },
+    "html": "<html><head><script type=\"importmap\">{\"scopes\":{\"/skip/\":3,\"/good/\":{\"x\":\"/auth.js\"}}}</script><script data-rmx-import-map type=\"importmap\">{\"scopes\":{\"/skip/\":{\"x\":\"/discovered.js\"},\"/good/\":{\"y\":\"/y.js\"}}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "authored": [
+        {
+          "text": "{\"imports\":{\"safe\":\"<value>\"}}"
+        }
+      ],
+      "discovered": {
+        "imports": {
+          "safe": "/other.js",
+          "</script>": "/escaped.js"
+        }
+      },
+      "nonce": "A&B"
+    },
+    "html": "<html><head><script type=\"importmap\">{\"imports\":{\"safe\":\"<value>\"}}</script><meta name=\"rmx-nonce\" content=\"\" nonce=\"A&amp;B\"><script data-rmx-import-map type=\"importmap\" nonce=\"A&amp;B\">{\"imports\":{\"\\u003c/script>\":\"/escaped.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  }
+]

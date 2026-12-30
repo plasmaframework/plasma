@@ -93,11 +93,21 @@ priv fn through_targets(mut raw: bsqlite.Database, mut plan: bsqlite.Statement, 
 /// table, then page all reachable target rows together for each source.
 /// For a shared snapshot wrap the source read and this call in a transaction.
 pub fn Database.related_through(mut db: Database, source: TableInfo, rows: [Row], middle: TableInfo,
-    outer: Relation, target: TableInfo, inner: Relation) -> Result<Vec<Vec<Row>>, str>
+    outer: Relation, target: TableInfo, inner: Relation, mode: TableMode = .Guarded) -> Result<Vec<Vec<Row>>, str>
     needs { std.sys.Fs, std.sys.Clock } {
     ready(db)?
     if outer.kind != .HasMany || inner.kind != .HasMany { return .Err("Expected two has-many relations") }
     if !preserves_key(outer.page.select, inner) { return .Err("Keep the middle relation key unchanged") }
+    if mode == .Remix35 || !outer.additional_keys.is_empty() || !inner.additional_keys.is_empty() {
+        let tuples = tuple_layout(middle, target, inner)?
+        let budget = LinkBudget { middle: true }
+        let bridge = read_related(mut db, source, rows, middle, outer, mut budget)?
+        budget.middle = false
+        for i in 0..bridge.len() {
+            for row in bridge[i] { add_tuple(mut tuples, row, i)? }
+        }
+        return tuple_page(mut db, target, inner, rows.len, move tuples, true, mut budget)
+    }
     check_page(inner.page)?
     let _ = table_column(middle, schema_identifier(middle.name)?, inner.target_key, "relation")?
     let table = schema_identifier(target.name)?
@@ -132,7 +142,8 @@ pub fn Database.related_through(mut db: Database, source: TableInfo, rows: [Row]
     let any = !params.is_empty()
     if !any { sql.push("0") }
     sql.push(")")
-    list_filters(target, table, inner.page.filter, inner.page.predicates, mut sql, mut params, false)?
+    list_filters(target, table, inner.page.filter, inner.page.predicates,
+                 inner.page.condition, mut sql, mut params, false)?
     let pages: Vec<ThroughPage> = Vec.with_capacity(rows.len)
     for _ in 0..rows.len { pages.push(ThroughPage { skip: inner.page.offset }) }
     if any && inner.page.limit != 0 {

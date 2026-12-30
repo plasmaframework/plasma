@@ -1,14 +1,36 @@
 namespace app
 
+test "key and recovery limits count failures separately and respect rollback" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = discussion_ok(plasma.sqlite.Database.open(":memory:"))?
+        defer plasma.sqlite.Database.close(move db)
+        discussion_ok(install_attempts(mut db))?
+        let aborted: Result<(), str> = db.transaction_immediate() { mut tx =>
+            if !take_attempt(mut tx, "jo", "key")? { return .Err("unexpected pause") }
+            .Err("undo")
+        }
+        assert aborted is .Err("undo")
+        for _ in 0..8 { assert discussion_ok(take_attempt(mut db, "jo", "key"))? }
+        assert !discussion_ok(take_attempt(mut db, "jo", "key"))?
+        assert discussion_ok(take_attempt(mut db, "lee", "key"))?
+        assert discussion_ok(take_attempt(mut db, "jo", "code"))?
+        discussion_ok(clear_attempts(mut db, "jo"))?
+        assert discussion_ok(take_attempt(mut db, "jo", "key"))?
+        assert discussion_ok(db.query("SELECT * FROM folio_attempts", []))?.len() == 3
+    }
+}
+
 test "private Folio rejects incomplete settings and duplicate grants" {
     let empty = std.sys.EnvMap.from([])?
-    provide { std.sys.MemFs, std.sys.Env.Fixed(move empty) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, NoDelivery, std.sys.Env.Fixed(move empty) } {
         assert private_access("workspace.sqlite") is .Ok(.None)
     }
     for key in ["FOLIO_PRIVATE", "FOLIO_SESSION_KEY", "FOLIO_PREVIOUS_SESSION_KEY", "FOLIO_ORIGIN",
-                "FOLIO_SESSION_TTL", "FOLIO_ACCESS_FILE"] {
+                "FOLIO_SESSION_TTL", "FOLIO_ACCESS_FILE", "FOLIO_ROLES_FILE", "FOLIO_REVOCATIONS_DB", "FOLIO_SELF_RECOVERY",
+                "FOLIO_AUTHORITY", "FOLIO_AUTHORITY_KEY", "FOLIO_AUTHORITY_KEYS", "FOLIO_AUTHORITY_CA", "FOLIO_ATTEMPTS_DB",
+                "FOLIO_RECOVERY_NOTICES", "FOLIO_NOTICE_ORIGIN", "FOLIO_NOTICE_CA", "FOLIO_NOTICE_KEY", "FOLIO_NOTICE_WORKSPACE"] {
         let env = std.sys.EnvMap.from([(key.clone(), "1")])?
-        provide { std.sys.MemFs, std.sys.Env.Fixed(move env) } {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Random.Fixed, NoDelivery, std.sys.Env.Fixed(move env) } {
             assert private_access("workspace.sqlite").is_err()
         }
     }
@@ -22,6 +44,48 @@ test "private Folio rejects incomplete settings and duplicate grants" {
         valid.replace(one, "$one,$one"), valid.replace("\"role\":", "\"role\":\"editor\",\"role\":"),
     ] {
         assert parse_grants(invalid).is_err()
+    }
+}
+
+test "shared Folio roles validate every workspace and select only the local accounts" {
+    let member = "{\"id\":\"ada\",\"role\":\"editor\"}"
+    let atlas = "{\"workspace\":\"atlas\",\"members\":[$member]}"
+    let coast = atlas.replace("atlas", "coast").replace("editor", "viewer")
+    let both = "[$atlas,$coast]"
+    let first = discussion_ok(parse_roles(both, "atlas"))?
+    let second = discussion_ok(parse_roles(both, "coast"))?
+    assert first.lookup("ada") == .Some("editor") && second.lookup("ada") == .Some("viewer")
+    assert parse_roles(both, "missing").is_err()
+    assert parse_roles(both.replace(member, ""), "atlas").is_ok()
+    for invalid in [
+        "[]", "[$atlas,$atlas]", both.replace("coast", "bad id"), both.replace("viewer", "owner"),
+        both.replace(member, "$member,$member"), both.replace("ada", ""), both.replace("ada", "a/b"),
+        both.replace("\"role\":", "\"key\":\"unexpected\",\"role\":"),
+        both.replace("\"role\":", "\"role\":\"admin\",\"role\":"),
+    ] {
+        assert parse_roles(invalid, "atlas").is_err()
+    }
+}
+
+test "shared Folio roles cap local grants and bind the exact limit to a session" {
+    let policy = discussion_ok(plasma.SessionPolicy.new("https://notes.example", std.text.repeat("b", 64)))?
+    let access = PrivateAccess { policy, workspace: "atlas", file: "/private/accounts.json" }
+    let member = Account { id: "ada", name: "Ada", role: "viewer", key: std.text.repeat("a", 64) }
+    let limits: Map<str, str> = Map.new()
+    assert permission(access, member, .Some(limits.clone())).is_none()
+    for local in ["admin", "editor", "viewer"] {
+        member.role = local.clone()
+        let scopes: Set<str> = Set.new()
+        scopes.insert(grant_scope(access, member))
+        for limit in ["admin", "editor", "viewer"] {
+            let _ = limits.put("ada", limit.clone())
+            let .Some(permit) = permission(access, member, .Some(limits.clone())) else { assert false; return }
+            assert !scopes.contains(permit.scope)
+            scopes.insert(permit.scope.clone())
+            if local == "admin" { assert permit.role == limit }
+            if local == "viewer" { assert permit.role == "viewer" }
+            if local == "editor" { assert permit.role == (if limit == "viewer" { "viewer" } else { "editor" }) }
+        }
     }
 }
 
@@ -61,5 +125,22 @@ test "private Folio derives grant scope and attribution on the server" {
         for path in ["//outside.example", "https://outside.example", "/p/../admin", "/read/?a=1"] {
             assert return_path(path) == "/"
         }
+    }
+}
+
+priv layer NoDelivery: Delivery {
+    fn post(_endpoint: Endpoint, _path: str, _body: str) -> Result<http.ClientResponse, str> {
+        .Err("Offline")
+    }
+}
+
+test "Folio services accept HTTPS origins or literal HTTP loopback only" {
+    let key = std.text.repeat("b", 64)
+    assert service_endpoint("https://group.example:8443", key).is_ok()
+    assert service_endpoint("http://127.0.0.1:1234", key).is_ok()
+    assert service_endpoint("https://group.example", "short").is_err()
+    for bad in ["http://localhost", "http://10.1.1.1", "http://127.0.0.1:0", "http://127.0.0.1.example",
+                "https://name@group.example", "https://group.example/", "https://group.example?key=x"] {
+        assert service_endpoint(bad, key).is_err()
     }
 }

@@ -1,0 +1,101 @@
+/// An insertion-ordered snapshot store owned by the caller.
+namespace plasma
+
+pub struct MemoryFileStore {
+    priv objects: Map<str, LazyFile> = Map.new<str, LazyFile>(),
+    priv order: Vec<str> = [],
+    priv capacity: u64,
+    priv used: u64 = 0,
+}
+
+pub struct FileKeys {
+    pub files: Vec<str> = [],
+    pub cursor: Option<str> = .None,
+}
+
+/// The limit applies to the sum of published payloads. A failed replacement
+/// always leaves the previous file and its position untouched.
+pub fn MemoryFileStore.new(capacity: u64) -> MemoryFileStore {
+    MemoryFileStore { capacity }
+}
+
+pub fn MemoryFileStore.used_bytes(store: MemoryFileStore) -> u64 { store.used }
+
+pub fn MemoryFileStore.get(store: MemoryFileStore, key: str) -> Option<view LazyFile> from { store } {
+    store.objects.get_view(key)
+}
+
+pub fn MemoryFileStore.has(store: MemoryFileStore, key: str) -> bool { store.objects.contains(key) }
+
+priv fn file_media_type(value: str) -> str {
+    for c in value.chars() { if c < ' ' || c > '~' { return "" } }
+    value.ascii_lower_str()
+}
+
+priv fn memory_file_metadata(key: str, file: LazyFile) -> StoredMetadata {
+    StoredMetadata {
+        key: key.clone(), name: file.name.clone(), size: file.content.size(),
+        media_type: file.content.media_type.clone(), last_modified: file.last_modified,
+    }
+}
+
+pub fn MemoryFileStore.put(mut store: MemoryFileStore, key: str, file: LazyFile)
+    -> Result<StoredMetadata, SaveError> needs { std.sys.Fs } {
+    let previous = match store.get(key) {
+        .Some(old) => old.content.size(),
+        .None => 0,
+    }
+    let retained = store.used - previous
+    let bytes = file.content.bytes(store.capacity - retained)?
+    let content = LazyBlob.from_bytes(move bytes, file_media_type(file.content.media_type))
+    let saved = LazyFile { name: file.name.clone(), last_modified: file.last_modified, content }
+    let result = memory_file_metadata(key, saved)
+    if !store.has(key) { store.order.push(key.clone()) }
+    store.objects.insert(key.clone(), move saved)
+    store.used = retained + result.size
+    .Ok(move result)
+}
+
+pub fn MemoryFileStore.set(mut store: MemoryFileStore, key: str, file: LazyFile)
+    -> Result<(), SaveError> needs { std.sys.Fs } {
+    let _ = store.put(key, file)?
+    .Ok(())
+}
+
+pub fn MemoryFileStore.remove(mut store: MemoryFileStore, key: str) -> bool {
+    let .Some(file) = store.objects.remove(key) else { return false }
+    store.used -= file.content.size()
+    store.order.retain(|other: str| -> bool { other != key })
+    true
+}
+
+/// Resolve the cursor before filtering by prefix. A deleted or foreign
+/// cursor exhausts this iterator. A later insert of a removed key goes last.
+pub fn MemoryFileStore.list_keys(store: MemoryFileStore, prefix: str = "", limit: u64 = std.u64.MAX,
+                                cursor: Option<str> = .None) -> FileKeys {
+    let page = FileKeys {}
+    let started = cursor.is_none()
+    for key in store.order.view_of() {
+        if !started {
+            if cursor is .Some(previous) && previous == key { started = true }
+            continue
+        }
+        if !key.starts_with(prefix) { continue }
+        if page.files.len() == limit {
+            if limit > 0 { page.cursor = .Some(page.files[limit - 1].clone()) }
+            break
+        }
+        page.files.push(key.clone())
+    }
+    page
+}
+
+pub fn MemoryFileStore.list(store: MemoryFileStore, prefix: str = "", limit: u64 = std.u64.MAX,
+                           cursor: Option<str> = .None) -> FilePage {
+    let keys = store.list_keys(prefix, limit, cursor)
+    let page = FilePage { cursor: keys.cursor.clone() }
+    for key in keys.files.view_of() {
+        if store.get(key) is .Some(file) { page.files.push(memory_file_metadata(key, file)) }
+    }
+    page
+}

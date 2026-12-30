@@ -1,0 +1,112 @@
+/// Ordered import tables for document rendering. Names are keys, including
+/// "constructor" and "__proto__". Null is a real blocked address.
+namespace plasma
+
+priv struct ModuleAddresses {
+    names: Vec<str> = [],
+    entries: Map<str, std.json.Value> = Map.new(),
+}
+
+priv struct ImportTables {
+    imports: ModuleAddresses = ModuleAddresses {},
+    integrity: ModuleAddresses = ModuleAddresses {},
+    scope_names: Vec<str> = [],
+    scopes: Map<str, ModuleAddresses> = Map.new(),
+    has_imports: bool = false,
+    has_integrity: bool = false,
+    has_scopes: bool = false,
+}
+
+priv fn merge_addresses(mut table: ModuleAddresses, data: std.json.Value, scope: str, integrity: bool,
+                        authored: bool) -> Result<(), str> {
+    let .Object { keys, values } = data else { return .Err("Expected an import address table") }
+    for i in 0..keys.len() {
+        let name = keys.get(i)
+        let value = values.get(i)
+        let valid = value.is_str() || !integrity && value.is_null()
+        if !valid && !authored { return .Err("Invalid import address") }
+        if !valid && integrity { continue }
+        if table.entries.get_view(name) is .Some(known) {
+            if authored || known.encode() == value.encode() { continue }
+            let part = if integrity { "integrity " } else { "" }
+            let location = if scope.is_empty() { "" } else { " in scope \"$scope\"" }
+            return .Err("Conflicting framework import map ${part}entry for \"$name\"$location")
+        }
+        table.names.push(name.clone())
+        let _ = table.entries.put(name.clone(), if valid { value.clone() } else { .Null })
+    }
+    .Ok(())
+}
+
+fn merge_imports(mut tables: ImportTables, data: std.json.Value, authored: bool = false) -> Result<(), str> {
+    if !data.is_object() { return .Err("Expected an import map") }
+    if data.get_view("imports") is .Some(imports) {
+        tables.has_imports = true
+        merge_addresses(mut tables.imports, imports, "", false, authored)?
+    }
+    if data.get_view("scopes") is .Some(scopes) {
+        let .Object { keys, values } = scopes else { return .Err("Expected import scopes") }
+        tables.has_scopes = true
+        for i in 0..keys.len() {
+            let scope = keys.get(i)
+            if authored && !values.get(i).is_object() { continue }
+            let entries = tables.scopes.remove(scope) ?? {
+                tables.scope_names.push(scope.clone())
+                ModuleAddresses {}
+            }
+            merge_addresses(mut entries, values.get(i), scope, false, authored)?
+            let _ = tables.scopes.put(scope.clone(), move entries)
+        }
+    }
+    if data.get_view("integrity") is .Some(integrity) {
+        tables.has_integrity = true
+        merge_addresses(mut tables.integrity, integrity, "", true, authored)?
+    }
+    .Ok(())
+}
+
+priv fn address_label(value: std.json.Value) -> str {
+    if value is .Str(text) { "\"$text\"" } else { "null" }
+}
+
+priv fn map_addresses(table: ModuleAddresses, authored: ModuleAddresses, scope: str, integrity: bool,
+                      legacy_keys: bool = false)
+    -> std.json.Value needs { RenderHost } {
+    let rows = std.json.object()
+    for key in table.names {
+        if legacy_keys && key == "__proto__" { continue }
+        let .Some(address) = table.entries.get_view(key) else { continue }
+        if authored.entries.get_view(key) is .Some(known) {
+            if known.encode() != address.encode() {
+                let part = if integrity { "integrity " } else { "" }
+                let location = if scope.is_empty() { "" } else { " in scope \"$scope\"" }
+                RenderHost.on_warning("[remix] Ignoring conflicting import map ${part}entry for \"$key\"$location: ${address_label(known)} is already authored, but the discovered map points to ${address_label(address)}")
+            }
+        } else { rows.push(key, address) }
+    }
+    std.json.ObjectBuilder.finish(move rows)
+}
+
+priv fn combined_imports(tables: ImportTables, authored: ImportTables, managed: bool, legacy_keys: bool = false)
+    -> std.json.Value needs { RenderHost } {
+    let output = std.json.object()
+    let imports = map_addresses(tables.imports, authored.imports, "", false, legacy_keys)
+    if imports.len() > 0 || managed && tables.has_imports { output.push("imports", imports) }
+    let groups = std.json.object()
+    for key in tables.scope_names {
+        let .Some(values) = tables.scopes.get_view(key) else { continue }
+        let previous = authored.scopes.lookup(key) ?? ModuleAddresses {}
+        let rows = map_addresses(values, previous, key, false, legacy_keys)
+        if rows.len() > 0 || managed { groups.push(key, rows) }
+    }
+    let scopes = std.json.ObjectBuilder.finish(move groups)
+    if scopes.len() > 0 || managed && tables.has_scopes { output.push("scopes", scopes) }
+    let integrity = map_addresses(tables.integrity, authored.integrity, "", true)
+    if integrity.len() > 0 || managed && tables.has_integrity { output.push("integrity", integrity) }
+    std.json.ObjectBuilder.finish(move output)
+}
+
+fn import_script(data: std.json.Value, attributes: str) -> str {
+    let json = data.encode().replace("<", "\\u003c")
+    "<script data-rmx-import-map type=\"importmap\"$attributes>$json</script>"
+}

@@ -1,0 +1,82 @@
+/// RFC 1951 fixed-code and stored blocks with gzip or zlib framing.
+/// Each output ends at a byte boundary so a decoder can flush immediately.
+namespace plasma
+
+priv fn deflate_header(state: ContentEncoder, mut out: Vec<u8>) {
+    if state.started { return }
+    if state.encoding == .Gzip {
+        let extra: u8 = if state.level == 9 { 2 } else if state.level < 2 { 4 } else { 0 }
+        out.push_bytes([31, 139, 8, 0, 0, 0, 0, 0, extra, 255])
+        return
+    }
+    let method = (state.window.to_u64() - 8) * 16 + 8
+    let flags = if state.level < 2 { 0u64 } else if state.level < 6 { 64u64 }
+        else if state.level == 6 { 128u64 } else { 192u64 }
+    if state.dictionary.is_some() { flags += 32 }
+    flags += (31 - (method * 256 + flags) % 31) % 31
+    out.push(method.to_u8())
+    out.push(flags.to_u8())
+    if state.dictionary is .Some(id) { out.push_u32_be(id) }
+}
+
+priv fn deflate_symbol(mut bits: CodingBits, mut out: Vec<u8>, sym: u64) {
+    let (code, width) = if sym < 144 { (48 + sym, 8u64) }
+        else if sym < 256 { (400 + sym - 144, 9u64) }
+        else if sym < 280 { (sym - 256, 7u64) }
+        else { (192 + sym - 280, 8u64) }
+    let reversed = std.compress.deflate.reverse_bits(code.to_u32(), width)
+    emit_bits(mut bits, mut out, reversed.to_u64(), width)
+}
+
+priv fn coding_index(bases: [u16], value: u64) -> u64 {
+    let i = 0u64
+    while i + 1 < bases.len() && bases[i + 1].to_u64() <= value { i += 1 }
+    i
+}
+
+priv fn deflate_run(mut bits: CodingBits, mut out: Vec<u8>, run: CopyRun) {
+    let li = coding_index(std.compress.deflate.LENGTH_BASE, run.length)
+    let di = coding_index(std.compress.deflate.DIST_BASE, run.distance)
+    deflate_symbol(mut bits, mut out, 257 + li)
+    emit_bits(mut bits, mut out, run.length - std.compress.deflate.LENGTH_BASE[li].to_u64(),
+              std.compress.deflate.LENGTH_EXTRA[li].to_u64())
+    emit_bits(mut bits, mut out, std.compress.deflate.reverse_bits(di.to_u32(), 5).to_u64(), 5)
+    emit_bits(mut bits, mut out, run.distance - std.compress.deflate.DIST_BASE[di].to_u64(),
+              std.compress.deflate.DIST_EXTRA[di].to_u64())
+}
+
+priv fn deflate_block(state: ContentEncoder, data: [u8], runs: [CopyRun], mut out: Vec<u8>) {
+    deflate_header(state, mut out)
+    let base = out.len()
+    if state.level > 0 {
+        let bits = CodingBits {}
+        emit_bits(mut bits, mut out, 2, 3)
+        let pos = 0u64
+        for run in runs {
+            for j in pos..run.start { deflate_symbol(mut bits, mut out, data[j].to_u64()) }
+            deflate_run(mut bits, mut out, run)
+            pos = run.start + run.length
+        }
+        for j in pos..data.len() { deflate_symbol(mut bits, mut out, data[j].to_u64()) }
+        deflate_symbol(mut bits, mut out, 256)
+        // Empty stored block for a synchronous flush.
+        emit_bits(mut bits, mut out, 0, 3)
+        pad_bits(mut bits, mut out)
+        out.push_bytes([0, 0, 255, 255])
+        if out.len() - base < data.len() + 5 || state.strategy == .Fixed { return }
+        out.truncate(base)
+    }
+    out.push(0)
+    out.push_u16_le(data.len().to_u16())
+    out.push_u16_le((65_535 - data.len()).to_u16())
+    out.push_bytes(data)
+}
+
+priv fn deflate_end(state: ContentEncoder, mut out: Vec<u8>) {
+    deflate_header(state, mut out)
+    out.push_bytes([3, 0])
+    if state.encoding == .Gzip {
+        out.push_u32_le(state.checksum)
+        out.push_u32_le(state.size)
+    } else { out.push_u32_be(state.checksum) }
+}

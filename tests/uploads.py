@@ -10,7 +10,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from server import ROOT, request, wait_for, serve
+from server import ROOT, request, wait_for, reset_on_close, serve
 
 CLI = ROOT / 'bin/plasma'
 ORACLE = ROOT / 'framework/parity/blood-uploads.mjs'
@@ -91,10 +91,16 @@ def storage(app, binary):
             assert len(temps) == 1 and temps.pop().stat().st_size == 65536
             assert saved.read_bytes() == original
             assert request(origin, '/health') == b'ready'
-            client.shutdown(socket.SHUT_RDWR)
+            # FIN can still mean the client is waiting for the response.
+            reset_on_close(client)
         wait_for(app / 'cancelled')
         assert list(folder.iterdir()) == [saved] and saved.read_bytes() == original
-        assert save(body) == 201 and saved.read_bytes() == data
+        with start(origin, body) as client:
+            client.shutdown(socket.SHUT_WR)
+            with client.makefile('rb') as reply:
+                assert reply.read().startswith(b'HTTP/1.1 201 ')
+        assert saved.read_bytes() == data
+        assert save(upload(original)) == 201 and saved.read_bytes() == original
         assert list(folder.iterdir()) == [saved] and not (app / 'outside').exists()
     print('Nested upload, private mode, limits, early refusal, interrupted save, cleanup and recovery passed')
 

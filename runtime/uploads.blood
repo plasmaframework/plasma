@@ -144,3 +144,74 @@ priv fn publish_upload(upload: Upload, path: str, prefix: [u8], cancelled: || ->
 pub fn Upload.save(upload: Upload, path: str, cancelled: || -> bool) -> Result<(), SaveError> needs { std.sys.Fs } {
     publish_upload(upload, path, b"", cancelled)
 }
+
+/// A replacement keeps its position and original field name.
+pub enum UploadChoice { Keep, Skip, Text(str), Replace(Upload) }
+
+/// Invoke in submission order after successful parsing. Finish all callbacks
+/// before changing the form, so a late error cannot expose partial edits.
+pub fn FormData.map_uploads(mut form: FormData, handle: |Upload| -> Result<UploadChoice, str> from {},
+                            cancelled: || -> bool)
+    -> Result<(), str> {
+    if form.files.is_empty() { return .Ok(()) }
+    let text_index = 0u64
+    let file_index = 0u64
+    for item in form.order.view_of() {
+        match item {
+            .Text(i) => { if i != text_index { return .Err("Invalid form order") }; text_index += 1 },
+            .File(i) => { if i != file_index { return .Err("Invalid form order") }; file_index += 1 },
+        }
+    }
+    if text_index != form.entries.len() || file_index != form.files.len() { return .Err("Incomplete form order") }
+    let choices: Vec<UploadChoice> = []
+    for file in form.files.view_of() {
+        if cancelled() { return .Err("Cancelled") }
+        choices.push(handle(file)?)
+    }
+    let order = std.mem.replace<Vec<FormPart>>(mut form.order, [])
+    let files = std.mem.replace<Vec<Upload>>(mut form.files, [])
+    let entries = std.mem.replace<Vec<(str, str)>>(mut form.entries, [])
+    for part in order {
+        match part {
+            .Text(i) => {
+                let (key, value) = std.mem.replace<(str, str)>(mut entries[i], ("", ""))
+                form.add_text(move key, move value)
+            },
+            .File(i) => {
+                let file = std.mem.replace<Upload>(mut files[i], Upload.from_bytes("", "", "", []))
+                let choice = std.mem.replace<UploadChoice>(mut choices[i], .Skip)
+                match move choice {
+                    .Keep => {
+                        form.order.push(.File(form.files.len()))
+                        form.files.push(move file)
+                    },
+                    .Skip => {},
+                    .Text(value) => form.add_text(file.field.clone(), move value),
+                    .Replace(replacement) => {
+                        replacement.field = file.field.clone()
+                        form.order.push(.File(form.files.len()))
+                        form.files.push(move replacement)
+                    },
+                }
+            },
+        }
+    }
+    .Ok(())
+}
+
+fn map_form_uploads(mut req: Request, handler: Option<fn(Upload) -> Result<UploadChoice, str>>,
+                    suppress_errors: bool, cancelled: || -> bool) -> Option<Response> {
+    if req.form.uploads_handled || !req.form.parsed { return .None }
+    let .Some(callback) = handler else { return .None }
+    let mapped = req.form.map_uploads(|file: Upload| -> Result<UploadChoice, str> {
+        let result = callback(file)
+        result.clone()
+    }, cancelled)
+    if mapped.is_err() {
+        req.form = FormData { parsed: true }
+        if cancelled() { return .Some(text("Cancelled", 503)) }
+        if !suppress_errors { return .Some(text("Upload handler failed", 500)) }
+    }
+    req.form.uploads_handled = true
+    .None
+}

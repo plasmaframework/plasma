@@ -1,0 +1,207 @@
+/// ANSI sequences and stream-aware formatting. Reading process settings
+/// and writing output are separate from the pure formatting operations.
+namespace plasma
+
+pub const ANSI_RESET: str = "\u{1b}[0m"
+pub const ANSI_CLEAR_LINE: str = "\u{1b}[2K"
+pub const ANSI_ERASE_DOWN: str = "\u{1b}[J"
+pub const ANSI_HIDE_CURSOR: str = "\u{1b}[?25l"
+pub const ANSI_SHOW_CURSOR: str = "\u{1b}[?25h"
+
+pub struct TerminalEnvironment {
+    pub no_colour: Option<str> = .None,
+    pub force_colour: Option<str> = .None,
+    pub ci: Option<str> = .None,
+    pub term: Option<str> = .None,
+}
+
+pub fn TerminalEnvironment.read() -> TerminalEnvironment needs { std.sys.Env } {
+    TerminalEnvironment {
+        no_colour: std.sys.Env.var("NO_COLOR"), force_colour: std.sys.Env.var("FORCE_COLOR"),
+        ci: std.sys.Env.var("CI"), term: std.sys.Env.var("TERM"),
+    }
+}
+
+pub fn TerminalEnvironment.should_use_colours(env: TerminalEnvironment, tty: bool) -> bool {
+    if env.no_colour.is_some() { return false }
+    if env.force_colour is .Some(value) { return value != "0" && !value.eq_ignore_ascii_case("false") }
+    tty && env.ci != .Some("true") && env.term != .Some("dumb")
+}
+
+@derive(Copy)
+pub struct TerminalStyles { pub enabled: bool }
+
+pub fn TerminalStyles.reset(styles: TerminalStyles) -> str {
+    if styles.enabled { ANSI_RESET.clone() } else { "" }
+}
+
+priv fn style_pair(style: str) -> Option<(u64, u64)> {
+    match style {
+        "bold" => return .Some((1, 22)),
+        "dim" => return .Some((2, 22)),
+        "italic" => return .Some((3, 23)),
+        "underline" => return .Some((4, 24)),
+        "inverse" => return .Some((7, 27)),
+        "strikethrough" => return .Some((9, 29)),
+        "overline" => return .Some((53, 55)),
+        _ => {},
+    }
+    let background = style.starts_with("bg")
+    let bright = style.ends_with("Bright")
+    let start = if background { 2u64 } else { 0u64 }
+    let end = if bright { style.len() - 6 } else { style.len() }
+    let name = style[start..end]
+    let offset = if background { 40u64 } else { 30u64 }
+    let close = offset + 9
+    if bright { offset += 60 }
+    let colours = ["black", "red", "green", "yellow", "blue", "magenta", "cyan", "white"]
+    let backgrounds = ["Black", "Red", "Green", "Yellow", "Blue", "Magenta", "Cyan", "White"]
+    for i in 0..8 {
+        if background && name == backgrounds[i] || !background && name == colours[i] {
+            return .Some((offset + i, close))
+        }
+    }
+    if !bright && (style == "gray" || style == "grey" || style == "bgGray" || style == "bgGrey") {
+        return .Some((offset + 60, close))
+    }
+    .None
+}
+
+pub fn ansi_style(name: str) -> Option<str> {
+    let .Some((code, _)) = style_pair(name) else { return .None }
+    .Some("\u{1b}[${code}m")
+}
+
+pub fn TerminalStyles.format(styles: TerminalStyles, value: str, names: [str]) -> Result<str, str> {
+    if !styles.enabled { return .Ok(value.clone()) }
+    let output = value.clone()
+    let i = names.len
+    while i > 0 {
+        i -= 1
+        let .Some((open, close)) = style_pair(names[i]) else { return .Err("Unknown terminal style") }
+        let begin = "\u{1b}[${open}m"
+        let end = "\u{1b}[${close}m"
+        let nested = output.replace(end, "$end$begin").replace(ANSI_RESET, "${ANSI_RESET}$begin")
+        output = "$begin$nested$end"
+    }
+    .Ok(move output)
+}
+
+priv fn ansi_position(value: f64) -> str {
+    if !value.is_finite() || value < 0.0 { return "1" }
+    field_decimal(value.trunc() + 1.0)
+}
+
+pub fn ansi_cursor_to(column: f64, row: Option<f64> = .None) -> str {
+    let x = ansi_position(column)
+    if row is .Some(y) { return "\u{1b}[${ansi_position(y)};${x}H" }
+    "\u{1b}[${x}G"
+}
+
+priv fn ansi_offset(value: f64, positive: str, negative: str) -> str {
+    if !value.is_finite() || value.trunc() == 0.0 { return "" }
+    let suffix = if value > 0.0 { positive.clone() } else { negative.clone() }
+    "\u{1b}[${field_decimal(value.trunc().abs())}$suffix"
+}
+
+pub fn ansi_move_cursor(columns: f64, rows: f64) -> str {
+    let x = ansi_offset(columns, "C", "D")
+    let y = ansi_offset(rows, "B", "A")
+    "$x$y"
+}
+
+/// Strip complete CSI and OSC controls. Preserve any unterminated text.
+pub fn strip_ansi(value: str) -> str {
+    let bytes: [u8] = value
+    let result = ""
+    let copy = 0u64
+    let at = 0u64
+    let no_terminator = false
+    while at + 1 < bytes.len {
+        if bytes[at] != 27 { at += 1; continue }
+        let end = at + 2
+        if bytes[at + 1] == '[' {
+            while end < bytes.len && bytes[end] >= '0' && bytes[end] <= '?' { end += 1 }
+            while end < bytes.len && bytes[end] >= ' ' && bytes[end] <= '/' { end += 1 }
+            if end == bytes.len || bytes[end] < '@' || bytes[end] > '~' { at += 2; continue }
+            end += 1
+        } else if bytes[at + 1] == ']' && !no_terminator {
+            while end < bytes.len && bytes[end] != 7 &&
+                !(bytes[end] == 27 && end + 1 < bytes.len && bytes[end + 1] == '\\') { end += 1 }
+            if end == bytes.len { no_terminator = true; at += 2; continue }
+            end += if bytes[end] == 7 { 1u64 } else { 2u64 }
+        } else { at += 1; continue }
+        result.push(value[copy..at])
+        copy = end
+        at = end
+    }
+    result.push(value[copy..])
+    result
+}
+
+pub struct Terminal {
+    pub env: TerminalEnvironment,
+    pub styles: TerminalStyles,
+    pub is_tty: bool,
+    pub is_interactive: bool,
+}
+
+@derive(Copy)
+pub struct TerminalOptions {
+    pub stdin_tty: bool = false,
+    pub stdout_tty: bool = false,
+    pub colours: Option<bool> = .None,
+    pub colour_tty: Option<bool> = .None,
+}
+
+pub fn Terminal.new(env: TerminalEnvironment, options: TerminalOptions = TerminalOptions {}) -> Terminal {
+    let tty = options.stdout_tty
+    let enabled = options.colours ?? env.should_use_colours(options.colour_tty ?? tty)
+    Terminal {
+        env: env.clone(), styles: TerminalStyles { enabled },
+        is_tty: tty, is_interactive: options.stdin_tty && tty,
+    }
+}
+
+pub fn Terminal.system(colours: Option<bool> = .None) -> Terminal needs { std.sys.Env, std.sys.Stdio } {
+    Terminal.new(TerminalEnvironment.read(), TerminalOptions {
+        stdin_tty: std.sys.Stdio.is_tty(0), stdout_tty: std.sys.Stdio.is_tty(1), colours,
+    })
+}
+
+pub fn Terminal.write(_terminal: Terminal, value: str) -> Result<(), str> needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out(value) catch { _ => return .Err("Unable to write stdout") }
+    .Ok(())
+}
+
+pub fn Terminal.write_line(term: Terminal, value: str = "") -> Result<(), str> needs { std.sys.Stdio } {
+    term.write("$value\n")
+}
+
+pub fn Terminal.error(_terminal: Terminal, value: str) -> Result<(), str> needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes(value) catch { _ => return .Err("Unable to write stderr") }
+    .Ok(())
+}
+
+pub fn Terminal.error_line(term: Terminal, value: str = "") -> Result<(), str> needs { std.sys.Stdio } {
+    term.error("$value\n")
+}
+
+pub fn Terminal.clear_line(term: Terminal) -> Result<(), str> needs { std.sys.Stdio } {
+    term.write(ANSI_CLEAR_LINE)
+}
+pub fn Terminal.erase_down(term: Terminal) -> Result<(), str> needs { std.sys.Stdio } {
+    term.write(ANSI_ERASE_DOWN)
+}
+pub fn Terminal.hide_cursor(term: Terminal) -> Result<(), str> needs { std.sys.Stdio } {
+    term.write(ANSI_HIDE_CURSOR)
+}
+pub fn Terminal.show_cursor(term: Terminal) -> Result<(), str> needs { std.sys.Stdio } {
+    term.write(ANSI_SHOW_CURSOR)
+}
+pub fn Terminal.cursor_to(term: Terminal, x: f64, y: Option<f64> = .None) -> Result<(), str> needs { std.sys.Stdio } {
+    term.write(ansi_cursor_to(x, y))
+}
+pub fn Terminal.move_cursor(term: Terminal, x: f64, y: f64) -> Result<(), str> needs { std.sys.Stdio } {
+    term.write(ansi_move_cursor(x, y))
+}

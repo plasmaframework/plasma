@@ -1,0 +1,73 @@
+namespace app
+
+fn counter() -> plasma.ContextKey<u64> { plasma.ContextKey<u64> { name: "calls" } }
+
+fn read() -> str needs { plasma.RequestScope } {
+    let .Ok(req) = plasma.RequestScope.current() else { return "outside" }
+    let n = req.get(counter()) ?? 0
+    let label = req.param("name") ?? "-"
+    "${req.path}:$label:$n"
+}
+
+fn child() -> str needs { plasma.RequestScope } {
+    let result = plasma.RequestScope.edit() { mut req =>
+        req.put(counter(), (req.get(counter()) ?? 0) + 1)
+    }
+    if result.is_err() { return "error" }
+    let .Ok(req) = plasma.RequestScope.current() else { return "outside" }
+    req.path.clone()
+}
+
+fn nested(fail_early: bool) -> Result<str, str> {
+    let inner = plasma.Request.new("GET", "/nested")
+    provide { plasma.RequestScope.Bound(inner) } {
+        if fail_early { return .Err(read()) }
+        .Ok(read())
+    }
+}
+
+fn inside(fail_early: bool) -> plasma.Response needs { plasma.RequestScope, std.tasks.Tasks } {
+    let start = read()
+    let paths: Vec<str> = []
+    scope {
+        let left = fork { child() }
+        let right = fork { child() }
+        paths.push(std.tasks.Task.join_ok<str>(move left))
+        paths.push(std.tasks.Task.join_ok<str>(move right))
+    }
+    let previous = read()
+    let inner = match nested(fail_early) { .Ok(value) => "ok $value", .Err(e) => "caught $e" }
+    let parts: Vec<str> = [move start, paths[0].clone(), paths[1].clone(), move previous, move inner, read()]
+    plasma.json(parts)
+}
+
+layer Demo: plasma.WorkerApp needs { std.tasks.Tasks } {
+    let gathering: std.sync.Latch = std.sync.Latch.new(2)
+
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        provide { plasma.RequestScope.Empty } {
+            assert read() == "outside"
+            let res = provide { plasma.RequestScope.Bound(req) } {
+                if req.header("X-Meet").is_some() {
+                    gathering.count_down()
+                    if !gathering.wait_timeout(std.time.seconds(5)) { return plasma.text("Timeout", 500) }
+                }
+                inside(req.query("fail").is_some())
+            }
+            assert read() == "outside" && !req.has(counter())
+            move res
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Demo } {
+        let router = plasma.Router.new()
+        router.add("GET", "/notes/:name", "note")
+        let workers = plasma.Workers { count: 2, max_in_flight: 8 }
+        match plasma.serve_concurrent(router, "Scope", "127.0.0.1", 0, workers) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

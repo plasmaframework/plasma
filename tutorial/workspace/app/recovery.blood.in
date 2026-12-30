@@ -1,0 +1,193 @@
+namespace app
+
+// A replacement belongs to exactly one local grant key. Changing the file
+// key gives control back to the operator. No code or new key is stored raw.
+priv const CREDENTIALS: str = "CREATE TABLE folio_credentials(account TEXT PRIMARY KEY NOT NULL,source TEXT NOT NULL,active TEXT NOT NULL,proof TEXT NOT NULL,expires INTEGER NOT NULL)"
+
+fn install_credentials(mut db: plasma.sqlite.Database, required: bool) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    if required {
+        let .Some(row) = db.one("SELECT sql FROM sqlite_schema WHERE name='folio_credentials'", [])? else {
+            return .Err("Missing account recovery data.")
+        }
+        if row.values[0].as_str() != .Some(CREDENTIALS) { return .Err("Invalid account recovery data.") }
+    } else {
+        let _ = db.execute(CREDENTIALS, [])?
+    }
+    .Ok(())
+}
+
+fn fingerprint(secret: str) -> str { std.enc.hex_32(std.hash.blake3(secret)) }
+
+fn active_key(mut db: plasma.sqlite.Database, access: PrivateAccess, account: Account)
+    -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    let source = fingerprint(account.key)
+    if access.self_recovery {
+        let sql = "SELECT active FROM folio_credentials WHERE account=? AND source=?"
+        if db.one(sql, [.Text(account.id.clone()), .Text(source.clone())])? is .Some(row) {
+            let active = row.values[0].as_str() ?? ""
+            if active.len() != 64 || !std.enc.is_lower_hex(active) { return .Err("Invalid account data.") }
+            return .Ok(move active)
+        }
+    }
+    .Ok(move source)
+}
+
+fn accepts_key(active: str, input: str) -> bool {
+    input.len() == 64 && std.enc.is_lower_hex(input) && std.crypto.ct_eq(active, fingerprint(input))
+}
+
+priv fn proof(scope: str, code: str) -> str { fingerprint("folio-recovery:$scope:$code") }
+
+fn recovery_form(csrf: str, enrolled: bool, status: u16 = 200) -> plasma.Response {
+    let error = if status == 200 { "" } else {
+        "<p role=\"alert\" class=\"login-error\">Check your details. After eight failed attempts, wait one minute.</p>"
+    }
+    let fields = if enrolled {
+        """
+        <h1>Save a recovery code</h1>
+        <p>Confirm your current access key. A new code replaces your previous code and expires in 30 days.</p>
+        <form action="/recovery/code" method="post">
+          <label>Current access key<input type="password" name="key" autocomplete="current-password" maxlength="64" required></label>
+        """
+    } else {
+        """
+        <h1>Get a new access key</h1>
+        <p>Use your saved recovery code. If you don't have one, contact your workspace owner.</p>
+        <form action="/recovery/reset" method="post">
+          <label>Account<input name="user" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64" required></label>
+          <label>Recovery code<input type="password" name="code" autocomplete="off" maxlength="64" required></label>
+        """
+    }
+    let action = if enrolled { "Create recovery code" } else { "Replace access key" }
+    let back = if enrolled { "Return to Folio" } else { "Back to sign in" }
+    account_document("Account recovery", """
+        $fields
+          <input type="hidden" name="_csrf" value="$csrf">
+          $error
+          <button type="submit">$action</button>
+        </form>
+        <p><a href="/">$back</a></p>
+    """, status)
+}
+
+priv fn reveal(value: str, issuing: bool) -> plasma.Response {
+    let heading = if issuing { "Your recovery code" } else { "Your new access key" }
+    let detail = if issuing { "Keep this code separate from your access key. It works once within 30 days." }
+        else { "Your previous key and recovery code no longer work. Sign in again on each device." }
+    let back = if issuing { "Return to Folio" } else { "Sign in" }
+    account_document(heading, """
+        <h1>$heading</h1>
+        <p>Save this now in a private place. Folio only shows it once.</p>
+        <code>$value</code>
+        <p>$detail</p>
+        <p><a href="/">$back</a></p>
+    """, 200)
+}
+
+// Both actions re-read the session and current permissions after acquiring
+// the writer. A code cannot elevate a role or override an operator suspension.
+fn recovery_action(mut db: plasma.sqlite.Database, access: PrivateAccess, record: plasma.sqlite.Session, req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Delivery } {
+    let issuing = req.route == "recoveryCode"
+    if issuing == record.user.is_empty() { return .Ok(plasma.error(403, "Check your sign-in state.")) }
+    let form = req.form_data()
+    let users = form.get_all("user")
+    let inputs = form.get_all(if issuing { "key" } else { "code" })
+    if inputs.len() != 1 || users.len() != (if issuing { 0 } else { 1 }) {
+        return .Ok(recovery_form(record.csrf, issuing, 401))
+    }
+    let id = if issuing { record.user.clone() } else { users[0].clone() }
+    db.transaction_immediate() { mut tx =>
+        let .Some(current) = tx.session(record.id)? else { return .Ok(plasma.error(401, "Sign in again.")) }
+        if current.user != record.user || current.csrf != record.csrf { return .Ok(plasma.error(401, "Sign in again.")) }
+        let grants = membership(access)?
+        for account in grants.local.members {
+            if account.id != id { continue }
+            if !admit(mut tx, access, id, if issuing { "key" } else { "code" })? { break }
+            let .Some(permit) = effective_permission(access, account, grants)? else { break }
+            let active = active_key(mut tx, access, account)?
+            if blocked(mut tx, account, active)? { break }
+            let now = std.sys.Clock.wall().ns / 1_000_000_000
+            if issuing {
+                if !current.member(permit.scope) || !accepts_key(active, inputs[0]) { break }
+                let code = plasma.session_token()?
+                let sql = """
+                INSERT INTO folio_credentials(account,source,active,proof,expires) VALUES(?,?,?,?,?)
+                ON CONFLICT(account) DO UPDATE SET source=excluded.source,active=excluded.active,proof=excluded.proof,expires=excluded.expires
+                """
+                let written = tx.execute(sql, [.Text(id.clone()), .Text(fingerprint(account.key)), .Text(active.clone()),
+                                               .Text(proof(permit.scope, code)), .Int(now + 2_592_000)])?
+                if written != 1 { return .Err("Could not save the recovery code.") }
+                queue_notice(mut tx, access, id, "code-created")?
+                confirm_grant(access, id, permit.scope)?
+                clear_attempts(mut tx, id)?
+                return .Ok(reveal(code, true))
+            }
+            let sql = "SELECT proof FROM folio_credentials WHERE account=? AND source=? AND expires>? AND expires<=?"
+            let .Some(row) = tx.one(sql, [.Text(id.clone()), .Text(fingerprint(account.key)),
+                                          .Int(now), .Int(now + 2_592_000)])? else { break }
+            if !std.crypto.ct_eq(row.values[0].as_str() ?? "", proof(permit.scope, inputs[0])) { break }
+            let key = plasma.session_token()?
+            let changed = tx.execute("UPDATE folio_credentials SET active=?,proof='',expires=0 WHERE account=?",
+                [.Text(fingerprint(key)), .Text(id.clone())])?
+            if changed != 1 { return .Err("Could not replace the access key.") }
+            let _ = tx.execute("INSERT INTO folio_retired VALUES(?,?,0)", [.Text(active.clone()), .Text(id.clone())])?
+            let _ = tx.execute("DELETE FROM plasma_sessions WHERE user=? OR id=?", [.Text(id.clone()), .Text(current.id.clone())])?
+            if tx.one("SELECT 1 FROM plasma_sessions WHERE user=? OR id=? LIMIT 1", [.Text(id.clone()), .Text(current.id.clone())])?.is_some() {
+                return .Err("Could not revoke previous sessions.")
+            }
+            queue_notice(mut tx, access, id, "key-replaced")?
+            confirm_grant(access, id, permit.scope)?
+            clear_attempts(mut tx, id, true)?
+            let reply = reveal(key, false)
+            if !access.policy.clear_cookie(mut reply) { return .Err("Cannot expire the session cookie.") }
+            return .Ok(move reply)
+        }
+        .Ok(recovery_form(record.csrf, issuing, 401))
+    }
+}
+
+priv fn confirm_grant(access: PrivateAccess, id: str, scope: str) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Delivery } {
+    let grants = membership(access)?
+    for member in grants.local.members {
+        if member.id == id && effective_permission(access, member, grants)? is .Some(permit) && permit.scope == scope {
+            return .Ok(())
+        }
+    }
+    .Err("Membership changed during account recovery.")
+}
+
+// All callers already hold BEGIN IMMEDIATE. Charge before verification so
+// each failure path counts, then clear the charge on success. Unknown IDs
+// never allocate rows. Keep recovery usable during a sign-in cooldown.
+priv const ATTEMPTS: str = "CREATE TABLE folio_attempts(account TEXT NOT NULL,kind TEXT NOT NULL,started INTEGER NOT NULL,failures INTEGER NOT NULL CHECK(failures BETWEEN 1 AND 8),PRIMARY KEY(account,kind))"
+
+fn install_attempts(mut db: plasma.sqlite.Database) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    if db.one("SELECT sql FROM sqlite_schema WHERE name='folio_attempts'", [])? is .Some(row) {
+        if row.values[0].as_str() != .Some(ATTEMPTS) { return .Err("Invalid sign-in limits.") }
+    } else {
+        let _ = db.execute(ATTEMPTS, [])?
+    }
+    .Ok(())
+}
+
+priv fn take_attempt(mut db: plasma.sqlite.Database, id: str, kind: str) -> Result<bool, str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    let _ = db.execute("DELETE FROM folio_attempts WHERE started<=?", [.Int(now - 60)])?
+    let sql = """
+    INSERT INTO folio_attempts VALUES(?,?,?,1)
+    ON CONFLICT(account,kind) DO UPDATE SET failures=failures+1 WHERE failures<8
+    """
+    .Ok(db.execute(sql, [.Text(id.clone()), .Text(kind.clone()), .Int(now)])? == 1)
+}
+
+priv fn clear_attempts(mut db: plasma.sqlite.Database, id: str, all: bool = false) -> Result<(), str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let query = if all { "DELETE FROM folio_attempts WHERE account=?" }
+        else { "DELETE FROM folio_attempts WHERE account=? AND kind='key'" }
+    let _ = db.execute(query, [.Text(id.clone())])?
+    .Ok(())
+}

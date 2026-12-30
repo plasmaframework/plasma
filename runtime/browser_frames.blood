@@ -1,0 +1,2016 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_client_js() -> str {
+    r#"import {documentStyles} from './styles.js'
+import {frameAssets,responseNonce} from './frame-assets.js'
+// Hydration and navigation for server-rendered comment ranges.
+import {Frame,Fragment,Portal,TypedEventTarget,css,createMixin,clientEntry,createRangeRoot,createRoot,createScheduler} from './component.js'
+import {reconcile,reconcileDocument} from './reconcile.js'
+import {watchLinks,frameChanged} from './prefetch.js'
+import {connectFrames,operation} from './navigation.js'
+import {jsx} from './jsx-runtime.js'
+
+const commits=new WeakMap()
+const transitions=new WeakMap()
+const initialLoad=Symbol('initial load')
+const normalize=value=>value.replace(/\r\n?|\n/g,'\r\n')
+const flushMarker=/<!--\s*rmx:flush\s+(document|fragment)\s*-->/
+const frameTemplate=/<template\b[^>]*\bid=(?:"[^"]+"|'[^']+')[^>]*>/i
+const templateEnd=/<\/template\s*>/ig
+// Shared form serialisation for network and in-process Fetch requests.
+export function submission(options){
+  const {formData,method}=options
+  const headers=new Headers()
+  const init={headers}
+  if(formData&&!['get','head'].includes((method||'get').toLowerCase())){
+    const encoding=options.encType?.toLowerCase()
+    if(encoding==='multipart/form-data'){
+      init.body=formData
+    }else{
+      const fields=getFormFields(formData)
+      if(encoding==='text/plain'){
+        headers.set('Content-Type',encoding)
+        init.body=new Blob(fields.map(([key,value])=>key+'='+value+'\r\n'),{type:encoding})
+      }else{
+        headers.set('Content-Type','application/x-www-form-urlencoded')
+        init.body=new URLSearchParams(fields)
+      }
+    }
+  }
+  return init
+}
+
+// The SPA and server middlewares install the same context property. Keep
+// its key here so the browser entry need not import the server renderer.
+export const rendererKey={}
+
+// Nodes are deliberately not serialised or attached to Response properties.
+// Only the original browser response can carry a tree through middleware.
+const trees=new WeakMap()
+export const spaResponse={
+  create(node,init){
+    if(typeof document==='undefined')throw new TypeError('spaResponse.create() can only be used in a browser')
+    const response=new Response(null,init)
+    trees.set(response,{node})
+    return response
+  },
+  finalize(response,redirectedTo){
+    const data=trees.get(response)
+    if(!data)throw new TypeError('Expected a Remix SPA response')
+    data.redirectedTo=redirectedTo
+    return response
+  }
+}
+
+export async function defaultResolveFrame(src,options={},overrides={}){
+  const url=new URL(src,document.baseURI)
+  url.hash=''
+  const {method,target,signal}=options
+  const init=submission(options)
+  if(options[operation]===true&&options.from?.url)init.referrer=options.from.url
+  const {headers}=init
+  headers.set('Accept','text/html')
+  headers.set('X-Remix-Frame','true')
+  if(target!=null)headers.set('X-Remix-Target',target)
+  Object.assign(init,{mode:'same-origin',signal,method})
+  const response=await (overrides.fetch??globalThis.fetch)(url.href,init)
+  if(response.status>=500||(response.status>=300&&!response.headers.get('Content-Type')?.toLowerCase().includes('text/html'))){
+    throw Error(('Failed to resolve frame: '+response.status+' '+response.statusText).trimEnd())
+  }
+  if(overrides.commit)commits.set(response,overrides.commit)
+  return response
+}
+
+// A commit callback may surround the swap with an animation. The callback
+// can await navigation completion, so the frame itself waits only for the
+// underlying render. Returning without calling commit still renders once.
+async function commitResponse(response,callback,render,to,signal,op,report){
+  const started=Promise.withResolvers(),cancelled=Promise.withResolvers()
+  let rendering,finished,failure
+  if(signal.aborted)return
+  signal.addEventListener('abort',cancelled.resolve,{once:true})
+  function commit(){
+    if(!rendering){
+      rendering=Promise.resolve().then(()=>signal.aborted?undefined:render())
+      rendering.catch(error=>{failure=error})
+      finished=Promise.race([rendering.then(()=>op?.finished),cancelled.promise]).then(()=>{})
+      finished.catch(()=>{})
+      started.resolve()
+    }
+    return finished
+  }
+  const wrapper=Promise.resolve().then(()=>!signal.aborted&&callback(commit,{response,to,signal})).catch(error=>{
+    if(!signal.aborted&&failure!==error)report(error)
+  })
+  await Promise.race([started.promise,wrapper,cancelled.promise])
+  commit()
+  Promise.allSettled([finished,Promise.race([wrapper,cancelled.promise])]).then(()=>{
+    signal.removeEventListener('abort',cancelled.resolve)
+  })
+  await Promise.race([rendering,cancelled.promise])
+}
+
+function live(pair){
+  return pair[0].isConnected && pair[0].parentNode===pair[1].parentNode &&
+    !!(pair[0].compareDocumentPosition(pair[1])&Node.DOCUMENT_POSITION_FOLLOWING)
+}
+function contents(pair){
+  const nodes=[]
+  for(let node=pair[0].nextSibling;node&&node!==pair[1];node=node.nextSibling)nodes.push(node)
+  return nodes
+}
+function markers(scope){
+  const walker=document.createTreeWalker(scope,NodeFilter.SHOW_COMMENT)
+  const groups=[]
+  let parent
+  while(walker.nextNode()){
+    const node=walker.currentNode
+    const key=node.data.trim()
+    const m=/^rmx:([fh]):(.+)$/.exec(key)
+    if(m){
+      // Keep document order and the nearest enclosing boundary. A closing
+      // marker may arrive in a later parser or mutation-observer pass.
+      parent={kind:m[1],key:m[2],pair:[node],parent}
+      groups.push(parent)
+    }else if(parent&&key==='/rmx:'+parent.kind){
+      if(parent.pair[0].parentNode===node.parentNode)parent.pair.push(node)
+      parent=parent.parent
+    }
+  }
+  return groups.filter(group=>group.pair.length===2)
+}
+function asFragment(content){
+  const template=document.createElement('template')
+  template.innerHTML=content
+  return template.content
+}
+function getFormFields(data){
+  return Array.from(data,([key,file])=>[normalize(key),normalize(typeof file==='string'?file:file.name)])
+}
+
+const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)
+const style=value=>record(value)&&Object.values(value).every(v=>
+  v==null||typeof v==='string'||typeof v==='number'||style(v))
+function unsupportedMixin(){
+  throw Error("Client entry props contain a mixin that can't be serialized. Only css() mixins can be used in JSX passed to a client entry. Render elements that use other mixins, such as on() or ref(), inside the client entry instead.")
+}
+
+// Reference IDs are local to the script containing this entry. Rebuild
+// descriptors only after the owning component has successfully loaded.
+function revive(info,entry){
+  const fields=obj=>Object.fromEntries(Object.entries(obj).map(([key,value])=>[key,visit(value)]))
+  function visit(value){
+    if(Array.isArray(value))return value.map(visit)
+    if(!record(value))return value
+    if(record(value.$rmxObject))return fields(value.$rmxObject)
+    function element(type){
+      const props=visit(value.props)
+      return jsx(type,record(props)?props:{},visit(value.key))
+    }
+    if(value.$rmxFrame===true)return element(Frame)
+    if(value.$rmxFragment===true)return element(Fragment)
+    if(value.$rmxPortal===true)return element(Portal)
+    if(typeof value.$rmxEntry==='string'){
+      const id=value.$rmxEntry
+      const ref=info.refs&&Object.hasOwn(info.refs,id)&&info.refs[id]
+      if(typeof ref?.moduleUrl==='string'&&typeof ref.exportName==='string')return element(entry(ref))
+      console.error('[createFrame] Missing serialized client entry reference "'+id+'"')
+      return null
+    }
+    if(value.$rmxMixin==='css'){
+      const args=visit(value.args)
+      return css(Array.isArray(args)&&style(args[0])?args[0]:{})
+    }
+    if(value.$rmxMixin===null)return createMixin(unsupportedMixin)()
+    if(value.$rmx===true&&typeof value.type==='string')return element(value.type)
+    return fields(value)
+  }
+  const props=visit(info.props)
+  if(!record(props))throw Error('Framework invariant: Expected revived component props to be an object')
+  return props
+}
+
+const contexts=new WeakMap()
+export function run(init){
+  const compatibility=init!=null&&Object.hasOwn(init,'compatibility')?init.compatibility:undefined
+  if(compatibility!==undefined&&compatibility!=='remix-3.5.0')throw TypeError('Unsupported renderer compatibility version')
+  const app=new TypedEventTarget()
+  runtime(init,document,createScheduler(document,app),app,undefined,compatibility)
+  const detach=connectFrames(app), stop=watchLinks(app.frames,init.prefetch)
+  const release=app.dispose
+  app.dispose=()=>{stop();detach();release()}
+  return app
+}
+// A standalone root owns only its container. A hydrated root borrows the
+// nearest frame's registry and scheduler, including during nested reloads.
+export function frameContext(opts,scope,scheduler,root,styleRoot,compatibility){
+  if(opts.frame){
+    return contexts.get(opts.frame)??{frames:opts.frames??{top:opts.frame,get:()=>undefined}}
+  }
+  const top=Object.assign(new TypedEventTarget(),{
+    src:opts.frameInit?.src??'/',
+    replace(){throw Error('replace not implemented')},
+    reload(){throw Error('reload not implemented')},
+    $runtime:{
+      scheduler,errorTarget:root,styleRoot,styleManager:opts.styleManager,frameInit:opts.frameInit,
+      resolveFrame(){throw Error('Cannot render <Frame /> without frame runtime. Use run() or pass frameInit to createRoot/createRangeRoot.')}
+    }
+  })
+  if(!opts.frameInit)return {frames:{top,get:()=>undefined}}
+  // Frame responses can create roots long after the caller changes its
+  // options. Keep the policy already validated by the owning root.
+  const runtimeRoot=runtime(opts.frameInit,scope,scheduler,new EventTarget(),top,compatibility)
+  runtimeRoot.addEventListener('error',e=>root.dispatchEvent(new ErrorEvent('error',{error:e.error,message:e.message})))
+  return {...contexts.get(top),dispose:()=>runtimeRoot.dispose()}
+}
+function runtime(init,scope,scheduler,app,standalone,compatibility){
+  const mounts=new Map(),modules=new Map(),named=new Map()
+  const data={h:new Map(),f:new Map()}
+  const lifecycle=new AbortController()
+  let disposed=false,rendering
+  function draw(root,node,navigation){
+    const parent=rendering
+    rendering=navigation
+    try{root.render(node);root.flush()}
+    finally{rendering=parent}
+  }
+  // An eager child without a fallback contributes to the first usable
+  // render. Carry the original history entry but keep the child's own
+  // request signal, redirect and stream completion separate.
+  function resolveChild(handle,src,fallback,parent=rendering){
+    if(!parent)return handle.reload({src}).catch(()=>{})
+    const child={nested:true,signal:parent.signal,from:parent.from,navigationType:parent.navigationType,
+      committed:Promise.withResolvers(),finished:parent.finished}
+    const loaded=handle.reload({src,[operation]:child}).catch(()=>{})
+    if(!fallback){
+      loaded.then(child.committed.resolve)
+      ;(parent.blocking??=[]).push(child.committed.promise)
+      ;(parent.children??=[]).push(loaded)
+    }
+    return loaded
+  }
+  const preloadSelector='link[data-rmx-module-preload][rel~="modulepreload" i][href]'
+  const requested=new Set(),preloads=new Set()
+  const assets=frameAssets(document),nonce=assets.moduleNonce
+  function preload(href,original){
+    const link=document.createElement('link')
+    link.rel='modulepreload'
+    link.href=href
+    if(!original&&requested.has(link.href))return
+    requested.add(link.href)
+    link.setAttribute('data-rmx-module-preload','')
+    if(original?.nonce||nonce)link.nonce=original?.nonce||nonce
+    // A fresh observer link gets a terminal event even if parsing already
+    // completed the module request before this script ran.
+    const finish=event=>{
+      if(!preloads.delete(stop))return
+      if(event?.type==='error')requested.delete(link.href)
+      link.remove()
+      original?.remove()
+    }
+    const stop=()=>finish()
+    preloads.add(stop)
+    link.onload=link.onerror=finish
+    document.head.appendChild(link)
+  }
+  for(const link of scope.querySelectorAll(preloadSelector))preload(link.href,link)
+  async function consumeLinks(fragment){
+    const links=Array.from(fragment.querySelectorAll(preloadSelector))
+    if(!links.length&&!init.processClientEntryPreloads)return
+    const hrefs=links.map(link=>link.getAttribute('href')).filter(Boolean)
+    for(const link of links)link.remove()
+    const resolved=init.processClientEntryPreloads?await init.processClientEntryPreloads(hrefs):hrefs
+    if(!disposed)for(const href of resolved)preload(href)
+  }
+  const error=e=>app.dispatchEvent(new ErrorEvent('error',{error:e}))
+  const resolver=init.resolveFrame??defaultResolveFrame
+  // Dynamic imports are shared and cannot be cancelled. Release just this
+  // consumer when its marker disappears, even if the import never settles.
+  function track(work,signal=lifecycle.signal,required=false){
+    const {promise,resolve,reject}=Promise.withResolvers()
+    function finish(){
+      signal.removeEventListener('abort',finish)
+      resolve()
+    }
+    if(signal.aborted)finish()
+    else signal.addEventListener('abort',finish,{once:true})
+    work.then(finish,e=>{
+      // A required preload belongs to the operation mounting this frame.
+      // The operation reports it once, even with multiple entries inside.
+      if(signal.aborted)return
+      signal.removeEventListener('abort',finish)
+      if(required)reject(e)
+      else{resolve();error(e)}
+    })
+    return promise
+  }
+  // A frame waits for the ranges it introduced or retained. An unrelated
+  // slow module must never hold up a sibling frame's reload.
+  async function settle(signal,tasks){
+    if(signal.aborted||!tasks.length)return
+    const cancelled=Promise.withResolvers()
+    signal.addEventListener('abort',cancelled.resolve,{once:true})
+    try{
+      await Promise.race([Promise.all(tasks),cancelled.promise])
+    }finally{signal.removeEventListener('abort',cancelled.resolve)}
+    scheduler.dequeue()
+  }
+  function rangeKey(item){
+    if(item.kind==='h'){
+      const entry=data.h.get(item.key)
+      return entry&&'h'+identity(entry)
+    }
+    if(item.bind)return 'h'+item.key
+    const descriptor=item.kind==='f'?data.f.get(item.key):item.handle
+    if(descriptor)return 'f'+JSON.stringify([descriptor.src,item.kind?descriptor.name:item.name])
+  }
+  function frame(pair,info,marker){
+    const target=info.name
+    const life=new AbortController()
+    let request,observer,root,activeCommit,closed=false
+    let content=info.status==='resolved'?'resolved':'pending'
+    const handle=new TypedEventTarget()
+    contexts.set(handle,context)
+    handle.src=info.src
+    if(target){
+      const stack=named.get(target)
+      if(stack)stack.push(handle)
+      else{named.set(target,[handle]);frameChanged(frames,target)}
+    }
+    // Visit direct child frames in DOM order, skipping each child's range.
+    // The registry includes frames rendered by components as well as HTML.
+    function visitChildren(fn){
+      if(!mounts.size)return
+      const owner=pair?pair[0].parentNode:scope.body??scope
+      if(!owner)return
+      const walker=document.createTreeWalker(owner,NodeFilter.SHOW_COMMENT)
+      if(pair)walker.currentNode=pair[0]
+      while(walker.nextNode()){
+        if(walker.currentNode===pair?.[1])break
+        const child=mounts.get(walker.currentNode)
+        if(!child?.handle)continue
+        walker.currentNode=child.pair[1]
+        fn(child)
+        if(closed||!owner.contains(walker.currentNode))return
+      }
+    }
+    let inherited,eventController,active,pendingSignal
+    function announce(origin,finished){
+      handle.dispatchEvent(Object.assign(new Event('reloadStart'),{
+        src:handle.src,method:'get',encType:null,formData:null,element:null,submitter:null,
+        ...origin,finished:finished.promise
+      }))
+    }
+    // Announce the initiating request without refetching the child. Its
+    // replacement may already be in the parent response.
+    function inherit(parentSignal,origin,takeOver=false){
+      if(closed||parentSignal.aborted)return
+      if(!active||takeOver){
+        // The ancestor can deliver a fresh marker while a direct request
+        // is still pending. Keep its event through reconciliation, even
+        // though the superseded request signal will already be aborted.
+        const prior=inherited
+        const pending=prior?.finished??active
+        const ctrl=pending?eventController:new AbortController()
+        const finished=pending??Promise.withResolvers()
+        const abort=()=>{
+          if(inherited===entry)finishInherited({aborted:true})
+          else if(!pending){
+            ctrl.abort()
+            finished.resolve(ctrl.signal)
+          }
+        }
+        const disconnect=()=>parentSignal.removeEventListener('abort',abort)
+        const entry={ctrl,finished,disconnect:pending?disconnect:undefined}
+        prior?.disconnect?.()
+        inherited=entry
+        parentSignal.addEventListener('abort',abort,{once:true})
+        // A newer ancestor can take over completion of the same event.
+        // Its outcome still follows the request that first announced it.
+        if(prior)return
+        if(!pending){
+          finished.promise.then(disconnect,disconnect)
+          const previous=eventController
+          eventController=ctrl
+          previous?.abort()
+          if(inherited!==entry)return
+          announce(origin,finished)
+          if(inherited!==entry)return
+        }
+      }
+      visitChildren(child=>child.inherit(parentSignal,origin))
+    }
+    function finishInherited(failure){
+      const entry=inherited
+      if(!entry)return
+      inherited=undefined
+      entry.disconnect?.()
+      if(failure?.aborted)entry.ctrl.abort()
+      if(failure&&'error' in failure)entry.finished.reject(failure.error)
+      else entry.finished.resolve(entry.ctrl.signal)
+      if(failure&&!closed)visitChildren(child=>{
+        if(eventController===entry.ctrl)child.finishInherited(failure)
+      })
+      if(!closed&&eventController===entry.ctrl)handle.dispatchEvent(new Event('reloadComplete'))
+    }
+    function refreshMarker(id,next,signal){
+      const changed=marker!==id
+      if(changed)inherit(signal,transitions.get(signal)?.origin,next.status!=='lazy')
+      marker=id
+      if(next.status==='resolved')content='resolved'
+      pendingSignal=next.status==='pending'?AbortSignal.any([signal,life.signal]):undefined
+      if(next.status!=='lazy'){
+        observer?.disconnect()
+        if(changed){
+          const previous=request
+          request=undefined
+          active=undefined
+          previous?.abort()
+          if(!request)activeCommit?.abort()
+        }
+        root?.dispose()
+        root=undefined
+      }
+      const expected=inherited
+      return ()=>{if(inherited===expected)finishInherited()}
+    }
+    // Several flushes can share a chunk. A deferred template updates one
+    // nested range while an ordinary batch replaces the current frame.
+    async function stream(content,signal,from){
+      const reader=content.getReader(),decoder=new TextDecoder()
+      const stop=()=>{void reader.cancel(signal.reason).catch(()=>{})}
+      let buffer='',flushed=false,complete=false
+      // A template can arrive before its owner, including before a parent
+      // template creates the owner's range. Keep these fragments local to
+      // this response. A late or duplicate template must never enter the DOM.
+      let waiting
+      async function deliver(){
+        while(waiting.size&&!closed&&!signal.aborted){
+          if(pair&&!live(pair))return
+          const tasks=[]
+          for(const [start,record] of mounts){
+            if(!record.pending||!live(record.pair))continue
+            if(pair&&(!(pair[0].compareDocumentPosition(start)&Node.DOCUMENT_POSITION_FOLLOWING)||
+              !(pair[1].compareDocumentPosition(start)&Node.DOCUMENT_POSITION_PRECEDING)))continue
+            const fragment=waiting.get(record.marker)
+            if(!fragment)continue
+            waiting.delete(record.marker)
+            record.pending=false
+            tasks.push(record.receive(fragment))
+          }
+          if(!tasks.length)return
+          await settle(signal,tasks)
+        }
+      }
+      signal.addEventListener('abort',stop,{once:true})
+      try{
+        while(!closed&&!signal.aborted){
+          const {done,value}=await reader.read()
+          complete=done
+          if(closed||signal.aborted)return
+          const text=decoder.decode(value,{stream:!done})
+          buffer+=text
+          if(!done&&!text.includes('>'))continue
+          while(!closed&&!signal.aborted){
+            const marker=flushMarker.exec(buffer),tail=frameTemplate.exec(buffer)
+            if(tail&&(!marker||tail.index<marker.index)){
+              // A flush marker in an incomplete template belongs to the
+              // child. Wait for its closing tag before splitting the parent.
+              templateEnd.lastIndex=tail.index+tail[0].length
+              const end=templateEnd.exec(buffer)
+              if(!end)break
+              const endIndex=templateEnd.lastIndex
+              const node=asFragment(buffer.slice(tail.index,endIndex)).firstElementChild
+              buffer=buffer.slice(0,tail.index)+buffer.slice(endIndex)
+              if(node?.id&&!waiting?.has(node.id)){
+                const fragment=node.content
+                const last=fragment.lastChild
+                if(last?.nodeType===8&&last.data==='rmx:template-end')last.remove()
+                assets.prepare(fragment,from)
+                waiting??=new Map()
+                waiting.set(node.id,fragment)
+                await deliver()
+              }
+            }else if(marker){
+              const batch=buffer.slice(0,marker.index)
+              buffer=buffer.slice(marker.index+marker[0].length)
+              await commit(batch,signal,from,marker[1])
+              if(waiting?.size)await deliver()
+              flushed=true
+            }else break
+          }
+          if(done){
+            if(buffer||!flushed)await commit(buffer,signal,from,flushed?'fragment':undefined)
+            if(waiting?.size)await deliver()
+            break
+          }
+        }
+      }finally{
+        signal.removeEventListener('abort',stop)
+        if(!complete&&!signal.aborted)stop()
+        reader.releaseLock()
+      }
+    }
+    async function commit(content,signal=life.signal,from,kind){
+      if(closed||signal.aborted||(pair&&!live(pair)))return
+      if(content instanceof ReadableStream)return stream(content,signal,from)
+      if(typeof content==='string'||content instanceof DocumentFragment){
+        if(!kind&&typeof content==='string'&&flushMarker.test(content)){
+          for(let marker;(marker=flushMarker.exec(content));){
+            await commit(content.slice(0,marker.index),signal,from,marker[1])
+            content=content.slice(marker.index+marker[0].length)
+          }
+          if(content)await commit(content,signal,from,'fragment')
+          return
+        }
+        root?.dispose()
+        root=undefined
+        let fragment=content,parsed
+        if(typeof content==='string'){
+          const full=kind?kind==='document':/^\s*(?:<!doctype\b|<html\b)/i.test(content)
+          if(pair||!full)fragment=asFragment(content)
+          else{
+            parsed=new DOMParser().parseFromString(content,'text/html')
+            fragment=parsed.body
+          }
+        }
+        const resources=parsed??fragment
+        assets.prepare(resources,from)
+        if(!assets.install(resources,pair?undefined:handle.src)){
+          request?.abort()
+          return
+        }
+        await consumeLinks(resources)
+        if(signal.aborted||closed||(pair&&!live(pair)))return
+        if(parsed)reconcileDocument(document,parsed)
+        collect(fragment)
+        const incoming=new Map(markers(fragment).map(item=>[item.pair[0],item]))
+        const tasks=[],updates=[]
+        function retain(before,after){
+          if(after.kind==='h'&&before.update){
+            const next=data.h.get(after.key)
+            if(!next||!before.update(next,transitions.get(signal)))return false
+            data.h.delete(after.key)
+            tasks.push(before.ready)
+            return true
+          }
+          if(after.kind!=='f'||!before.handle)return false
+          const next=data.f.get(after.key)
+          if(!next||before.name!==next.name||before.handle.src!==next.src)return false
+          data.f.delete(after.key)
+          const complete=before.refreshMarker(after.key,next,signal)
+          before.pending=next.status==='pending'
+          const fallback=next.status==='lazy'&&before.waiting()
+          if(next.status==='resolved'||fallback){
+            const body=document.createDocumentFragment()
+            for(const node of contents(after.pair))body.appendChild(node)
+            const done=Promise.withResolvers()
+            tasks.push(done.promise)
+            updates.push(()=>{
+              const first=tasks.length
+              reconcile(before.pair[0].parentNode,...before.pair,body,mounts,incoming,retain,rangeKey)
+              if(fallback)before.defer()
+              const children=tasks.splice(first)
+              Promise.all(children).then(complete).then(done.resolve,done.reject)
+            })
+          }else if(next.status==='lazy'){
+            resolveChild(before.handle,next.src,true,transitions.get(signal)??{signal})
+          }
+          return true
+        }
+        reconcile(pair?pair[0].parentNode:document.body,pair?.[0],pair?.[1]??null,
+          fragment,mounts,incoming,retain,rangeKey)
+        // Apply sibling frames before descending. A child range can finish
+        // independently, but its parent waits for all retained descendants.
+        for(const update of updates)update()
+        // A retained parent owns its descendants. Release descriptors for
+        // discarded server subtrees even when their child IDs were fresh.
+        for(const item of incoming.values()){
+          if(!item.pair[0].isConnected)data[item.kind].delete(item.key)
+        }
+        tasks.push(...scan(transitions.get(signal)))
+        transitions.get(signal)?.committed?.resolve()
+        await settle(signal,tasks)
+      }else{
+        if(!root){
+          // A frame replacement owns the whole previous response. Unlike an
+          // initial client-entry mount it must retire any unadopted siblings.
+          const opts={scheduler,frames,frame:handle,replaceContent:true,compatibility,
+            getContext:pair?type=>mounts.get(pair[0])?.getContext?.(type):undefined}
+          root=pair?createRangeRoot(pair,opts):createRoot(document.body,opts)
+          root.addEventListener('error',event=>error(event.error))
+        }
+        const op=transitions.get(signal)
+        draw(root,content,op)
+        if(op?.blocking)await settle(signal,op.blocking)
+        op?.committed?.resolve()
+      }
+    }
+    handle.replace=content=>{
+      activeCommit?.abort()
+      return commit(content)
+    }
+    handle.reload=async options=>{
+      if(closed)return AbortSignal.abort()
+      const op=options?.[operation]
+      const initial=options?.[initialLoad]
+      // Normalisation can throw (URL parsing, iterators or option getters).
+      // Finish it before publishing a source or interrupting a valid load.
+      let next=options?.src??handle.src
+      let method=options?.method?.toLowerCase()
+      if(method!==undefined&&method!=='post')method='get'
+      let formData=options?.body,encType
+      if(formData&&method!=='post'){
+        const url=new URL(next,document.baseURI)
+        url.search='?'+new URLSearchParams(getFormFields(formData))
+        next=url.href
+        formData=undefined
+      }else if(formData){
+        encType=options.encType?.toLowerCase()
+        if(!['text/plain','multipart/form-data'].includes(encType))encType='application/x-www-form-urlencoded'
+      }
+      if(closed)return AbortSignal.abort()
+      handle.src=next
+      // A child resolving its own source on behalf of its parent continues
+      // the already announced lifecycle. A direct load starts a new one.
+      const continuing=op?.nested?inherited:undefined
+      if(continuing){
+        continuing.disconnect?.()
+        inherited=undefined
+      }
+      const ctrl=continuing?.ctrl??new AbortController()
+      const signal=op?AbortSignal.any([op.signal,ctrl.signal]):ctrl.signal
+      if(closed){ctrl.abort();return signal}
+      const prior=request
+      const previousCommit=activeCommit
+      activeCommit=undefined
+      previousCommit?.abort()
+      if(closed||request!==prior){ctrl.abort();return signal}
+      request=ctrl
+      prior?.abort()
+      if(closed||request!==ctrl){ctrl.abort();return signal}
+      const previous=eventController
+      eventController=ctrl
+      if(previous!==ctrl)previous?.abort()
+      finishInherited({aborted:true})
+      if(closed||request!==ctrl){ctrl.abort();return signal}
+      if(content==='pending')content='started'
+      const transition=op??{signal}
+      transitions.set(signal,transition)
+      observer?.disconnect()
+      const finished=continuing?.finished??Promise.withResolvers()
+      active=finished
+      finished.promise.catch(()=>{})
+      const origin={src:handle.src,method:method??'get',formData:formData??null,
+        element:op?.element??null,submitter:op?.submitter??null,
+        encType:method==='post'?(encType??'application/x-www-form-urlencoded'):null}
+      transition.origin=origin
+      const abort=()=>finished.resolve(signal)
+      signal.addEventListener('abort',abort,{once:true})
+      if(!continuing&&!initial){
+        announce(origin,finished)
+        if(!signal.aborted)visitChildren(child=>child.inherit(signal,origin))
+      }
+      try{
+        if(signal.aborted)return signal
+        const resolution={}
+        if(method!==undefined)resolution.method=method
+        if(encType!==undefined)resolution.encType=encType
+        if(formData!==undefined)resolution.formData=formData
+        if(op){
+          resolution.navigationType=op.navigationType
+          resolution.from=op.from
+          if(!op.nested)resolution[operation]=true
+        }
+        resolution.signal=signal
+        resolution.target=target
+        const value=await resolver(handle.src,resolution)
+        if(signal.aborted)return signal
+        if(value instanceof Response){
+          const callback=commits.get(value)
+          commits.delete(value)
+          const tree=trees.get(value)
+          const redirect=tree?.redirectedTo??(value.redirected?value.url:undefined)
+          if(op)op.redirect=redirect
+          const apply=()=>commit(tree?tree.node:value.body??'',signal,responseNonce(value))
+          if(callback){
+            activeCommit=new AbortController()
+            await commitResponse(value,callback,apply,redirect??handle.src,
+              AbortSignal.any([signal,activeCommit.signal]),op,error)
+          }else await apply()
+        }else await commit(value,signal)
+        if(transition.children)await settle(signal,transition.children)
+        if(!signal.aborted)content='resolved'
+        return signal
+      }catch(e){
+        if(!signal.aborted){
+          finished.reject(e)
+          visitChildren(child=>child.finishInherited({error:e}))
+          error(e)
+          throw e
+        }
+        return signal
+      }finally{
+        signal.removeEventListener('abort',abort)
+        transitions.delete(signal)
+        finished.resolve(signal)
+        if(active===finished)active=undefined
+        if(!initial&&!closed&&!signal.aborted&&eventController===ctrl)handle.dispatchEvent(new Event('reloadComplete'))
+      }
+    }
+    handle.$runtime={scheduler,errorTarget:app,frameInit:init,resolveFrame:resolver,
+      get frames(){return context.frames},styleManager:documentStyles(scope.ownerDocument??scope)}
+    function dispose(){
+      if(closed)return
+      closed=true
+      life.abort()
+      eventController?.abort()
+      finishInherited({aborted:true})
+      contexts.delete(handle)
+      observer?.disconnect()
+      request?.abort()
+      root?.dispose()
+      const stack=named.get(target)
+      if(stack){
+        stack.splice(stack.indexOf(handle),1)
+        if(!stack.length){named.delete(target);frameChanged(frames,target)}
+      }
+    }
+    let preloaded
+    if(pair&&init.processClientEntryPreloads){
+      const range={
+        querySelectorAll:selector=>contents(pair).flatMap(node=>node.nodeType===1?
+          [...(node.matches(selector)?[node]:[]),...node.querySelectorAll(selector)]:[])
+      }
+      preloaded=track(consumeLinks(range),life.signal,info.status==='resolved')
+    }
+    function defer(){
+      observer?.disconnect()
+      observer=undefined
+      if(closed||content!=='pending'||!live(pair))return
+      const load=()=>{
+        if(!closed&&content==='pending')handle.reload({[initialLoad]:true}).catch(()=>{})
+      }
+      const nodes=contents(pair).filter(n=>n.nodeType===1)
+      if(!nodes.length||typeof IntersectionObserver!=='function'){
+        queueMicrotask(load)
+        return
+      }
+      const gate=observer=new IntersectionObserver(records=>{
+        if(observer===gate&&records.some(r=>r.isIntersecting))load()
+      })
+      for(const node of nodes)gate.observe(node)
+    }
+    if(info.status==='lazy')defer()
+    return {handle,dispose,inherit,finishInherited,refreshMarker,defer,
+      get marker(){return marker},
+      waiting:()=>content==='pending',resolved:()=>content==='resolved',
+      pending:info.status==='pending',pair,name:target,ready:preloaded,
+      receive(fragment){
+        const signal=pendingSignal??life.signal
+        if(signal.aborted||closed||(!pendingSignal&&request))return
+        const expected=inherited
+        return track(commit(fragment,signal).then(()=>{
+          if(!signal.aborted&&expected===inherited){
+            content='resolved'
+            finishInherited()
+          }
+        },error=>{
+          if(signal.aborted||expected!==inherited)return
+          finishInherited({error})
+          throw error
+        }),signal)
+      }}
+  }
+  function updateChild(record,props){
+    if(props.loading==='lazy'&&record.waiting()){
+      record.handle.replace(props.fallback??null).then(record.defer,error)
+      record.finishInherited()
+    }else resolveChild(record.handle,props.src,props.fallback)
+  }
+  const context={
+    reloading:()=>!!rendering,
+    // The owning root treats each nested server range as one unit. Its
+    // contents retain their own root, loader, frame handle and lifetime.
+    adopt(start,type,props,getContext){
+      const record=mounts.get(start)
+      if(!record)return
+      if(type===Frame){
+        if(!record.handle||record.handle.src!==props.src||record.name!==props.name)return
+        record.getContext=getContext
+      }else if(!record.bind||(serialized.get(type.$entryId)===type&&record.key!==type.$entryId))return
+      return {
+        pair:record.pair,
+        render:record.bind,
+        resolved:record.resolved,
+        update(next){updateChild(record,next)},
+        dispose(){mounts.delete(start);record.dispose()}
+      }
+    },
+    mount(pair,props,getContext){
+      const child=frame(pair,{src:props.src,name:props.name})
+      child.getContext=getContext
+      mounts.set(pair[0],child)
+      const handle=child.handle
+      if(props.fallback!=null)handle.replace(props.fallback).catch(error)
+      if(props.loading==='lazy')queueMicrotask(child.defer)
+      else if(rendering)resolveChild(handle,props.src,props.fallback)
+      else queueMicrotask(()=>{
+        if(mounts.get(pair[0])===child)handle.reload({[initialLoad]:true}).catch(()=>{})
+      })
+      return {
+        resolved:child.resolved,
+        update(next){updateChild(child,next)},
+        dispose(){mounts.delete(pair[0]);child.dispose()}
+      }
+    }
+  }
+  const top=standalone?{handle:standalone,dispose:()=>contexts.delete(standalone)}:frame(null,{src:location.href})
+  contexts.set(top.handle,context)
+  const frames=context.frames={top:top.handle,get:name=>named.get(name)?.at(-1)}
+  const serialized=new Map()
+  const identity=info=>JSON.stringify([info.moduleUrl,info.exportName])
+  function load(info,key,marker){
+    if(!modules.has(key)){
+      const work=Promise.resolve().then(()=>init.loadModule(info.moduleUrl,info.exportName)).then(component=>{
+        if(typeof component!=='function')throw Error('Export "'+info.exportName+'" from "'+info.moduleUrl+'" is not a function')
+        return component
+      }).catch(e=>{
+        modules.delete(key)
+        console.error('[createFrame] Failed to load module for '+marker+':',e)
+      })
+      modules.set(key,work)
+    }
+    return modules.get(key)
+  }
+  function serializedEntry(info){
+    const key=identity(info)
+    if(!serialized.has(key)){
+      let loaded
+      const entry=clientEntry(key,function SerializedEntry(handle){
+        if(!loaded)track(load(info,key,key).then(component=>{
+          if(!component||disposed||handle.signal.aborted)return
+          loaded=component
+          void handle.update()
+        }),handle.signal)
+        return ()=>loaded?jsx(loaded,{...handle.props}):null
+      })
+      serialized.set(key,entry)
+    }
+    return serialized.get(key)
+  }
+  function hydrate(pair,info,marker,owner,parent,navigation){
+    let root,component,bound
+    const life=new AbortController()
+    const key=identity(info)
+    function render(){
+      if(life.signal.aborted||!live(pair))return
+      const type=bound&&bound.type!==serialized.get(key)?bound.type:component
+      draw(root,jsx(type,bound?.props??revive(info,serializedEntry),bound?.key),navigation??rendering)
+      navigation=undefined
+    }
+    // Sibling imports run concurrently, but setup waits for ancestor binding.
+    const ready=track(Promise.all([load(info,key,marker),parent?.ready]).then(([loaded])=>{
+      if(!loaded||disposed||life.signal.aborted||!live(pair))return
+      component=loaded
+      root=createRangeRoot(pair,{frame:owner?.handle??frames.top,frames,scheduler,compatibility,
+        getContext:type=>owner?.getContext?.(type),hydrationId:marker})
+      root.addEventListener('error',event=>error(event.error))
+      render()
+    }),life.signal)
+    return {pair,ready,key,
+      dispose(){life.abort();root?.dispose()},
+      bind(node){
+        bound=node
+        if(root)render()
+      },
+      update(next,op){
+        if(life.signal.aborted||!modules.has(key)||identity(next)!==key)return false
+        info=next
+        navigation=op
+        if(root)this.ready=track(Promise.resolve().then(render),life.signal)
+        return true
+      }
+    }
+  }
+  function collect(fragment){
+    for(const script of fragment.querySelectorAll('script#rmx-data[type="application/json"]')){
+      if(!script.textContent.trim()&&document.readyState==='loading')continue
+      try{
+        const payload=JSON.parse(script.textContent)
+        for(const [id,value] of Object.entries(payload.h??{}))data.h.set(id,{...value,refs:payload.e})
+        for(const [id,value] of Object.entries(payload.f??{}))data.f.set(id,value)
+      }catch(e){error(e)}
+      script.remove()
+    }
+  }
+  function scan(navigation){
+    if(disposed)return []
+    documentStyles(document).adoptServerStyles(scope)
+    for(const [start,record] of mounts)if(!live(record.pair)){
+      mounts.delete(start)
+      record.dispose()
+    }
+    collect(scope)
+    return attach(markers(scope),navigation)
+  }
+  // The owning frame must accept its preloads before a descendant can
+  // register a name or import code. Keep each marker once if observations
+  // overlap, then continue in DOM order without rescanning the document.
+  async function attachChildren(record,navigation){
+    const queued=record.queued=new Map()
+    try{
+      await record.ready
+    }catch(e){
+      for(const {kind,key} of queued.values())data[kind].delete(key)
+      throw e
+    }finally{
+      record.ready=record.queued=undefined
+    }
+    if(queued.size&&!disposed&&mounts.get(record.pair[0])===record){
+      await Promise.all(attach(queued.values(),navigation))
+    }
+  }
+  function attach(groups,navigation){
+    const tasks=[]
+    for(const group of groups){
+      const {kind,key,pair,parent}=group
+      if(!live(pair))continue
+      if(parent?.gate?.queued){
+        group.gate=parent.gate
+        group.gate.queued.set(pair[0],group)
+        continue
+      }
+      let record=mounts.get(pair[0])
+      if(!record){
+        const info=data[kind].get(key)
+        if(!info)continue
+        data[kind].delete(key)
+        if(kind==='f')record=frame(pair,info,key)
+        else{
+          let owner,ancestor
+          for(let boundary=parent;boundary&&(!owner||!ancestor);boundary=boundary.parent){
+            const outer=mounts.get(boundary.pair[0])
+            if(outer?.handle)owner??=outer
+            else if(outer?.bind)ancestor??=outer
+          }
+          record=hydrate(pair,info,key,owner,ancestor,navigation)
+        }
+        mounts.set(pair[0],record)
+        if(record.ready)tasks.push(record.handle?attachChildren(record,navigation):record.ready)
+      }
+      if(record.queued)group.gate=record
+      if(record.pending){
+        const node=scope.querySelector('template#'+CSS.escape(key))
+        if(!(node instanceof HTMLTemplateElement))continue
+        const last=node.content.lastChild
+        if(last?.nodeType===8&&last.data==='rmx:template-end')last.remove()
+        else if(document.readyState==='loading')continue
+        record.pending=false
+        tasks.push(record.receive(node.content))
+        node.remove()
+      }
+    }
+    return tasks
+  }
+  const refresh=()=>{
+    const tasks=scan()
+    if(tasks.length)Promise.all(tasks).catch(error)
+  }
+  const observer=new MutationObserver(refresh)
+  observer.observe(scope,{childList:true,subtree:true})
+  // Readiness belongs to initial hydration. Later reloads and replacements
+  // have their own completion promises and cannot reopen a ready document.
+  let ready
+  if(!standalone){
+    document.addEventListener('DOMContentLoaded',refresh,{once:true})
+    ready=settle(lifecycle.signal,scan()).catch(cause=>{
+      error(cause)
+      throw cause
+    })
+  }
+  return Object.assign(app,{
+    frames,
+    ready:()=>ready,
+    flush(){refresh();scheduler.dequeue()},
+    dispose(){
+      if(disposed)return
+      disposed=true
+      lifecycle.abort()
+      observer.disconnect()
+      document.removeEventListener('DOMContentLoaded',refresh)
+      top.dispose()
+      for(const item of mounts.values())item.dispose()
+      mounts.clear()
+      for(const stop of preloads)stop()
+      modules.clear()
+      serialized.clear()
+      data.h.clear()
+      data.f.clear()
+    }
+  })
+}
+"#
+}
+
+priv fn browser_navigation_js() -> str {
+    r#"// Navigation API state belongs to browser history entries. Request bodies,
+// live DOM nodes and cancellation handles never enter serialised history.
+export const operation=Symbol('frame operation')
+// NavigateEvent.info distinguishes a full page load from a frame refresh.
+// It is also observable by application and development navigation listeners.
+export const documentReload='remix-document-reload'
+let registry,waiting
+const available=()=>typeof NavigateEvent!=='undefined'&&'sourceElement' in NavigateEvent.prototype&&window.navigation
+const reset=x=>x==='manual'||x===false||x==='false'?'manual':'after-transition'
+function stateOf(href,opts={}){
+  return {target:opts.target,src:opts.src??href,resetScroll:reset(opts.resetScroll),resetFocus:reset(opts.resetFocus),$rmx:true}
+}
+function start(nav,href,init){
+  const result=nav.navigate(href,init)
+  result.committed.catch(()=>{})
+  return result.finished
+}
+
+export async function navigate(href,options={}){
+  const nav=available()
+  if(!nav){
+    if(options.history==='replace')location.replace(href)
+    else location.assign(href)
+    return
+  }
+  await start(nav,href,{state:stateOf(href,options),history:options.history})
+}
+
+// Wait for an in-flight render. Local state must not be applied to a page
+// that has since navigated elsewhere.
+export async function updateUrl(href,{history:mode,signal}={}){
+  if(signal?.aborted)return AbortSignal.abort(signal.reason)
+  const nav=window.navigation, initial=location.href
+  const ctrl=new AbortController()
+  const prior=waiting
+  const priorState=prior&&!prior.ctrl.signal.aborted?prior.state:undefined
+  prior?.ctrl.abort(new DOMException('URL update was superseded','AbortError'))
+  const entry={ctrl}
+  waiting=entry
+  const observed=signal?AbortSignal.any([ctrl.signal,signal]):ctrl.signal
+  const cancel=()=>{
+    ctrl.abort(new DOMException('Navigation or URL changed before update completed','AbortError'))
+    return ctrl.signal
+  }
+  let writing=false,own
+  function check(event){
+    if(writing&&!own)own=event
+    else cancel()
+  }
+  nav?.addEventListener('navigate',check,true)
+  try{
+    const transition=nav?.transition
+    if(transition){
+      const stopped=Promise.withResolvers()
+      const stop=()=>stopped.resolve()
+      observed.addEventListener('abort',stop,{once:true})
+      try{await Promise.race([transition.finished,stopped.promise])}
+      finally{observed.removeEventListener('abort',stop)}
+    }
+    if(observed.aborted)return AbortSignal.abort(observed.reason)
+    if(nav?.transition||location.href!==initial)return cancel()
+    const before=nav?.currentEntry
+    entry.state=before?.getState()
+    if(entry.state===undefined&&!transition)entry.state=priorState
+    const destination=document.createElement('a')
+    destination.href=href
+    const expected=href===''?initial:destination.href
+    writing=true
+    history[mode==='push'?'pushState':'replaceState'](history.state,'',href)
+    writing=false
+    // A caller can cancel the wait, but a currententrychange listener
+    // runs after commit. Finish syncing the entry unless it was superseded.
+    if(ctrl.signal.aborted)return ctrl.signal
+    if(own?.defaultPrevented||own?.signal.aborted)return cancel()
+    if(nav?.transition)throw new DOMException('Native interception of URL updates is not supported','NotSupportedError')
+    const after=nav?.currentEntry
+    if(before&&(before.id===after?.id||after?.url!==expected))return cancel()
+    const src=location.href
+    if(nav&&entry.state!==undefined){
+      const state=entry.state
+      nav.updateCurrentEntry({state:state?.$rmx?{...state,target:undefined,src}:state})
+    }
+    if(nav?.currentEntry?.id!==after?.id||ctrl.signal.aborted)return cancel()
+    if(registry)registry.top.src=src
+    return ctrl.signal
+  }finally{
+    nav?.removeEventListener('navigate',check,true)
+    if(waiting===entry)waiting=undefined
+  }
+}
+
+const read=(node,key)=>Element.prototype.getAttribute.call(node,key)
+
+// The submitter can be removed or disabled between native formdata and
+// navigate. Keep the original entries, including changes by formdata handlers,
+// only until the matching navigation, disposal or an unmatched submit expires.
+function submissionSnapshots(signal){
+  const pending=new WeakMap()
+  document.addEventListener('submit',event=>{
+    const form=event.target
+    if(!event.isTrusted||!(event instanceof SubmitEvent)||!(form instanceof HTMLFormElement))return
+    const previous=pending.get(form)
+    if(previous&&(!previous.retry||previous.retry.defaultPrevented))previous.retry=event
+    const button=event.submitter
+    const source=button??form
+    const snapshot={form,source,release}
+    const timeout=setTimeout(release,1000)
+    signal.addEventListener('abort',release,{once:true})
+    // Controls can shadow EventTarget methods on their owning form.
+    EventTarget.prototype.addEventListener.call(form,'formdata',capture,true)
+    function stopCapture(){
+      EventTarget.prototype.removeEventListener.call(form,'formdata',capture,true)
+    }
+    function release(){
+      clearTimeout(timeout)
+      signal.removeEventListener('abort',release)
+      stopCapture()
+      if(pending.get(form)===snapshot)pending.delete(form)
+      if(pending.get(source)===snapshot)pending.delete(source)
+    }
+    function capture(data){
+      // Ignore new FormData(form) inside a submit listener or after a veto.
+      if(event.currentTarget!==null||event.defaultPrevented)return
+      stopCapture()
+      pending.get(form)?.release()
+      snapshot.data=data.formData
+      const name=button?.name
+      snapshot.name=button instanceof HTMLInputElement&&button.type==='image'?name?name+'.x':'x':name
+      pending.set(form,snapshot)
+      if(button)pending.set(button,snapshot)
+    }
+  },{capture:true,signal})
+  return event=>{
+    const source=event.sourceElement
+    const form=source instanceof HTMLFormElement?source:source.form??pending.get(source)?.form
+    if(!(form instanceof HTMLFormElement))return
+    const saved=pending.get(form)
+    let body=event.formData
+    if(saved?.source===source&&(!saved.retry||saved.retry.defaultPrevented)){
+      saved.release()
+      // Some engines rebuild the entries after a button becomes disabled.
+      // Prefer the actual navigation data unless it lost that button's entry.
+      if(!body||(source!==form&&saved.name&&Element.prototype.matches.call(source,':disabled')&&
+          saved.data.getAll(saved.name).length>body.getAll(saved.name).length))body=saved.data
+    }
+    return {form,body}
+  }
+}
+
+function sourcePlan(event,submission){
+  const el=event.sourceElement
+  if(!(el instanceof Element))return
+  const link=Element.prototype.closest.call(el,'a,area')
+  const fields=link?undefined:submission(event)
+  const form=fields?.form
+  if(!link&&!form)return
+  if(link?.matches('[download],[referrerpolicy]'))return
+  const element=link??form
+  if((read(element,'rel')??'').toLowerCase().split(/[\t\n\f\r ]+/).includes('noreferrer'))return
+  const attr=key=>link?read(link,key):read(el,key)??read(form,key)
+  if(attr('data-rmx-document')!==null)return
+  const state=stateOf(event.destination.url,{
+    src:attr('data-rmx-src'),target:attr('data-rmx-target')??undefined,
+    resetFocus:attr('data-rmx-reset-focus'),resetScroll:attr('data-rmx-reset-scroll')
+  })
+  const submitter=form&&el!==form?el:undefined
+  const options={}
+  const method=form&&(read(el,'formmethod')??read(form,'method'))
+  if(method?.toLowerCase()==='post'){
+    options.method='post'
+    options.body=fields.body
+    const mime=(read(el,'formenctype')??read(form,'enctype'))?.toLowerCase()
+    options.encType=['multipart/form-data','text/plain'].includes(mime)?mime:'application/x-www-form-urlencoded'
+  }
+  const mode=attr('data-rmx-history')
+  const resubmit=options.method==='post'&&event.destination.url===location.href
+  return {element,submitter,state,options,replace:mode==='replace'||(mode!=='push'&&resubmit)}
+}
+
+function notify(plan,detail,signal){
+  const {element,submitter}=plan
+  const target=submitter??element
+  const send=(node,bubbles=true)=>EventTarget.prototype.dispatchEvent.call(node,
+    Object.assign(new Event('rmx:navigation',{bubbles,composed:true}),detail))
+  if(!target||Node.prototype.getRootNode.call(target,{composed:true})!==document)send(window)
+  if(!target||signal.aborted)return
+  const inside=Node.prototype.contains.call(element,target)
+  send(target,inside)
+  if(!inside&&!signal.aborted)send(element)
+}
+
+// Keep the outgoing scroll range available during traversal. Reconciliation
+// can otherwise clamp the old offset before the browser restores the new one.
+function stabiliseLayout(event,traversal){
+  const sheet=new CSSStyleSheet()
+  const root=document.documentElement
+  const anchor='html,body{overflow-anchor:none!important}'
+  const height=traversal?root.scrollHeight+root.clientHeight:0
+  sheet.replaceSync(anchor+(height?'html{min-height:'+height+'px!important}':''))
+  document.adoptedStyleSheets.push(sheet)
+  function remove(){
+    event.signal.removeEventListener('abort',remove)
+    const sheets=document.adoptedStyleSheets
+    const i=sheets.indexOf(sheet)
+    if(i>=0)sheets.splice(i,1)
+  }
+  event.signal.addEventListener('abort',remove,{once:true})
+  return {
+    remove,
+    settle(){
+      if(height)sheet.replaceSync(anchor)
+      requestAnimationFrame(()=>requestAnimationFrame(remove))
+    }
+  }
+}
+
+// Firefox and WebKit can restore against the outgoing document's height.
+// Remember only completed entries and yield to any user scroll during load.
+function viewport(nav,signal){
+  const chromium=/Chrome|Chromium/.test(navigator.userAgent)
+  const positions=chromium?null:new Map()
+  let rendered=nav.currentEntry?.key,lastInput=0
+  if(positions){
+    const input=e=>{lastInput=Math.max(e.timeStamp,lastInput)}
+    for(const type of ['wheel','pointerdown','keydown','touchmove']){
+      window.addEventListener(type,input,{capture:true,passive:true,signal})
+    }
+    nav.addEventListener('currententrychange',e=>{
+      if(rendered===e.from.key)rendered=nav.currentEntry?.key
+    },{signal})
+  }
+  return {
+    save(){
+      const key=nav.currentEntry?.key
+      if(!positions||!key)return
+      if(key!==rendered){positions.delete(key);return}
+      positions.set(key,{left:scrollX,top:scrollY})
+      const live=new Set(nav.entries().map(entry=>entry.key))
+      for(const id of positions.keys())if(!live.has(id))positions.delete(id)
+    },
+    prepare(event,manual){
+      rendered=undefined
+      if(manual)return
+      const traversal=event.navigationType==='traverse'
+      const reset=!traversal&&!new URL(event.destination.url).hash
+      const layout=traversal||(reset&&chromium)?stabiliseLayout(event,traversal):undefined
+      const saved=traversal&&positions?.get(event.destination.key)
+      // WebKit moves its history pointer at the end of the navigate task.
+      const moved=traversal?new Promise(resolve=>setTimeout(resolve,0)):undefined
+      return {
+        layout,
+        async apply(aborted){
+          if(moved)await moved
+          if(aborted())return
+          // Flush layout after the first renderable batch, before asking
+          // the browser to find a fragment or restore a history position.
+          void document.documentElement.scrollHeight
+          event.scroll()
+          if(saved&&!aborted()&&lastInput<event.timeStamp&&history.scrollRestoration==='auto'){
+            window.scrollTo({...saved,behavior:'instant'})
+          }
+        }
+      }
+    },
+    complete(){rendered=nav.currentEntry?.key}
+  }
+}
+
+function restoreFocusOnFailure(event,signal){
+  const previous=document.activeElement
+  if(event.signal.aborted||!previous||previous===document.body)return
+  event.signal.addEventListener('abort',()=>{
+    if(previous.isConnected&&document.activeElement===document.body)previous.focus({preventScroll:true})
+  },{once:true,signal})
+}
+
+export function connectFrames(app){
+  const nav=available(),frames=app.frames
+  const life=new AbortController()
+  const view=nav&&viewport(nav,life.signal)
+  const submission=nav&&submissionSnapshots(life.signal)
+  registry=frames
+  const replacements=new WeakMap(),redirects=new WeakMap()
+  let pendingKey,pushingFrom,current,unrendered=false
+  function intercept(event){
+    const {destination,signal,navigationType:type}=event
+    if(event.defaultPrevented||event.downloadRequest!=null)return
+    view.save()
+    if(pushingFrom!==undefined){
+      if(pushingFrom!==nav.currentEntry?.key)pendingKey=nav.currentEntry?.key
+      pushingFrom=undefined
+    }
+    if(redirects.has(event.info)){
+      const op=redirects.get(event.info)
+      event.intercept({
+        scroll:op.scroll!=='manual'&&new URL(destination.url).hash?'after-transition':'manual',
+        focusReset:op.focusReset,
+        async handler(){op.transition=nav.transition}
+      })
+      return
+    }
+    current?.controller.abort(new DOMException('Frame navigation was superseded','AbortError'))
+    if((event.hashChange&&!unrendered)||!event.canIntercept||!nav.currentEntry||event.info===documentReload)return
+    const to=destination.url
+    if(new URL(to).origin!==location.origin)return
+    const traversal=type==='traverse'
+    let plan=replacements.get(event.info)??(traversal?undefined:sourcePlan(event,submission))
+    if(!plan){
+      let state=destination.getState()
+      if(!state?.$rmx&&traversal)state=nav.entries().find(e=>e.key===destination.key)?.getState()
+      if(!state?.$rmx)return
+      plan={state,options:{},element:null}
+    }
+    const {state,options,element,submitter}=plan
+    function fallback(){
+      // Back and Forward can move within this document even when the
+      // target frame has disappeared. Reload the committed public URL.
+      // Fresh navigations already have a native document fallback.
+      if(!traversal)return
+      event.intercept({scroll:'manual',handler(){
+        if(signal.aborted||life.signal.aborted)return
+        if(typeof nav.reload!=='function'){location.reload();return}
+        const reload=nav.reload({info:documentReload})
+        reload.committed.catch(()=>{})
+        reload.finished.catch(error=>{
+          if(error.name!=='AbortError')reportError(error)
+        })
+      }})
+    }
+    let source
+    try{source=new URL(state.src,document.baseURI)}catch{return fallback()}
+    if(source.origin!==location.origin||source.username||source.password)return fallback()
+    const frame=state.target?frames.get(state.target):frames.top
+    if(!frame)return fallback()
+    const from=nav.currentEntry
+    const replace=type==='push'&&(plan.replace||from.key===pendingKey)
+    if(replace&&typeof NavigationPrecommitController!=='function'&&event.cancelable){
+      event.preventDefault()
+      const info={}
+      replacements.set(info,plan)
+      start(nav,to,{history:'replace',state,info}).catch(()=>{})
+      return
+    }
+    const ctrl=new AbortController()
+    const done=Promise.withResolvers()
+    done.promise.catch(()=>{})
+    const src=frame===frames.top?to:state.src
+    const mode=replace?'replace':type
+    const focusReset=traversal?'after-transition':reset(state.resetFocus)
+    const scroll=traversal?'after-transition':reset(state.resetScroll)
+    const committed=Promise.withResolvers()
+    const op={controller:ctrl,signal:ctrl.signal,from,element,submitter,navigationType:mode,
+      committed,finished:done.promise,scroll,focusReset,
+      success:()=>done.resolve(new AbortController().signal)}
+    const stop=()=>{if(!op.redirecting)ctrl.abort(signal.reason)}
+    const cancelled=()=>current!==op||op.signal.aborted||signal.aborted
+    signal.addEventListener('abort',stop,{once:true,signal:ctrl.signal})
+    ctrl.signal.addEventListener('abort',()=>{
+      committed.resolve()
+      done.resolve(ctrl.signal)
+    },{once:true})
+    done.promise.finally(()=>signal.removeEventListener('abort',stop)).catch(()=>{})
+    const position=view.prepare(event,scroll==='manual')
+    const interceptOptions={focusReset,scroll,
+      ...(replace?{precommitHandler:controller=>controller.redirect(to,{history:'replace',state})}:{}),
+      async handler(){
+        if(cancelled()){position?.layout?.remove();return}
+        if(mode==='push'){pendingKey=nav.currentEntry.key;pushingFrom=undefined}
+        const transition=nav.transition
+        op.transition=transition
+        if(position?.layout){
+          if(transition)transition.finished.then(position.layout.settle,position.layout.remove)
+          else position.layout.remove()
+        }
+        try{
+          // A second navigate() in the same task can supersede this entry.
+          // Let the initiating call return before starting a frame request.
+          await Promise.resolve()
+          if(cancelled())return
+          if(!traversal)nav.updateCurrentEntry({state})
+          if(cancelled())return
+          frames.top.src=to
+          const rendering=frame.reload({...options,src,[operation]:op})
+          rendering.then(committed.resolve,committed.reject)
+          await committed.promise
+          if(cancelled())return
+          if(nav.currentEntry?.key===pendingKey)pendingKey=undefined
+          await position?.apply(cancelled)
+          const result=await rendering
+          if(result.aborted){ctrl.abort(result.reason);return}
+          if(cancelled())return
+          unrendered=false
+          view.complete()
+          let settled=transition?.finished
+          if(frame===frames.top&&op.redirect){
+            frame.src=op.redirect
+            const info={}
+            op.redirecting=true
+            redirects.set(info,op)
+            settled=start(nav,op.redirect,{history:'replace',info,state:{...state,src:op.redirect}})
+          }
+          Promise.resolve(settled).then(op.success,done.reject)
+        }catch(error){
+          if(!cancelled()){
+            if(focusReset!=='manual')restoreFocusOnFailure(event,life.signal)
+            done.reject(error)
+            throw error
+          }
+        }
+      }
+    }
+    try{event.intercept(interceptOptions)}
+    catch(error){position?.layout?.remove();ctrl.abort(error);throw error}
+    if(signal.aborted||life.signal.aborted){position?.layout?.remove();return}
+    if(mode==='push')pushingFrom=from.key
+    current=op
+    unrendered=true
+    notify(plan,{to,from,frameSrc:src,frameTarget:frame===frames.top?undefined:state.target,
+      navigationType:mode,element,method:options.method??'get',finished:done.promise,
+      ...(submitter?{submitter}:{}),
+      ...(options.body?{formData:options.body,encType:options.encType}:{})},ctrl.signal)
+  }
+  const sync=()=>{frames.top.src=location.href}
+  if(window.navigation)window.navigation.addEventListener('currententrychange',e=>{
+    if(e.navigationType==='traverse')sync()
+  },{signal:life.signal})
+  else window.addEventListener('popstate',sync,{signal:life.signal})
+  if(nav){
+    nav.updateCurrentEntry({state:stateOf(location.href)})
+    nav.addEventListener('navigatesuccess',()=>{
+      if(nav.transition&&current?.transition===nav.transition)current.success()
+    },{signal:life.signal})
+    nav.addEventListener('navigate',intercept,{signal:life.signal})
+  }
+  return ()=>{
+    life.abort()
+    current?.controller.abort()
+    if(registry===frames)registry=undefined
+  }
+}
+"#
+}
+
+priv fn browser_frame_assets_js() -> str {
+    r#"// Installed import maps are append-only and survive individual frame roots.
+import {documentReload} from './navigation.js'
+const documents=new WeakMap()
+const selector='script[type="importmap"]'
+const managed=selector+'[data-rmx-import-map]'
+const meta='meta[name="rmx-nonce"]'
+const string=x=>typeof x==='string'
+const dictionary=(v,p)=>v!==null&&typeof v==='object'&&Object.values(v).every(p)
+function parse(script){
+  let v
+  try{v=JSON.parse(script.textContent)}catch{return}
+  const ok=d=>dictionary(d,x=>x===null||string(x))
+  if(!v||typeof v!=='object'||('imports'in v&&!ok(v.imports))||
+    ('scopes'in v&&!dictionary(v.scopes,ok))||('integrity'in v&&!dictionary(v.integrity,string)))return
+  return v
+}
+function url(path,base){
+  try{return new URL(path,base).href}catch{return null}
+}
+// Validate the whole batch against a temporary index before touching the DOM.
+function merge(index,map,base,strict){
+  const next=Object.create(null),keys=new Set()
+  let conflict=false
+  function add(scope,entries,hash=false){
+    const out=Object.create(null)
+    for(const [name,target] of Object.entries(entries??{})){
+      const key=hash||/^(?:\.{1,2}\/|\/)/.test(name)||URL.canParse(name)?url(name,base):name
+      if(key===null)continue
+      const id=JSON.stringify([scope,hash,key])
+      const destination=hash||target===null?target:url(target,base)
+      if(!index.has(id)){
+        index.set(id,destination)
+        keys.add(id)
+      }
+      if(keys.has(id))out[name]=target
+      else if(strict&&index.get(id)!==destination)conflict=true
+    }
+    return Object.keys(out).length?out:undefined
+  }
+  const imports=add(null,map.imports)
+  if(imports)next.imports=imports
+  for(const [scope,entries] of Object.entries(map.scopes??{})){
+    const prefix=url(scope,base)
+    if(!prefix)continue
+    const delta=add(prefix,entries)
+    if(delta)(next.scopes??=Object.create(null))[scope]=delta
+  }
+  const integrity=add(null,map.integrity,true)
+  if(integrity)next.integrity=integrity
+  return conflict?null:next
+}
+export function responseNonce({headers}){
+  const csp=headers.get('content-security-policy')??headers.get('content-security-policy-report-only')??''
+  const values=new Set()
+  for(const policy of csp.split(',')){
+    const rules=new Map()
+    for(const part of policy.split(';')){
+      const [key,...tokens]=part.trim().split(/\s+/)
+      if(key&&!rules.has(key.toLowerCase()))rules.set(key.toLowerCase(),tokens)
+    }
+    for(const kind of ['style','script']){
+      const list=rules.get(kind+'-src-elem')??rules.get(kind+'-src')??rules.get('default-src')??[]
+      for(const token of list){
+        const match=/^'nonce-([a-z\d+/_-]+={0,2})'$/i.exec(token)
+        if(match)values.add(match[1])
+      }
+    }
+  }
+  if(values.size===1)return values.values().next().value
+}
+export function frameAssets(doc){
+  if(documents.has(doc))return documents.get(doc)
+  const original=doc.head.querySelector(meta)
+  const nonce=original?.nonce
+  const moduleNonce=doc.head.querySelector(managed)?.nonce??nonce
+  const seen=new WeakSet()
+  let index=new Map(),blocked=false
+  function record(tag){
+    if(!tag.matches?.(selector)||seen.has(tag))return
+    seen.add(tag)
+    const map=parse(tag)
+    if(map)merge(index,map,tag.baseURI,false)
+  }
+  function consume(records){
+    for(const item of records)for(const node of item.addedNodes)record(node)
+  }
+  const watch=new MutationObserver(consume)
+  watch.observe(doc.head,{childList:true})
+  doc.querySelectorAll(selector).forEach(record)
+  function prepare(source,from){
+    for(const marker of source.querySelectorAll(meta))if(marker!==original)marker.remove()
+    if(from&&nonce&&from!==nonce){
+      for(const node of source.querySelectorAll('script[nonce],style[nonce],link[nonce]')){
+        if(node.nonce===from)node.setAttribute('nonce',nonce)
+      }
+    }
+    for(const t of source.querySelectorAll('template'))prepare(t.content,from)
+  }
+  function install(source,href){
+    if(blocked)return false
+    consume(watch.takeRecords())
+    doc.querySelectorAll(selector).forEach(record)
+    const scripts=source.querySelectorAll(managed)
+    if(!scripts.length)return true
+    const trial=new Map(index),pending=[]
+    for(const tag of scripts){
+      const map=parse(tag)
+      if(!map)continue
+      const delta=merge(trial,map,doc.baseURI,true)
+      if(!delta){
+        blocked=true
+        const destination=href??doc.location.href
+        const nav=doc.defaultView?.navigation
+        if(nav){
+          const result=nav.navigate(destination,{history:'replace',info:documentReload})
+          result.committed.catch(()=>{})
+          result.finished.catch(error=>{if(error.name!=='AbortError')reportError(error)})
+        }else doc.location.replace(destination)
+        return false
+      }
+      if(Object.keys(delta).length)pending.push(delta)
+    }
+    index=trial
+    for(const delta of pending){
+      const tag=doc.createElement('script')
+      tag.type='importmap'
+      tag.setAttribute('data-rmx-import-map','')
+      if(moduleNonce)tag.nonce=moduleNonce
+      tag.textContent=JSON.stringify(delta)
+      seen.add(tag)
+      doc.head.append(tag)
+    }
+    for(const tag of scripts)tag.remove()
+    return true
+  }
+  const api={prepare,install,moduleNonce}
+  documents.set(doc,api)
+  return api
+}
+"#
+}
+
+priv fn browser_prefetch_js() -> str {
+    r#"// Each in-flight operation has a set of owners. Its last owner leaving stops
+// the work. Completed HTML is discarded, so the browser controls freshness.
+const key=(src,target)=>JSON.stringify([src,target])
+const local=(source,base=document.baseURI)=>{
+  try{
+    const url=new URL(source,base)
+    if(url.origin===location.origin){url.hash='';return url.href}
+  }catch{}
+}
+const hintLinks=new WeakSet()
+function asset(node,base,active=false){
+  let as
+  if(node instanceof HTMLLinkElement){
+    const {relList}=node, preload=relList.contains('preload')
+    if(preload&&(active&&node.media&&!matchMedia(node.media).matches||
+      node.as==='image'&&node.imageSrcset.trim()))return
+    if(relList.contains('modulepreload'))as='module'
+    else if(relList.contains('stylesheet'))as='style'
+    else if(preload&&['fetch','style','image','script','font'].includes(node.as))as=node.as
+  }else if(node instanceof HTMLScriptElement){
+    const type=node.type.toLowerCase()
+    if(['','text/javascript','application/javascript','module'].includes(type))as=type==='module'?'module':'script'
+  }else if(node instanceof HTMLImageElement&&!node.srcset)as='image'
+  const path=node.getAttribute(node.localName==='link'?'href':'src')
+  if(!as||!path?.trim())return
+  try{
+    const url=new URL(path,base)
+    if(!['https:','http:'].includes(url.protocol))return
+    const mod=as==='module'
+    return [url.href,mod?'script':as,node.crossOrigin??(mod?'anonymous':null),
+      node.getAttribute('integrity')??'',node.referrerPolicy]
+  }catch{}
+}
+function inspect(fragment,base){
+  const elements=new Set(),assets=[],frames=[]
+  function walk(root){
+    for(const node of root.querySelectorAll('link,template,img,script')){
+      if(node.localName==='template'){walk(node.content);continue}
+      elements.add(node)
+      if(node.localName==='link'&&asset(node,base))assets.push(node)
+      if(node.localName!=='script'||node.id!=='rmx-data'||node.type!=='application/json')continue
+      let values
+      try{values=JSON.parse(node.textContent).f}catch{continue}
+      if(!values||typeof values!=='object'||Array.isArray(values))continue
+      for(const info of Object.values(values)){
+        if(!info?.src||typeof info.src!=='string'||info.name!==undefined&&typeof info.name!=='string')continue
+        const src=local(info.src,base)
+        if(src&&/^https?:/.test(src))frames.push(Object.freeze({
+          src,target:info.name,loading:info.status==='lazy'?'lazy':'eager',
+          fallback:typeof info.fallback==='boolean'?info.fallback:info.status==='pending'
+        }))
+      }
+    }
+  }
+  walk(fragment)
+  return {elements,assets:Object.freeze(assets),frames:Object.freeze(frames)}
+}
+function hint([href,as,credentials],source,signal){
+  const link=document.createElement('link')
+  if(!link.relList.supports('prefetch'))return
+  link.rel='prefetch'
+  link.href=href
+  link.as=as
+  link.fetchPriority='low'
+  if(credentials!=null)link.crossOrigin=credentials
+  for(const name of ['integrity','referrerpolicy']){
+    if(source.hasAttribute(name))link.setAttribute(name,source.getAttribute(name))
+  }
+  return new Promise(resolve=>{
+    const done=()=>{
+      link.onload=link.onerror=null
+      signal.removeEventListener('abort',done)
+      link.remove()
+      resolve()
+    }
+    link.onload=link.onerror=done
+    signal.addEventListener('abort',done,{once:true})
+    hintLinks.add(link)
+    document.head.append(link)
+  })
+}
+function idle(signal){
+  return new Promise(resolve=>{
+    const native=typeof requestIdleCallback==='function'
+    const id=native?requestIdleCallback(done,{timeout:1000}):setTimeout(done)
+    function done(){
+      ;(native?cancelIdleCallback:clearTimeout)(id)
+      signal.removeEventListener('abort',done)
+      resolve()
+    }
+    signal.addEventListener('abort',done,{once:true})
+  })
+}
+function reaches(start,destination,seen=new Set()){
+  if(start===destination)return true
+  if(seen.has(start))return false
+  seen.add(start)
+  for(const edge of start.edges)if(reaches(edge,destination,seen))return true
+  return false
+}
+function pool(lifetime){
+  const active=new Map()
+  // Check the dependency graph even when two independent roots discover
+  // one another concurrently. A per-request visited set alone misses this.
+  function acquire(id,owner,parent,visited,work){
+    if(lifetime?.aborted||owner.aborted)return
+    let task=active.get(id)
+    if(visited?.has(id)&&visited.get(id)!==task)return
+    if(task&&parent&&reaches(task,parent))return
+    const fresh=!task
+    if(fresh){
+      const controller=new AbortController()
+      task={controller,edges:new Set(),owners:new Set(),...Promise.withResolvers()}
+      active.set(id,task)
+    }
+    visited?.set(id,task)
+    parent?.edges.add(task)
+    if(!task.owners.has(owner)){
+      task.owners.add(owner)
+      const leave=()=>{
+        task.owners.delete(owner)
+        if(!task.owners.size)task.controller.abort()
+      }
+      owner.addEventListener('abort',leave,{once:true,signal:task.controller.signal})
+      task.promise.then(()=>owner.removeEventListener('abort',leave))
+    }
+    if(fresh){
+      const stop=()=>task.controller.abort()
+      const finish=()=>{
+        lifetime?.removeEventListener('abort',stop)
+        if(active.get(id)===task)active.delete(id)
+        task.owners.clear()
+        task.edges.clear()
+        task.resolve()
+      }
+      const {signal}=task.controller
+      lifetime?.addEventListener('abort',stop,{once:true})
+      signal.addEventListener('abort',finish,{once:true})
+      try{Promise.resolve(work(task,signal)).then(finish,finish)}catch{finish()}
+    }
+    return task.promise
+  }
+  return async (src,{signal:caller=AbortSignal.any([]),target,element}={},overrides={})=>{
+    if(caller.aborted)return
+    const visited=new Map()
+    function visit(url,name,owner,parent){
+      return acquire('f'+key(url,name),owner,parent,visited,async(task,signal)=>{
+        const headers=new Headers({'Accept':'text/html','X-Remix-Frame':'true','X-Remix-Prefetch':'true'})
+        if(name!=null)headers.set('X-Remix-Target',name)
+        const response=await (overrides.fetch??globalThis.fetch)(url,{
+          headers,signal,mode:'same-origin',priority:'low',method:'GET'})
+        if(signal.aborted||!response.ok||!response.headers.get('content-type')?.toLowerCase().includes('text/html')){
+          await response.body?.cancel()
+          return
+        }
+        const html=await response.text()
+        if(signal.aborted)return
+        await idle(signal)
+        if(signal.aborted)return
+        const template=document.createElement('template')
+        template.innerHTML=html
+        const fragment=template.content
+        let base=response.url||url
+        const authored=fragment.querySelector('base[href]')?.getAttribute('href')
+        if(authored!=null)try{base=new URL(authored,base).href}catch{}
+        const {assets,frames,elements}=inspect(fragment,base)
+        const jobs=new Map()
+        let accepting=true
+        async function select(refs){
+          if(!accepting||signal.aborted)return
+          const selected=refs?.assets??assets,wait=[]
+          const loaded=new Set()
+          if(selected.length)for(const node of document.querySelectorAll('link[href],script[src]')){
+            if(!hintLinks.has(node))loaded.add(JSON.stringify(asset(node,node.baseURI,true)))
+          }
+          for(const node of selected){
+            if(!elements.has(node))continue
+            const spec=asset(node,base,true)
+            if(!spec)continue
+            const id=JSON.stringify(spec)
+            if(loaded.has(id))continue
+            if(!jobs.has(id))jobs.set(id,acquire('a'+id,signal,task,null,(_,s)=>hint(spec,node,s)))
+            wait.push(jobs.get(id))
+          }
+          for(const frame of refs?.frames??[]){
+            try{
+              const href=local(frame.src,base)
+              if(!href||!/^https?:/.test(href))continue
+              const id=key(href,frame.target)
+              if(!jobs.has(id))jobs.set(id,visit(href,frame.target,signal,task))
+              wait.push(jobs.get(id))
+            }catch{}
+          }
+          await Promise.all(wait)
+        }
+        if(!overrides.processFrame)return select()
+        try{await overrides.processFrame(select,{src:url,target:name,element,signal,response,fragment,assets,frames})}
+        finally{accepting=false;await Promise.all(jobs.values())}
+      })
+    }
+    const ready=visit(src,target,caller)
+    if(!ready||caller.aborted)return
+    await new Promise(resolve=>{
+      function finish(){caller.removeEventListener('abort',finish);resolve()}
+      caller.addEventListener('abort',finish,{once:true})
+      ready.then(finish)
+    })
+  }
+}
+
+// Create the shared fallback only on first use. Standalone roots still
+// notify frame registrations without importing a prefetch strategy.
+let fallback,fallbackLinks,current
+export function defaultPrefetch(src,options,overrides){
+  const href=local(src)
+  if(!href)return Promise.resolve()
+  const prepare=current?.fetch??(fallback??=pool())
+  return prepare(href,options,overrides)
+}
+function request(anchor){
+  if(!(anchor instanceof HTMLAnchorElement)||!anchor.isConnected||
+    !anchor.matches('[href]:not([download],[data-rmx-document],[referrerpolicy])')||
+    anchor.rel.toLowerCase().split(/\s+/).includes('noreferrer')||
+    (anchor.target&&anchor.target!=='_self'))return
+  const href=local(anchor.href),src=local(anchor.dataset.rmxSrc??anchor.href)
+  if(!href||!src)return
+  const target=anchor.dataset.rmxTarget
+  if(target)return current?.frames.get(target)?[src,target]:undefined
+  if(href!==local(location.href))return [href,undefined]
+}
+const canIntercept=()=>window.navigation&&typeof NavigateEvent==='function'&&'sourceElement' in NavigateEvent.prototype
+const automatic=()=>!navigator.connection?.saveData&&!['slow-2g','2g'].includes(navigator.connection?.effectiveType)
+export function prefetch(source,options){
+  if(!canIntercept())return
+  if(typeof source!=='string'){
+    const links=current??(fallbackLinks??=trackAnchors(defaultPrefetch))
+    links.start(source,false,options?.signal)
+    return
+  }
+  const url=local(source)
+  if(!url||!options?.target&&url===local(location.href))return
+  const dispatch=current?.dispatch??defaultPrefetch
+  const result=options?.signal||options?.target!==undefined
+    ?dispatch(url,{target:options.target,signal:options.signal}):dispatch(url)
+  Promise.resolve(result).catch(()=>{})
+}
+
+// Manual prefetch(anchor) also works outside run(). Keep its observer only
+// while there are active callers. A viewport subscription stays mounted.
+function trackAnchors(dispatch,signal,refresh){
+  const ongoing=new WeakMap()
+  let observer,count=0
+  function update(anchor){
+    const jobs=ongoing.get(anchor)
+    if(!jobs&&!refresh)return
+    const mode=anchor.dataset.rmxPrefetch,plan=request(anchor)
+    if(jobs)for(const job of jobs){
+      if(!plan||key(...plan)!==job.id||job.auto&&!['intent','viewport'].includes(mode))job.stop.abort()
+    }
+    refresh?.(anchor,mode,plan)
+  }
+  function scan(node){
+    if(!(node instanceof Element))return
+    if(node instanceof HTMLAnchorElement)update(node)
+    for(const anchor of node.querySelectorAll('a'))update(anchor)
+  }
+  function observe(){
+    if(observer)return
+    observer=new MutationObserver(records=>{
+      for(const r of records){
+        if(r.type==='attributes'&&r.target instanceof HTMLAnchorElement)update(r.target)
+        else for(const node of [...r.addedNodes,...r.removedNodes])scan(node)
+      }
+    })
+    observer.observe(document,{subtree:true,childList:true,attributes:true,
+      attributeFilter:['href','download','rel','target','referrerpolicy','data-rmx-document','data-rmx-target','data-rmx-src','data-rmx-prefetch']})
+  }
+  function start(anchor,auto,caller){
+    const plan=request(anchor)
+    if(!plan||caller?.aborted||signal?.aborted)return
+    observe()
+    const [href,target]=plan
+    const localStop=new AbortController()
+    const combined=AbortSignal.any([signal,localStop.signal,caller].filter(Boolean))
+    const owner=new WeakRef(anchor)
+    const jobs=ongoing.get(anchor)??new Set()
+    ongoing.set(anchor,jobs)
+    const token={id:key(...plan),auto,stop:localStop}
+    jobs.add(token)
+    count++
+    const finish=()=>{
+      if(!jobs.delete(token))return
+      combined.removeEventListener('abort',finish)
+      if(!jobs.size)ongoing.delete(owner.deref())
+      count--
+      if(!count&&!refresh){
+        observer.disconnect()
+        observer=undefined
+      }
+    }
+    combined.addEventListener('abort',finish,{once:true})
+    try{
+      const work=dispatch(href,{...target?{target}:{},element:anchor,signal:combined})
+      if(typeof work?.then==='function')Promise.resolve(work).then(finish,finish)
+    }catch{finish()}
+  }
+  signal?.addEventListener('abort',()=>observer?.disconnect(),{once:true})
+  if(refresh){observe();scan(document.documentElement)}
+  return {start,update}
+}
+
+export function watchLinks(frames,override){
+  const controller=new AbortController(),{signal}=controller
+  const completed=new WeakMap(),visible=new Set()
+  const dispatch=override??defaultPrefetch
+  const state=current={frames,fetch:pool(signal),dispatch}
+  let scrolling,viewport
+  const intents=new Map()
+  function clear(kind){
+    const old=intents.get(kind)
+    intents.delete(kind)
+    if(old&&![...intents.values()].includes(old))clearTimeout(old.timer)
+  }
+  function trigger(entry){
+    const {anchor}=entry
+    clearTimeout(entry.timer)
+    if(signal.aborted||!automatic()||anchor.dataset.rmxPrefetch!=='intent')return
+    const plan=request(anchor)
+    if(plan&&entry.sent!==key(...plan)){
+      entry.sent=key(...plan)
+      start(anchor,true)
+    }
+  }
+  function enter(kind,event,now=false){
+    const anchor=event.target.closest?.('a[href][data-rmx-prefetch="intent"]')
+    if(!anchor)return
+    let entry=[...intents.values()].find(i=>i.anchor===anchor)
+    if(!entry){
+      entry={anchor}
+      entry.timer=setTimeout(()=>trigger(entry),100)
+    }
+    if(intents.get(kind)!==entry)clear(kind)
+    intents.set(kind,entry)
+    if(now)trigger(entry)
+  }
+  function leave(kind,e){
+    const a=intents.get(kind)?.anchor
+    if(a?.contains(e.target)&&!(e.relatedTarget instanceof Node&&a.contains(e.relatedTarget)))clear(kind)
+  }
+  function flush(){
+    if(scrolling||document.hidden||signal.aborted)return
+    for(const anchor of visible){
+      visible.delete(anchor)
+      const plan=request(anchor)
+      if(!automatic()||anchor.dataset.rmxPrefetch!=='viewport'||!plan||completed.get(anchor)===key(...plan))continue
+      completed.set(anchor,key(...plan))
+      viewport.unobserve(anchor)
+      start(anchor,true)
+    }
+  }
+  function updateViewport(anchor,mode,plan){
+    viewport.unobserve(anchor)
+    visible.delete(anchor)
+    if(mode!=='viewport'||!plan)completed.delete(anchor)
+    else if(completed.get(anchor)!==key(...plan))viewport.observe(anchor)
+  }
+  const on=(type,fn,options)=>document.addEventListener(type,fn,{...options,signal})
+  if(canIntercept()){
+    on('pointerover',e=>{if(e.pointerType==='mouse')enter('pointer',e)})
+    on('pointerdown',e=>{
+      if(e.isPrimary&&e.button===0&&!e.ctrlKey&&!e.shiftKey&&!e.altKey&&!e.metaKey)enter('pointer',e,true)
+    },{passive:true})
+    on('pointerout',e=>leave('pointer',e))
+    on('focusin',e=>enter('focus',e))
+    on('focusout',e=>leave('focus',e))
+    if(typeof IntersectionObserver==='function'){
+      function seen(batch){
+        for(const e of batch)if(e.isIntersecting)visible.add(e.target);else visible.delete(e.target)
+        flush()
+      }
+      viewport=new IntersectionObserver(seen)
+      on('scroll',()=>{
+        clearTimeout(scrolling)
+        scrolling=setTimeout(()=>{seen(viewport.takeRecords());scrolling=undefined;flush()},150)
+      },{capture:true,passive:true})
+      on('visibilitychange',()=>{
+        if(!document.hidden){
+          for(const e of viewport.takeRecords())visible.add(e.target)
+          for(const a of visible)update(a)
+        }
+      })
+    }
+  }
+  const {start,update}=trackAnchors(dispatch,signal,viewport?updateViewport:undefined)
+  state.start=start
+  state.changed=name=>{
+    for(const a of document.querySelectorAll('a[data-rmx-target]'))if(a.dataset.rmxTarget===name)update(a)
+  }
+  return ()=>{
+    controller.abort()
+    viewport?.disconnect()
+    clearTimeout(scrolling)
+    for(const kind of intents.keys())clear(kind)
+    visible.clear()
+    if(current===state)current=undefined
+  }
+}
+export function frameChanged(frames,name){
+  if(current?.frames===frames)current.changed(name)
+}
+"#
+}

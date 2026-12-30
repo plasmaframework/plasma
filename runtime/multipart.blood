@@ -1,7 +1,7 @@
 namespace plasma
 
 @derive(Copy)
-priv enum MultipartError { Invalid, Header, Size, Total, Parts, Files, Cancelled, Storage, TextLimit }
+priv enum MultipartError { Invalid, Header, Size, Total, Parts, Files, Cancelled, Storage, TextLimit, StagingFull }
 
 // A parameter can contain semicolons and quoted pairs. Boundary names
 // ignore case and keep the first occurrence. Disposition uses the last.
@@ -132,7 +132,11 @@ priv fn find_boundary(body: [u8], start: u64, marker: [u8], cancelled: || -> boo
         // Keep at most one possible partial delimiter out of the count.
         // A missing closing marker must not hide an observed size violation.
         if end - start >= marker.len && end - start - marker.len >= capacity { return .Err(exceeded) }
-        if end == body.len { break }
+        if end == body.len {
+            let possible_marker = trailing_marker(body[start..], marker)
+            if end - start - possible_marker > capacity { return .Err(exceeded) }
+            break
+        }
         at += 16384
     }
     .Err(.Invalid)
@@ -194,6 +198,7 @@ priv fn multipart_failure(problem: MultipartError) -> Response {
         .Files => text("Too many files", 413),
         .Cancelled => text("Cancelled", 503),
         .Storage => text("Upload storage unavailable", 500),
+        .StagingFull => text("Upload staging full. Try again later.", 503),
         .TextLimit => text("Text fields too large", 413),
     }
 }

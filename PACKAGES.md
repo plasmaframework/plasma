@@ -92,7 +92,9 @@ The [reader check](tests/journal_reads.py) confirms that a blocked writer and 31
 
 Set `WEATHER_MIXED_READS=1` in Cirrus to try an extra read-only SQLite connection when journal reads overlap this server’s own writes. The first such read can open it after the writer acquires its transaction. Each overlapping read takes its own committed snapshot. Until the edit commits, a GET may see the previous value. An external lock that blocks the writer still makes journal reads wait. Pages keep using the main connection.
 
-Without this setting, or if the archive identity cannot be established, all reads use the main connection. The [mixed journal check](tests/journal_mixed.py) races a single writer against readers of the same date, including trigger failures, a separate connection’s committed changes and an application restart.
+Use `WEATHER_MIXED_READS=independent` to try the same read-only connection on every direct note GET or HEAD. It opens on first use, even when another process holds the writer lock. SQLite supplies a fresh committed snapshot for each statement. A read racing a commit can return the previous or the new row. After a successful edit response, a new read sees the commit or a later change. No response waits for an in-progress write just to get a newer snapshot.
+
+Both modes check file identity around the delayed open. A busy spare or a failed read falls back to the main connection, which can block. Pages always use the main connection. With the option unset or no reliable file identity, the app uses only that connection. The [mixed journal check](tests/journal_mixed.py) races both policies against edits to the same date, including trigger failures, an external commit and a restart. Compare read and edit latency separately before choosing a policy.
 
 `WorkerApp.respond_tracked` supplies a ticket and a check that works for other requests in the same server. Implement `respond` for local calls. Applications that only implement `respond` keep their usual cancellation callback. `Workers.available()` limits the pool to the available parallelism, Blood’s worker limit and the default admission bound.
 
@@ -114,7 +116,7 @@ This reservation applies only to `serve_concurrent` without stream producers, in
 
 ### Give short edits a worker
 
-[The revision worker](REVISION-WORKER.md) takes one more slot from that same pool. Cirrus enables it for small JSON edits from lesson six. Start Cirrus with `WEATHER_NOTE_WORKER=0` to send all edits to ordinary workers. The optional second reader (`WEATHER_MIXED_READS=1`) is independent. Measure the delay for both reads and edits when choosing these settings.
+[The revision worker](REVISION-WORKER.md) takes one more slot from that same pool. Cirrus enables it for small JSON edits from lesson six. Start Cirrus with `WEATHER_NOTE_WORKER=0` to send all edits to ordinary workers. Either read policy works with both worker configurations.
 
 ### Reuse a statement
 
@@ -160,7 +162,7 @@ A transaction callback runs synchronously. Return `.Ok` to commit or `.Err` to r
 
 [Select columns](PROJECTION.md) with `FindMany.select` or `table.projected_lookup`. Filtering, sorting and key lookups can use fields that the result omits.
 
-[Count matching rows](COUNTS.md) with `db.count(table, page.filter, page.predicates)` or test for one match with `db.exists(table, page.filter, page.predicates)`. Omit both vectors to include all rows.
+[Count matching rows](COUNTS.md) with `db.count(table, page.filter, page.predicates, page.condition)` or test for one match with `db.exists(table, page.filter, page.predicates, page.condition)`. Omit all three filter arguments to include all rows.
 
 [Load related rows](RELATIONS.md) with `db.related(source, rows, target, relation)`. Use `.HasMany` for a page per parent, `.HasOne` for the first match, or `.BelongsTo` to look up the parent of each row. A missing match leaves an empty group in the corresponding position.
 

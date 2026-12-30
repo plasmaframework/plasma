@@ -1,0 +1,30 @@
+namespace plasma
+
+test "URL matching uses host labels and canonical path positions for specificity" {
+    let matcher = UrlMatcher.new(true)
+    matcher.add("/*tail", "default").value()?
+    matcher.add("https://:team.example/:id", "account").value()?
+    matcher.add("https://:team.example/:id?view=all", "primary").value()?
+    matcher.add("https://:team.example/:id?view=all", "secondary").value()?
+    let hits = matcher.match_all("/A%2Fb?view=all", "https://blue.example").value()?
+    assert hits.len() == 4
+    assert hits[0].data == "primary" && hits[0].param("id").get()? == "a/b"
+    assert hits[0].param("team").get()? == "blue" && hits[0].pathname[0].end == 5
+    assert hits[0].compare(hits[1]).value()? == 0
+    assert hits[1].compare(hits[2]).value()? == 1
+    let other = UrlPattern.parse("/*").value()?.match_url("https://blue.example/other").value()?.get()?
+    assert other.param("*") is .None && other.compare(hits[0]) is .Err(_)
+}
+
+test "URL matcher registration and lookup limits recover after a refusal" {
+    let matcher = UrlMatcher.new(false, MatcherLimits { max_matcher_size: 6, max_match_work: 4 })
+    matcher.add("/x").value()?
+    assert matcher.add("/(") is .Err(_)
+    assert matcher.add("/other") is .Err(_)
+    matcher.add("雪").value()?
+    assert matcher.len() == 2
+    let .Err(issue) = matcher.match_all("https://site.test/abcde") else { assert false; return }
+    assert issue.kind == "maxMatchWork" && issue.maximum == 4 && issue.actual == 5
+    assert matcher.match_url("https://site.test/x").value()?.get()?.index == 0
+    assert matcher.match_url("/relative") is .Err(_)
+}

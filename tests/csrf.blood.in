@@ -1,0 +1,57 @@
+namespace app
+
+@derive(std.Json)
+struct Case {
+    method: str, path: str, headers: Vec<Vec<str>>, form: Vec<Vec<str>>,
+    key: str, names: Vec<str>, field: str, safe: Vec<str>, origins: Option<Vec<str>>,
+    missing: bool, origin_hook: bool, value_hook: bool, error_hook: bool, stored: str,
+}
+
+@derive(std.Json)
+struct Observation { status: u16, body: str, existing: bool }
+
+fn permit(origin: str, req: plasma.Request) -> Result<bool, str> {
+    .Ok(origin == "https://client.test" && req.path == "/edit")
+}
+
+fn submitted(req: plasma.Request) -> Result<Option<str>, str> { .Ok(req.header("X-Local-Token")) }
+
+fn deny(reason: plasma.CsrfFailure, req: plasma.Request) -> plasma.Response {
+    plasma.text("${reason.name()} ${req.path}", 422)
+}
+
+fn observe(row: Case) -> Result<Observation, str> needs { std.sys.Random } {
+    let req = plasma.Request.new(row.method, row.path)
+    req.set_header("Host", "app.test")
+    for pair in row.headers { req.set_header(pair[0], pair[1]) }
+    for pair in row.form { req.form.entries.push((pair[0].clone(), pair[1].clone())) }
+    let session = plasma.ValueSession.new("known")
+    if !row.stored.is_empty() { session.set(row.key, row.stored)? }
+    let options = plasma.CsrfOptions {
+        token_key: row.key.clone(), field_name: row.field.clone(), header_names: row.names.clone(),
+        safe_methods: row.safe.clone(), allow_missing_origin: row.missing, origins: row.origins.clone(),
+    }
+    if row.origin_hook { options.resolve_origin = .Some(permit) }
+    if row.value_hook { options.resolve_value = .Some(submitted) }
+    if row.error_hook { options.on_error = .Some(deny) }
+    let policy = plasma.Csrf.new("https://app.test", options)?
+    let result = policy.guard(req, mut session)?
+    let res = result ?? plasma.text("accepted", 202)
+    let token = policy.token(mut session)?
+    if token.len() != 64 || policy.token(mut session)? != token { return .Err("Missing or unstable token") }
+    .Ok(Observation { status: res.status, body: res.body_text(), existing: token == row.stored })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let rows = std.json.decode<Vec<Case>>(args[0]) catch { _ => return 1 }
+        let out: Vec<Observation> = []
+        for row in rows {
+            let .Ok(found) = observe(row) else { return 2 }
+            out.push(move found)
+        }
+        std.sys.Stdio.write_out(std.json.encode(out)) catch { _ => return 3 }
+        0
+    }
+}

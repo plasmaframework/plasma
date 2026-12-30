@@ -1,0 +1,250 @@
+/// Interchange format for application-owned storage directories. Unlike
+/// FileStore, content and metadata use two independent atomic replacements.
+/// Serialise overlapping operations on a key, including across processes.
+namespace plasma
+
+pub struct DirectoryFileStore {
+    priv directory: str,
+    priv mode: StorageMode,
+}
+
+@derive(Copy, Eq)
+pub enum DirectoryWriteError { Cancelled, Storage, ContentPublished }
+
+@derive(std.Json)
+pub struct DirectoryMetadata {
+    pub key: str,
+    pub lastModified: f64,
+    pub name: str,
+    pub size: u64,
+    pub r#type: str,
+}
+
+pub struct DirectoryPage {
+    pub files: Vec<DirectoryMetadata> = [],
+    pub cursor: Option<str> = .None,
+}
+
+priv struct SidecarNames { folder: str, content: str, metadata: str }
+
+priv fn sidecar_digest(key: str) -> str { std.enc.hex_str_in(std.crypto.sha256(key), .Lower) }
+
+pub fn DirectoryFileStore.open(directory: str, mode: StorageMode = .Preserve)
+    -> Result<DirectoryFileStore, SaveError> needs { std.sys.Fs } {
+    ensure_private_dir(directory)?
+    let stat = std.sys.Fs.lstat(directory) catch { _ => return .Err(.Storage) }
+    if stat.kind != .Dir { return .Err(.Storage) }
+    .Ok(DirectoryFileStore { directory: directory.clone(), mode })
+}
+
+priv fn sidecar_names(store: DirectoryFileStore, key: str, create: bool)
+    -> Result<Option<SidecarNames>, SaveError> needs { std.sys.Fs } {
+    let hash = sidecar_digest(key)
+    let folder = std.path.join(store.directory, hash[0..2].clone())
+    if create { ensure_private_dir(folder)? }
+    let info = std.sys.Fs.lstat(folder) catch { err => {
+        if !create && err.kind is .NotFound { return .Ok(.None) }
+        return .Err(.Storage)
+    }}
+    if info.kind != .Dir { return .Err(.Storage) }
+    let content = std.path.join(folder, "$hash.dat")
+    let metadata = std.path.join(folder, "$hash.meta.json")
+    .Ok(.Some(SidecarNames { folder, content, metadata }))
+}
+
+priv fn read_sidecar(path: str, digest: str) -> Result<DirectoryMetadata, SaveError> needs { std.sys.Fs } {
+    let .Ok(.Some(_)) = stored_mode(path) else { return .Err(.Storage) }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, MAX_STORED_METADATA) catch { _ => return .Err(.Storage) }
+    let data = std.json.decode_bytes<DirectoryMetadata>(bytes.view_of()) catch { _ => return .Err(.Storage) }
+    if sidecar_digest(data.key) != digest { return .Err(.Storage) }
+    if !(data.lastModified >= -8640000000000000.0 && data.lastModified <= 8640000000000000.0) { return .Err(.Storage) }
+    .Ok(move data)
+}
+
+/// Presence follows the metadata record. Retrieval also needs the content.
+pub fn DirectoryFileStore.has(store: DirectoryFileStore, key: str) -> Result<bool, SaveError> needs { std.sys.Fs } {
+    let .Some(paths) = sidecar_names(store, key, false)? else { return .Ok(false) }
+    let .Ok(mode) = stored_mode(paths.metadata) else { return .Err(.Storage) }
+    .Ok(mode.is_some())
+}
+
+pub fn DirectoryFileStore.get(store: DirectoryFileStore, key: str) -> Result<Option<LazyFile>, SaveError>
+    needs { std.sys.Fs } {
+    let .Some(paths) = sidecar_names(store, key, false)? else { return .Ok(.None) }
+    let .Ok(meta) = stored_mode(paths.metadata) else { return .Err(.Storage) }
+    if meta.is_none() { return .Ok(.None) }
+    let record = read_sidecar(paths.metadata, sidecar_digest(key))?
+    let .Ok(mode) = stored_mode(paths.content) else { return .Err(.Storage) }
+    if mode.is_none() { return .Ok(.None) }
+    let file = open_lazy_file(paths.content, .Some(record.name), .Some(record.r#type))?
+    file.set_modified_ms(record.lastModified)?
+    .Ok(.Some(move file))
+}
+
+priv fn sidecar_stage(path: str, bits: u32, template: str, blob: LazyBlob, cancelled: || -> bool)
+    -> Result<std.path.OsPath, DirectoryWriteError> needs { std.sys.Fs } {
+    match stage_content(path, bits, template, blob, cancelled) {
+        .Ok(name) => .Ok(name.clone()),
+        .Err(.Cancelled) => .Err(.Cancelled),
+        .Err(.Storage) => .Err(.Storage),
+    }
+}
+
+priv fn publish_sidecar(paths: SidecarNames, mode: StorageMode, key: str, file: LazyFile, cancelled: || -> bool)
+    -> Result<(), DirectoryWriteError> needs { std.sys.Fs, std.sys.Clock } {
+    let .Ok(meta_bits) = replacement_mode(paths.metadata, mode) else { return .Err(.Storage) }
+    let .Ok(current) = stored_mode(paths.content) else { return .Err(.Storage) }
+    let .Ok(bits) = replacement_mode(paths.content, mode, .Some(meta_bits)) else { return .Err(.Storage) }
+    let template = if current.is_some() { paths.content.clone() } else { paths.metadata.clone() }
+    let time = file.modified_ms()
+    if !(time >= -8640000000000000.0 && time <= 8640000000000000.0) { return .Err(.Storage) }
+    let data = DirectoryMetadata {
+        key: key.clone(), name: file.name.clone(), lastModified: time, size: file.content.size(),
+        r#type: file.content.media_type.clone(),
+    }
+    let json = std.json.encode(data)
+    if json.len() > MAX_STORED_METADATA { return .Err(.Storage) }
+    let content = sidecar_stage(paths.content, bits, template, file.content, cancelled)?
+    let record = LazyBlob.from_text(json)
+    let meta = match sidecar_stage(paths.metadata, meta_bits, paths.metadata, record, cancelled) {
+        .Ok(path) => move path,
+        .Err(reason) => {
+            if discard_staging(content).is_err() { return .Err(.Storage) }
+            return .Err(reason)
+        },
+    }
+    let stop = cancelled()
+    let latest_meta = replacement_mode(paths.metadata, mode)
+    let latest_data = replacement_mode(paths.content, mode, .Some(meta_bits))
+    if stop || latest_meta != .Ok(meta_bits) || latest_data != .Ok(bits) {
+        let left = discard_staging(content)
+        let right = discard_staging(meta)
+        if stop && left.is_ok() && right.is_ok() { return .Err(.Cancelled) }
+        return .Err(.Storage)
+    }
+    commit_sidecars(paths, content, meta)
+}
+
+priv fn commit_sidecars(paths: SidecarNames, content: std.path.OsPath, meta: std.path.OsPath)
+    -> Result<(), DirectoryWriteError> needs { std.sys.Fs, std.sys.Clock } {
+    if publish_record(content, paths.content).is_err() {
+        if discard_staging(meta).is_err() { return .Err(.Storage) }
+        return .Err(.Storage)
+    }
+    if publish_record(meta, paths.metadata).is_err() { return .Err(.ContentPublished) }
+    .Ok(())
+}
+
+pub fn DirectoryFileStore.set(store: DirectoryFileStore, key: str, file: LazyFile, cancelled: || -> bool)
+    -> Result<(), DirectoryWriteError> needs { std.sys.Fs, std.sys.Clock } {
+    if cancelled() { return .Err(.Cancelled) }
+    if key.len() > MAX_STORED_METADATA || file.name.len() > MAX_STORED_METADATA ||
+        file.content.media_type.len() > MAX_STORED_METADATA { return .Err(.Storage) }
+    let .Ok(.Some(paths)) = sidecar_names(store, key, true) else { return .Err(.Storage) }
+    publish_sidecar(paths, store.mode, key, file, cancelled)
+}
+
+pub fn DirectoryFileStore.put(store: DirectoryFileStore, key: str, file: LazyFile, cancelled: || -> bool)
+    -> Result<LazyFile, DirectoryWriteError> needs { std.sys.Fs, std.sys.Clock } {
+    store.set(key, file, cancelled)?
+    let .Ok(.Some(stored)) = store.get(key) else { return .Err(.ContentPublished) }
+    .Ok(move stored)
+}
+
+pub fn DirectoryFileStore.remove(store: DirectoryFileStore, key: str)
+    -> Result<bool, SaveError> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(paths) = sidecar_names(store, key, false)? else { return .Ok(false) }
+    let .Ok(content) = stored_mode(paths.content) else { return .Err(.Storage) }
+    let .Ok(meta) = stored_mode(paths.metadata) else { return .Err(.Storage) }
+    if content.is_some() && remove_record(paths.content).is_err() { return .Err(.Storage) }
+    if meta.is_some() && remove_record(paths.metadata).is_err() { return .Err(.Storage) }
+    .Ok(content.is_some() || meta.is_some())
+}
+
+/// Applications exchanging cursors with another runtime provide its directory
+/// ordering and an operation that can remove only an empty directory. Keep
+/// native permissions in the application that opts in to this service.
+pub shareable service DirectoryHost {
+    fn entries(path: str) -> Result<Vec<std.sys.DirEntry>, SaveError>
+    fn remove_empty(path: str) -> Result<(), SaveError>
+}
+
+/// Also retire an empty shard after deleting a complete pair. The OS
+/// refuses to remove the directory if it gained another entry meanwhile.
+pub fn DirectoryFileStore.remove_native(store: DirectoryFileStore, key: str)
+    -> Result<bool, SaveError> needs { std.sys.Fs, std.sys.Clock, DirectoryHost } {
+    let .Some(paths) = sidecar_names(store, key, false)? else { return .Ok(false) }
+    let .Ok(data) = stored_mode(paths.content) else { return .Err(.Storage) }
+    let .Ok(meta) = stored_mode(paths.metadata) else { return .Err(.Storage) }
+    let removed = store.remove(key)?
+    if removed && data.is_some() && meta.is_some() {
+        if DirectoryHost.entries(paths.folder)?.is_empty() {
+            DirectoryHost.remove_empty(paths.folder)?
+        }
+    }
+    .Ok(removed)
+}
+
+/// Follow the portable filesystem service order. The cursor identifies an exclusive
+/// position, even when the caller has since changed the prefix filter.
+pub fn DirectoryFileStore.list(store: DirectoryFileStore, prefix: str = "", limit: u64 = 32,
+                               cursor: Option<str> = .None) -> Result<DirectoryPage, SaveError> needs { std.sys.Fs } {
+    sidecar_page(store, prefix, limit, cursor) { path =>
+        let entries = std.sys.Fs.list(path) catch { _ => return .Err(.Storage) }
+        .Ok(move entries)
+    }
+}
+
+/// Opt in to the host directory order when exchanging cursors with Node.
+/// Only the application that provides the native filesystem needs FFI.
+pub fn DirectoryFileStore.list_native(store: DirectoryFileStore, prefix: str = "", limit: u64 = 32,
+                                      cursor: Option<str> = .None) -> Result<DirectoryPage, SaveError>
+    needs { std.sys.Fs, DirectoryHost } {
+    sidecar_page(store, prefix, limit, cursor) { path => DirectoryHost.entries(path) }
+}
+
+priv fn sidecar_page(store: DirectoryFileStore, prefix: str, limit: u64, cursor: Option<str>,
+                     entries_at: |str| -> Result<Vec<std.sys.DirEntry>, SaveError> from {})
+    -> Result<DirectoryPage, SaveError> needs { std.sys.Fs } {
+    let page = DirectoryPage {}
+    let started = cursor.is_none()
+    let previous: Option<str> = .None
+    let folders = entries_at(store.directory)?
+    for folder in folders {
+        if folder.kind != .Dir || folder.name.len() != 2 || !std.enc.is_lower_hex(folder.name) { continue }
+        let root = std.path.join(store.directory, folder.name)
+        let .Ok(info) = try std.sys.Fs.lstat(root) else { return .Err(.Storage) }
+        if info.kind != .Dir { return .Err(.Storage) }
+        let entries = entries_at(root)?
+        for entry in entries {
+            if entry.kind != .File || entry.name.len() != 74 || !entry.name.ends_with(".meta.json") { continue }
+            let digest = entry.name[0..64].clone()
+            if !digest.starts_with(folder.name) { return .Err(.Storage) }
+            if started {
+                let meta = read_sidecar(std.path.join(root, entry.name), digest)?
+                if !meta.key.starts_with(prefix) { continue }
+                if page.files.len() >= limit { page.cursor = move previous; return .Ok(move page) }
+                page.files.push(move meta)
+            } else if cursor is .Some(after) && after == digest { started = true }
+            previous = .Some(move digest)
+        }
+    }
+    .Ok(move page)
+}
+
+pub fn DirectoryFileStore.list_keys(store: DirectoryFileStore, prefix: str = "", limit: u64 = 32,
+                                    cursor: Option<str> = .None) -> Result<FileKeys, SaveError> needs { std.sys.Fs } {
+    .Ok(directory_keys(store.list(prefix, limit, cursor)?))
+}
+
+pub fn DirectoryFileStore.list_keys_native(store: DirectoryFileStore, prefix: str = "", limit: u64 = 32,
+                                           cursor: Option<str> = .None) -> Result<FileKeys, SaveError>
+    needs { std.sys.Fs, DirectoryHost } {
+    .Ok(directory_keys(store.list_native(prefix, limit, cursor)?))
+}
+
+priv fn directory_keys(page: DirectoryPage) -> FileKeys {
+    let keys = FileKeys { cursor: page.cursor.clone() }
+    for file in page.files { keys.files.push(file.key.clone()) }
+    keys
+}

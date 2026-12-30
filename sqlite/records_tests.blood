@@ -1,0 +1,62 @@
+namespace plasma.sqlite
+
+test "record hooks preserve failure order and explicit transaction ownership" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY, title TEXT, updated_at TEXT)", []))?
+        let cards = expect(db.inspect_table("cards"))?.get()?
+        let insert = RecordQuery.Insert([("id", .Int(1)), ("title", .Text("A"))])
+        let options = RecordOptions { returning: .Some(.Columns(["title"])), timestamps: .Some(RecordTimes {}) }
+        let phases: Vec<TablePhase> = []
+        let result = db.records(cards, insert, options) { mut event =>
+            phases.push(event.phase)
+            if event.phase == .BeforeWrite { event.value[1].1 = .Text("B") }
+            if event.phase == .AfterRead { return .Err("after read") }
+            .Ok(())
+        }
+        assert result is .Err("after read")
+        assert phases.len() == 3 && phases[0] == .BeforeWrite && phases[1] == .Validate && phases[2] == .AfterRead
+        let row = expect(db.one("SELECT * FROM cards", []))?.get()?
+        assert row.values[1].as_str() == .Some("B") && row.values[2].as_timestamp().is_some()
+        let upsert = RecordQuery.Upsert {
+            values: [("id", .Int(1)), ("title", .Text("C"))], conflict: .None, update: .None,
+        }
+        let rolled: Result<RecordResult, str> = db.transaction() { mut tx =>
+            tx.records(cards, upsert, options) { mut event =>
+                if event.phase == .AfterWrite { return .Err("hook") }
+                .Ok(())
+            }
+        }
+        assert rolled is .Err("hook")
+        assert expect(db.one("SELECT title FROM cards", []))?.get()?.values[0].as_str() == .Some("B")
+        let written = expect(db.records(cards, upsert, options) { mut _event => .Ok(()) })?
+        assert written.rows.len() == 1 && written.rows[0].columns.len() == 1 && written.insert_id.is_none()
+        assert written.rows[0].values[0].as_str() == .Some("C")
+    }
+}
+
+test "record hooks cannot authorise unknown fields or widen deletion predicates" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE cards(id INTEGER PRIMARY KEY, title TEXT)", []))?
+        let cards = expect(db.inspect_table("cards"))?.get()?
+        let q = RecordQuery.Insert([("id", .Int(1))])
+        for when in [TablePhase.BeforeWrite, TablePhase.Validate] {
+            let invalid = db.records(cards, q, RecordOptions {}) { mut event =>
+                if event.phase == when { event.value.push(("unknown", .Int(2))) }
+                .Ok(())
+            }
+            assert invalid is .Err("Unknown insert column")
+        }
+        let _ = expect(db.execute("INSERT INTO cards VALUES (1,'a'),(2,'b')", []))?
+        let scope = WriteScope { filter: [("id", .Int(1))] }
+        let outcome = db.records(cards, .Delete(scope), RecordOptions {}) { mut event =>
+            event.scope = .Some(WriteScope {})
+            .Ok(())
+        }
+        assert expect(outcome)?.affected == 1
+        assert expect(db.one("SELECT id FROM cards", []))?.get()?.values[0].as_i64() == .Some(2)
+    }
+}

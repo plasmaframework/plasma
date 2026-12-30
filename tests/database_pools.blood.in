@@ -1,0 +1,168 @@
+/// tests/database_pools.py supplies one adapter, its ambient services and
+/// the two server-specific expressions for identifying this connection.
+namespace notebook
+
+fn identity(mut db: plasma.@driver@.Database) -> Result<i64, str> needs { @query@ } {
+    let .Some(row) = db.one("@identity@", [])? else { return .Err("Missing connection ID") }
+    let id = row.values[0].as_i64() ?? 0
+    if id <= 0 { return .Err("Invalid connection ID") }
+    .Ok(id)
+}
+
+fn interrupt(label: str) -> Result<(), str> needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$label\n") catch { _ => return .Err("Cannot signal fixture") }
+    let reply = std.bytes.Bytes.zeroed(1)
+    let n = std.sys.Stdio.read_in(mut reply) catch { _ => return .Err("No acknowledgement") }
+    if n != 1 { return .Err("Lost fixture") }
+    .Ok(())
+}
+
+fn journal(mut db: plasma.@driver@.Database) -> Result<(), str> needs { @query@ } {
+    let entries = [
+        plasma.@driver@.Migration {
+            id: "001", name: "stories", up: "CREATE TABLE stories (id integer PRIMARY KEY)",
+            down: .Some("DROP TABLE stories"),
+        },
+        plasma.@driver@.Migration {
+            id: "002", name: "note", up: "INSERT INTO stories VALUES (7)",
+            down: .Some("DELETE FROM stories WHERE id = 7"),
+        },
+    ]
+    let rows = db.migration_status(entries)?
+    if rows.len() != 2 || rows[0].state != .Applied || rows[0].batch != .Some(1) ||
+        rows[1].state != .Pending { return .Err("Expected the first migration from Remix") }
+    let run = db.migrate(entries)?
+    if run.applied.len() != 1 || run.applied[0].id != "002" ||
+        run.applied[0].state != .Applied || run.applied[0].batch.is_some() { return .Err("Migration change") }
+    let saved = db.migration_status(entries)?
+    if saved.len() != 2 || saved[1].state != .Applied || saved[1].batch != .Some(2) ||
+        saved[1].applied_at.is_none() { return .Err("Migration batch") }
+    let repeated = db.migrate(entries)?
+    if !repeated.applied.is_empty() { return .Err("Repeated migration") }
+    .Ok(())
+}
+
+fn write(mut db: plasma.@driver@.Database) -> Result<(), str> needs { @query@ } {
+    let outer = identity(mut db)?
+    db.transaction() { mut tx =>
+        if identity(mut tx)? != outer { return .Err("Changed connection") }
+        let _ = tx.execute("INSERT INTO events VALUES ('once')", [])?
+        let inner: Result<(), str> = tx.transaction() { mut child =>
+            let _ = child.execute("INSERT INTO events VALUES ('undo')", [])?
+            .Err("Undo")
+        }
+        if inner != .Err("Undo") { return .Err("Rollback") }
+        let _ = tx.execute("INSERT INTO events VALUES ('twice')", [])?
+        .Ok(())
+    }
+}
+
+fn parallel(pool: plasma.@driver@.Pool, ready: std.sync.Latch, finish: std.sync.Latch)
+    -> Result<i64, str> needs { @open@ } {
+    pool.with_connection() { mut db =>
+        let current = identity(mut db)?
+        ready.count_down()
+        if !finish.wait_timeout(std.time.seconds(10)) { return .Err("Waiting for release") }
+        .Ok(current)
+    }
+}
+
+fn overlap(pool: plasma.@driver@.Pool) -> Result<(), str> needs { @open@, std.tasks.Tasks } {
+    let started = std.sync.Latch.new(2)
+    let finish = std.sync.Latch.new(1)
+    let good = false
+    scope {
+        let first = fork { parallel(pool, started, finish) }
+        let second = fork { parallel(pool, started, finish) }
+        let both = started.wait_timeout(std.time.seconds(6))
+        let available = pool.available()
+        let extra: Result<(), str> = pool.with_connection() { mut _db => .Ok(()) }
+        finish.count_down()
+        let a = std.tasks.Task.join_ok<Result<i64, str>>(move first)
+        let b = std.tasks.Task.join_ok<Result<i64, str>>(move second)
+        good = both && available == 0 && (extra.error() ?? "").ends_with("pool busy") &&
+            a.is_ok() && b.is_ok() && a != b
+    }
+    if !good || pool.available() != 2 { return .Err("Concurrent clients or admission") }
+    .Ok(())
+}
+
+fn handoff(source: @source@) -> Result<(), str> needs { @open@, std.tasks.Tasks } {
+    let queued = plasma.@driver@.Pool.new(source, plasma.@driver@.PoolOptions { capacity: 1, wait_ms: 5000 })?
+    defer plasma.@driver@.Pool.close(move queued)
+    let started = std.sync.Latch.new(1)
+    let finish = std.sync.Latch.new(1)
+    let good = false
+    scope {
+        let first = fork { parallel(queued, started, finish) }
+        let ready = started.wait_timeout(std.time.seconds(6))
+        let second = fork {
+            queued.with_connection() { mut db => identity(mut db) }
+        }
+        finish.count_down()
+        let a = std.tasks.Task.join_ok<Result<i64, str>>(move first)
+        let b = std.tasks.Task.join_ok<Result<i64, str>>(move second)
+        good = ready && a.is_ok() && a == b
+    }
+    if !good || queued.available() != 1 { return .Err("Single slot handoff") }
+    .Ok(())
+}
+
+fn exercise(source: @source@, reject: bool)
+    -> Result<(), str> needs { @open@, std.tasks.Tasks, std.sys.Stdio } {
+    for bad in [plasma.@driver@.PoolOptions { capacity: 0 }, plasma.@driver@.PoolOptions { capacity: 129 },
+                plasma.@driver@.PoolOptions { wait_ms: 120001 }] {
+        match plasma.@driver@.Pool.new(source, bad) {
+            .Ok(invalid) => { plasma.@driver@.Pool.close(move invalid); return .Err("Invalid limits") },
+            .Err(_) => {},
+        }
+    }
+    let pool = plasma.@driver@.Pool.new(source, plasma.@driver@.PoolOptions { capacity: 2, wait_ms: 25 })?
+    defer plasma.@driver@.Pool.close(move pool)
+    if reject {
+        for _ in 0..2 {
+            let attempt: Result<(), str> = pool.with_connection() { mut _db => .Ok(()) }
+            if attempt.is_ok() || pool.available() != 2 { return .Err("Untrusted CA or lost permit") }
+        }
+        return .Ok(())
+    }
+    let first: i64 = pool.with_connection() { mut db =>
+        let .Some(row) = db.one("@encrypted@", [])? else { return .Err("Missing TLS status") }
+        if !(@tls@) { return .Err("Expected TLS") }
+        let _ = db.execute("CREATE TEMPORARY TABLE owned (id integer)", [])?
+        journal(mut db)?
+        identity(mut db)
+    }?
+    let undo: Result<(), str> = pool.with_connection() { mut db =>
+        if identity(mut db)? != first { return .Err("Connection was not reused") }
+        let _ = db.execute("CREATE TEMPORARY TABLE owned (id integer)", [])?
+        let _ = db.execute("INSERT INTO events VALUES ('persisted')", [])?
+        .Err("Error after write")
+    }
+    if undo != .Err("Error after write") { return .Err(undo.error() ?? "Missing error") }
+    interrupt("idle")?
+    let next: i64 = pool.with_connection() { mut db => identity(mut db) }?
+    if next == first { return .Err("Expected a replacement connection") }
+    let calls = 0u64
+    let during: Result<(), str> = pool.with_connection() { mut db =>
+        calls += 1
+        let _ = db.execute("INSERT INTO events VALUES ('single')", [])?
+        interrupt("active")?
+        let _ = identity(mut db)?
+        .Ok(())
+    }
+    if calls != 1 || during.is_ok() { return .Err("Replayed or hidden failure") }
+    let _ = pool.with_connection() { mut db => write(mut db) }?
+    overlap(pool)?
+    handoff(source)?
+    let single = plasma.@driver@.Pool.new(source, plasma.@driver@.PoolOptions { capacity: 1 })?
+    defer plasma.@driver@.Pool.close(move single)
+    single.with_connection() { mut db =>
+        let nested: Result<(), str> = single.with_connection() { mut _other => .Ok(()) }
+        if nested.is_ok() { return .Err("Immediate admission") }
+        let _ = identity(mut db)?
+        .Ok(())
+    }
+}
+
+@main@

@@ -1,0 +1,101 @@
+/// Explicit full-document responses. The existing html() helper remains
+/// suitable for fragments and makes no changes to the supplied markup.
+namespace plasma
+
+pub enum HtmlBody {
+    Text(str),
+    Markup(SafeHtml),
+    Buffer(Vec<u8>),
+    Blob(Vec<u8>),
+    Stream(str),
+}
+
+priv const DOCTYPE: str = "<!DOCTYPE html>"
+
+priv fn has_doctype(text: str) -> bool {
+    let bytes: [u8] = text
+    let prefix: [u8] = "<!doctype html"
+    let start = skip_space(text, 0)
+    if bytes.len - start < prefix.len { return false }
+    for i in 0..prefix.len {
+        if std.text.ascii_lower(bytes[start + i]) != prefix[i] { return false }
+    }
+    true
+}
+
+priv fn document_text(move text: str) -> Vec<u8> {
+    if has_doctype(text) { return std.text.into_bytes(move text).into_vec() }
+    let result = std.bytes.of_str(DOCTYPE)
+    result.append_move(std.text.into_bytes(move text).into_vec())
+    result
+}
+
+priv fn decoded_document(data: [u8]) -> Vec<u8> {
+    let start = if std.bytes.starts_with(data, [0xef, 0xbb, 0xbf]) { 3u64 } else { 0u64 }
+    document_text(std.text.from_utf8_lossy(data[start..]))
+}
+
+// The decision is local to the first delivered chunk. Never pull another
+// chunk to finish a split doctype. Keep original bytes, including a BOM.
+fn first_document_chunk(move data: Vec<u8>) -> Vec<u8> {
+    let bytes = data.view_of()
+    let end = if bytes.len > 64 { std.bytes.utf8_safe_prefix_len(bytes, 64) } else { bytes.len }
+    let prefix = std.text.from_utf8_lossy(bytes[0..end])
+    let complete = if end < bytes.len && prefix.len() - skip_space(prefix, 0) < 14 {
+        has_doctype(std.text.from_utf8_lossy(bytes))
+    } else { has_doctype(prefix) }
+    if complete { return move data }
+    let result = std.bytes.of_str(DOCTYPE)
+    result.append_move(move data)
+    result
+}
+
+priv fn response_fields(status: u16, headers: RawHeaders) -> Result<Response, str> {
+    if status < 200 || status > 599 { return .Err("Invalid response status") }
+    let res = Response { status, body: [], fields: http.HeaderBuf.new() }
+    for name in headers.keys() {
+        if name == "set-cookie" {
+            for line in headers.set_cookies() {
+                if !res.append_header(name, line) { return .Err("Invalid response field: $name") }
+            }
+        } else if headers.get(name) is .Some(value) && !res.set_header(name, value) {
+            return .Err("Invalid response field: $name")
+        }
+    }
+    .Ok(move res)
+}
+
+/// Construct a document from rendered markup. Text is already HTML.
+/// Use SafeHtml.text() if the entire input is untrusted plain text.
+pub fn html_response(move body: HtmlBody, status: u16 = 200, headers: RawHeaders = RawHeaders.new())
+    -> Result<Response, str> {
+    let res = response_fields(status, headers)?
+    if status == 204 || status == 205 || status == 304 { return .Err("This status cannot carry a document") }
+    if !headers.has("Content-Type") {
+        let _ = res.set_header("Content-Type", "text/html; charset=UTF-8")
+    }
+    match move body {
+        .Text(text) => res.body = document_text(move text),
+        .Markup(value) => res.body = document_text(move value.markup),
+        .Buffer(data) => res.body = decoded_document(data.view_of()),
+        .Blob(data) => res.body = first_document_chunk(move data),
+        .Stream(source) => {
+            if source.len() > MAX_SOURCE { return .Err("Stream source too long") }
+            res.plan = .Some(.Document(move source))
+        },
+    }
+    .Ok(move res)
+}
+
+/// General response constructor for an application-controlled destination.
+/// For a form target or a caller-supplied path, use redirect() instead.
+pub fn trusted_redirect(location: str, status: u16 = 302, headers: RawHeaders = RawHeaders.new())
+    -> Result<Response, str> {
+    let res = response_fields(status, headers)?
+    res.no_body = true
+    if !headers.has("Location") {
+        let .Some(value) = fetch_value(location) else { return .Err("Invalid Location") }
+        if !res.set_header("Location", value) { return .Err("Invalid Location") }
+    }
+    .Ok(move res)
+}

@@ -1,0 +1,212 @@
+/// SQL interpolation keeps application values separate from syntax.
+namespace plasma.sqlite
+
+pub struct Sql {
+    pub text: str,
+    pub values: Vec<Value> = [],
+}
+
+pub enum SqlInput { Bind(Value), List(Vec<SqlInput>), Fragment(Sql) }
+
+/// Trusted SQL supplied by the application, with positional bindings.
+pub fn Sql.raw(text: str, values: [Value] = []) -> Result<Sql, str> {
+    if text.len() > 1_048_576 || text.contains("\0") || values.len > 32766 {
+        return .Err("Invalid SQL fragment")
+    }
+    let result = Sql { text: text.clone() }
+    for item in values { result.values.push(item.clone()) }
+    .Ok(move result)
+}
+
+priv fn add_sql_text(mut target: Sql, text: str) -> Result<(), str> {
+    if text.len() > 1_048_576 - target.text.len() || text.contains("\0") { return .Err("Invalid SQL text") }
+    target.text.push(text)
+    .Ok(())
+}
+
+priv fn interpolate(mut target: Sql, input: SqlInput, depth: u64) -> Result<(), str> {
+    if depth > 32 { return .Err("SQL interpolation exceeds 32 levels") }
+    match input {
+        .Bind(value) => {
+            if target.values.len() == 32766 { return .Err("Too many SQL bindings") }
+            add_sql_text(mut target, "?")?
+            target.values.push(value.clone())
+        },
+        .List(items) => {
+            if items.is_empty() { return .Err("Cannot interpolate an empty array into SQL") }
+            add_sql_text(mut target, "(")?
+            for i in 0..items.len() {
+                if i > 0 { add_sql_text(mut target, ", ")? }
+                interpolate(mut target, items[i], depth + 1)?
+            }
+            add_sql_text(mut target, ")")?
+        },
+        .Fragment(fragment) => {
+            if fragment.values.len() > 32766 - target.values.len() { return .Err("Too many SQL bindings") }
+            add_sql_text(mut target, fragment.text)?
+            target.values.append_cloned(fragment.values)
+        },
+    }
+    .Ok(())
+}
+
+/// Use literals from application code for segments. Pass every request
+/// value through Bind, including text that happens to contain SQL.
+pub fn Sql.template(segments: [str], inputs: [SqlInput]) -> Result<Sql, str> {
+    if segments.len != inputs.len + 1 { return .Err("Expected one more segment than SQL inputs") }
+    let target = Sql { text: "" }
+    for i in 0..inputs.len {
+        add_sql_text(mut target, segments[i])?
+        interpolate(mut target, inputs[i], 0)?
+    }
+    add_sql_text(mut target, segments[inputs.len])?
+    .Ok(move target)
+}
+
+pub fn Database.select_sql(mut db: Database, sql: Sql) -> Result<Vec<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
+    db.query(sql.text, sql.values)
+}
+
+pub fn Database.execute_sql(mut db: Database, sql: Sql) -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
+    db.execute(sql.text, sql.values)
+}
+
+@derive(Copy, Eq)
+pub enum JoinKind { Inner, Left, Right }
+
+pub struct Join {
+    pub table: TableInfo,
+    pub on: Condition,
+    pub kind: JoinKind = .Inner,
+}
+
+pub struct Select {
+    pub columns: Vec<(str, str)>,
+    pub distinct: bool = false,
+    pub joins: Vec<Join> = [],
+    pub filter: Option<Condition> = .None,
+    pub group_by: Vec<str> = [],
+    pub having: Option<Condition> = .None,
+    pub order_by: Vec<(str, SortDirection)> = [],
+    pub limit: u64 = 200,
+    pub offset: u64 = 0,
+}
+
+// The Blood driver supports LEFT JOIN. Preserve the left-hand relation
+// of a later RIGHT JOIN as a derived table, with one unique label per
+// original column. Hidden labels never become projection names.
+priv fn select_ref(query: Select, joined: u64, index: u64, column: str) -> Result<str, str> {
+    let position = joined
+    while position > 1 && position > index {
+        position -= 1
+        if position >= index && query.joins[position].kind == .Right {
+            let key = schema_identifier("c${index}_$column")?
+            return .Ok("_prior$position.$key")
+        }
+    }
+    let field = schema_identifier(column)?
+    .Ok("_t$index.$field")
+}
+
+priv fn prior_select(table: TableInfo, query: Select, joined: u64, source: str) -> Result<str, str> {
+    let refs = ""
+    for i in 0..joined + 1 {
+        let current = if i == 0 { table } else { query.joins[i - 1].table }
+        for field in current.columns {
+            if !refs.is_empty() { refs.push(", ") }
+            let original = select_ref(query, joined, i, field.name)?
+            let alias = schema_identifier("c${i}_${field.name}")?
+            refs.push("$original AS $alias")
+        }
+    }
+    .Ok("(SELECT $refs FROM $source) AS _prior$joined")
+}
+
+priv fn resolve_path(table: TableInfo, query: Select, joined: u64, path: str) -> Result<str, str> {
+    let name = ""
+    for i in 0..joined + 1 {
+        let current = if i == 0 { table } else { query.joins[i - 1].table }
+        if query_column(current, path) is .Ok(column) {
+            if !name.is_empty() { return .Err("Ambiguous select column") }
+            name = select_ref(query, joined, i, column)?
+        }
+    }
+    if name.is_empty() { return .Err("Unknown select column") }
+    .Ok(move name)
+}
+
+priv fn append_condition(mut result: Sql, tree: Condition, table: TableInfo, query: Select,
+                         joined: u64, mut budget: ConditionBudget) -> Result<(), str> {
+    condition_sql(tree, 0, mut budget,
+        |name: str| -> Result<str, str> { resolve_path(table, query, joined, name) },
+        mut result.text, mut result.values)
+}
+
+/// Query column references are resolved against only the tables visible at
+/// each join. The projection names are independent of the input names.
+pub fn Select.compile(query: Select, table: TableInfo) -> Result<Sql, str> {
+    if query.columns.is_empty() || query.columns.len() > 128 || query.joins.len() > 16 ||
+        query.group_by.len() > 128 || query.order_by.len() > 128 || query.limit > 1000 ||
+        query.offset > std.i64.MAX.to_u64() { return .Err("Invalid select bounds") }
+    let total = query.joins.len()
+    let names: Map<str, bool> = Map.new()
+    let _ = names.put(table.name.ascii_lower_str(), true)
+    for join in query.joins {
+        let lower = join.table.name.ascii_lower_str()
+        if names.lookup(lower).is_some() { return .Err("Repeated join table") }
+        let _ = names.put(move lower, true)
+    }
+    let aliases: Map<str, str> = Map.new()
+    let result = Sql { text: if query.distinct { "SELECT DISTINCT " } else { "SELECT " } }
+    for i in 0..query.columns.len() {
+        let pair = query.columns[i]
+        if aliases.lookup(pair.0).is_some() { return .Err("Duplicate select alias") }
+        let field = resolve_path(table, query, total, pair.1)?
+        let name = schema_identifier(pair.0)?
+        if i > 0 { result.text.push(", ") }
+        result.text.push("$field AS $name")
+        let _ = aliases.put(pair.0.clone(), field)
+    }
+    let source = schema_identifier(table.name)?
+    let from = Sql { text: "main.$source AS _t0" }
+    let budget = ConditionBudget { leaves: 128, values: 1000 }
+    for i in 0..total {
+        let join = query.joins[i]
+        let target = schema_identifier(join.table.name)?
+        let part = "main.$target AS _t${i + 1}"
+        if join.kind == .Right {
+            let left = if i == 0 { from.text.clone() } else { prior_select(table, query, i, from.text)? }
+            from.text = "$part LEFT JOIN $left ON "
+        } else {
+            from.text.push(if join.kind == .Left { " LEFT JOIN " } else { " INNER JOIN " })
+            from.text.push("$part ON ")
+        }
+        append_condition(mut from, join.on, table, query, i + 1, mut budget)?
+    }
+    result.text.push(" FROM ")
+    result.text.push(from.text)
+    result.values = move from.values
+    if query.filter is .Some(tree) {
+        result.text.push(" WHERE ")
+        append_condition(mut result, tree, table, query, total, mut budget)?
+    }
+    for i in 0..query.group_by.len() {
+        result.text.push(if i == 0 { " GROUP BY " } else { ", " })
+        result.text.push(resolve_path(table, query, total, query.group_by[i])?)
+    }
+    if query.having is .Some(tree) {
+        result.text.push(" HAVING ")
+        append_condition(mut result, tree, table, query, total, mut budget)?
+    }
+    for i in 0..query.order_by.len() {
+        let term = query.order_by[i]
+        result.text.push(if i == 0 { " ORDER BY " } else { ", " })
+        if aliases.lookup(term.0) is .Some(field) { result.text.push(field) }
+        else { result.text.push(resolve_path(table, query, total, term.0)?) }
+        result.text.push(if term.1 == .Desc { " DESC" } else { " ASC" })
+    }
+    result.text.push(" LIMIT ? OFFSET ?")
+    result.values.push(.Int(query.limit.to_i64()))
+    result.values.push(.Int(query.offset.to_i64()))
+    .Ok(move result)
+}

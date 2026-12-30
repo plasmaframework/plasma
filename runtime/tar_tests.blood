@@ -1,0 +1,57 @@
+namespace plasma
+
+priv fn tar_fixture(data: str, kind: u8, size: u8) -> Vec<u8> {
+    let block = std.bytes.of_str(data)
+    while block.len() < 512 { block.push(0) }
+    block[124] = size / 8 + 48
+    block[125] = size % 8 + 48
+    block[156] = kind
+    let sum = 256u64
+    for byte in block { sum += byte.to_u64() }
+    for i in 0..6 { block[153 - i] = (sum % 8).to_u8() + 48; sum /= 8 }
+    block
+}
+
+test "tar validates standalone checksums and delivers bodies before end of input" {
+    let block = tar_fixture("sub/one", 48, 7)
+    let parser = TarParser.new()
+    let step = parser.read(block.view_of()).value()?
+    assert step.consumed == 512
+    assert step.event is .Header(h) && h.name == "sub/one" && h.size == 7
+    assert parser.read("one").value()?.event is .Body(false)
+    let last = parser.read("two! padding").value()?
+    assert last.event is .Body(true) && last.consumed == 4
+    assert TarParser.finish(move parser) is .Err(.Invalid("Unexpected end of archive"))
+    block[100] = 1
+    assert parse_tar_header(block.view_of()).is_err()
+}
+
+test "tar rejects incomplete bodies and limits raw bytes after two end markers" {
+    let parser = TarParser.new(TarOptions { max_total_size: 1025 })
+    let empty: [u8; 512] = [0; 512]
+    for _ in 0..2 { assert parser.read(empty).value()?.event is .More }
+    assert parser.read("a").value()?.consumed == 1
+    assert parser.read("b") is .Err(.MaxTotalSize(1025))
+    assert parser.read("").is_err()
+    assert TarParser.finish(move parser).is_err()
+    let short = TarParser.new()
+    assert short.read(tar_fixture("name", 48, 2).view_of()).is_ok()
+    assert short.read("x").value()?.event is .Body(false)
+    assert TarParser.finish(move short).is_err()
+}
+
+test "tar charges repeated PAX expansions and counts metadata headers" {
+    let record = "11 path=ab\n"
+    let data = tar_fixture("Pax", 103, 11)
+    let parser = TarParser.new(TarOptions { max_expanded_metadata: 8 })
+    let budget = TarParser.new(TarOptions { max_entries: 1 })
+    let file = tar_fixture("original", 48, 0)
+    let pad: [u8; 501] = [0; 501]
+    for part in [data, std.bytes.of_str(record), pad.to_vec()] {
+        assert parser.read(part.view_of()).value()?.event is .More
+        assert budget.read(part.view_of()).value()?.event is .More
+    }
+    assert budget.read(file.view_of()) is .Err(.MaxEntries(1))
+    assert parser.read(file.view_of()).value()?.event is .Header(first) && first.name == "ab"
+    assert parser.read(file.view_of()) is .Err(.MaxMetadata(8))
+}

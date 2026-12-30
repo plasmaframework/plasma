@@ -1,0 +1,64 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    patterns: Vec<str>, input: str, base: str, fold: bool, single: u64, total: u64, work: u64,
+}
+
+@derive(std.Json)
+struct Failure { kind: str, maximum: u64, actual: u64 }
+
+fn failure(issue: plasma.MatcherError) -> str {
+    std.json.encode(Failure { kind: issue.kind.clone(), maximum: issue.maximum, actual: issue.actual })
+}
+
+fn observe(row: Input) -> str {
+    let matcher = plasma.UrlMatcher.new(row.fold, plasma.MatcherLimits {
+        max_pattern_size: row.single, max_matcher_size: row.total, max_match_work: row.work,
+    })
+    let errors: Vec<str> = []
+    for i in 0..row.patterns.len() {
+        if matcher.add(row.patterns[i], "item-$i") is .Err(issue) { errors.push(failure(issue)) }
+    }
+    let first = match matcher.match_url(row.input, row.base) {
+        .Err(issue) => failure(issue),
+        .Ok(.None) => "null",
+        .Ok(.Some(hit)) => std.json.encode(hit.data),
+    }
+    let results = ""
+    match matcher.match_all(row.input, row.base) {
+        .Err(issue) => { results = failure(issue) },
+        .Ok(hits) => {
+            let output: Vec<str> = []
+            for i in 0..hits.len() {
+                let hit = hits[i]
+                let params: Map<str, str> = Map.new()
+                for x in hit.hostname {
+                    if hit.param(x.name) is .Some(value) { let _ = params.put(x.name.clone(), move value) }
+                }
+                for x in hit.pathname {
+                    if hit.param(x.name) is .Some(value) { let _ = params.put(x.name.clone(), move value) }
+                }
+                let ranks: Vec<i32> = []
+                for other in hits { ranks.push(match hit.compare(other) { .Ok(rank) => rank, .Err(_) => 99 }) }
+                let values: Vec<str> = [std.json.encode(hit.url), std.json.encode(hit.pattern), std.json.encode(hit.data),
+                    std.json.encode(hit.hostname), std.json.encode(hit.pathname), std.json.encode(params), std.json.encode(ranks)]
+                output.push("[${std.text.join(values, ",")}]")
+            }
+            results = "[${std.text.join(output, ",")}]"
+        },
+    }
+    "[[${std.text.join(errors, ",")}],$first,$results]"
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let results: Vec<str> = []
+        for row in rows { results.push(observe(row)) }
+        std.sys.Stdio.write_out("[${std.text.join(results, ",")}]") catch { _ => return 5 }
+        0
+    }
+}

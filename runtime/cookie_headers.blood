@@ -1,0 +1,172 @@
+/// Inspect cookie fields without interpreting them as authentication.
+/// SessionPolicy applies its own signed value and transport checks.
+namespace plasma
+
+pub struct Cookie { priv pairs: Vec<Param> = [] }
+
+pub fn Cookie.new() -> Cookie { Cookie {} }
+
+pub fn Cookie.parse(raw: str) -> Cookie {
+    let field = Cookie {}
+    for piece in raw.split_views(";") {
+        for entry in field_params(piece, ';', true) { field.append(entry.name, entry.value ?? "") }
+    }
+    field
+}
+
+pub fn Cookie.from_pairs(pairs: [Param]) -> Cookie {
+    let field = Cookie {}
+    for pair in pairs { field.append(pair.name, pair.value) }
+    field
+}
+
+pub fn Cookie.entries(field: Cookie) -> [Param] from { field } { field.pairs.view_of() }
+pub fn Cookie.size(field: Cookie) -> u64 { field.pairs.len() }
+pub fn Cookie.clear(mut field: Cookie) { field.pairs.clear() }
+pub fn Cookie.get(field: Cookie, name: str) -> Option<str> { lookup(field.pairs.view_of(), name) }
+
+pub fn Cookie.has(field: Cookie, name: str) -> bool {
+    for entry in field.pairs { if entry.name == name { return true } }
+    false
+}
+
+pub fn Cookie.get_all(field: Cookie, name: str) -> Vec<str> {
+    let matches: Vec<str> = []
+    for entry in field.pairs { if entry.name == name { matches.push(entry.value.clone()) } }
+    matches
+}
+
+pub fn Cookie.names(field: Cookie) -> Vec<str> {
+    let names: Vec<str> = []
+    for entry in field.pairs { names.push(entry.name.clone()) }
+    names
+}
+
+pub fn Cookie.values(field: Cookie) -> Vec<str> {
+    let values: Vec<str> = []
+    for entry in field.pairs { values.push(entry.value.clone()) }
+    values
+}
+
+pub fn Cookie.for_each(field: Cookie, visit: |str, str, Cookie| -> ()) {
+    for pair in field.pairs { visit(pair.name, pair.value, field) }
+}
+
+pub fn Cookie.append(mut field: Cookie, name: str, value: str) {
+    field.pairs.push(Param { name: name.clone(), value: value.clone() })
+}
+
+priv fn replace_cookie(mut field: Cookie, name: str, replacement: Option<str>) {
+    let next = Cookie {}
+    let found = false
+    for entry in field.pairs {
+        if entry.name != name { next.pairs.push(entry.clone()) }
+        else if !found && replacement is .Some(value) {
+            next.append(name, value)
+            found = true
+        }
+    }
+    if !found && replacement is .Some(value) { next.append(name, value) }
+    field.pairs = move next.pairs
+}
+
+/// Keep the first position and remove later duplicates.
+pub fn Cookie.set(mut field: Cookie, name: str, value: str) {
+    replace_cookie(mut field, name, .Some(value.clone()))
+}
+
+pub fn Cookie.delete(mut field: Cookie, name: str) { replace_cookie(mut field, name, .None) }
+
+pub fn Cookie.stringify(field: Cookie) -> str {
+    let pairs: Vec<str> = []
+    for pair in field.pairs {
+        let value = quote_field(pair.value.replace(";", "%3B"))
+        pairs.push("${pair.name}=$value")
+    }
+    std.text.join(pairs, "; ")
+}
+
+@derive(Copy, Eq)
+pub enum SameSite { Strict, Lax, None }
+
+pub fn SameSite.stringify(site: SameSite) -> str {
+    match site { .Strict => "Strict", .Lax => "Lax", .None => "None" }
+}
+
+pub struct SetCookie {
+    pub name: Option<str> = .None,
+    pub value: Option<str> = .None,
+    pub domain: Option<str> = .None,
+    pub expires: Option<std.time.Timestamp> = .None,
+    pub http_only: bool = false,
+    pub max_age: Option<i64> = .None,
+    pub partitioned: bool = false,
+    pub path: Option<str> = .None,
+    pub same_site: Option<SameSite> = .None,
+    pub secure: bool = false,
+}
+
+priv fn cookie_age(text: str) -> Option<i64> {
+    let value = field_trim(text)
+    let bytes: [u8] = value
+    let sign = value.starts_with("+") || value.starts_with("-")
+    let end = if sign { 1u64 } else { 0u64 }
+    while end < bytes.len && std.text.is_ascii_digit(bytes[end]) { end += 1 }
+    let start = if value.starts_with("+") { 1u64 } else { 0u64 }
+    let age: Option<i64> = try std.num.parse_i64(value[start..end])
+    age
+}
+
+priv fn cookie_date(value: str) -> Option<std.time.Timestamp> {
+    let text = field_trim(value)
+    if http.parse_date(text) is .Some(stamp) { return .Some(stamp) }
+    if (try std.time.parse_rfc3339(text)) is .Ok(stamp) { return .Some(stamp) }
+    if (try std.time.parse_date(text)) is .Ok(_) &&
+        (try std.time.parse_rfc3339("${text}T00:00:00Z")) is .Ok(stamp) { return .Some(stamp) }
+    .None
+}
+
+pub fn SetCookie.parse(raw: str) -> SetCookie {
+    let field = SetCookie {}
+    for item in field_params(raw, ';') {
+        if field.name.is_none() {
+            field.name = .Some(item.name.clone())
+            field.value = item.value.clone()
+            continue
+        }
+        let value = item.value.clone() ?? ""
+        match item.name.ascii_lower_str() {
+            "domain" => field.domain = item.value.clone(),
+            "expires" => { if cookie_date(value) is .Some(date) { field.expires = .Some(date) } },
+            "httponly" => field.http_only = true,
+            "max-age" => { if cookie_age(value) is .Some(age) { field.max_age = .Some(age) } },
+            "partitioned" => field.partitioned = true,
+            "path" => field.path = item.value.clone(),
+            "samesite" => match value.ascii_lower_str() {
+                "strict" => field.same_site = .Some(.Strict),
+                "lax" => field.same_site = .Some(.Lax),
+                "none" => field.same_site = .Some(.None),
+                _ => (),
+            },
+            "secure" => field.secure = true,
+            _ => (),
+        }
+    }
+    field
+}
+
+pub fn SetCookie.stringify(field: SetCookie) -> str {
+    let .Some(name) = field.name else { return "" }
+    if name.is_empty() { return "" }
+    let value = quote_field(field.value ?? "")
+    let text = "$name=$value"
+    if field.domain is .Some(domain) && !domain.is_empty() { text.push("; Domain=$domain") }
+    if field.expires is .Some(time) { text.push("; Expires=${http.format_date(time)}") }
+    if field.http_only { text.push("; HttpOnly") }
+    if field.max_age is .Some(age) { text.push("; Max-Age=$age") }
+    if field.partitioned { text.push("; Partitioned") }
+    if field.path is .Some(path) && !path.is_empty() { text.push("; Path=$path") }
+    if field.same_site is .Some(site) { text.push("; SameSite=${site.stringify()}") }
+    if field.secure { text.push("; Secure") }
+    text
+}

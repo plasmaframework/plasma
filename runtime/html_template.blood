@@ -1,0 +1,69 @@
+/// Markup built from trusted template fragments. Callers must opt in
+/// explicitly to raw interpolation and cannot construct the wrapper directly.
+namespace plasma
+
+pub struct SafeHtml { priv markup: str }
+
+pub enum HtmlValue {
+    Empty,
+    Text(str),
+    Number(f64),
+    Bool(bool),
+    Markup(SafeHtml),
+    List(Vec<HtmlValue>),
+}
+
+pub fn HtmlValue.is_safe(value: HtmlValue) -> bool { value is .Markup(_) }
+
+pub fn SafeHtml.as_str(value: SafeHtml) -> view str from { value } { value.markup }
+
+pub fn SafeHtml.text(value: str) -> SafeHtml { SafeHtml { markup: escape_html(value) } }
+
+priv fn render_value(mut out: str, value: HtmlValue, raw: bool) {
+    match value {
+        .Empty => (),
+        .Text(text) => {
+            if raw { out.push(text) }
+            else { out.push(escape_html(text)) }
+        },
+        .Number(n) => out.push(field_decimal(n)),
+        .Bool(flag) => { if flag { out.push("true") } else { out.push("false") } },
+        .Markup(html) => out.push(html.markup),
+        .List(items) => {
+            for item in items { render_value(mut out, item, raw) }
+        },
+    }
+}
+
+priv fn interpolate(parts: [str], values: [HtmlValue], raw: bool) -> Result<SafeHtml, str> {
+    if parts.len != values.len + 1 { return .Err("Expected one more template fragment than value") }
+    let out = parts[0].clone()
+    for i in 0..values.len {
+        render_value(mut out, values[i], raw)
+        out.push(parts[i + 1])
+    }
+    .Ok(SafeHtml { markup: move out })
+}
+
+/// The fragments must be application constants. Use values for text or
+/// previously rendered markup between them. Escaping covers text and
+/// quoted attributes only. Validate URLs and other contexts separately.
+pub fn SafeHtml.template(parts: [str], values: [HtmlValue]) -> Result<SafeHtml, str> {
+    interpolate(parts, values, false)
+}
+
+/// Insert already trusted values without escaping them.
+pub fn SafeHtml.raw(parts: [str], values: [HtmlValue]) -> Result<SafeHtml, str> {
+    interpolate(parts, values, true)
+}
+
+pub fn HtmlFields.safe(mut fields: HtmlFields, name: str, value: SafeHtml) {
+    fields.trusted(name, value.markup.clone())
+}
+
+pub fn HtmlFields.render_safe(fields: HtmlFields, template: str) -> Result<SafeHtml, str> {
+    let markup = fields.render(template)?
+    .Ok(SafeHtml { markup })
+}
+
+pub fn Frames.safe(mut page: Frames, value: SafeHtml) { page.trusted(value.as_str()) }

@@ -61,7 +61,7 @@ Keep the source key unchanged in the supplied rows. A [projection](PROJECTION.md
 ## Size the read
 
 - Each link accepts a single integer or text key. Matching uses the exact type and text bytes, including on `NOCASE` columns. An empty string is a key. A null link produces no match.
-- The target must have one declared primary key column. If SQLite permits several null primary keys, only the first matching null identity counts per source.
+- For this single-column implementation the target must have one declared primary key column. If SQLite permits several null primary keys, only the first matching null identity counts per source.
 - Order each page explicitly. The default limit is 200 and the maximum is 1,000. Use at most 1,000 source rows and at most 1,000 middle rows across all groups.
 - The middle rows and target groups share 10,000 rows and 16 MiB of projected field names, text and blobs. Repeated positions count each time. An error discards the whole read. Narrow the projection or page to stay within the limits.
 
@@ -75,4 +75,4 @@ After [preparing the CLI and comparison packages](CONTRIBUTING.md), run `python3
 
 The 68 matching cases include 11 refusals and five reads after edits and reopening. One of these filters both picks and songs after a link moves and a higher-scoring song appears. The comparison records nine differences separately when Remix skips target validation on an empty page, accepts an omitted source key or permits a larger page. Plasma validates both link descriptions even with no matches and may skip decoding discarded rows.
 
-This operation covers two explicit has-many links. It does not infer links, accept composite keys or load sibling collections or deeper graphs.
+This comparison covers two explicit single-column links. See [composite links](RELATIONS.md#composite-links) for ordered tuples and composite target identities.

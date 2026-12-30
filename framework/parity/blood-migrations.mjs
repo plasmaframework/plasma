@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, readFileSync } from 'node:fs'
 import { createSqliteDatabase } from 'remix/data-table/sqlite'
-import { createMigrationRegistry } from 'remix/data-table/migrations'
+import { createMigrationRegistry, parseMigrationDirectoryName } from 'remix/data-table/migrations'
 
 for (const [name, version] of [
   ['remix', '3.5.0'],
@@ -22,7 +22,30 @@ try {
     entries.map(({ id, name, up, down }) => ({ id, name, up, down: down ?? undefined })),
   )
   const options = { journalTable: journal }
-  if (action === 'status') {
+  if (action === 'parse') {
+    console.log(JSON.stringify(entries.map(item => {
+      try {
+        const parsed = parseMigrationDirectoryName(item.name)
+        return parsed.id + '=' + parsed.name
+      } catch { return null }
+    })))
+  } else if (action === 'registry') {
+    console.log(JSON.stringify(registry.list().map(m => m.id + '=' + m.name)))
+  } else if (['reset', 'seed', 'seed-error'].includes(action)) {
+    await db.reset({ ...options, migrations:registry, seed:action === 'reset' ? undefined : async tx => {
+      await tx.exec("INSERT INTO notes VALUES (41,'after migration')")
+      if (action === 'seed-error') throw new Error('Seed failed')
+    } })
+    console.log('true')
+  } else if (action === 'transaction') {
+    await db.transaction(async tx => {
+      await assert.rejects(tx.wipe(), /transaction/i)
+    })
+    console.log('true')
+  } else if (action === 'wipe') {
+    await db.wipe()
+    console.log('true')
+  } else if (action === 'status') {
     const statuses = await db.migrationStatus(registry, options)
     for (const row of statuses) {
       if (row.status !== 'pending') {
@@ -31,7 +54,7 @@ try {
     }
     console.log(JSON.stringify(statuses))
   } else {
-    options.direction = action
+    options.direction = action === 'unwrapped' ? 'up' : action
     options.dryRun = dry
     if (to != null) options.to = to
     if (step != null) options.step = step

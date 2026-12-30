@@ -1,0 +1,177 @@
+/// Incremental TAR input. Each non-empty call consumes a positive prefix
+/// or returns an error. No allocation depends on an advertised body size.
+namespace plasma
+
+pub enum TarEvent {
+    More,
+    Header(TarHeader),
+    /// The consumed prefix is entry data. True marks the last body bytes.
+    Body(bool),
+}
+
+pub struct TarStep { pub consumed: u64, pub event: TarEvent }
+
+priv struct TarPax {
+    present: bool = false,
+    fields: std.BTreeMap<str, str> = std.BTreeMap.new<str, str>(),
+    size: u64 = 0,
+}
+
+priv fn TarPax.update(mut pax: TarPax, bytes: [u8]) {
+    pax.present = true
+    let at = 0u64
+    while at < bytes.len {
+        let space = at
+        while space < bytes.len && bytes[space] != 32 { space += 1 }
+        if space >= bytes.len || space == at { break }
+        let .Some(length) = tar_digits(bytes[at..space], 10) else { break }
+        if length <= space - at + 2 { break }
+        let end = std.num.min<u64>(bytes.len, at + length - 1)
+        let pair = tar_utf8(bytes[space + 1..end])
+        let eq = pair.find("=") ?? { break }
+        let key = pair[0..eq].clone()
+        if key != "__proto__" {
+            let value = pair[eq + 1..].clone()
+            if pax.fields.get_view(key) is .Some(previous) {
+                pax.size -= key.len() + previous.len() + 2
+            }
+            pax.size += pair.len() + 1
+            pax.fields.insert(move key, move value)
+        }
+        at += length
+    }
+}
+
+pub struct TarParser {
+    priv options: TarOptions,
+    priv error: Option<str> = .None,
+    priv total: u64 = 0, priv count: u64 = 0, priv zeroes: u64 = 0,
+    priv block: Vec<u8> = [],
+    priv remaining: u64 = 0, priv padding: u64 = 0,
+    priv metadata: str = "", priv bytes: Vec<u8> = [],
+    priv path: Option<str> = .None, priv link: Option<str> = .None,
+    priv global: TarPax = TarPax {}, priv local: TarPax = TarPax {},
+    priv expanded: u64 = 0,
+}
+
+pub fn TarParser.new(options: TarOptions = TarOptions {}) -> TarParser { TarParser { options } }
+
+priv fn TarParser.update_metadata(mut parser: TarParser) {
+    let data = parser.bytes.view_of()
+    match parser.metadata {
+        "pax-global-header" => parser.global.update(data),
+        "pax-header" => {
+            parser.local = TarPax {}
+            parser.local.update(data)
+        },
+        _ => {
+            let end = if data[data.len - 1] == 0 { data.len - 1 } else { data.len }
+            let text = tar_utf8(data[0..end])
+            if parser.metadata == "gnu-long-path" { parser.path = .Some(move text) }
+            else { parser.link = .Some(move text) }
+        },
+    }
+    parser.metadata = ""
+    parser.bytes.clear()
+}
+
+priv fn TarParser.extend_header(mut parser: TarParser, mut header: TarHeader) -> Result<str, TarError> {
+    if std.mem.replace<Option<str>>(mut parser.path, .None) is .Some(name) { header.name = move name }
+    if parser.link.is_some() { header.linkname = std.mem.replace<Option<str>>(mut parser.link, .None) }
+    if !parser.global.present && !parser.local.present { return .Ok("") }
+    let budget = parser.options.max_expanded_metadata
+    let cost = parser.global.size + parser.local.size
+    if cost > budget - parser.expanded { return .Err(.MaxMetadata(budget)) }
+    parser.expanded += cost
+    let values = std.json.object()
+    let size = ""
+    let pairs = parser.global.fields.entries_cloned()
+    pairs.retain(|pair: (str, str)| -> bool { !parser.local.fields.contains(pair.0) })
+    while parser.local.fields.pop_first() is .Some(pair) { pairs.push(move pair) }
+    for (key, value) in pairs {
+        values.push(key, .Str(value.clone()))
+        if key == "path" && !value.is_empty() { header.name = value.clone() }
+        if key == "linkpath" && !value.is_empty() { header.linkname = .Some(value.clone()) }
+        if key == "size" { size = value.clone() }
+    }
+    parser.local = TarPax {}
+    header.pax = .Some(std.json.ObjectBuilder.finish(move values))
+    .Ok(move size)
+}
+
+priv fn TarParser.start(mut parser: TarParser, block: [u8]) -> Result<TarEvent, TarError> {
+    let empty = for byte in block { if byte != 0 { break false } } else { true }
+    if empty { parser.zeroes += 1; return .Ok(.More) }
+    parser.zeroes = 0
+    if parser.count >= parser.options.max_entries { return .Err(.MaxEntries(parser.options.max_entries)) }
+    parser.count += 1
+    let header = tar_fields(block, parser.options)?
+    let extension = header.r#type.starts_with("pax-") || header.r#type.starts_with("gnu-")
+    let size = if extension { "" } else { parser.extend_header(mut header)? }
+    header.size = tar_size(block, size)?
+    if header.size > parser.options.max_entry_size { return .Err(.MaxEntrySize(parser.options.max_entry_size)) }
+    parser.remaining = if header.r#type == "directory" { 0 } else { header.size }
+    parser.padding = (512 - parser.remaining % 512) % 512
+    if extension {
+        if parser.remaining > 0 { parser.metadata = header.r#type.clone() }
+        return .Ok(.More)
+    }
+    tar_validate(header, parser.options)?
+    .Ok(.Header(move header))
+}
+
+priv fn TarParser.next(mut parser: TarParser, data: [u8]) -> Result<TarStep, TarError> {
+    if data.len > parser.options.max_total_size - parser.total {
+        return .Err(.MaxTotalSize(parser.options.max_total_size))
+    }
+    if data.len == 0 || parser.zeroes == 2 { return .Ok(TarStep { consumed: data.len, event: .More }) }
+    if parser.remaining > 0 {
+        let consumed = std.num.min<u64>(parser.remaining, data.len)
+        parser.remaining -= consumed
+        if parser.metadata.is_empty() {
+            return .Ok(TarStep { consumed, event: .Body(parser.remaining == 0) })
+        }
+        parser.bytes.push_bytes(data[0..consumed])
+        if parser.remaining == 0 { parser.update_metadata() }
+        return .Ok(TarStep { consumed, event: .More })
+    }
+    if parser.padding > 0 {
+        let consumed = std.num.min<u64>(parser.padding, data.len)
+        parser.padding -= consumed
+        return .Ok(TarStep { consumed, event: .More })
+    }
+    if parser.block.is_empty() && data.len >= 512 {
+        return .Ok(TarStep { consumed: 512, event: parser.start(data[0..512])? })
+    }
+    let consumed = std.num.min<u64>(512 - parser.block.len(), data.len)
+    parser.block.push_bytes(data[0..consumed])
+    if parser.block.len() < 512 { return .Ok(TarStep { consumed, event: .More }) }
+    let block = std.mem.replace<Vec<u8>>(mut parser.block, [])
+    let event = parser.start(block.view_of())?
+    parser.block = move block
+    parser.block.clear()
+    .Ok(TarStep { consumed, event })
+}
+
+/// Feed the unconsumed suffix until the chunk is exhausted. On error discard
+/// the parser. Zero-size entries and directories produce only a Header event.
+pub fn TarParser.read(mut parser: TarParser, data: [u8]) -> Result<TarStep, TarError> {
+    if parser.error is .Some(message) { return .Err(.Invalid(message.clone())) }
+    match parser.next(data) {
+        .Err(error) => {
+            parser.error = .Some(error.message())
+            .Err(move error)
+        },
+        .Ok(step) => {
+            parser.total += step.consumed
+            .Ok(move step)
+        },
+    }
+}
+
+/// A trailing header fragment is allowed. An incomplete body or padding is not.
+pub fn TarParser.finish(move parser: TarParser) -> Result<(), TarError> {
+    if parser.error is .Some(message) { return .Err(.Invalid(message.clone())) }
+    if parser.remaining != 0 || parser.padding != 0 { return .Err(.Invalid("Unexpected end of archive")) }
+    .Ok(())
+}

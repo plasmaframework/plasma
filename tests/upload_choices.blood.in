@@ -1,0 +1,76 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    method: str, data: str, media: str, action: str, quiet: bool,
+    files: u64, count: u64, total: u64, header: u64, size: u64,
+}
+
+@derive(std.Json)
+struct Value {
+    name: str, file: Option<str> = .None, media: str = "", data: Vec<u8> = [], text: str = "",
+}
+
+fn keep(_file: plasma.Upload) -> Result<plasma.UploadChoice, str> { .Ok(.Keep) }
+fn skip(_file: plasma.Upload) -> Result<plasma.UploadChoice, str> { .Ok(.Skip) }
+fn reject(_file: plasma.Upload) -> Result<plasma.UploadChoice, str> { .Err("storage failed") }
+fn stored(file: plasma.Upload) -> Result<plasma.UploadChoice, str> { .Ok(.Text("stored-${file.size()}")) }
+fn read_keep(file: plasma.Upload) -> Result<plasma.UploadChoice, str> {
+    if file.bytes.len() != file.size() { return .Err("Expected buffered data") }
+    .Ok(.Keep)
+}
+fn replace_file(file: plasma.Upload) -> Result<plasma.UploadChoice, str> {
+    .Ok(.Replace(plasma.Upload.from_bytes("ignored", "saved", "image/png", file.bytes.clone())))
+}
+
+fn report(req: plasma.Request) -> plasma.Response {
+    let values: Vec<Value> = []
+    for part in req.form.order {
+        match part {
+            .Text(i) => values.push(Value { name: req.form.entries[i].0.clone(), text: req.form.entries[i].1.clone() }),
+            .File(i) => {
+                let file = req.form.files[i]
+                values.push(Value { name: file.field.clone(), file: .Some(file.name.clone()),
+                                    media: file.media_type.clone(), data: file.bytes.clone() })
+            },
+        }
+    }
+    plasma.json(values)
+}
+
+fn inspect(row: Input, body: [u8]) -> str needs { std.sys.Fs } {
+    let router = plasma.Router.new()
+    router.add(row.method, "/", "test")
+    let req = plasma.Request.new(row.method, "/")
+    req.set_header("Content-Type", row.media)
+    req.set_body(body)
+    let chain = plasma.Chain.new()
+    let handler: fn(plasma.Upload) -> Result<plasma.UploadChoice, str> = match row.action {
+        "store" => stored, "skip" => skip, "reject" => reject, "readKeep" => read_keep,
+        "replace" => replace_file, _ => keep,
+    }
+    chain.add(.Multipart {
+        limits: plasma.UploadLimits { max_file_size: row.size, max_parts: row.count, max_files: row.files,
+                                     max_total_size: row.total, max_header_size: row.header },
+        handler: .Some(handler), suppress_errors: row.quiet,
+    })
+    chain.add(.Form { max_fields: row.count, max_total_size: row.total })
+    let reply = router.fetch_child(move req, chain, || { false }) { input, _cancelled => report(input) }
+    if reply.status != 200 { return "${reply.status}" }
+    reply.body_text()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let results: Vec<str> = []
+        for row in rows {
+            let bytes = std.enc.base64_decode_vec(row.data, .Standard) catch { _ => return 4 }
+            results.push(inspect(row, bytes.view_of()))
+        }
+        std.sys.Stdio.write_out("[${std.text.join(results, ",")}]") catch { _ => return 5 }
+        0
+    }
+}

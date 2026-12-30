@@ -4,13 +4,17 @@ A web framework written in [Blood](https://blood-lang.org/), with [Remix 3.5](ht
 
 [Try Folio](https://plasmaweb.dev/studio/) · [Build Folio](https://plasmaweb.dev/folio/) · [Play the Airspace tour](https://plasmaweb.dev/globe/#tour) · [Airspace tutorial](https://plasmaweb.dev/airspace/) · [Get started](https://plasmaweb.dev/start/) · [Framework guide](https://plasmaweb.dev/docs/) · [Cirrus tutorial](https://plasmaweb.dev/tutorial/)
 
-> **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.24/.github/SECURITY.md). Use disposable data and keep this out of production.
+> **Developer alpha.** Plasma and Blood are experimental. [Blood’s ownership checker has known gaps, and its cryptography and TLS are unaudited](https://github.com/anomalyco/blood/blob/v0.0.26/.github/SECURITY.md). Use disposable data and keep this out of production.
 
-**Plasma v0.1.0-alpha.4** adds [seven UI controls](FOLIO.md#shared-controls), [typed views](VIEWS.md), [streaming uploads](UPLOADS.md), [authentication](AUTH.md) and optional [PostgreSQL](POSTGRES.md), [MySQL](MYSQL.md) and [S3](S3.md) support. See [the comparison with Remix](PARITY.md) for tested behaviour and remaining differences.
+**Plasma v0.1.0-alpha.5** adds [native URL patterns](URLS.md), [streamed rendering](RENDERING.md), [typed browser packages](MODULES.md), [database pools](POSTGRES.md) and [Folio recovery](tutorial/workspace/README.md#notify-members-about-recovery). In a generated project, try `plasma routes --table` and `plasma doctor --strict`.
+
+**Plasma v0.1.0-alpha.4** added [seven UI controls](FOLIO.md#shared-controls), [typed views](VIEWS.md), [streaming uploads](UPLOADS.md), [authentication](AUTH.md) and optional [PostgreSQL](POSTGRES.md), [MySQL](MYSQL.md) and [S3](S3.md) support. See [the comparison with Remix](PARITY.md) for tested behaviour and remaining differences.
 
 The [optional Blood Web integration](integrations/blood-web/README.md) adds an interactive Status view to a new Folio app and exports a public sample for static hosting or Cloudflare Workers. [Try the filters](https://plasmaweb.dev/tide/folio/) or [follow the tutorial](https://plasmaweb.dev/blood-web/). The standard CLI and starters work without Blood Web.
 
 For a record editor, [register a collection or singleton](ROUTING.md#register-a-collection-or-a-singleton), [filter the rows](PREDICATES.md) and [confirm a change](DIALOGS.md). If many clients edit the same journal, see how [Cirrus shares a commit](REVISION-WORKER.md) while checking each version.
+
+The [comparison register](COMPATIBILITY.md) covers 131 public paths and [15 guide workflows](GUIDES.md). The current result is 130 verified paths and one [import map difference](BROWSER.md#import-map-differences). Some behaviours need an explicit compatibility option or an [optional client package](MODULES.md). Read [the migration notes](PARITY.md) before switching an application.
 
 ## Get started
 
@@ -20,9 +24,9 @@ Explore [route patterns and reverse links](ROUTING.md), [conditional file respon
 
 Try `plasma new harbour --stream` to change a fare without losing a trip note. The [comparison with Remix 3.5](PARITY.md) records which requests and browser interactions we checked, including the differences.
 
-To develop apps, install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
+To develop apps, install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and a native compiler and linker. On Apple silicon, install the Xcode Command Line Tools. On Debian 12 ARM64, install a C development environment, Clang 16 and LLD 16. Ensure `clang` is on PATH. A first build needs Git and access to the pinned Blood packages.
 
-For Apple silicon or ARM64 Linux with glibc, [download Plasma v0.1.0-alpha.4](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.4) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.4`, then [start a small app](#start-a-small-app).
+For Apple silicon or Linux with glibc on ARM64 or x86_64, [download Plasma v0.1.0-alpha.5](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.5) and `SHA256SUMS`. The archives are unsigned. Compare the archive digest with its entry in `SHA256SUMS` using `shasum -a 256` on macOS or `sha256sum` on Linux. Extract it into an empty directory and add that directory to `PATH`. Keep the licences with the executable. Check that `plasma --version` prints `0.1.0-alpha.5`, then [start a small app](#start-a-small-app).
 
 ### Build from source
 
@@ -30,7 +34,7 @@ To build the CLI yourself, start in a new directory.
 
 ```sh
 blood --version
-git clone --branch v0.1.0-alpha.4 https://github.com/plasmaframework/plasma.git
+git clone --branch v0.1.0-alpha.5 https://github.com/plasmaframework/plasma.git
 cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
@@ -39,7 +43,7 @@ export PATH="$PWD/bin:$PATH"
 plasma --version
 ```
 
-Expect `0.1.0-alpha.4`. This builds a native CLI and three illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
+Expect `0.1.0-alpha.5`. This builds a native CLI and three illustrated tutorials. Use the same terminal for the commands below. The CLI embeds the starter files, so you can take `bin/plasma` to a matching machine. Generating projects and applying lessons work without the compiler. Development, tests and builds need Blood.
 
 ### Start a small app
 
@@ -58,13 +62,23 @@ The default port is **8055**, because it spells **BOSS** if you squint. This con
 
 The [framework guide](site/docs.md) includes runnable examples for routes, forms, middleware, HTTP and SQLite. [Working with agents](site/docs.md#working-with-agents) includes a first prompt.
 
+### Inspect a project
+
+Use `source <(plasma completion bash)` in Bash or `source <(plasma completion zsh)` in Zsh after `compinit`. Press Tab to complete a command, starter, lesson number or flag. Completion works without Blood or a project. No files are installed in your shell profile.
+
+In a trusted generated app, run `plasma routes` to print the named actions as a tree. Use `--table --verbose` to include each method, pattern, full name and owner, optionally with `--no-headers`. Use `--json` on its own for the root, entry path and tree. The CLI finds the nearest `plasma.json` and runs the project's route entry with Blood offline and frozen. Fetch the dependencies first. The generated entry builds the router without starting the server. Like any build, it can execute project code.
+
+Change the default starter’s routes in `app/route_map.blood` and the handler in `app/main.blood`. Call `router.catalogue()` to inspect the validated declarations in a test. Groups in the printed tree follow dotted action names. Assets expose their request paths.
+
+`plasma doctor` reads the structure and version markers without running Blood. Add `--strict` for a failing exit status on findings and `--json` for a machine-readable report. Run `plasma test` separately to check the actual program. With a current generated project and its other files intact, `plasma doctor --fix` can recreate a missing route entry from the starter. Recover any customised routes from version control first. The command leaves existing files alone.
+
 ### Run Folio
 
 [Open the browser demo](https://plasmaweb.dev/studio/) and try moving a project from **In progress** to **In review**. The demo saves to this browser. To share changes across devices, run the native app on a trusted network.
 
 [![Folio with the Tide Studio projects grouped by status](tutorial/folio/screens/studio.jpg)](https://plasmaweb.dev/studio/)
 
-[Build a launch checklist and progress report](https://plasmaweb.dev/folio/) in eight lessons. Start from the CLI below or [download the Folio project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.4/folio-project.zip) and extract it with `unzip folio-project.zip -d folio` in place of `plasma new`.
+[Build a launch checklist and progress report](https://plasmaweb.dev/folio/) in eight lessons. Start from the CLI below or [download the Folio project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.5/folio-project.zip) and extract it with `unzip folio-project.zip -d folio` in place of `plasma new`.
 
 ```sh
 cd "$(mktemp -d)"
@@ -88,7 +102,7 @@ The [track files](tutorial/airspace/data/README.md) now total 7.31 MB, down from
 
 [![Airspace tracking a flight across North America on a globe of daily air traffic](tutorial/airspace/screens/world.jpg)](https://plasmaweb.dev/globe/)
 
-For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.4/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
+For live snapshots, recordings and shared controls, generate the app below. You can also [download the finished project](https://github.com/plasmaframework/plasma/releases/download/v0.1.0-alpha.5/airspace-project.zip) and run `unzip airspace-project.zip -d sky` in place of `plasma new`.
 
 ```sh
 cd "$(mktemp -d)"
@@ -160,6 +174,109 @@ For a protected application, see [signed sessions and CSRF](SESSIONS.md). The gu
 
 See the [package guide](PACKAGES.md) for a runnable example. Each starter includes Blood sources, a lockfile and tests. Node, Rust and Python are unnecessary for building and serving your app.
 
+### Hot updates during development
+
+Run `plasma new harbour --stream`, enter the directory and start `plasma dev`. Type a trip note and leave the page open while you edit the source.
+
+| File to edit | What happens in the browser |
+| --- | --- |
+| `public/board.css` | The replacement stylesheet loads before the previous link is removed. |
+| `public/board.js` | Change the label in `TripNote`. The new function attaches to the same input and the old listeners are cancelled. |
+| `app/main.blood` | The supervisor builds the new server. A successful replacement reloads the whole page and clears the draft. A failed build leaves the working server in place. |
+
+The [development client](runtime/hot.blood) polls the same origin every 600 ms after the previous update settles. It revalidates registered files, skips unchanged bodies and follows [literal imports and re-exports](HOT.md) to the affected component entries. The [server](runtime/development.blood) also checks paths explicitly registered with `router.watch_template(path)`. Cirrus registers both of its HTML templates. Changing a template or a script outside the component graph causes a full reload. If an asset update fails during the same poll, the reload waits for a successful repair. Save drafts before changing these files. The watcher does not compile JavaScript or trace transitive imports.
+
+For [component modules](#hydrate-a-component), export setup functions under stable names and keep mutable values on the supplied `state` object. A compatible edit carries over its own enumerable properties by shallow copy. Change an optional exported primitive `version` when a different setup should start with a fresh state object. The live DOM stays in place. Register event listeners with the supplied abort signal so they are removed on replacement. Keep module evaluation free of side effects. An import error, missing export or setup failure keeps the previous listeners active. Changes made by application code to the DOM or shared nested objects cannot be undone automatically.
+
+The server reads `std.sys.Env` at startup. Include it when listing the effects of a custom wrapper around `serve`, `serve_concurrent` or `serve_pipeline`. The CLI sets a development flag and build identifier for its child process. Leave both unset for standalone use. Development reserves `/__plasma/dev.js` and `/__plasma/state`. Only browser document loads of uncompressed HTML with closing body or HTML tags receive the helper. Keep the normal same-origin script, style and fetch permissions. Scripting-disabled pages, pages with a base element, POST responses and downloads use manual refresh.
+
+## Middleware and form actions
+
+[Install a renderer](RENDERING.md) for a route or a whole pipeline. The [executable example](tests/render.blood.in) covers custom settings, document nonces, deferred frames and final response headers.
+
+Run `plasma new library --albums`, enter the new directory and run `plasma dev`. The [album editor](tutorial/albums/README.md) uses a native form, preserves submitted values on validation errors and redirects to a GET after a successful save. A revision check prevents a stale form from overwriting a newer edit. It runs with browser scripting disabled. Use a private test directory. Anyone who can reach the server can edit these records.
+
+### Follow the request
+
+The [editor source](tutorial/albums/main.blood.in) supplies a `plasma.Pipeline` alongside its `plasma.WorkerApp`. Call `plasma.serve_pipeline` with the same arguments as `serve_concurrent`. The pipeline constructs a [chain](runtime/middleware.blood) inside each worker, keeping function pointers local. Use `router.fetch(req, chain)` for tests or pass the chain as the fifth argument to `plasma.serve` for a serial app. Omitting the chain preserves the original routing behaviour.
+
+1. Create a chain with `plasma.Chain.new()`. Register steps with `chain.add(step)`. Global steps run in order before routing, including on paths that will return 404 or 405. The transport can reject an invalid or oversized request before middleware runs.
+2. Register `chain.add(step, "save")` to run only after the router selects the named action. This step sees the route parameters. Add a shared step to multiple actions to reuse it across a controller.
+3. A `.Before` function receives a mutable request. Return `.None` to continue or `.Some(response)` to end dispatch early. A `.After` function receives a mutable request and response. A paired `.Around` combines both. The dispatcher runs each entered leave function once in reverse order. A pair that returns early skips its own leave function. The outer steps still see the response, including the GET representation before a HEAD fallback removes the body.
+
+Use `plasma.ContextKey<T>` with a unique name and optional fallback. `req.put(key, value)` checks the type at compile time. `req.has(key)` distinguishes a stored value from a default and `req.get(key)` returns an option. Each dispatch, including a nested fetch, starts with an empty context. Values use Blood’s JSON codec and are read back as copies. Keys share a slot by name, so reuse the same typed key definition. Keep large resources and database handles in service layers. Middleware callbacks are synchronous functions. Use the application handler for work that needs file, database or network services.
+
+### Share a request with child tasks
+
+Wrap the work in `provide { plasma.RequestScope.Bound(req) } { ... }` and declare `needs { plasma.RequestScope }` on functions that use it. The service starts with a copy of the request. `plasma.RequestScope.current()` returns a snapshot or an error if there is no active scope. In a test you can explicitly provide `plasma.RequestScope.Empty` to check that error.
+
+Use `plasma.RequestScope.edit() { mut current => current.put(key, value) }` and check the result. Child tasks see each completed change. Keep the callback short. It holds the lock, so avoid I/O, waiting for another task or starting new work in it. A recursive read or edit returns an error. A nested binding restores its parent on return, including an early error. The original request remains independent. See [two simultaneous requests](tests/request_scope.blood.in) with child tasks and a nested handler.
+
+### Submit a form
+
+`router.form("/albums/:id", "edit")` registers GET `edit.index` and POST `edit.action`. Use `router.form_routes("/albums/:id")` for GET `index` and POST `action`. Pass `plasma.FormRoutes` as the second argument to `form_routes` to customise both names and the submit method. Earlier local code that passed options to `form` should switch to `form_routes`. Both routes support `router.href`. Use `plasma.redirect(path, 303)` after a write. The redirect helper accepts local absolute paths and defaults to 302.
+
+Register `.Form {}` for ordered URL-encoded fields. Use `req.form.get` for the first value, `get_all` for repeated names and `has` for presence. An empty value differs from an absent field. The default limit is 1,000 fields within the router’s 8 KiB body cap. GET, HEAD and unrelated media types yield empty fields. By itself this decoder returns 415 for multipart requests.
+
+For a native POST form with a hidden `_method` field, add `.MethodOverride {}` after `.Form {}` and before matching. Use `.MethodOverride { field: "verb" }` for a different field name. Only the first matching value is considered. A text value is uppercased in Unicode and must name a supported HTTP method. A file, an unknown method or extra whitespace leaves `req.method` unchanged. No override header is read. The editor checks the original submission before allowing overrides. Use `req.original_method()` to read the transport method later.
+
+## Streaming responses and deferred frames
+
+For a [complete HTML document](DOCUMENTS.md) use `plasma.html_response`. Its stream variant checks the first chunk for a doctype. For an existing fragment or raw download use the byte stream below.
+
+Run `plasma new harbour --stream`, enter `harbour` and run `plasma dev`. The [sample ferry board](tutorial/stream/README.md) shows its route first. The wharf appears with a second lookup for boarding access while the timetable loads independently. Try reversing the route, using Back and Forward, following **View full board** with scripting disabled and downloading the CSV. All data is illustrative.
+
+The [complete handler](tutorial/stream/main.blood.in) uses `plasma.Workers { producers: 2 }` with `serve_concurrent`. The same setting works with `serve_pipeline`. Producers are separate from request workers, so a delayed frame leaves request workers available for forms and assets. The default is zero producers. The combined count must fit Blood’s worker limit. The automatic request count leaves room for the specified producers. The sample needs room for at least three workers.
+
+### Stream a body
+
+Return `plasma.stream(source, media, status)` from the handler. The status defaults to 200. Set headers on the response as usual. Implement `WorkerApp.chunk(source, index, cancelled)` to return one of the following values.
+
+| Result | Effect |
+| --- | --- |
+| `.More(bytes)` | Send 1 to 16,384 bytes. The next call advances the index, which starts at zero. |
+| `.Done` | End the body cleanly. |
+| `.Abort` | Close the connection without a final chunk. Empty or oversized chunks also abort. |
+
+Plasma passes the source to your application unchanged. A byte stream keeps at most one producer job or completed chunk ahead of the HTTP writer. Blood manages socket buffering and backpressure. HTTP/1.1 uses chunked encoding and closes the connection. HTTP/1.0 uses the connection close to mark the end, so a reader cannot distinguish truncation from normal completion without its own integrity check. HEAD and bodyless statuses skip production.
+
+### Send HTML in stages
+
+1. Create `plasma.Frames.new()`. Append trusted HTML with `page.trusted(markup)` and escaped text with `page.text(value)`.
+2. For content required before sending the page, call `page.blocking(src, result)` with a resolved `Result<str, str>`. A failure discards the shell and returns 500. A page with only blocking frames needs no producers.
+3. Use `page.deferred(src, fallback_html)` for slower sections. Implement `WorkerApp.frame(src, cancelled)` to return the finished HTML. The first response contains the fallbacks. Templates follow in completion order. A failed or oversized result leaves its own fallback intact. Provide a useful link or native form there.
+4. For a complete page, supply the opening HTML and body tags. After the fallbacks, include a classic external script from a GET route returning `req.frame_script()`. This lets clients negotiate gzip and revalidate the script. Omit `async` and `defer` so WebKit can apply templates while the document is still loading. Return `page.document()` to add metadata, close the body and HTML tags and emit the document flush marker. Use `page.fragment()` for a fragment without those closing tags.
+
+Deferred and blocking frame sources are public labels. The browser fetches a [named frame](FRAMES.md) source on reload or lazy reveal. Treat the fallback and result as trusted markup, escape dynamic values with `plasma.escape_html` and keep secrets out of the labels. Reserve the frame comment markers, flush and template end markers, `rmx-data` and generated frame IDs for Plasma. The [browser helper](runtime/frame_script.blood) waits for a complete template before replacing a fallback.
+
+### Nest frames
+
+- Use `page.nested(src, fallback_html)` for a delayed parent. Implement `WorkerApp.frame_tree(src, mut page, cancelled)`. Write to the supplied builder and return `.Ok(())`. In Harbour, the wharf handler writes the wharf name and calls `page.deferred` for access information. The parent template goes out before the child job starts. Returning `.Err` discards the whole branch.
+- Use `page.blocking_tree(src, build)` to include the parent in the initial shell. The callback takes a mutable child builder and returns `Result<(), str>`. Its deferred children can still arrive later. An error here fails the whole page before headers.
+- Use `page.deferred_with(src, fallback)` to put children inside a temporary fallback. The callback writes to a mutable builder. The parent resolves through `WorkerApp.frame`. A child may finish first. Once the parent replaces the fallback, the browser discards any late update to that fallback.
+
+### Navigate within a page
+
+Give exactly one region a non-empty name such as `data-plasma-view="board"` and place the classic script after it. Use the same name on every participating page. Mark individual same-origin links and GET or POST forms with `data-plasma-nav`. Return a UTF-8 HTML document from `page.document()` on each route. Keep shared styles and scripts in the surrounding document and place the changing frames inside the named region.
+
+With the [Navigation API helper](runtime/navigation.blood), the browser changes the URL, replaces the view and selected metadata when the shell arrives, then applies each template. Nodes outside the region keep their state. Inside it, matching keyed components can survive replacement. Use [named frames](FRAMES.md) for a smaller update. Harbour can change a fare while the timetable is still arriving. Back and Forward use GET and restore the complete board when the trip changes.
+
+Unmarked links and forms, downloads and browsers without the required Navigation API use ordinary browser navigation. An incompatible document can fall back to a full page load for an uncommitted top-level GET. A failed write is never automatically resubmitted. A network error or server failure emits `plasma:error` and keeps the last committed content. The helper reads up to 256 KiB per replacement. It leaves shared head resources alone and does not run page scripts again.
+
+### Hydrate a component
+
+In [Harbour](tutorial/stream/main.blood.in), `plasma.component("TripNote", "draft", trip.to, markup)` wraps trusted HTML in a div with an escaped name, instance key and JSON props. Escape application data in the markup separately. Keep secrets out of props. Put `data-plasma-module="/board.js"` on the classic frame script. The initial script lists the trusted same-origin module URLs, separated by spaces. Serve them as JavaScript through `router.asset`. Incoming frame markup can select only an already declared export.
+
+Export a synchronous function such as [TripNote](tutorial/stream/board.js). It receives `{ root, props, signal, state }`. Read live values from the server-rendered controls and attach listeners with `{ signal }`. The optional returned function runs with the initial props and again when they change. The signal aborts on disposal. A failed import leaves the original controls available and dispatches `plasma:error` on the window.
+
+Within a replaced region, use one unique, stable name and key per component. Matching mounted instances keep their subtree, selection and state during navigation and deferred replacement. If the module is still loading or failed to load, the next view uses its own server markup. The component owns its descendants and updates them from props. Change the key when changing records or users. Duplicate identities, changed keys and changed names start fresh. Keep frame boundaries outside component roots. A full page load ends the instance.
+
+### Limits and cancellation
+
+The [producer queue](runtime/streams.blood) admits up to `max_in_flight` active streams separately from the request limit. At capacity a new stream receives 503 with a one-second retry hint. The initial shell is limited to 64 KiB, each source to 2,048 bytes and each deferred result including metadata to 16 KiB before wrapping. Eight frames share one response budget, including blocking frames and temporary fallbacks. Exceeding the budget while building the shell returns 500. A later branch that cannot fit leaves its fallback in place and starts no children. Check `cancelled()` before work and after waits. When the connection closes, Plasma discards late results and skips queued work for that request.
+
+In-memory `router.fetch` exposes the shell and `response.is_streaming()` without starting any producers. Use HTTP to test the remaining chunks. The serial server and a concurrent server with zero producers reject streaming responses with 500.
+
 ## Run a standalone build
 
 Inside the generated Cirrus directory, stop the development server and run
@@ -208,9 +325,9 @@ Try asking your agent to read `AGENTS.md`, add a GET route for `/health`, test s
 
 ## Current limits
 
-The router handles origin-form paths and search constraints. A parameter stops at a raw dot or slash. See [route matching limits](ROUTING.md#validation-and-limits) before migrating existing patterns. The standard listener buffers requests with an 8 KiB default limit. [Parcel](UPLOADS.md) demonstrates a separate streaming limit for one multipart route. Streams require a producer pool, and cancellation is cooperative. Marked same-origin links and GET or POST forms can update the page or a named frame. Unmarked forms keep native navigation. [Component edits](HOT.md), changes to registered JavaScript dependencies and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
+The default router handles origin-form paths and search constraints. The optional [URL patterns](URLS.md) also support origin components. A parameter stops at a raw dot or slash. See [route matching limits](ROUTING.md#validation-and-limits) before migrating existing patterns. The standard listener buffers requests with an 8 KiB default limit. [Parcel](UPLOADS.md) demonstrates a separate streaming limit for one multipart route. Streams require a producer pool, and cancellation is cooperative. Marked same-origin links and GET or POST forms can update the page or a named frame. Unmarked forms keep native navigation. [Component edits](HOT.md), changes to registered JavaScript dependencies and stylesheet edits can update in place. Template changes and server rebuilds can clear drafts. Use a fixed port during development.
 
-The [behavioural checks](CONTRIBUTING.md) cover specific starter, package and Cirrus workflows. The broader Remix API remains a development target.
+Use the [comparison checks](CONTRIBUTING.md#compare-with-remix) to replay a specific workflow. The [default Folio workspace](tutorial/workspace/README.md) is shared with everyone who can reach it. Configure accounts, recovery and [access checks](FOLIO.md) before testing restricted workspaces.
 
 ## Licence
 

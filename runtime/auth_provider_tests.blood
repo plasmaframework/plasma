@@ -1,0 +1,61 @@
+namespace plasma
+
+priv fn auth_user(_key: str, _req: Request) -> Result<Option<Identity>, str> {
+    .Ok(.Some(Identity { subject: "reader" }))
+}
+
+priv fn auth_read(session: ValueSession, _req: Request) -> Result<Option<std.json.Value>, str> {
+    .Ok(session.get("account"))
+}
+
+priv fn auth_reject(_value: std.json.Value, _req: Request) -> Result<Option<Identity>, str> {
+    .Ok(.None)
+}
+
+priv fn auth_forget(mut session: ValueSession, _req: Request) -> Result<(), str> {
+    session.unset("account")
+}
+
+test "auth providers validate the full chain and refuse a missing session when reached" {
+    let api: AuthProvider = .ApiKey { verify: auth_user }
+    let cookie: AuthProvider = .Session { read: auth_read, verify: auth_reject, invalidate: .Some(auth_forget) }
+    assert AuthProviders.new([]).is_err()
+    assert AuthProviders.new([api.clone(), api.clone()]).is_err()
+    assert AuthProviders.new([cookie.clone(), .Bearer { name: "session", verify: auth_user }]).is_err()
+    let methods = AuthProviders.new([api.clone(), cookie.clone()]).value()?
+    let req = Request.new("GET", "/")
+    assert methods.authenticate(mut req).is_err()
+    assert req.auth().is_none()
+    req.set_header("X-Api-Key", "present")
+    assert methods.authenticate(mut req).is_ok()
+    assert req.identity().get()?.subject == "reader"
+    assert methods.authenticate(mut req).is_err()
+    let by_cookie = AuthProviders.new([cookie.clone(), api.clone()]).value()?
+    let other = Request.new("GET", "/")
+    other.set_header("X-Api-Key", "present")
+    let session = ValueSession.new("local")
+    assert session.set("account", 0u64).is_ok()
+    assert by_cookie.authenticate_session(mut other, mut session).is_ok()
+    assert !session.has("account") && other.identity().is_none()
+    assert other.auth().get()?.failure.get()?.message == "Invalid session"
+}
+
+test "auth providers propagate resolver and denial errors without committing an identity" {
+    let req = Request.new("GET", "/")
+    let count = 0u64
+    let result = req.authenticate_checked([.Custom("stop"), .Custom("unexpected")]) { method, _, _ =>
+        assert method == "stop"
+        count += 1
+        .Err("account store offline")
+    }
+    assert count == 1 && result is .Err("account store offline")
+    assert req.auth().is_none()
+    let absent = req.require_auth_checked() { _, _ => .Ok(text("not reached")) }
+    assert absent.is_err()
+    assert req.authenticate([.Custom("none")]) { _, _, _ => .Abstain }.is_none()
+    let denial = req.require_auth_checked() { input, state =>
+        assert input.auth().is_some() && state.identity.is_none()
+        .Err("login page unavailable")
+    }
+    assert denial is .Err("login page unavailable")
+}

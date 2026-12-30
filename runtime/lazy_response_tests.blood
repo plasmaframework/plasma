@@ -1,0 +1,43 @@
+namespace plasma
+
+test "lazy response HEAD and range handling avoid reading unused bytes" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("old.bin", "1234")?
+        let file = open_lazy_file("old.bin", .None, .Some("image/png"), .Some(123)).value()?
+        std.sys.Fs.remove("old.bin")?
+        file.content.append(LazyBlob.from_text("567")).value()?
+        let head = file.respond(Request.new("HEAD", "/")).value()?
+        assert head.known_length() == .Some(7) && head.body.is_empty()
+        let req = Request.new("GET", "/")
+        req.set_header("Range", "bytes=-2")
+        let reply = file.respond(req, FileResponseOptions { max_bytes: 2 }).value()?
+        assert reply.status == 206 && reply.body_text() == "67"
+        assert reply.known_length() == .Some(2) && reply.header("Content-Range") == .Some("bytes 5-6/7")
+        assert file.respond(req, FileResponseOptions { max_bytes: 1 }).is_err()
+        req.set_header("If-Range", "\"stale\"")
+        assert file.respond(req).is_err()
+        req.set_header("If-None-Match", "\"7-123\"")
+        let hit = file.respond(req).value()?
+        assert hit.status == 304 && hit.known_length().is_none()
+        assert file.respond(req, FileResponseOptions { etag: .Strong }).is_err()
+    }
+}
+
+test "lazy response strong tags use one snapshot and reject bad digests" {
+    provide { std.sys.MemFs } {
+        let file = LazyFile { name: "cover", last_modified: 1, content: LazyBlob.from_text("abc") }
+        let req = Request.new("GET", "/")
+        let policy = FileResponseOptions { etag: .Strong }
+        let normal = file.respond(req, policy).value()?
+        assert normal.header("ETag") == .Some("\"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\"")
+        let error = file.respond_with(req, policy, |_data: [u8]| -> Result<str, str> { .Err("callback") })
+        assert error is .Err("callback")
+        let invalid = file.respond_with(req, policy, |_data: [u8]| -> Result<str, str> { .Ok("bad\r\n") })
+        assert invalid.is_err()
+        let custom = file.respond_with(req, policy, |data: [u8]| -> Result<str, str> {
+            .Ok(std.enc.hex_str_in(data, .Lower))
+        }).value()?
+        assert custom.header("ETag") == .Some("\"616263\"") && custom.body_text() == "abc"
+        assert file.respond(req, FileResponseOptions { cache_control: "bad\r\nvalue" }).is_err()
+    }
+}

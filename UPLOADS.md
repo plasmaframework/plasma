@@ -2,6 +2,10 @@
 
 A small form can use [buffered multipart middleware](ACTIONS.md). For larger attachments, `serve_uploads` gives one named action an incremental HTTP/1 request reader. It stages file contents outside the document root, validates the complete form and gives your handler bounded reads. The handler decides which files to keep.
 
+See [lazy files and snapshots](LAZY-FILES.md) to read ranges, join sources or keep a copy in memory.
+
+For per-file callback choices or direct access to arbitrary byte chunks, see [multipart readers](PARTS.md).
+
 ## Try Parcel
 
 ```sh
@@ -46,11 +50,24 @@ The listener matches the original request method, path and query before selectin
 | `limits.max_file_size` | 2 MiB | Each part, including text |
 | `limits.max_total_size` | 41 MiB | Combined part content |
 | `max_text` | 64 KiB | Named text values retained in memory |
+| `max_staged_bytes` | 0 (disabled) | File payload bytes held by all active requests across this server’s listeners |
 | `timeout_ms` | 60,000 | Time to receive a request once a worker takes the socket |
 | `progress_ms` | 10,000 | Gap between reads, also the final response write budget |
 | `workers` | 4 | Active requests, clamped to Blood’s worker limit |
 
 Blood’s HTTP connection reader decodes Content-Length and chunked framing. It separately bounds chunk extensions, trailers and wire overhead. Each request reads up to 16 KiB at a time. The multipart reader carries an incomplete header or possible delimiter into the next read. Text values, metadata and the list of temporary paths remain in memory. Keep part counts, header sizes and text limits small enough for every concurrent request. The body cap must be positive and fit in 32 bits.
+
+### Share a staging limit
+
+Set `UploadRoute.max_staged_bytes` to bound simultaneous temporary file data. Parcel allows 16 MiB across its four workers. Each worker reserves actual bytes before writing, including chunked input, and holds them through the handler. Normal cleanup releases space on success, refusal, cancellation and disconnect. If removal reports an error the listener keeps that request's reservation and logs the failure.
+
+A request exceeding a limit on its own receives 413. A request that would fit after other workers finish receives 503 when they hold too much space. Retry with a new request. The limit can be reached after `100 Continue`. An incomplete form never reaches the action.
+
+To serve the same app at multiple addresses in one process, pass a non-empty list of `plasma.ServerOptions` to `plasma.serve_uploads_on(router, name, endpoints, rule)`. Every listener uses the same router, workers, admission queue, staging directory and byte limit. All binds must succeed before Plasma announces any address. A busy port can use the entire allowance. The existing `serve_uploads` call serves one address.
+
+The counter belongs to one server invocation. It excludes multipart headers, text fields, filesystem overhead, abandoned files from an earlier process, copies made during publication and retained objects. Use a private staging directory per server. Budget extra disk space for publication and enforce persistent quotas separately.
+
+For a persistent example, [private Folio](tutorial/workspace/README.md#limit-stored-images-per-member) records the authenticated first uploader of each distinct image. The owner check and insert share a SQLite writer transaction. Parcel has no authenticated users and keeps its single shared object.
 
 ## Authorise, validate and publish
 
@@ -96,7 +113,7 @@ while at < reader.size {
 .Ok(())
 ```
 
-Call `serve_uploads` on the main thread before starting other workers. It opens the interrupt and termination signal watcher before creating its worker threads so that they inherit the signal mask on Linux. On `SIGINT` or `SIGTERM` the listener stops accepting requests and asks active workers to cancel. Check `cancelled()` during long-running work.
+Call `serve_uploads` or `serve_uploads_on` on the main thread before starting other workers. It opens the interrupt and termination signal watcher before creating its worker threads so that they inherit the signal mask on Linux. On `SIGINT` or `SIGTERM` the listener stops accepting requests and asks active workers to cancel. Check `cancelled()` during long-running work.
 
 The request owns its staging paths through the handler and middleware unwind. Never retain or return `file.staged_path()`. Staging is cleaned up on normal completion, validation failures, detected disconnects and orderly shutdown. A process crash or filesystem error can leave private temporary files. Retire these only when their owning process has stopped.
 
@@ -127,4 +144,6 @@ The [development comparison](framework/parity/blood-uploads-stream.mjs) uses the
 
 Run `blood run plasmac.main -- bundle`, then `python tests/upload_stream.py` and `python tests/uploads.py` in the documented test environment. The streaming suite compares 60 multipart cases in both ordinary and one-byte chunked requests. It checks metadata, cancellation, paging and deletion, then exercises a generated Parcel server with multi-MiB files, partial connections, a restart, interrupted replacements and script-free Chromium, Firefox and WebKit. The existing suite covers the buffered path independently.
 
-On a host where Blood permits at least four workers, add `--full-pool` to `tests/upload_stream.py`. Four unfinished replacements occupy the workers. Four more sockets wait, and the excess socket receives 503. Disconnecting one upload lets the pending reads finish. The test fills the queue again, stops the server under both signals and checks for closed sockets, an empty staging directory and unchanged stored bytes. This also works with `--http-only`.
+On a host where Blood permits at least four workers, add `--full-pool` to `tests/upload_stream.py`. Three uploads hold 15 MiB while a fourth tests the exact remaining allowance, refusal and retry. The two-port check distributes the same load across both listeners and tests a failed second bind. In a fresh server four unfinished replacements each stage 4 MiB. Four more sockets wait, and the excess socket receives 503. Linux reports the server process's peak resident memory so far from `/proc` at this point. Disconnecting one upload lets the pending reads finish. The test fills the queue again, stops the server under both signals and checks for closed sockets, an empty staging directory and unchanged stored bytes. This also works with `--http-only`.
+
+On Linux, run `python3 -B tests/upload_stream.py --memory-only` to build Parcel once and exercise the queue with 64 KiB, 1 MiB and 4 MiB per worker. This needs four workers and cached Blood dependencies. It starts a fresh server for each size and signal. The process high-water mark excludes the client, staging filesystem and its page cache. Measure their costs separately.

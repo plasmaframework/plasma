@@ -1,0 +1,29 @@
+namespace plasma
+
+test "MIME registrations belong to the application" {
+    let types = MimeTypes.new()
+    assert types.detect_content_type("style.CSS") == .Some("text/css; charset=utf-8")
+    assert types.detect("data.unknown").is_none() && types.detect("a.css?v=1").is_none()
+    types.define(MimeDefinition {
+        extensions: [" .Css ", "theme.Css"], mime_type: "text/theme",
+        charset: .Some("utf-16"), compressible: .Some(false),
+    })
+    types.define(MimeDefinition { extensions: ["css"], mime_type: "x/plain" })
+    assert types.detect_content_type("a.theme.css") == .Some("text/theme; charset=utf-16")
+    assert types.detect("page\\a.Css") == .Some("x/plain")
+    assert !types.is_compressible("text/theme; charset=utf-16")
+    let other = MimeTypes.new()
+    assert other.detect("./a.theme.css") == .Some("text/css") && other.is_compressible("text/theme")
+}
+
+test "MIME names are literal and suffix lookup does not open files" {
+    let types = MimeTypes.new()
+    types.define(MimeDefinition { extensions: ["tar.gz", "jar.gz"], mime_type: "application/archive" })
+    types.define(MimeDefinition { extensions: ["folder/a.tar.gz"], mime_type: "x/file" })
+    assert types.detect("folder/a.tar.gz") == .Some("x/file")
+    assert types.detect("other/folder/a.tar.gz") == .Some("application/archive")
+    assert types.detect("path/.tar.gz") == .Some("application/archive")
+    assert types.detect_content_type("archive.bin/README") == .None
+    assert types.content_type("text/xml") == "text/xml"
+    assert types.is_compressible("application/x-example+XML") && !types.is_compressible("font/woff2")
+}

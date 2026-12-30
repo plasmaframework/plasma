@@ -36,3 +36,51 @@ test "component data cannot introduce attributes or end the server body" {
     assert body.contains("&quot;&lt;/div&gt;&lt;script&gt;bad&lt;/script&gt;&quot;")
     assert !body.contains("<script>") && body.ends_with("<button>Read</button></div>")
 }
+
+test "template values flatten in order and only marked HTML bypasses escaping" {
+    let .Ok(item) = SafeHtml.template(["<span>", "</span>"], [.Text("<note>")]) else { assert false; return }
+    let values: Vec<HtmlValue> = [.Markup(item.clone()), .List([.Empty, .Text("&'"), .Bool(false), .Number(3.0)])]
+    let .Ok(page) = SafeHtml.template(["", " ", "."], values.view_of()) else { assert false; return }
+    assert page.as_str() == "<span>&lt;note&gt;</span> &amp;&#39;false3."
+    assert values[0].is_safe() && !values[1].is_safe()
+    let .Ok(raw) = SafeHtml.raw(["", "", ""], values.view_of()) else { assert false; return }
+    assert raw.as_str() == "<span>&lt;note&gt;</span>&'false3"
+    assert SafeHtml.template([], []) is .Err(_)
+    assert SafeHtml.raw([""], [.Text("extra")]) is .Err(_)
+    let named = HtmlFields.new()
+    named.safe("page", page)
+    let .Ok(copy) = named.render_safe("@@page@@") else { assert false; return }
+    assert copy.as_str() == page.as_str()
+}
+
+test "document helpers distinguish decoded buffers from byte-preserving chunks" {
+    let .Ok(fragment) = html_response(.Markup(SafeHtml.text("<x>"))) else { assert false; return }
+    assert fragment.body_text() == "<!DOCTYPE html>&lt;x&gt;"
+    let .Ok(doc) = html_response(.Text(" \t<!doctype HTML>")) else { assert false; return }
+    assert doc.body_text() == " \t<!doctype HTML>"
+    let data = std.bytes.of_str("\u{feff}<!DOCTYPE html>")
+    let .Ok(buffer) = html_response(.Buffer(data.clone())) else { assert false; return }
+    assert buffer.body_text() == "<!DOCTYPE html>"
+    let .Ok(blob) = html_response(.Blob(data.clone())) else { assert false; return }
+    assert blob.body == data
+    assert html_response(.Stream("x"), 205) is .Err(_)
+    assert html_response(.Stream(std.text.repeat("x", 2049))) is .Err(_)
+    assert html("abc").body_text() == "abc"
+}
+
+test "response initialisers preserve cookies and reject invalid fields and statuses" {
+    let fields = RawHeaders.parse("Content-Type: text/custom\r\nSet-Cookie: x=1\r\nSet-Cookie: y=2")
+    let .Ok(doc) = html_response(.Text(""), 201, fields) else { assert false; return }
+    assert doc.status == 201 && doc.header("content-type") == .Some("text/custom")
+    assert doc.headers("set-cookie") == ["x=1", "y=2"]
+    assert doc.body_text() == "<!DOCTYPE html>"
+    assert html_response(.Text("x"), 204) is .Err(_)
+    assert trusted_redirect("/", 600) is .Err(_)
+    assert trusted_redirect("x\r\nY: z") is .Err(_)
+    assert fields.set("Location", "/next")
+    let .Ok(reply) = trusted_redirect("/unused", 303, fields) else { assert false; return }
+    assert reply.header("Location") == .Some("/next") && reply.body.is_empty()
+    assert fields.set("Content-Length", "199")
+    assert html_response(.Text("x"), 200, fields) is .Err(_)
+    assert redirect("https://example.invalid/").status == 500
+}

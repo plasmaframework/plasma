@@ -1,0 +1,26 @@
+namespace plasma
+
+test "terminal capabilities follow environment and streams" {
+    let env = std.sys.EnvMap.from([("NO_COLOR", ""), ("FORCE_COLOR", "1")])?
+    provide { std.sys.Env.Fixed(move env), std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(true)
+        let term = Terminal.system()
+        assert !term.styles.enabled && term.is_tty && term.is_interactive
+        assert Terminal.system(.Some(true)).styles.enabled
+        assert term.write("first").is_ok() && term.write_line().is_ok()
+        assert term.error_line("second").is_ok()
+        assert std.sys.Stdio.Capture.stdout_text()? == "first\n"
+        assert std.sys.Stdio.Capture.stderr_text()? == "second\n"
+    }
+}
+
+test "terminal formatting restores the current colour after a nested span" {
+    let styles = TerminalStyles { enabled: true }
+    let nested = styles.format("雨", ["red"]).value()?
+    let message = styles.format("a${nested}b", ["bold", "blue"]).value()?
+    assert message.contains("\u{1b}[39m\u{1b}[34mb") && strip_ansi(message) == "a雨b"
+    assert strip_ansi("\u{1b}]0;title\u{7}test\u{1b}[0") == "test\u{1b}[0"
+    assert styles.format("", ["invalid"]).is_err()
+    assert ansi_move_cursor(0.7, -0.4).is_empty()
+    assert ansi_cursor_to(-1.0) == "\u{1b}[1G"
+}

@@ -1,0 +1,122 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    kind: str, method: str, path: str, headers: Vec<Vec<str>>, forward: bool, status: u16,
+    media: str, filtered: bool,
+}
+
+@derive(std.Json)
+struct Seen { status: u16, fields: Vec<str>, body: str, inherited: bool }
+
+fn origin(value: str, req: plasma.Request) -> plasma.CorsOrigin {
+    if req.path == "/public" { return .Public }
+    if req.path == "/fixed" { return .Fixed("https://service.example") }
+    if value.starts_with("https://") && value.ends_with(".allowed.example") { return .Reflect }
+    .Deny
+}
+
+fn headers(req: plasma.Request) -> Option<Vec<str>> {
+    if req.path == "/fixed" { return .Some([" X-Mode", "x-mode", "X-Name", ""]) }
+    if req.path == "/empty" { return .Some([]) }
+    .None
+}
+
+layer Site: plasma.App {
+    fn handle(req: plasma.Request) -> plasma.Response {
+        let res = plasma.text("next", 201)
+        let _ = res.set_header("Vary", "Accept, Origin")
+        let _ = res.set_header("X-Method", req.method)
+        move res
+    }
+}
+
+fn observe(res: plasma.Response, nonce: str, inherited: bool) -> str {
+    let values: Vec<str> = []
+    for name in ["Vary", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials",
+                 "Access-Control-Allow-Headers", "Access-Control-Allow-Methods", "Access-Control-Max-Age",
+                 "Access-Control-Expose-Headers", "Access-Control-Allow-Private-Network",
+                 "X-Method", "Content-Security-Policy", "Content-Security-Policy-Report-Only", "Reporting-Endpoints"] {
+        let field = std.text.join(res.headers(name), ", ")
+        values.push(if nonce.is_empty() { move field } else { field.replace(nonce, "NONCE") })
+    }
+    std.json.encode(Seen { status: res.status, fields: move values, body: res.body_text(), inherited })
+}
+
+fn configure(req: plasma.Request, nonce: str, mut policy: plasma.ContentSecurityPolicy) -> bool {
+    if req.csp_nonce() != .Some(nonce.clone()) || req.path != "/page" { return false }
+    policy.set("script-src", ["'self'", "'nonce-$nonce'"]).is_ok()
+}
+
+fn report(req: plasma.Request, nonce: str, mut policy: plasma.ContentSecurityPolicy) -> bool {
+    req.csp_nonce() == .Some(nonce.clone()) && policy.set("style-src", ["'nonce-$nonce'"]).is_ok()
+}
+
+fn include(res: plasma.Response) -> bool { res.status != 201 }
+
+fn endpoint(req: plasma.Request, row: Input, nonce: str) -> plasma.Response needs { std.sys.Fs, std.sys.Random } {
+    let router = plasma.Router.new()
+    router.add("GET", "/child", "child")
+    let child = plasma.Request.new("GET", "/child")
+    let context = plasma.ContextKey<str> { name: "parent" }
+    child.put(context, "original")
+    child.set_header("X-Nonce", "ignore")
+    let fresh = router.fetch_child(child.clone(), plasma.Chain.new(), || -> bool { false }) { inner, _ =>
+        assert inner.csp_nonce().is_none() && !inner.has(context)
+        plasma.text("fresh")
+    }
+    assert fresh.body_text() == "fresh"
+    router.fetch_document_child(req, move child, plasma.Chain.new(), || -> bool { false }) { input, _ =>
+        assert !input.has(context) && input.csp_nonce() == .Some(nonce.clone())
+        let current = input.clone()
+        let options = plasma.Csp { policy: "img-src 'self'", configure_report: .Some(report) }
+        current.with_csp(options) { mut nested =>
+            assert nested.csp_nonce() == .Some(nonce.clone())
+            let res = plasma.bytes([], row.media, row.status)
+            let _ = res.set_header("Content-Security-Policy", "object-src 'none'")
+            let _ = res.set_header("Reporting-Endpoints", "site=\"/site\"")
+            move res
+        }
+    }
+}
+
+fn check(row: Input) -> str needs { std.sys.Fs, std.sys.Random, plasma.App } {
+    let req = plasma.Request.new(row.method, row.path)
+    for pair in row.headers { req.set_header(pair[0], pair[1]) }
+    if row.kind == "cors" {
+        let router = plasma.Router.new()
+        router.add("ANY", "/*path", "route")
+        let chain = plasma.Chain.new()
+        chain.add(.CorsWith(plasma.Cors {
+            credentials: row.path != "/public", exposed_headers: ["X-Note", "x-Note", " X-Method "],
+            private_network: true, max_age: .Some(45), preflight_continue: row.forward,
+            methods: ["get", "", "POST", "GET", "delete"],
+        }, plasma.CorsResolvers { resolve_origin: .Some(origin), resolve_headers: .Some(headers) }))
+        return observe(router.fetch(req, chain), "", false)
+    }
+    assert req.csp_nonce().is_none()
+    let policy = plasma.Csp {
+        policy: "default-src 'none'", configure: .Some(configure), configure_report: .Some(report),
+        reporting_endpoints: [plasma.Param { name: "app", value: "/a\"b" }, plasma.Param { name: "app-2", value: "/b" }],
+    }
+    if row.kind == "base64" { policy.nonce_format = .Base64 }
+    if row.filtered { policy.filter = .Some(include) }
+    let res = req.with_csp(policy) { mut parent =>
+        let nonce = parent.csp_nonce() ?? ""
+        if row.kind == "base64" { assert nonce.len() == 24 && nonce.ends_with("==") }
+        else { assert nonce.len() == 64 }
+        endpoint(parent, row, nonce)
+    }
+    observe(res, req.csp_nonce() ?? "", true)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Site } {
+        let rows = std.json.decode<Vec<Input>>(std.os.args()[0]) catch { _ => return 3 }
+        let out: Vec<str> = []
+        for r in rows { out.push(check(r)) }
+        let values = std.text.join(out, ",")
+        std.sys.Stdio.write_out("[$values]") catch { _ => return 4 }
+        0
+    }
+}

@@ -8,6 +8,7 @@ pub struct Relation {
     pub kind: RelationKind,
     pub foreign_key: str,
     pub target_key: str,
+    pub additional_keys: Vec<(str, str)> = [],
     pub page: FindMany,
 }
 
@@ -212,7 +213,7 @@ priv fn indexed_link(target: TableInfo, link: str) -> bool {
 // list once before this decision, including duplicate or missing names.
 priv fn indexed_page(target: TableInfo, link: str, page: FindMany, count: u64, width: u64) -> bool {
     if count < 2 || count > 32 || page.limit > 16 || page.offset > 64 ||
-        !(page.select is .All) || !page.predicates.is_empty() || page.filter.len() > 2 ||
+        !(page.select is .All) || !page.predicates.is_empty() || page.condition.is_some() || page.filter.len() > 2 ||
         target.columns.len() > 32 || page.order_by.len() > 8 || width > 1024 ||
         !indexed_link(target, link) { return false }
     for field in page.filter {
@@ -261,6 +262,11 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
     relation: Relation, mut allowance: LinkBudget) -> Result<Vec<Vec<Row>>, str> needs { std.sys.Fs, std.sys.Clock } {
     ready(db)?
     if rows.len > RELATED_SOURCES { return .Err("Relation exceeds 1000 source rows") }
+    if !relation.additional_keys.is_empty() {
+        let links = tuple_layout(source, target, relation)?
+        for i in 0..rows.len { add_tuple(mut links, rows[i], i)? }
+        return tuple_page(mut db, target, relation, rows.len, move links, false, mut allowance)
+    }
     check_page(relation.page)?
     let reverse = relation.kind == .BelongsTo
     let field = if reverse { relation.foreign_key.clone() } else { relation.target_key.clone() }
@@ -315,7 +321,8 @@ priv fn read_related(mut db: Database, source: TableInfo, rows: [Row], target: T
     let any = !params.is_empty()
     sql.push(")")
     let cut = sql.len()
-    list_filters(target, table, relation.page.filter, relation.page.predicates, mut sql, mut params, false)?
+    list_filters(target, table, relation.page.filter, relation.page.predicates,
+                 relation.page.condition, mut sql, mut params, false)?
     if any && relation.page.limit != 0 {
         let count = if relation.kind == .HasMany { relation.page.limit.to_i64() } else { 1i64 }
         if distinct == 1 {

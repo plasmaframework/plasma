@@ -87,6 +87,14 @@ priv fn unsafe_route_segment(s: str) -> bool {
     s == "." || s == ".." || s == "%2E" || s == ".%2E" || s == "%2E." || s == "%2E%2E"
 }
 
+priv fn safe_request_path(path: str) -> bool {
+    if !path.starts_with("/") || path.contains("\\") || path.contains("?") || path.contains("#") { return false }
+    for part in path.split_views("/") {
+        if unsafe_route_segment(part.to_owned().ascii_upper_str()) { return false }
+    }
+    true
+}
+
 priv fn safe_route_path(path: str) -> bool {
     if !path.starts_with("/") || path.starts_with("//") { return false }
     let at: u64 = 1

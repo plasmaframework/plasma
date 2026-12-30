@@ -1,0 +1,47 @@
+namespace app
+
+fn routes() -> plasma.Router {
+    let router = plasma.Router.new()
+    router.add("GET", "/", "home")
+    router.add("GET", "/albums/:album", "album")
+    router.add("POST", "/albums/:album/edit", "edit")
+    router.add("GET", "/*name", "assets")
+    router
+}
+
+layer Fields: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.Multipart { limits: plasma.UploadLimits { max_files: 0, max_total_size: 4096 } })
+        chain.add(.Form { max_fields: 6 })
+        chain
+    }
+}
+
+layer Guide: plasma.WorkerApp needs { std.sys.Fs } {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        let options = plasma.FileOptions { gzip: false }
+        if req.route == "edit" {
+            if (req.form.get("title") ?? "").trim().is_empty() { return plasma.text("Enter a title", 422) }
+            return plasma.redirect(routes().href("album", req.params) ?? "/", 303)
+        }
+        if req.route == "album" {
+            return plasma.file_response(req, "record.html", "text/html; charset=utf-8", options)
+        }
+        match req.path {
+            "/" => plasma.file_response(req, "guide.html", "text/html; charset=utf-8", options),
+            "/entry.js" => plasma.file_response(req, "entry.js", "text/javascript; charset=utf-8", options),
+            "/styles.css" => plasma.file_response(req, "styles.css", "text/css; charset=utf-8", options),
+            _ => plasma.text("Not found", 404),
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Guide, Fields } {
+        match plasma.serve_pipeline(routes(), "Guide", "127.0.0.1", 0) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

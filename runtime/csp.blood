@@ -1,10 +1,19 @@
 namespace plasma
 
+/// The outer policy chooses the encoding once for the entire document.
+@derive(Copy, Eq)
+pub enum CspNonceFormat { Hex, Base64 }
+
 /// Static policy templates. The exact token 'nonce-{nonce}' expands to the
 /// request nonce shared by the handler and any nested CSP middleware.
 pub struct Csp {
+    pub nonce_format: CspNonceFormat = .Hex,
     pub policy: str = "",
     pub report_only_policy: str = "",
+    /// Invoked before rendering with the request, the document nonce and
+    /// the validated initial directives. A false result prevents rendering.
+    pub configure: Option<fn(Request, str, mut ContentSecurityPolicy) -> bool> = .None,
+    pub configure_report: Option<fn(Request, str, mut ContentSecurityPolicy) -> bool> = .None,
     pub reporting_endpoints: Vec<Param> = [],
     pub filter: Option<fn(Response) -> bool> = .None,
 }
@@ -70,8 +79,8 @@ priv fn csp_endpoints(endpoints: [Param]) -> Option<str> {
 }
 
 priv fn csp_applies(policy: Csp, res: Response) -> bool {
+    if policy.filter is .Some(test_response) { return test_response(res) && res.status != 304 }
     if res.status == 304 { return false }
-    if policy.filter is .Some(test_response) { return test_response(res) }
     let value = res.header("Content-Type") ?? ""
     let end = value.find(";") ?? value.len()
     value[0..end].trim().eq_ignore_ascii_case("text/html")
@@ -79,17 +88,35 @@ priv fn csp_applies(policy: Csp, res: Response) -> bool {
 
 priv fn csp_failure() -> Response { access_error(500, "Invalid content security policy") }
 
+priv fn csp_fresh(format: CspNonceFormat) -> Result<str, str> needs { std.sys.Random } {
+    if format == .Hex { return session_token() }
+    let raw = try { std.sys.Random.bytes(16)? } catch { _ => return .Err("Nonce unavailable") }
+    defer std.crypto.Wipe.wipe_in_place(mut raw)
+    if raw.len() != 16 { return .Err("Nonce unavailable") }
+    .Ok(std.enc.base64_str(raw.view_of(), .Standard))
+}
+
 /// Prefer one scope around all HTML outcomes. Acquire entropy only when the
 /// app opts in, keeping the default router's capability requirements unchanged.
 pub fn Request.with_csp(mut req: Request, policy: Csp, next: |mut Request| -> Response from {})
     -> Response needs { std.sys.Random } {
     let nonce = req.csp_nonce() ?? {
-        let .Ok(fresh) = session_token() else { return access_error(503, "Nonce unavailable") }
+        let .Ok(fresh) = csp_fresh(policy.nonce_format) else { return access_error(503, "Nonce unavailable") }
         let _ = req.context.put(CSP_KEY.clone(), fresh.clone())
         move fresh
     }
     let .Some(enforced) = csp_template(policy.policy, nonce) else { return csp_failure() }
     let .Some(report) = csp_template(policy.report_only_policy, nonce) else { return csp_failure() }
+    if policy.configure is .Some(configure) {
+        let .Ok(field) = ContentSecurityPolicy.parse(enforced) else { return csp_failure() }
+        if !configure(req, nonce, mut field) { return csp_failure() }
+        enforced = field.stringify()
+    }
+    if policy.configure_report is .Some(configure_report) {
+        let .Ok(field) = ContentSecurityPolicy.parse(report) else { return csp_failure() }
+        if !configure_report(req, nonce, mut field) { return csp_failure() }
+        report = field.stringify()
+    }
     if enforced.is_empty() && report.is_empty() { return csp_failure() }
     let .Some(endpoints) = csp_endpoints(policy.reporting_endpoints) else { return csp_failure() }
     let res = next(mut req)

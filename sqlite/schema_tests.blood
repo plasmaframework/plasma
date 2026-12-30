@@ -62,3 +62,16 @@ test "SQLite schema inspection sees uncommitted changes and follows rollback" {
         assert !db.is_in_transaction()
     }
 }
+
+test "catalogue fallback accepts only the expected single table declaration" {
+    provide { std.sys.Clock.Fixed } {
+        let query = "PRAGMA main.foreign_key_list(child)"
+        assert declaration_keys("CREATE TABLE more(id)", "child", query).is_err()
+        assert declaration_keys("CREATE TABLE child(id); DROP TABLE child", "child", query).is_err()
+        assert declaration_keys("CREATE VIEW child AS SELECT 1", "child", query).is_err()
+        let sql = "CREATE TABLE child(id TEXT, ref TEXT REFERENCES parent(name) ON UPDATE CASCADE)"
+        let rows = expect(declaration_keys(sql, "child", query))?
+        assert rows.len() == 1 && rows[0].values[2].as_str() == .Some("parent")
+        assert rows[0].values[5].as_str() == .Some("CASCADE")
+    }
+}

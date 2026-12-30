@@ -15,15 +15,21 @@ import time
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
-from server import HOST, ROOT, serve
+from server import HOST, ROOT, reset_on_close, serve
 from workers import raw
 
 
 @contextmanager
-def exchange(port, path, body=None, *, method=None, cursor=None, status=200):
+def exchange(port, path, body=None, *, method=None, cursor=None, status=200, half_close=False):
     with closing(HTTPConnection(HOST, port, timeout=5)) as conn:
         headers = {} if cursor is None else {'Last-Event-ID': cursor}
         conn.request(method or ('GET' if body is None else 'POST'), path, body, headers)
+        if path.startswith('/watch/') and method != 'HEAD' and status == 200:
+            # A listener abandoning its unread stream must reset the socket.
+            # FIN alone permits continuing to read until the next heartbeat.
+            reset_on_close(conn.sock)
+            if half_close:
+                conn.sock.shutdown(socket.SHUT_WR)
         with conn.getresponse() as response:
             assert response.status == status, (path, response.status, response.headers)
             yield response
@@ -105,6 +111,7 @@ def delivery(port):
         while True:
             with closing(HTTPConnection(HOST, port, timeout=5)) as conn:
                 conn.request('GET', '/watch/blue')
+                reset_on_close(conn.sock)
                 with conn.getresponse() as reopened:
                     if reopened.status == 200:
                         assert initial(reopened) == second
@@ -125,7 +132,8 @@ def recovery(port):
     for invalid in (first, 'incorrect', foreign):
         with exchange(port, '/watch/one', cursor=invalid) as stream:
             assert next_event(stream) == ['event: reset', 'id: ' + current, 'data: {}']
-    with exchange(port, '/watch/one', cursor=current) as stream:
+    # The client has finished writing. It still wants the next publication.
+    with exchange(port, '/watch/one', cursor=current, half_close=True) as stream:
         assert initial(stream) == current
         next_id = send(port, 'one', '', event='pick')
         assert next_event(stream) == ['event: pick', 'id: ' + next_id, 'data: ']
@@ -160,6 +168,7 @@ def pressure(port):
         initial(fast)
         slow.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024)
         slow.settimeout(5)
+        reset_on_close(slow)
         slow.connect((HOST, port))
         slow.sendall(b'GET /watch/slow HTTP/1.1\r\nHost: local\r\n\r\n')
         with slow.makefile('rb') as reader:

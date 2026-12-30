@@ -1,0 +1,166 @@
+[
+  {
+    "input": {
+      "value": {
+        "imports": {
+          "base": "/base.js"
+        }
+      },
+      "discovered": {
+        "imports": {
+          "added": "/added.js"
+        }
+      }
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"base\":\"/base.js\",\"added\":\"/added.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "value": {
+        "imports": {
+          "same": "/same.js"
+        }
+      },
+      "discovered": {
+        "imports": {
+          "same": "/same.js",
+          "added": null
+        }
+      }
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"same\":\"/same.js\",\"added\":null}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "value": {
+        "imports": {
+          "same": "/one.js"
+        }
+      },
+      "discovered": {
+        "imports": {
+          "same": "/two.js"
+        }
+      }
+    },
+    "error": "Conflicting framework import map entry for \"same\""
+  },
+  {
+    "input": {
+      "value": {
+        "scopes": {
+          "/app/": {
+            "base": "/base.js"
+          }
+        }
+      },
+      "discovered": {
+        "scopes": {
+          "/app/": {
+            "added": "/added.js"
+          },
+          "/new/": {
+            "pkg": "/pkg.js"
+          }
+        }
+      }
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\">{\"scopes\":{\"/app/\":{\"base\":\"/base.js\",\"added\":\"/added.js\"},\"/new/\":{\"pkg\":\"/pkg.js\"}}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "value": {
+        "integrity": {
+          "/app.js": "sha384-one"
+        }
+      },
+      "discovered": {
+        "integrity": {
+          "/app.js": "sha384-two"
+        }
+      }
+    },
+    "error": "Conflicting framework import map integrity entry for \"/app.js\""
+  },
+  {
+    "input": {
+      "value": {
+        "imports": {
+          "base": "/base.js"
+        }
+      },
+      "discovered": {},
+      "renderNonce": "inherited"
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\" nonce=\"inherited\">{\"imports\":{\"base\":\"/base.js\"}}</script><meta name=\"rmx-nonce\" content=\"\" nonce=\"inherited\"></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "value": {
+        "imports": {
+          "base": "/base.js"
+        }
+      },
+      "discovered": {},
+      "renderNonce": "outer",
+      "nonce": "explicit",
+      "id": "modules"
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\" id=\"modules\" nonce=\"explicit\">{\"imports\":{\"base\":\"/base.js\"}}</script><meta name=\"rmx-nonce\" content=\"\" nonce=\"outer\"></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "value": {},
+      "discovered": {
+        "imports": {
+          "only": "/client.js"
+        },
+        "integrity": {
+          "/client.js": "sha384-client"
+        }
+      }
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\">{\"imports\":{\"only\":\"/client.js\"},\"integrity\":{\"/client.js\":\"sha384-client\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "value": {},
+      "discovered": {},
+      "id": "a&b",
+      "nonce": "<n>",
+      "attributes": {
+        "crossorigin": "anonymous",
+        "referrerpolicy": "no-referrer",
+        "fetchpriority": "high"
+      }
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\" id=\"a&amp;b\" nonce=\"&lt;n&gt;\" crossorigin=\"anonymous\" referrerpolicy=\"no-referrer\" fetchpriority=\"high\">{}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "value": {
+        "imports": {
+          "base": "/base.js"
+        }
+      },
+      "discovered": {},
+      "attributes": {
+        "data-channel": "stable",
+        "aria-label": "module map"
+      }
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\" data-channel=\"stable\" aria-label=\"module map\">{\"imports\":{\"base\":\"/base.js\"}}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  },
+  {
+    "input": {
+      "value": {},
+      "discovered": {},
+      "attributes": {
+        "async": true,
+        "defer": false,
+        "hidden": true
+      }
+    },
+    "html": "<html><head><script data-rmx-import-map type=\"importmap\" async hidden>{}</script></head><body><!-- rmx:h:h_ID --><div>Card</div><!-- /rmx:h --><script type=\"application/json\" id=\"rmx-data\">{\"h\":{\"h_ID\":{\"exportName\":\"Card\",\"moduleUrl\":\"/card.js\",\"props\":{\"label\":\"Card\"}}}}</script></body></html><!-- rmx:flush document -->"
+  }
+]

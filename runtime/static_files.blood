@@ -1,0 +1,235 @@
+/// Mount a dedicated, application-owned public tree. It must remain stable
+/// during a request. Do not use an upload or writable working directory.
+namespace plasma
+
+pub struct StaticFiles {
+    pub root: str,
+    /// Exact URL path prefix, without a trailing slash. Empty mounts at /.
+    pub prefix: str = "",
+    pub index: Vec<str> = ["index.html", "index.htm"],
+    pub list_files: bool = false,
+    pub max_entries: u64 = 4096,
+    pub filter: Option<fn(str) -> bool> = .None,
+    pub accept_ranges: Option<fn(LazyFile) -> bool> = .None,
+    pub digest: Option<fn(LazyFile, [u8]) -> Result<str, str>> = .None,
+    pub response: FileResponseOptions = FileResponseOptions {},
+}
+
+priv struct StaticEntry {
+    name: str,
+    path: str,
+    stat: std.sys.Stat,
+}
+
+priv fn public_child(root: str, path: str) -> bool {
+    path == root || path.starts_with("$root/")
+}
+
+// Check the lexical path first, then check the actual destination. A link
+// can be followed within the tree, including a link to a directory.
+priv fn static_entry(root: str, name: str) -> Option<StaticEntry> needs { std.sys.Fs } {
+    if name.contains("\\") || name.contains("\0") { return .None }
+    let path = std.path.normalize("$root/$name")
+    if !public_child(root, path) { return .None }
+    let real = std.sys.Fs.resolve(path) ?? { return .None }
+    if !public_child(root, real) { return .None }
+    let stat = std.sys.Fs.stat(real) ?? { return .None }
+    if stat.kind != .Dir && stat.kind != .File { return .None }
+    if name.ends_with("/") && stat.kind != .Dir { return .None }
+    .Some(StaticEntry { name: std.path.relative(root, path), path: move real, stat })
+}
+
+priv fn static_size(bytes: u64) -> str {
+    if bytes < 1024 { return "$bytes B" }
+    let units = ["kB", "MB", "GB", "TB"]
+    let size = bytes.to_f64() / 1024.0
+    let power = 0u64
+    while size >= 1024.0 && power < 3 { size /= 1024.0; power += 1 }
+    "${std.text.fmt_f64_fixed(size, 1)} ${units[power]}"
+}
+
+priv struct ListingName { name: str, directory: bool, key: str }
+
+// Group Latin-1 and Latin Extended-A accents with the base letter. Keep
+// the unmodified name for links, display and secondary ordering.
+priv fn listing_key(name: str) -> str {
+    let key = ""
+    for c in name.lower().chars() {
+        if c >= 0x0300 && c <= 0x036f { continue }
+        match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' => key.push("a"),
+            'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => key.push("c"),
+            'ď' => key.push("d"),
+            'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => key.push("e"),
+            'ĝ' | 'ğ' | 'ġ' | 'ģ' => key.push("g"),
+            'ĥ' => key.push("h"),
+            'ì' | 'í' | 'î' | 'ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' => key.push("i"),
+            'ĵ' => key.push("j"),
+            'ķ' => key.push("k"),
+            'ĺ' | 'ļ' | 'ľ' => key.push("l"),
+            'ñ' | 'ń' | 'ņ' | 'ň' => key.push("n"),
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ō' | 'ŏ' | 'ő' => key.push("o"),
+            'ŕ' | 'ŗ' | 'ř' => key.push("r"),
+            'ś' | 'ŝ' | 'ş' | 'š' => key.push("s"),
+            'ţ' | 'ť' => key.push("t"),
+            'ù' | 'ú' | 'û' | 'ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => key.push("u"),
+            'ŵ' => key.push("w"),
+            'ý' | 'ÿ' | 'ŷ' => key.push("y"),
+            'ź' | 'ż' | 'ž' => key.push("z"),
+            _ => key.push_char(c),
+        }
+    }
+    key
+}
+
+priv fn listing_group(c: u8) -> u8 {
+    if std.text.is_ascii_digit(c) { return 1 }
+    if c >= 128 || std.text.is_ascii_lower(c) { return 2 }
+    0
+}
+
+// Compare numeric runs by magnitude without converting arbitrary filenames
+// to integers. Keep the result deterministic across host locales.
+priv fn static_order(a: ListingName, b: ListingName) -> std.Ordering {
+    if a.directory != b.directory { return if a.directory { .Less } else { .Greater } }
+    let x: [u8] = a.key
+    let y: [u8] = b.key
+    let i = 0u64
+    let j = 0u64
+    while i < x.len() && j < y.len() {
+        if std.text.is_ascii_digit(x[i]) && std.text.is_ascii_digit(y[j]) {
+            while i < x.len() && x[i] == '0' { i += 1 }
+            while j < y.len() && y[j] == '0' { j += 1 }
+            let ix = i
+            let jy = j
+            while i < x.len() && std.text.is_ascii_digit(x[i]) { i += 1 }
+            while j < y.len() && std.text.is_ascii_digit(y[j]) { j += 1 }
+            if i - ix != j - jy { return if i - ix < j - jy { .Less } else { .Greater } }
+            let digits = std.bytes.cmp(x[ix..i], y[jy..j])
+            if digits != .Equal { return digits }
+        } else {
+            let left = x[i]
+            let right = y[j]
+            let first = listing_group(left)
+            let second = listing_group(right)
+            if first != second { return if first < second { .Less } else { .Greater } }
+            if left < right { return .Less }
+            if left > right { return .Greater }
+            i += 1
+            j += 1
+        }
+    }
+    if i < x.len() { return .Greater }
+    if j < y.len() { return .Less }
+    a.name.cmp(b.name)
+}
+
+priv struct ListingRow { href: str, name: str, size: str = "", media: str = "" }
+
+priv fn static_row(mut out: str, move row: ListingRow) {
+    let ListingRow { href, name, size, media } = move row
+    if href.starts_with("//") { href = "/.$href" }
+    out.push("<tr><td><a href=\"${escape_html(href)}\">${escape_html(name)}</a></td>")
+    out.push("<td>${escape_html(size)}</td><td>${escape_html(media)}</td></tr>")
+}
+
+priv fn static_listing(root: str, dir: str, req: Request, files: StaticFiles)
+    -> Response needs { std.sys.Fs } {
+    let path = req.path
+    let mount = files.prefix
+    let .Ok(entries) = try std.sys.Fs.list(dir) else {
+        return bytes(std.bytes.of_str("Error reading directory"), "text/plain;charset=UTF-8", 500)
+    }
+    if entries.len() > files.max_entries { return text("Directory too large", 413) }
+    let names: Vec<ListingName> = []
+    for item in entries {
+        names.push(ListingName { name: item.name.clone(), directory: item.kind == .Dir, key: listing_key(item.name) })
+    }
+    names.sort_by(static_order)
+    let title = "Index of ${escape_html(path)}"
+    let page = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+    page.push("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>$title</title>")
+    page.push(r#"<style>*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#597597 transparent}
+body{max-width:70rem;margin:auto;padding:clamp(1rem,4vw,3rem);font:1rem/1.45 system-ui;color:#142e54}
+h1{font-size:1.35rem;margin:0 0 1.25rem;overflow-wrap:anywhere}table{width:100%;border-collapse:collapse;text-align:left}
+th{background:#153764;color:white}td,th{padding:.65rem .9rem;overflow-wrap:anywhere}td{border-bottom:1px solid #dfe6ef}
+td:nth-child(2){font-variant-numeric:tabular-nums;white-space:nowrap}tr:hover{background:#f0f6ff}
+a{color:#185cac;text-underline-offset:.2em}a:focus-visible{outline:2px solid #e3751c}
+@media(max-width:36rem){td:last-child,th:last-child{display:none}td,th{padding:.55rem}}</style></head><body>"#)
+    page.push("<h1>$title</h1><table><thead><tr><th>Name</th><th>Size</th><th>Type</th></tr></thead><tbody>")
+    if path != "/" && path != mount && path != "$mount/" {
+        let end = if path.ends_with("/") { path.len() - 1 } else { path.len() }
+        let slash = std.text.rfind(path[0..end], "/") ?? 0
+        static_row(mut page, ListingRow { href: if slash == 0 { "/" } else { path[0..slash].clone() }, name: ".." })
+    }
+    let prefix = if path.ends_with("/") { path.clone() } else { "$path/" }
+    let types = MimeTypes.new()
+    for item in names {
+        if item.name.contains("\\") { continue }
+        let href = "$prefix${item.name}"
+        if item.directory {
+            static_row(mut page, ListingRow { href: move href, name: item.name.clone(), media: "Folder" })
+        } else {
+            let file = static_entry(root, std.path.relative(root, "$dir/${item.name}"))
+            let size = if file is .Some(entry) { static_size(entry.stat.len) } else { "0 B" }
+            let media = if file.is_some() { types.detect(item.name) ?? "application/octet-stream" } else { "" }
+            static_row(mut page, ListingRow { href: move href, name: item.name.clone(), size: move size, media: move media })
+        }
+        if page.len() > MAX_FILE_BYTES { return text("Directory too large", 413) }
+    }
+    page.push("</tbody></table></body></html>")
+    bytes(std.text.into_bytes(move page).into_vec(), "text/html; charset=UTF-8")
+}
+
+priv fn static_file(files: StaticFiles, entry: StaticEntry, req: Request)
+    -> Result<Option<Response>, str> needs { std.sys.Fs } {
+    let media = MimeTypes.new().detect(entry.name) ?? ""
+    let .Ok(file) = open_lazy_file(entry.path, .Some(entry.name.clone()), .Some(move media)) else {
+        return .Ok(.None)
+    }
+    let options = files.response.clone()
+    if files.accept_ranges is .Some(ranges) { options.accept_ranges = .Some(ranges(file)) }
+    let response = if files.digest is .Some(digest) {
+        file.respond_with(req, options, |data: [u8]| -> Result<str, str> {
+            // The callback can return a view of the short-lived digest input.
+            match digest(file.clone(), data) {
+                .Ok(value) => .Ok(value.clone()),
+                .Err(message) => .Err(message.clone()),
+            }
+        })?
+    } else { file.respond(req, options)? }
+    .Ok(.Some(move response))
+}
+
+/// Return None to continue the middleware chain. Treat percent escapes as
+/// literal filename bytes. Incoming raw traversal components are refused.
+pub fn StaticFiles.serve(files: StaticFiles, req: Request)
+    -> Result<Option<Response>, str> needs { std.sys.Fs } {
+    if req.method != "GET" && req.method != "HEAD" { return .Ok(.None) }
+    let prefix = files.prefix
+    if !prefix.is_empty() {
+        if !safe_request_path(prefix) || prefix.ends_with("/") { return .Err("Invalid static prefix") }
+        if req.path != prefix && !req.path.starts_with("$prefix/") { return .Ok(.None) }
+    }
+    if files.root.is_empty() || files.root.contains("\0") { return .Err("Invalid public root") }
+    if !safe_request_path(req.path) || req.path.contains("\0") { return .Ok(.None) }
+    let start = prefix.len()
+    while start < req.path.len() && req.path.byte(start) == '/' { start += 1 }
+    let name = req.path[start..].clone()
+    if files.filter is .Some(allow) && !allow(name) { return .Ok(.None) }
+    let root = std.sys.Fs.resolve(files.root) ?? { return .Ok(.None) }
+    if root == "/" { return .Err("Use a dedicated public root") }
+    let info = std.sys.Fs.stat(root) ?? { return .Ok(.None) }
+    if info.kind != .Dir { return .Ok(.None) }
+    let .Some(target) = static_entry(root, name) else { return .Ok(.None) }
+    if target.stat.kind == .File { return static_file(files, target, req) }
+    for index in files.index {
+        if static_entry(root, "$name/$index") is .Some(entry) && entry.stat.kind == .File {
+            return static_file(files, entry, req)
+        }
+    }
+    if files.list_files {
+        return .Ok(.Some(static_listing(root, target.path, req, files)))
+    }
+    .Ok(.None)
+}

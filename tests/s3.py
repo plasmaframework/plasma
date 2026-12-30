@@ -26,7 +26,7 @@ PARITY = ROOT / 'framework/parity'
 ORACLE = PARITY / 'blood-s3.mjs'
 
 
-def certificates(home):
+def certificates(home, *, alt_name='IP:127.0.0.1'):
     """Keep the one-run authority outside the MinIO certificate directory."""
     (home / 'server').mkdir(mode=0o700)
 
@@ -39,7 +39,7 @@ def certificates(home):
                 '-addext', 'basicConstraints=critical,CA:TRUE', '-addext', 'keyUsage=critical,keyCertSign',
                 '-keyout', name + '.key', '-out', name + '.pem')
     openssl(*key, '-subj', '/CN=127.0.0.1', '-addext', 'basicConstraints=critical,CA:FALSE',
-            '-addext', 'extendedKeyUsage=serverAuth', '-addext', 'subjectAltName=IP:127.0.0.1',
+            '-addext', 'extendedKeyUsage=serverAuth', '-addext', f'subjectAltName={alt_name}',
             '-keyout', 'server/private.key', '-out', 'server.csr')
     openssl('x509', '-req', '-in', 'server.csr', '-CA', 'ca.pem', '-CAkey', 'ca.key', '-CAcreateserial',
             '-days', '1', '-copy_extensions', 'copy', '-out', 'server/public.crt')
@@ -145,6 +145,12 @@ def paired(origin, expected, *, reference_bucket=False):
     assert get('read', 404, key='missing') == 'missing'
     odd = get('list', prefix='odd/')['files']
     assert [x['key'] for x in odd] == ['odd/space + plus.txt']
+    legacy = get('list', prefix='odd/', compatible=1)['files']
+    assert [x['key'] for x in legacy] == [expected['listed']] == ['odd/space+++plus.txt']
+    assert get('has', key=expected['listed']) is False
+    unnamed = get('get', key='other/untitled')
+    assert dict(name=unnamed['file']['name'], type=unnamed['file']['media_type'],
+                hash=unnamed['hash']) == expected['unnamed'], unnamed
     assert get('get', key=odd[0]['key'])['hash'] == sha256(b'spaces').hexdigest()
     for action in ('get', 'read'):
         error = get(action, 502, key='works/long.bin', bounded=1, limit=65536)
@@ -161,6 +167,15 @@ def upload_set(origin, expected):
         assert 'InvalidKey' in invoke(origin, 'has', 502, key=invalid)
     assert 'InvalidPage' in invoke(origin, 'list', 502, limit='1001')
     assert invoke(origin, 'delete', key='missing') == 'removed'
+    unnamed = 'other/untitled'
+    assert 'Metadata' in invoke(origin, 'create', 502, key=unnamed, unnamed=1)
+    assert 'TooLarge' in invoke(origin, 'create', 502, key=unnamed, unnamed=1, compatible=1, bounded=1)
+    assert invoke(origin, 'has', key=unnamed) is False
+    saved = invoke(origin, 'create', key=unnamed, unnamed=1, compatible=1)
+    assert saved['file']['name'] == saved['file']['media_type'] == ''
+    assert saved['hash'] == expected['unnamed']['hash']
+    assert invoke(origin, 'create', key=key, discard=1) is True
+    assert invoke(origin, 'get', key=key)['hash'] == sha256(b'draft').hexdigest()
     assert invoke(origin, 'create', key=key)['name'] == 'early.txt'
     assert invoke(origin, 'get', key=key)['hash'] == sha256(b'draft').hexdigest()
     put(key, 'Résumé (1).txt', 'Ocean ☁\n'.encode())
@@ -169,6 +184,9 @@ def upload_set(origin, expected):
     put('other/filtered', 'other.txt', b'skip')
     data = b'a' * (5*1024*1024+37)
     put(large, 'samples.bin', data, 'application/octet-stream')
+    saved = invoke(origin, 'upload', key=large, filename='samples.bin', data=data, retain=1,
+                   content='application/octet-stream')
+    assert saved['hash'] == sha256(data).hexdigest() and saved['file'] == expected['files'][1]
     error = invoke(origin, 'upload', 502, key=key, filename='stop', data=data, stop=4)
     assert 'Cancelled' in error, error
     assert invoke(origin, 'get', key=key)['hash'] == expected['objects'][0]
@@ -286,10 +304,16 @@ def failures():
                 if key == 'plasma-native':
                     return self.reply(200, b'<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>')
                 return self.reply(200, b'legacy', **{'Last-Modified': 'Sun, 06 Nov 1994 08:49:37 GMT'})
+            if key == 'lost-put':
+                assert self.command == 'PUT' and body == b'draft'
+                self.close_connection = True
+                return
             if 'uploads' in query:
                 return self.reply(200, b'<InitiateMultipartUploadResult><UploadId>a+/==&amp;bc</UploadId></InitiateMultipartUploadResult>')
             assert query['uploadId'] == ['a+/==&bc']
             if self.command == 'DELETE':
+                if key.startswith('lost-final'):
+                    return self.reply(500 if key.endswith('cleanup') else 404)
                 return self.reply(500 if key == 'failed-abort' else 204)
             if self.command == 'PUT':
                 if key == 'no-etag':
@@ -299,6 +323,9 @@ def failures():
                 return self.reply(200, ETag='"test&value"')
             assert self.command == 'POST'
             assert b'test&amp;value' in body and body.count(b'<PartNumber>') == 2
+            if key.startswith('lost-final'):
+                self.close_connection = True
+                return
             if key == 'malformed':
                 return self.reply(200, b'<CompleteMultipartUploadResult><ETag>unfinished')
             return self.reply(200, b'   \r\n<Error><Code>Failed</Code></Error>')
@@ -353,7 +380,18 @@ def check_failures(app):
                     assert records[2] == ('PUT', key, '2', 37)
                 if key in ('embedded', 'malformed'):
                     assert records[3][:2] == ('POST', key)
+            # The service took the entire write, then closed before replying.
+            # A 404 on abort cannot tell us whether the write took effect.
+            lost = reference(dict(env, PLASMA_TEST_S3=url), 'lost')
+            for key, action in [('lost-put', 'create'), ('lost-final', 'upload'), ('lost-final-cleanup', 'upload')]:
+                records.clear()
+                data = {} if action == 'create' else dict(filename='test', data=b'a' * (5*1024*1024+37))
+                result = invoke(origin, action, 502, key=key, fault=1, **data)
+                assert [row[0] for row in records] == lost[key], (key, records, lost)
+                assert 'CommitUnconfirmed' in result, (key, result)
+                assert ('true' in result) == key.endswith('cleanup'), (key, result)
             assert not list((app / 'staging').glob('*'))
+            print('Interrupted PUT and completion agreed on no replay and a single multipart abort')
             print('Redirect, access denial, interrupted reader, malformed pages, part, completion and abort failures passed')
 
 
@@ -378,11 +416,14 @@ if __name__ == '__main__':
     if not __debug__:
         raise RuntimeError('Assertions are required')
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--tls', action='store_true', help='Repeat the bucket checks over private HTTPS with OpenSSL')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--faults-only', action='store_true', help='Use just the private fault responder without MinIO')
+    mode.add_argument('--tls', action='store_true', help='Repeat the bucket checks over private HTTPS with OpenSSL')
     args = parser.parse_args()
     with TemporaryDirectory(prefix='plasma-bucket-') as tmp:
         app, example = build(Path(tmp))
-        run_real(app, example)
+        if not args.faults_only:
+            run_real(app, example)
         check_failures(app)
         if args.tls:
             run_real(app, tls=True)

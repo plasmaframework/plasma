@@ -1,0 +1,94 @@
+namespace app
+
+@derive(std.Json)
+struct Case {
+    method: str, accept: str, value: str, count: u64, status: u16, empty: bool,
+    headers: Vec<Vec<str>>, encodings: Vec<str>, known: bool, threshold: u64, level: u8, quality: u8,
+}
+
+@derive(std.Json)
+struct Actual {
+    status: u16, encoding: Option<str>, vary: Option<str>, ranges: Option<str>, media: Option<str>,
+    tag: Option<str>, cache: Option<str>, cookies: Vec<str>, data: str,
+}
+
+fn check(row: Case) -> str {
+    let req = plasma.Request.new(row.method, "/")
+    if !row.accept.is_empty() { req.set_header("Accept-Encoding", row.accept) }
+    let options = plasma.Compression {
+        encodings: [], known_length: row.known, threshold: row.threshold, level: row.level,
+        brotli_quality: row.quality,
+    }
+    for coding in row.encodings {
+        match coding {
+            "br" => options.encodings.push(.Brotli),
+            "gzip" => options.encodings.push(.Gzip),
+            "deflate" => options.encodings.push(.Deflate),
+            _ => return "null",
+        }
+    }
+    let res = if row.empty { plasma.redirect("/next", row.status) }
+        else { plasma.bytes(std.bytes.of_str(std.text.repeat(row.value, row.count)), "text/html", row.status) }
+    for pair in row.headers { assert res.append_header(pair[0], pair[1]) }
+    let .Ok(result) = res.compress(req, options) else { return "null" }
+    std.json.encode(Actual {
+        status: result.status, encoding: result.header("Content-Encoding"), vary: result.header("Vary"),
+        ranges: result.header("Accept-Ranges"), media: result.header("Content-Type"), tag: result.header("ETag"),
+        cache: result.header("Cache-Control"), cookies: result.headers("Set-Cookie"),
+        data: std.enc.hex_str_in(result.body.view_of(), .Lower),
+    })
+}
+
+fn filter(mime: str) -> bool { mime == "image/png" }
+
+fn configure(mut options: plasma.Compression, res: plasma.Response) {
+    if res.header("ETag") == .Some("\"test\"") {
+        options.encodings = [.Deflate, .Gzip]
+        options.level = 2
+    }
+}
+
+layer Site: plasma.App {
+    fn handle(req: plasma.Request) -> plasma.Response {
+        if req.route == "missing" { return plasma.redirect("/public") }
+        let mime = req.header("X-Type") ?? "text/plain"
+        let size = if req.route == "small" { 10u64 } else { 500u64 }
+        let payload = std.text.repeat("Walking 雨\n", size)
+        let res = plasma.bytes(std.bytes.of_str(payload), mime, 201)
+        let _ = res.set_header("ETag", "\"test\"")
+        let _ = res.set_header("Cache-Control", "public")
+        let _ = res.set_header("Vary", "Origin")
+        let _ = res.append_header("Set-Cookie", "a=1")
+        let _ = res.append_header("Set-Cookie", "b=2")
+        move res
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Site } {
+        let args = std.os.args()
+        if args.is_empty() {
+            let router = plasma.Router.new()
+            let chain = plasma.Chain.new()
+            for path in ["public", "skip", "custom", "filter", "missing", "small"] {
+                router.add("GET", "/$path", path)
+                if path == "skip" { continue }
+                let policy = plasma.CompressionPolicy {}
+                if path == "filter" { policy.filter = .Some(filter) }
+                if path == "custom" { policy.configure = .Some(configure) }
+                if path == "small" { policy.options.known_length = true }
+                chain.add(.CompressPublic(move policy), path)
+            }
+            match plasma.serve(router, "Coding", "127.0.0.1", 0, chain) {
+                .Ok(_) => return 0,
+                .Err(e) => { std.sys.Stdio.eprintln(e); return 1 },
+            }
+        }
+        let rows = std.json.decode<Vec<Case>>(args[0]) catch { _ => return 3 }
+        let values: Vec<str> = []
+        for row in rows { values.push(check(row)) }
+        let out = std.text.join(values, ",")
+        std.sys.Stdio.write_out("[$out]") catch { _ => return 4 }
+        0
+    }
+}

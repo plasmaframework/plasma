@@ -1,0 +1,291 @@
+/// Standalone URL patterns. Keep trusted declarations distinct from the
+/// more restrictive origin-form paths accepted by Router.add.
+namespace plasma
+
+@derive(std.Json)
+pub struct UrlParts {
+    pub protocol: str = "",
+    pub hostname: str = "",
+    pub port: str = "",
+    pub pathname: str = "",
+    pub search: str = "",
+}
+
+@derive(std.Json)
+pub struct UrlCapture {
+    pub part: str,
+    pub kind: str,
+    pub name: str,
+    pub optional: bool,
+}
+
+@derive(std.Json)
+pub struct PatternError {
+    pub kind: str,
+    pub source: str,
+    /// Offset in UTF-16 code units, including the scheme and hostname.
+    pub index: u64,
+}
+
+pub struct UrlPattern {
+    priv protocol: str = "",
+    priv hostname: Vec<RouteToken> = [],
+    priv port: str = "",
+    priv path: RoutePattern = RoutePattern {},
+}
+
+priv fn pattern_issue(source: str, kind: str, at: u64) -> PatternError {
+    PatternError { kind: kind.clone(), source: source.clone(), index: std.utf16.utf8_to_utf16(source[0..at]).len() }
+}
+
+priv fn url_token_text(tokens: [RouteToken], separator: str) -> str {
+    let output = ""
+    for t in tokens {
+        match t.op {
+            .Open => output.push("("),
+            .Close => output.push(")"),
+            .Slash => output.push(separator),
+            .Rest => output.push(if t.text == "*" { "*" } else { "*${t.text}" }),
+            .Capture => output.push(":${t.text}"),
+            .Text => {
+                for c in t.text.chars() {
+                    if c == ':' || c == '*' || c == '(' || c == ')' || c == '\\' { output.push("\\") }
+                    output.push_char(c)
+                }
+            },
+        }
+    }
+    output
+}
+
+pub fn UrlPattern.parts(pattern: UrlPattern) -> UrlParts {
+    let search = ""
+    add_search(mut search, pattern.path, [])
+    UrlParts {
+        protocol: pattern.protocol.clone(), port: pattern.port.clone(),
+        hostname: url_token_text(pattern.hostname, "."),
+        pathname: url_token_text(pattern.path.tokens, "/"),
+        search: if search.is_empty() { "" } else { search[1..].clone() },
+    }
+}
+
+pub fn UrlParts.source(parts: UrlParts) -> str {
+    let result = ""
+    if !parts.protocol.is_empty() || !parts.hostname.is_empty() || !parts.port.is_empty() {
+        result.push("${parts.protocol}://${parts.hostname}")
+        if !parts.port.is_empty() { result.push(":${parts.port}") }
+    }
+    result.push("/")
+    result.push(parts.pathname)
+    if !parts.search.is_empty() { result.push("?${parts.search}") }
+    result
+}
+
+pub fn UrlPattern.source(pattern: UrlPattern) -> str { pattern.parts().source() }
+
+priv fn add_url_captures(mut captures: Vec<UrlCapture>, tokens: [RouteToken], part: str) {
+    let depth = 0u64
+    for t in tokens {
+        match t.op {
+            .Open => { depth += 1 },
+            .Close => { depth -= 1 },
+            .Rest | .Capture => captures.push(UrlCapture {
+                part: part.clone(), kind: if t.op == .Rest { "*" } else { ":" },
+                name: t.text.clone(), optional: depth > 0,
+            }),
+            _ => {},
+        }
+    }
+}
+
+pub fn UrlPattern.captures(pattern: UrlPattern) -> Vec<UrlCapture> {
+    let captures: Vec<UrlCapture> = []
+    add_url_captures(mut captures, pattern.hostname, "hostname")
+    add_url_captures(mut captures, pattern.path.tokens, "pathname")
+    captures
+}
+
+// Excluding an optional group restores the preceding grammar state.
+// Track both possible predecessor types without expanding alternatives.
+priv fn check_url_tokens(source: str, tokens: [RouteToken], positions: [u64]) -> Result<(), PatternError> {
+    let capture = false
+    let rest = false
+    let stack: Vec<(bool, bool)> = []
+    for i in 0..tokens.len() {
+        let t = tokens[i]
+        if t.op == .Open { stack.push((capture, rest)); continue }
+        if t.op == .Close {
+            let .Ok(prior) = (try stack.pop()) else { return .Err(pattern_issue(source, "unmatched )", positions[i])) }
+            capture = capture || prior.0
+            rest = rest || prior.1
+            continue
+        }
+        if rest && t.op == .Rest { return .Err(pattern_issue(source, "adjacent wildcards", positions[i])) }
+        if capture && t.op != .Rest && t.op != .Slash && !(t.op == .Text && t.text.starts_with(".")) {
+            return .Err(pattern_issue(source, "invalid param delimiter", positions[i]))
+        }
+        capture = t.op == .Capture
+        rest = t.op == .Rest
+    }
+    for i in 1..tokens.len() {
+        if tokens[i].op != .Open || tokens[i - 1].op != .Close { continue }
+        let previous = tokens[i - 1].jump
+        if i - previous != tokens[i].jump - i { continue }
+        let equal = true
+        let different = false
+        for j in 1..i - previous - 1 {
+            let a = tokens[previous + j]
+            let b = tokens[i + j]
+            if a.op != b.op || a.op == .Text && a.text != b.text { equal = false; break }
+            if a.text != b.text { different = true }
+        }
+        if equal && different { return .Err(pattern_issue(source, "ambiguous optional captures", positions[i])) }
+    }
+    .Ok(())
+}
+
+priv fn parse_url_part(source: str, begin: u64, end: u64, separator: u8) -> Result<Vec<RouteToken>, PatternError> {
+    let tokens: Vec<RouteToken> = []
+    let positions: Vec<u64> = []
+    let groups: Vec<u64> = []
+    let empty = end
+    let i = begin
+    while i < end {
+        positions.push(i)
+        let c = source.byte(i)
+        if c == separator {
+            tokens.push(RouteToken { op: .Slash })
+            i += 1
+        } else if c == '(' {
+            groups.push(tokens.len())
+            tokens.push(RouteToken { op: .Open })
+            i += 1
+        } else if c == ')' {
+            let .Ok(open) = (try groups.pop()) else { return .Err(pattern_issue(source, "unmatched )", i)) }
+            if open + 1 == tokens.len() && empty == end { empty = positions[open] }
+            let after = tokens.len() + 1
+            tokens[open].jump = after
+            tokens.push(RouteToken { op: .Close, jump: open })
+            i += 1
+        } else if c == ':' || c == '*' {
+            i += 1
+            let start = i
+            if i < end && identifier_begin(source.byte(i)) {
+                i += 1
+                while i < end && identifier_tail(source.byte(i)) { i += 1 }
+            }
+            if i == start && c == ':' { return .Err(pattern_issue(source, "missing variable name", i - 1)) }
+            tokens.push(RouteToken {
+                op: if c == ':' { .Capture } else { .Rest },
+                text: if start == i { "*" } else { source[start..i].clone() },
+            })
+        } else {
+            let value = ""
+            let start = i
+            while i < end {
+                let b = source.byte(i)
+                if b == separator || b == '(' || b == ')' || b == ':' || b == '*' { break }
+                if b == '\\' {
+                    value.push(source[start..i])
+                    if i + 1 == end { return .Err(pattern_issue(source, "dangling escape", i)) }
+                    i += 1
+                    start = i
+                }
+                i += 1
+            }
+            value.push(source[start..i])
+            tokens.push(RouteToken { op: .Text, text: move value })
+        }
+    }
+    if (try groups.pop()) is .Ok(open) { return .Err(pattern_issue(source, "unmatched (", positions[open])) }
+    if empty != end { return .Err(pattern_issue(source, "empty optional", empty)) }
+    check_url_tokens(source, tokens, positions)?
+    .Ok(move tokens)
+}
+
+pub fn UrlPattern.parse(source: str) -> Result<UrlPattern, PatternError> {
+    let pattern = UrlPattern {}
+    let end = source.find("?") ?? source.len()
+    let solidus = source[0..end].find("://") ?? end
+    let path = 0u64
+    if solidus < end && !source[0..solidus].contains("/") {
+        let start = solidus + 3
+        path = std.text.find_byte_in(source, start, end, '/')
+        let stop = path
+        if (try source[start..stop].rfind(":")) is .Ok(offset) {
+            let colon = start + offset
+            let digits = colon + 1 < stop
+            for i in colon + 1..stop {
+                if !std.text.is_ascii_digit(source.byte(i)) { digits = false; break }
+            }
+            if digits {
+                if colon == start { return .Err(pattern_issue(source, "missing hostname", colon)) }
+                pattern.port = source[colon + 1..stop].clone()
+                stop = colon
+            }
+        }
+        pattern.protocol = source[0..solidus].clone()
+        if !pattern.protocol.is_empty() && pattern.protocol != "http" && pattern.protocol != "https" &&
+            pattern.protocol != "http(s)" { return .Err(pattern_issue(source, "invalid protocol", 0)) }
+        pattern.hostname = parse_url_part(source, start, stop, '.')?
+        if pattern.hostname.len() == 1 && pattern.hostname[0].op == .Rest && pattern.hostname[0].text == "*" {
+            pattern.hostname.clear()
+        }
+    }
+    if path < end && source.byte(path) == '/' { path += 1 }
+    pattern.path.tokens = parse_url_part(source, path, end, '/')?
+    if end < source.len() { parse_search(mut pattern.path, source[end + 1..]) }
+    .Ok(move pattern)
+}
+
+// Copy the token programs without reparsing their spelling. Dropping a
+// trailing separator may leave a valid, empty branch in a joined program.
+priv fn copy_url_part(mut target: Vec<RouteToken>, source: [RouteToken], skip: u64) {
+    let offset = target.len()
+    for i in 0..source.len() {
+        if i == skip { continue }
+        let token = source[i]
+        let jump = if token.op == .Open || token.op == .Close {
+            offset + token.jump - (if token.jump > skip { 1u64 } else { 0u64 })
+        } else { 0u64 }
+        target.push(RouteToken { op: token.op, text: token.text.clone(), jump })
+    }
+}
+
+pub fn UrlPattern.join(base: UrlPattern, next: UrlPattern) -> UrlPattern {
+    let result = UrlPattern {
+        protocol: if next.protocol.is_empty() { base.protocol.clone() } else { next.protocol.clone() },
+        port: if next.port.is_empty() { base.port.clone() } else { next.port.clone() },
+    }
+    if next.hostname.is_empty() { copy_url_part(mut result.hostname, base.hostname, base.hostname.len()) }
+    else { copy_url_part(mut result.hostname, next.hostname, next.hostname.len()) }
+    let a = base.path.tokens
+    let b = next.path.tokens
+    let join = !a.is_empty() && !b.is_empty()
+    let last = a.len()
+    while last > 0 && (a[last - 1].op == .Open || a[last - 1].op == .Close) { last -= 1 }
+    let skip = if join && last > 0 && a[last - 1].op == .Slash { last - 1 } else { a.len() }
+    copy_url_part(mut result.path.tokens, a, skip)
+    if join {
+        let first = 0u64
+        while first < b.len() && (b[first].op == .Open || b[first].op == .Close) { first += 1 }
+        if first == b.len() || b[first].op != .Slash { result.path.tokens.push(RouteToken { op: .Slash }) }
+    }
+    copy_url_part(mut result.path.tokens, b, b.len())
+    let left = ""
+    let right = ""
+    add_search(mut left, base.path, [])
+    add_search(mut right, next.path, [])
+    if !left.is_empty() || !right.is_empty() {
+        let pairs = if left.is_empty() { right[1..].clone() }
+            else if right.is_empty() { left[1..].clone() }
+            else { "${left[1..]}&${right[1..]}" }
+        parse_search(mut result.path, pairs)
+    }
+    result
+}
+
+pub fn PatternError.message(error: PatternError) -> str {
+    let indent = std.text.repeat(" ", std.num.min<u64>(error.index, error.source.len()))
+    "${error.kind}\n\n${error.source}\n$indent^"
+}

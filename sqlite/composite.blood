@@ -1,0 +1,133 @@
+/// Tuple links. Keep the position of each source while binding all the
+/// parts of its key to one relation query.
+namespace plasma.sqlite
+
+/// Supply matching columns in the same order. BelongsTo reads the foreign
+/// fields from the source. HasOne and HasMany read them from the target.
+pub fn Relation.keys(kind: RelationKind, foreign: [str], target: [str], page: FindMany)
+    -> Result<Relation, str> {
+    if foreign.len == 0 || target.len != foreign.len || target.len > 16 {
+        return .Err("Expected 1 to 16 matching relation keys")
+    }
+    let keys: Vec<(str, str)> = []
+    for i in 1..foreign.len { keys.push((foreign[i].clone(), target[i].clone())) }
+    .Ok(Relation { kind, foreign_key: foreign[0].clone(), target_key: target[0].clone(),
+        additional_keys: move keys, page: page.clone() })
+}
+
+priv struct TupleLinks {
+    source: Vec<str> = [],
+    target: Vec<str> = [],
+    positions: Vec<u64> = [],
+    values: Vec<Value> = [],
+}
+
+priv fn tuple_layout(source: TableInfo, target: TableInfo, relation: Relation) -> Result<TupleLinks, str> {
+    if relation.additional_keys.len() > 15 { return .Err("Expected 1 to 16 matching relation keys") }
+    let reverse = relation.kind == .BelongsTo
+    let from = schema_identifier(source.name)?
+    let dest = schema_identifier(target.name)?
+    let out = TupleLinks {}
+    let parts: Vec<(str, str)> = [(relation.foreign_key.clone(), relation.target_key.clone())]
+    parts.append_cloned(relation.additional_keys)
+    for pair in parts {
+        let left = if reverse { pair.0.clone() } else { pair.1.clone() }
+        let right = if reverse { pair.1.clone() } else { pair.0.clone() }
+        let _ = table_column(source, from, left, "relation")?
+        out.source.push(move left)
+        out.target.push(table_column(target, dest, right, "relation")?)
+    }
+    .Ok(move out)
+}
+
+priv fn add_tuple(mut links: TupleLinks, row: Row, position: u64) -> Result<(), str> {
+    if links.positions.len() >= RELATED_SOURCES { return .Err("Relation exceeds 1000 source rows") }
+    for field in links.source {
+        let value = source_key(row, field)?
+        // A single-column IN list omits NULL. Composite predicates use
+        // equality on every component, including explicit IS NULL.
+        if value is .Null && links.source.len() == 1 { return .Ok(()) }
+        links.values.push(value.to_owned())
+    }
+    links.positions.push(position)
+    .Ok(())
+}
+
+priv fn tuple_table(links: TupleLinks) -> str {
+    let sql = "WITH _keys(pos"
+    for i in 0..links.target.len() { sql.push(", v$i") }
+    sql.push(") AS (VALUES ")
+    for i in 0..links.positions.len() {
+        if i != 0 { sql.push(", ") }
+        sql.push("(${links.positions[i]}")
+        for _ in links.target { sql.push(", ?") }
+        sql.push(")")
+    }
+    sql.push(") ")
+    move sql
+}
+
+priv fn tuple_join(links: TupleLinks, alias: str) -> str {
+    let sql = " JOIN _keys AS $alias ON "
+    for i in 0..links.target.len() {
+        if i != 0 { sql.push(" AND ") }
+        // Unary plus removes SQLite column affinity. Use binary collation
+        // for the value that the reference groups in JavaScript.
+        sql.push("(+${links.target[i]} COLLATE BINARY IS +$alias.v$i)")
+    }
+    move sql
+}
+
+priv fn tuple_page(mut db: Database, target: TableInfo, relation: Relation, count: u64,
+    move links: TupleLinks, through: bool, mut allowance: LinkBudget)
+    -> Result<Vec<Vec<Row>>, str> needs { std.sys.Fs, std.sys.Clock } {
+    check_page(relation.page)?
+    let source = schema_identifier(target.name)?
+    let alias = if std.text.eq_ignore_ascii_case(target.name, "_members") { "_members2" } else { "_members" }
+    let names: Vec<str> = []
+    let selection = relation_selection(target, source, relation.page.select, mut names)?
+    let order = list_order(target, source, relation.page)?
+    let any = !links.positions.is_empty()
+    let sql = tuple_table(links)
+    let fields = ""
+    for i in 0..names.len() { fields.push("c$i, ") }
+    let pos = "$alias.pos"
+    // A bridge may repeat a link or reach several rows with the same
+    // nullable primary key. Select the first identity in target order
+    // before computing the final page for this source position.
+    let rank = "ROW_NUMBER() OVER (PARTITION BY $pos $order)"
+    if through {
+        let primary = target.lookup()?
+        let by = pos.clone()
+        for part in primary.columns {
+            let field = table_column(target, source, part, "relation")?
+            by.push(", +$field COLLATE BINARY")
+        }
+        sql.push("SELECT * FROM (SELECT ${fields}k, ROW_NUMBER() OVER (PARTITION BY k ORDER BY seq) AS rn FROM (")
+        sql.push("SELECT ${selection}$pos AS k, $rank AS seq, ROW_NUMBER() OVER (PARTITION BY $by $order) AS first_match")
+    } else {
+        sql.push("SELECT * FROM (SELECT ${selection}$pos AS k, $rank AS rn")
+    }
+    sql.push(" FROM main.$source")
+    sql.push(tuple_join(links, alias))
+    let TupleLinks { values: params, .. } = move links
+    list_filters(target, source, relation.page.filter, relation.page.predicates, relation.page.condition,
+        mut sql, mut params, true)?
+    if through { sql.push(") WHERE first_match = 1") }
+    sql.push(") WHERE rn > ? AND rn - ? <= ? ORDER BY rn, k LIMIT 10001")
+    let groups: Map<str, LinkGroup> = Map.new()
+    for i in 0..count { let _ = groups.put("i:$i", LinkGroup { copies: 1 }) }
+    if any && relation.page.limit != 0 {
+        let limit = if relation.kind == .HasMany { relation.page.limit.to_i64() } else { 1i64 }
+        params.push(.Int(relation.page.offset.to_i64()))
+        params.push(.Int(relation.page.offset.to_i64()))
+        params.push(.Int(limit))
+        collect_links(mut db, sql, params, names, mut groups, mut allowance)?
+    }
+    let out: Vec<Vec<Row>> = Vec.with_capacity(count)
+    for i in 0..count {
+        let .Some(bucket) = groups.remove("i:$i") else { return .Err("Missing tuple group") }
+        out.push(move bucket.rows)
+    }
+    .Ok(move out)
+}

@@ -142,3 +142,27 @@ test "a default action handles misses after routes and assets without masking a 
         assert router.fetch(req).body_text() == "id=<missing>"
     }
 }
+
+test "route catalogue uses the compiled group and form, never the private file name" {
+    let router = Router.new()
+    router.group("/teams/:team", "teams") { mut team =>
+        team.form("/edit", "edit")
+        team.asset("/logo.png", "files/private-name", "image/png")
+    }
+    router.add("GET", "/old", "legacy")
+    router.add("GET", "/older", "legacy")
+    let rows = router.catalogue().value()?
+    assert rows.len() == 5 && rows[0].pattern == "/teams/:team/edit"
+    assert rows[1].method == "POST" && rows[1].name == "teams.edit.action"
+    assert rows[2].name == rows[3].name && rows[3].pattern == "/older"
+    assert rows[4].asset && rows[4].pattern == "/teams/:team/logo.png"
+    let raw = router.describe("/tmp/demo", "app", ["--json"]).value()?
+    let doc = std.json.Value.parse(raw)?
+    assert doc.get_view("appRoot").get()?.as_str() == .Some("/tmp/demo")
+    assert raw.contains("\"kind\":\"group\"") && !raw.contains("private-name")
+    let table = router.describe(".", "app", ["--table", "--no-headers", "--verbose"]).value()?
+    assert table.starts_with("GET  /teams/:team/edit  teams.edit.index  app\n")
+    assert router.describe(".", "app", ["--no-headers"]).is_err()
+    router.add("GET", "invalid", "bad")
+    assert router.catalogue().is_err()
+}

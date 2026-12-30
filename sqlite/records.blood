@@ -1,0 +1,234 @@
+/// Execute table operations with synchronous value and lifecycle hooks.
+namespace plasma.sqlite
+
+@derive(Copy, Eq)
+pub enum TableOperation { Read, Create, Update, Delete }
+
+@derive(Copy, Eq)
+pub enum TablePhase { BeforeWrite, Validate, AfterRead, AfterWrite, BeforeDelete, AfterDelete }
+
+/// Modify value during BeforeWrite, Validate or AfterRead. The other
+/// phases receive information about the write and cannot change it.
+pub struct TableEvent {
+    pub table_name: str,
+    pub operation: TableOperation,
+    pub phase: TablePhase,
+    pub value: Vec<(str, Value)> = [],
+    pub values: Vec<Vec<(str, Value)>> = [],
+    pub scope: Option<WriteScope> = .None,
+    pub affected: i64 = 0,
+    pub insert_id: Option<Value> = .None,
+}
+
+pub struct RecordTimes {
+    pub created: str = "created_at",
+    pub updated: str = "updated_at",
+    pub now: Option<Value> = .None,
+}
+
+pub struct RecordOptions {
+    pub returning: Option<Projection> = .None,
+    pub timestamps: Option<RecordTimes> = .None,
+    pub touch: bool = true,
+}
+
+pub enum RecordQuery {
+    Read(FindMany),
+    Insert(Vec<(str, Value)>),
+    InsertMany(Vec<Vec<(str, Value)>>),
+    Upsert {
+        values: Vec<(str, Value)>,
+        conflict: Option<Vec<str>>,
+        update: Option<Vec<(str, Value)>>,
+    },
+    Update { changes: Vec<(str, Value)>, scope: WriteScope },
+    Delete(WriteScope),
+}
+
+pub struct RecordResult {
+    pub rows: Vec<Row> = [],
+    pub affected: i64 = 0,
+    pub insert_id: Option<Value> = .None,
+}
+
+priv fn validate_fields(table: TableInfo, fields: [(str, Value)]) -> Result<(), str> {
+    if fields.len > 128 { return .Err("Write exceeds 128 fields") }
+    let seen: Map<str, bool> = Map.new()
+    for pair in fields { let _ = write_column(table, pair.0, mut seen, true)? }
+    .Ok(())
+}
+
+priv fn add_stamp(table: TableInfo, name: str, now: Value, mut fields: Vec<(str, Value)>) {
+    for item in fields { if item.0 == name { return } }
+    for column in table.columns {
+        if column.name == name { fields.push((name.clone(), now.clone())); return }
+    }
+}
+
+priv fn prepare_record(table: TableInfo, fields: Vec<(str, Value)>, op: TableOperation, inserting: bool,
+    options: RecordOptions, hook: |mut TableEvent| -> Result<(), str>)
+    -> Result<Vec<(str, Value)>, str> needs { std.sys.Clock } {
+    validate_fields(table, fields)?
+    let result = fields.clone()
+    for phase in [TablePhase.BeforeWrite, TablePhase.Validate] {
+        let event = TableEvent { table_name: table.name.clone(), operation: op, phase, value: move result }
+        hook(mut event)?
+        validate_fields(table, event.value)?
+        result = move event.value
+    }
+    if options.touch && options.timestamps is .Some(stamps) {
+        let now = stamps.now.clone() ?? Value.timestamp(std.sys.Clock.wall())
+        if inserting { add_stamp(table, stamps.created, now, mut result) }
+        add_stamp(table, stamps.updated, now, mut result)
+    }
+    .Ok(move result)
+}
+
+priv fn read_record(table: TableInfo, row: Row, hook: |mut TableEvent| -> Result<(), str>)
+    -> Result<Row, str> {
+    let event = TableEvent { table_name: table.name.clone(), operation: .Read, phase: .AfterRead }
+    for i in 0..row.columns.len() { event.value.push((row.columns[i].clone(), row.values[i].clone())) }
+    hook(mut event)?
+    let out = Row { columns: [], values: [] }
+    let seen: Map<str, bool> = Map.new()
+    for pair in move event.value {
+        if seen.lookup(pair.0).is_some() { return .Err("Duplicate read field") }
+        let _ = seen.put(pair.0.clone(), true)
+        out.columns.push(move pair.0)
+        out.values.push(move pair.1)
+    }
+    .Ok(move out)
+}
+
+priv fn append_conflict(table: TableInfo, target: Option<Vec<str>>, changes: Vec<(str, Value)>,
+    mut sql: str, mut params: Vec<Value>) -> Result<(), str> {
+    let names = match target {
+        .Some(list) => list.clone(),
+        .None => table.lookup()?.columns.clone(),
+    }
+    if names.is_empty() || names.len() > 128 { return .Err("Expected 1 to 128 conflict columns") }
+    let seen: Map<str, bool> = Map.new()
+    sql.push(" ON CONFLICT (")
+    for i in 0..names.len() {
+        if i != 0 { sql.push(", ") }
+        sql.push(write_column(table, names[i], mut seen, true)?)
+    }
+    if changes.is_empty() { sql.push(") DO NOTHING"); return .Ok(()) }
+    sql.push(") DO UPDATE SET ")
+    let written: Map<str, bool> = Map.new()
+    for i in 0..changes.len() {
+        if i != 0 { sql.push(", ") }
+        let column = write_column(table, changes[i].0, mut written, false, .Remix35)?
+        sql.push("$column = ?")
+        params.push(changes[i].1.clone())
+    }
+    .Ok(())
+}
+
+priv fn record_result(mut db: Database, table: TableInfo, inserting: bool, options: RecordOptions,
+    move sql: str, params: [Value], bound: u64) -> Result<RecordResult, str> needs { std.sys.Fs, std.sys.Clock } {
+    let out = RecordResult {}
+    let key = if inserting && table.lookup() is .Ok(lookup) && lookup.columns.len() == 1 {
+        lookup.columns[0].clone()
+    } else { "" }
+    if options.returning is .Some(fields) {
+        sql.push(" RETURNING ")
+        sql.push(projection_sql(table, schema_identifier(table.name)?, fields)?)
+        out.rows = db.query(sql, params)?
+        out.affected = out.rows.len().to_i64()
+        if !key.is_empty() && !out.rows.is_empty() {
+            let last = out.rows[out.rows.len() - 1]
+            if last.get(key) is .Some(value) { out.insert_id = .Some(value.to_owned()) }
+        }
+    } else {
+        out.affected = db.execute(sql, params)?
+        if !key.is_empty() {
+            let .Some(row) = db.one("SELECT last_insert_rowid()", [])? else { return .Err("Missing insert identity") }
+            out.insert_id = .Some(row.values[0].clone())
+        }
+    }
+    if out.affected < 0 || out.affected.to_u64() > bound { return .Err("Write exceeds the affected row limit") }
+    .Ok(move out)
+}
+
+priv fn write_records(mut db: Database, table: TableInfo, action: RecordQuery, options: RecordOptions,
+    event: TableEvent) -> Result<RecordResult, str> needs { std.sys.Fs, std.sys.Clock } {
+    if event.operation == .Create {
+        if event.values.is_empty() { return .Ok(RecordResult {}) }
+        check_write_table(mut db, table)?
+        let name = schema_identifier(table.name)?
+        let sql = "INSERT INTO main.$name"
+        let params: Vec<Value> = []
+        if action is .Insert(_) && event.values[0].is_empty() { sql.push(" DEFAULT VALUES") }
+        else {
+            let width = if action is .Upsert { .. } { 1u64 } else { event.values.len() }
+            params = batch_values(table, event.values.view_of()[0..width], mut sql)?
+        }
+        if action is .Upsert { conflict, .. } {
+            let index = event.values.len() - 1
+            append_conflict(table, conflict, event.values[index], mut sql, mut params)?
+        }
+        return record_result(mut db, table, true, options, move sql, params, event.values.len())
+    }
+    let .Some(scope) = event.scope else { return .Err("Missing write scope") }
+    let lookup = write_lookup(mut db, table)?
+    let params: Vec<Value> = []
+    let sql = if event.operation == .Delete {
+        "DELETE FROM main.${lookup.source}"
+    } else {
+        check_changes(event.values[0])?
+        update_sql(table, lookup, event.values[0], mut params, .Remix35)?
+    }
+    let bound = scope_page(mut db, table, lookup, scope, mut sql, mut params)?
+    if bound == 0 { return .Ok(RecordResult {}) }
+    record_result(mut db, table, false, options, move sql, params, bound)
+}
+
+/// Hook failures stop later callbacks. A post-write hook runs after the
+/// statement, so use an enclosing transaction to roll back on its error.
+pub fn Database.records(mut db: Database, table: TableInfo, action: RecordQuery, options: RecordOptions,
+    hook: |mut TableEvent| -> Result<(), str>) -> Result<RecordResult, str> needs { std.sys.Fs, std.sys.Clock } {
+    ready(db)?
+    let event = TableEvent { table_name: table.name.clone(), operation: .Create, phase: .AfterWrite }
+    match action {
+        .Read(page) => {
+            let result = RecordResult {}
+            for row in db.find_many(table, page, .Remix35)? { result.rows.push(read_record(table, row, hook)?) }
+            return .Ok(move result)
+        },
+        .Insert(input) => event.values.push(prepare_record(table, input, .Create, true, options, hook)?),
+        .InsertMany(batch) => {
+            if batch.len() > 1000 { return .Err("Batch insert exceeds 1000 rows") }
+            for input in batch { event.values.push(prepare_record(table, input, .Create, true, options, hook)?) }
+        },
+        .Upsert { values, update, .. } => {
+            event.values.push(prepare_record(table, values, .Create, true, options, hook)?)
+            if update is .Some(changes) {
+                event.values.push(prepare_record(table, changes, .Create, false, options, hook)?)
+            }
+        },
+        .Update { changes, scope } => {
+            check_scope(scope)?
+            event.operation = .Update
+            event.scope = .Some(scope.clone())
+            event.values.push(prepare_record(table, changes, .Update, false, options, hook)?)
+        },
+        .Delete(scope) => {
+            check_scope(scope)?
+            let before = TableEvent { table_name: table.name.clone(), operation: .Delete,
+                phase: .BeforeDelete, scope: .Some(scope.clone()) }
+            hook(mut before)?
+            event.operation = .Delete
+            event.phase = .AfterDelete
+            event.scope = .Some(scope.clone())
+        },
+    }
+    let result = db.transaction_immediate() { mut tx => write_records(mut tx, table, action, options, event) }?
+    event.affected = result.affected
+    event.insert_id = result.insert_id.clone()
+    let first = action is .Insert(_) || action is .Upsert { .. }
+    if !first { hook(mut event)? }
+    for i in 0..result.rows.len() { result.rows[i] = read_record(table, result.rows[i], hook)? }
+    if first { hook(mut event)? }
+    .Ok(move result)
+}

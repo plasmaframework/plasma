@@ -17,6 +17,11 @@ const HELP: str = """
   plasma skills list                     List the bundled agent skills
   plasma skills show NAME                Read one skill without creating a project
   plasma skills install                  Add missing skills to an existing app
+  plasma routes [--json | --table]       Run the route entry of a trusted app offline
+               [--no-headers] [--verbose]
+  plasma doctor [--json] [--strict]      Check the local project without running it
+                [--fix]                  Restore a missing route entry
+  plasma completion bash | zsh           Print the shell completion script
   plasma test                            Run the app and framework tests
   plasma build                           Build the standalone server under bin/
 """
@@ -62,15 +67,21 @@ fn new_starter(args: Vec<str>) -> Result<Starter, str> {
 
 fn invoke(args: Vec<str>) -> Result<u8, str>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.sys.Clock, std.sys.Signals } {
-    if args.len() == 1 && (args[0] == "--version" || args[0] == "-v") {
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-v" || args[0] == "version") {
         std.sys.Stdio.write_out("$PLASMA_VERSION\n") catch { e => return .Err("$e") }
         return .Ok(0)
     }
-    if args.is_empty() || args[0] == "--help" || args[0] == "help" {
+    if args.is_empty() || args[0] == "-h" || args[0] == "--help" || args[0] == "help" {
         std.sys.Stdio.write_out("Plasma · Blood $BLOOD_VERSION\nPlasma $PLASMA_VERSION · developer alpha\n\n$HELP\n\n$WARNING\n") catch { e => return .Err("$e") }
         return .Ok(0)
     }
+    if args[0] == "completion" {
+        let output = completion_command(args)?
+        std.sys.Stdio.write_out(output) catch { e => return .Err("$e") }
+        return .Ok(0)
+    }
     if prepare(args)? is .Some(code) { return .Ok(code) }
+    if args[0] == "doctor" || args[0] == "routes" { return project_command(args) }
     if args[0] == "skills" {
         let output = skill_command(args)?
         std.sys.Stdio.write_out(output) catch { e => return .Err("$e") }

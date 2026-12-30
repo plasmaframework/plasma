@@ -1,0 +1,240 @@
+namespace app
+
+// Only operator settings choose a destination. Never follow a redirect or
+// include the endpoint, bearer token or response in an error.
+priv struct Endpoint { origin: str, key: str, loopback: bool, ca: Option<str> = .None }
+
+priv fn service_key(value: str) -> bool { value.len() == 64 && std.enc.is_lower_hex(value) }
+
+priv fn service_endpoint(origin: str, key: str) -> Result<Endpoint, str> {
+    let invalid = "Expected a service origin and a dedicated key."
+    let url = http.parse_url(origin) catch { _ => return .Err(invalid.clone()) }
+    let local = url.scheme == .Http && url.host == "127.0.0.1"
+    let scheme = if local { "http" } else { "https" }
+    let port = if url.port == http.default_port(url.scheme) { "" } else { ":${url.port}" }
+    if (!local && url.scheme != .Https) || !service_key(key) || url.port == 0 ||
+        url.host.len() > 253 || origin != "$scheme://${url.host}$port" { return .Err(move invalid) }
+    for label in url.host.split_views(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") {
+            return .Err(invalid.clone())
+        }
+        for c in label.chars() {
+            if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') { return .Err(invalid.clone()) }
+        }
+    }
+    .Ok(Endpoint { origin: origin.clone(), key: key.clone(), loopback: local })
+}
+
+shareable service Delivery {
+    fn post(endpoint: Endpoint, path: str, body: str) -> Result<http.ClientResponse, str>
+}
+
+priv layer ServiceRoots(path: str): std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536)?
+        .Pem { bytes: move bytes }
+    }
+}
+
+priv fn deliver(request: http.ClientRequest, local: bool) -> Result<http.ClientResponse, str>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    let config = http.ClientFetchConfig { allow_http: local, allow_private_ips: true }
+    provide { http.DnsLookup, http.ClientFetch(config) } {
+        let reply = http.Client.execute(request) catch { _ => return .Err("Private service unavailable.") }
+        .Ok(move reply)
+    }
+}
+
+layer SingleHop: Delivery needs { std.sys.Fs, std.sys.Net, std.sys.Clock, std.sys.Poll, std.sys.Random, std.sys.TlsRoots, std.sys.Dns } {
+    fn post(endpoint: Endpoint, path: str, body: str) -> Result<http.ClientResponse, str> {
+        let headers = http.ClientHeaders.new()
+        headers.set("Authorization", "Bearer ${endpoint.key}") catch { _ => return .Err("Invalid service key.") }
+        headers.set("Content-Type", "application/json") catch { _ => return .Err("Invalid service request.") }
+        headers.set("Cache-Control", "no-store") catch { _ => return .Err("Invalid service request.") }
+        let bytes: [u8] = body
+        let request = http.ClientRequest {
+            method: .Post, url: "${endpoint.origin}$path", headers: move headers,
+            body: .Bytes { data: bytes.to_vec() }, timeout: http.ClientTimeout { total_ms: 1500 },
+            max_response_bytes: 2048,
+        }
+        if endpoint.ca is .Some(cert) {
+            provide { ServiceRoots(cert) } { return deliver(request, false) }
+        }
+        deliver(request, endpoint.loopback)
+    }
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Lookup { workspace: str, account: str, nonce: str, attempt: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Decision { query: Lookup, group: str, stamp: str, role: str, limited: bool }
+
+// The empty account checks enrolment before opening a workspace. Every
+// subsequent check names one account and has its own challenge.
+priv fn remote_check(endpoint: Endpoint, workspace: str, account: str, attempt: str = "")
+    -> Result<Decision, str> needs { Delivery, std.sys.Random } {
+    let query = Lookup { workspace: workspace.clone(), account: account.clone(), attempt: attempt.clone(), nonce: plasma.session_token()? }
+    let reply = Delivery.post(endpoint, "/folio/v1/access", std.json.encode(query))?
+    if reply.status != 200 { return .Err("Authority refused the check.") }
+    let invalid = "Invalid authority reply."
+    let value = std.json.decode_bytes<Decision>(reply.body.view_of()) catch { _ => return .Err(invalid.clone()) }
+    if value.query.attempt != attempt || value.query.nonce != query.nonce || value.query.workspace != workspace || value.query.account != account ||
+        !service_key(value.group) || !service_key(value.stamp) ||
+        (!value.role.is_empty() && (account.is_empty() || !valid_role(value.role))) {
+        return .Err(move invalid)
+    }
+    .Ok(move value)
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct WorkspaceKey { workspace: str, key: str }
+
+priv fn authority_keys(path: str) -> Result<Map<str, str>, str> needs { std.sys.Fs } {
+    let raw = read_access_file(path)?
+    let keys = std.json.decode<Vec<WorkspaceKey>>(raw) catch { _ => return .Err("Invalid authority keys.") }
+    let tokens: Set<str> = Set.new()
+    let result: Map<str, str> = Map.new()
+    if keys.is_empty() { return .Err("Missing authority keys.") }
+    for entry in keys {
+        if !page_key(entry.workspace) || !service_key(entry.key) || result.lookup(entry.workspace).is_some() ||
+            tokens.contains(entry.key) { return .Err("Use one distinct key per workspace.") }
+        tokens.insert(entry.key.clone())
+        let _ = result.put(entry.workspace.clone(), entry.key.clone())
+    }
+    .Ok(move result)
+}
+
+// No grants, session data or shared mutation commands are exposed here.
+priv fn decide(registry: Revocations, roles: str, keys: str, counters: std.sync.Mutex<str>, limited: bool,
+               req: plasma.Request)
+    -> Result<plasma.Response, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Ok(query) = req.read_json<Lookup>(512) else { return .Ok(plasma.error(400, "Invalid request.")) }
+    if req.original_method() != "POST" || !page_key(query.workspace) || !service_key(query.nonce) ||
+        (!query.account.is_empty() && !page_key(query.account)) { return .Ok(plasma.error(400, "Invalid request.")) }
+    if !query.attempt.is_empty() && (query.account.is_empty() || !limited ||
+        (query.attempt != "key" && query.attempt != "code")) { return .Ok(plasma.error(400, "Invalid attempt.")) }
+    let allowed = authority_keys(keys)?
+    let .Some(key) = allowed.lookup(query.workspace) else { return .Ok(plasma.error(403, "Refused.")) }
+    let auth = req.headers("Authorization")
+    if auth.len() != 1 || !std.crypto.ct_eq(auth[0], "Bearer $key") {
+        return .Ok(plasma.error(403, "Refused."))
+    }
+    let limits = parse_roles(read_access_file(roles)?, query.workspace)?
+    let stamp = local_stamp(registry, query.account)?
+    let role = if stamp.is_some() { limits.lookup(query.account) ?? "" } else { "" }
+    if !role.is_empty() && !query.attempt.is_empty() {
+        // Serialise only the counter writers. Two simultaneous opens can
+        // otherwise contend while SQLite configures a new connection.
+        let admitted = std.sync.Mutex.with<str, Result<bool, str>>(counters) { mut path =>
+            reserve_attempt(path, registry.group, query)
+        }
+        if !admitted? { role = "" }
+    }
+    .Ok(plasma.json(Decision { query, group: registry.group.clone(), stamp: stamp ?? registry.group.clone(),
+                              role, limited }))
+}
+
+priv layer Authority(move registry: Revocations, roles: str, keys: str, move counters: std.sync.Mutex<str>, limited: bool)
+    : plasma.WorkerApp needs { std.sys.Fs, std.sys.Clock } {
+    defer drop_counters(move counters)
+
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        let reply = match decide(registry, roles, keys, counters, limited, req) {
+            .Ok(value) => move value,
+            .Err(_) => plasma.error(503, "Authority unavailable."),
+        }
+        let _ = reply.set_header("Cache-Control", "no-store")
+        move reply
+    }
+}
+
+priv fn drop_counters(move counters: std.sync.Mutex<str>) {
+    let _ = std.sync.Mutex.into_inner<str>(move counters)
+}
+
+fn serve_authority() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Clock,
+    std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } {
+    let options = plasma.ServerOptions.from_env()?
+    if options.host != "127.0.0.1" { return .Err("The authority must listen on 127.0.0.1.") }
+    let path = register_path(std.sys.Env.var("FOLIO_REVOCATIONS_DB") ?? "")?
+    let db = plasma.sqlite.Database.open_read_only(path)?
+    defer plasma.sqlite.Database.close(move db)
+    let registry = Revocations { path: path.clone(), group: group_id(mut db)? }
+    let keys = private_file(std.sys.Env.var("FOLIO_AUTHORITY_KEYS") ?? "", path)?
+    let roles = private_file(std.sys.Env.var("FOLIO_ROLES_FILE") ?? "", path)?
+    let _ = authority_keys(keys)?
+    let _ = read_access_file(roles)?
+    let counters = std.sys.Env.var("FOLIO_ATTEMPTS_DB")
+    if counters is .Some(file) {
+        let resolved = register_path(file)?
+        let limits = plasma.sqlite.Database.open_read_only(resolved)?
+        defer plasma.sqlite.Database.close(move limits)
+        verify_limits(mut limits, registry.group)?
+        counters = .Some(move resolved)
+    }
+    let router = plasma.Router.new()
+    router.max_body = 512
+    router.add("POST", "/folio/v1/access", "lookup")
+    let limited = counters.is_some()
+    provide { Authority(move registry, roles, keys, std.sync.Mutex.new<str>(counters ?? ""), limited) } {
+        plasma.serve_concurrent(router, "Folio authority", options.host, options.port,
+            plasma.Workers { count: 3, max_in_flight: 16 })
+    }
+}
+
+// Optional admission counters have their own private file. A workspace
+// requests a slot before checking a local secret. It cannot clear slots
+// for another workspace by reporting a success.
+fn init_limits() -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let path = register_path(std.sys.Env.var("FOLIO_REVOCATIONS_DB") ?? "")?
+    let db = plasma.sqlite.Database.open_read_only(path)?
+    defer plasma.sqlite.Database.close(move db)
+    let group = group_id(mut db)?
+    let file = register_path(std.sys.Env.var("FOLIO_ATTEMPTS_DB") ?? "", true)?
+    if private_file(file, path)? != file { return .Err("Counter file moved.") }
+    let counters = plasma.sqlite.Database.open(file)?
+    defer plasma.sqlite.Database.close(move counters)
+    counters.transaction_immediate() { mut tx =>
+        let _ = tx.execute("CREATE TABLE folio_limit_group(id INTEGER PRIMARY KEY,marker TEXT NOT NULL)", [])?
+        let _ = tx.execute("INSERT INTO folio_limit_group VALUES(1,?)", [.Text(group.clone())])?
+        install_attempts(mut tx)
+    }
+}
+
+priv fn verify_limits(mut db: plasma.sqlite.Database, group: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(row) = db.one("SELECT marker FROM folio_limit_group WHERE id=1", [])? else {
+        return .Err("Missing authority limit group.")
+    }
+    if row.values[0].as_str() != .Some(group.clone()) { return .Err("Wrong authority limit group.") }
+    let .Some(table) = db.one("SELECT sql FROM sqlite_schema WHERE name='folio_attempts'", [])? else {
+        return .Err("Missing authority counters.")
+    }
+    if table.values[0].as_str() != .Some(ATTEMPTS) { return .Err("Invalid authority counters.") }
+    .Ok(())
+}
+
+priv fn reserve_attempt(path: str, group: str, query: Lookup)
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock } {
+    if register_path(path)? != path { return .Err("Authority counters moved.") }
+    let db = plasma.sqlite.Database.open_with(path, plasma.sqlite.Options { busy_timeout_ms: 250 })?
+    defer plasma.sqlite.Database.close(move db)
+    db.transaction_immediate() { mut tx =>
+        verify_limits(mut tx, group)?
+        take_attempt(mut tx, query.account, query.attempt)
+    }
+}
+
+priv fn admit(mut db: plasma.sqlite.Database, access: PrivateAccess, id: str, kind: str)
+    -> Result<bool, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Delivery } {
+    if !take_attempt(mut db, id, kind)? { return .Ok(false) }
+    let .Some(registry) = access.registry else { return .Ok(true) }
+    if !registry.limited { return .Ok(true) }
+    let .Some(endpoint) = registry.remote else { return .Err("Missing sign-in authority.") }
+    let decision = remote_check(endpoint, access.workspace, id, kind)?
+    if decision.group != registry.group || !decision.limited { return .Err("Authority changed.") }
+    .Ok(!decision.role.is_empty())
+}

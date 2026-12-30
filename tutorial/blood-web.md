@@ -10,7 +10,7 @@ Blood Web is optional. The standard Folio starter and the [browser studio](https
 
 ## Prepare the workspace
 
-Use a new directory and one terminal for all five lessons. Install [Blood 0.0.24](https://github.com/anomalyco/blood/releases/tag/v0.0.24), Git, a native C toolchain, Python 3.10 or later and LLVM’s `wasm-ld`. On macOS, Homebrew’s `lld` package includes that linker. Check that your shell can find it.
+Use a new directory and one terminal for all five lessons. Install [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26), Git, a native C toolchain, Python 3.10 or later and LLVM’s `wasm-ld`. On macOS, Homebrew’s `lld` package includes that linker. Check that your shell can find it.
 
 ```sh
 blood --version
@@ -18,10 +18,10 @@ python3 --version
 wasm-ld --version
 ```
 
-Build the CLI from [Plasma v0.1.0-alpha.4](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.4). This gives the integration script a matching copy of the Folio starter.
+Build the CLI from [Plasma v0.1.0-alpha.5](https://github.com/plasmaframework/plasma/releases/tag/v0.1.0-alpha.5). This gives the integration script a matching copy of the Folio starter.
 
 ```sh
-git clone --branch v0.1.0-alpha.4 https://github.com/plasmaframework/plasma.git
+git clone --branch v0.1.0-alpha.5 https://github.com/plasmaframework/plasma.git
 cd plasma
 blood pkg fetch
 (cd tutorial && blood pkg fetch)
@@ -30,7 +30,7 @@ plasma="$PWD/bin/plasma"
 "$plasma" --version
 ```
 
-Expect `0.1.0-alpha.4`. Reserve two unused paths alongside the checkout. The first holds the shared component and the public sample. The second will hold your editable Folio app.
+Expect `0.1.0-alpha.5`. Reserve two unused paths alongside the checkout. The first holds the shared component and the public sample. The second will hold your editable Folio app.
 
 ```sh
 parent=$(dirname "$PWD")
@@ -41,13 +41,13 @@ python3 bridge.py init "$work" --download
 cat "$work/BLOOD-WEB"
 ```
 
-The [bridge](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/bridge.py) checks the archive digest before extracting files. The printed revision should start with [328759da](https://github.com/anomalyco/blood-web/tree/328759dad33720f41270fd8295c7d2e09df8872e). If you already have that [source archive](https://codeload.github.com/anomalyco/blood-web/tar.gz/328759dad33720f41270fd8295c7d2e09df8872e), replace `--download` with `--archive /path/to/blood-web.tar.gz`.
+The [bridge](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/bridge.py) checks the archive digest before extracting files. The printed revision should start with [328759da](https://github.com/anomalyco/blood-web/tree/328759dad33720f41270fd8295c7d2e09df8872e). If you already have that [source archive](https://codeload.github.com/anomalyco/blood-web/tar.gz/328759dad33720f41270fd8295c7d2e09df8872e), replace `--download` with `--archive /path/to/blood-web.tar.gz`.
 
 Keep the terminal in `integrations/blood-web`. The commands below use parentheses to change directories temporarily.
 
 ## Add Status to Folio
 
-Generate the app at the unused path you chose. The bridge runs `plasma new folio --workspace`, applies the [starter changes](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/folio/starter.patch) and copies in the compiled WebAssembly module. If the destination already exists, choose another path. You can keep your existing projects intact.
+Generate the app at the unused path you chose. The bridge runs `plasma new folio --workspace`, applies the [starter changes](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/folio/starter.patch) and copies in the compiled WebAssembly module. If the destination already exists, choose another path. You can keep your existing projects intact.
 
 ```sh
 python3 bridge.py folio "$work" "$app" --plasma "$plasma"
@@ -61,7 +61,7 @@ python3 bridge.py folio "$work" "$app" --plasma "$plasma"
 
 Open Projects at `http://127.0.0.1:8055/p/projects`. Choose **Status**, then **In progress**. Open **Harbour identity** and change **Owner** from **Maya Chen** to **Zoë Lee**. Wait for the save, reload the page and check the new owner. Return to **Projects** and choose **Table**. The same owner appears there.
 
-The Status table is an **island**, a part of the page with its own interactive state. The [Folio adapter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/folio/status.js) loads the component when you open Status. It passes the visible records’ IDs, titles and status values after the toolbar applies its sort and filter. Selecting a status narrows that list. Opening a row takes you back to the ordinary editor, which handles the save.
+The Status table is an **island**, a part of the page with its own interactive state. The [Folio adapter](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/folio/status.js) loads the component when you open Status. It passes the visible records’ IDs, titles and status values after the toolbar applies its sort and filter. Selecting a status narrows that list. Opening a row takes you back to the ordinary editor, which handles the save.
 
 To check the fallback, switch to Table. Use the browser’s network tools to block `components.wasm`, reload and choose Status again. **Status unavailable** appears with the editable table. Remove the block and reload before continuing.
 
@@ -69,13 +69,13 @@ Open the read-only Projects page at `http://127.0.0.1:8055/read/projects`. Find 
 
 ## Render a heading
 
-Open `app/reader.blood` inside `$app`. The [reader view](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/folio/reader.blood) creates the table headings on the server. Find `reader_heading(mut row, "Name")` inside `reader_columns` and replace that line with this call.
+Open `app/reader.blood` inside `$app`. The [reader view](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/folio/reader.blood) creates the table headings on the server. Find `reader_heading(mut row, "Name")` inside `reader_columns` and replace that line with this call.
 
 ```blood
 reader_heading(mut row, "Project & brief")
 ```
 
-The helper passes the label to `cell.text(label)`. Blood Web escapes the ampersand for HTML. The call to `plasma_web.fragment(headers)` gives Folio just the table head to place inside the existing page. Run the [renderer tests](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/renderer/renderer_tests.blood), rebuild and reopen the same database.
+The helper passes the label to `cell.text(label)`. Blood Web escapes the ampersand for HTML. The call to `plasma_web.fragment(headers)` gives Folio just the table head to place inside the existing page. Run the [renderer tests](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/renderer/renderer_tests.blood), rebuild and reopen the same database.
 
 ```sh
 (
@@ -92,7 +92,7 @@ Press Ctrl+C. The next two lessons work entirely in `$work`. Your Folio database
 
 ## Export the projects
 
-[Tide’s weekly notes](https://plasmaweb.dev/tide/) and its project list are public pages. The [site source](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/site/pages.blood) defines all four rows in `example_projects`. Every record reaches the browser, including rows hidden by a filter. Use only fictional data.
+[Tide’s weekly notes](https://plasmaweb.dev/tide/) and its project list are public pages. The [site source](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/site/pages.blood) defines all four rows in `example_projects`. Every record reaches the browser, including rows hidden by a filter. Use only fictional data.
 
 Build the pages and serve just the exported directory. The reserved example domain sets the canonical links and sitemap. The server runs locally.
 
@@ -109,7 +109,7 @@ Stop the server with Ctrl+C. Open `$work/dist/build-manifest.json` to find the a
 
 ### Optional Worker check
 
-With Node 24 installed, you can also test the [Cloudflare Worker](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/worker/README.md) locally. Run this check before changing the sample records.
+With Node 24 installed, you can also test the [Cloudflare Worker](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/worker/README.md) locally. Run this check before changing the sample records.
 
 ```sh
 python3 bridge.py build "$work" --origin https://studio.example --worker
@@ -130,7 +130,7 @@ plasma_components.Row {
 },
 ```
 
-Keep the ID stable. The [table component](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/components/status.blood) uses the ID to recognise a row when a filter changes. It counts the distinct status values in order of first appearance. Predict which filter will disappear, then rebuild.
+Keep the ID stable. The [table component](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/components/status.blood) uses the ID to recognise a row when a filter changes. It counts the distinct status values in order of first appearance. Predict which filter will disappear, then rebuild.
 
 ```sh
 (
@@ -145,4 +145,4 @@ Refresh your local project list at `http://127.0.0.1:8056/folio/`. **In review**
 
 Stop the server with Ctrl+C. To compare your changes, [open the original sample](https://plasmaweb.dev/tide/folio/) or restart your native Folio app. Only the local export changed. The saved owner and the new reader heading belong to your native app.
 
-For another exercise, add a fifth fictional row with a unique ID and an empty status. Check that **No status** appears. The [component guide](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.4/integrations/blood-web/components/README.md) lists the input limits and explains how to reuse the view.
+For another exercise, add a fifth fictional row with a unique ID and an empty status. Check that **No status** appears. The [component guide](https://github.com/plasmaframework/plasma/blob/v0.1.0-alpha.5/integrations/blood-web/components/README.md) lists the input limits and explains how to reuse the view.

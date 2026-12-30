@@ -4,7 +4,7 @@ Read `plasma.json` for the entry point, binary name and lesson. The app lives in
 
 ## Start here
 
-- [Set up, test and run](.agents/skills/plasma-start/SKILL.md) covers the Blood 0.0.24 toolchain, starters and the development server.
+- [Set up, test and run](.agents/skills/plasma-start/SKILL.md) covers the Blood 0.0.26 toolchain, starters and the development server.
 - [Routes and forms](.agents/skills/plasma-routes/SKILL.md) shows how to add a handler, validate input and test a request in memory.
 - [HTTP, SQLite and S3](.agents/skills/plasma-data/SKILL.md) covers optional packages and isolated data tests.
 

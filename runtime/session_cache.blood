@@ -1,0 +1,129 @@
+/// Shared record stores. Cache failures propagate to the caller. A failed
+/// read is distinct from a confirmed miss, even with PreserveVerified.
+namespace plasma
+
+@derive(Copy, Eq)
+pub enum RedisExpiry { Unavailable, SetEx, Expire }
+
+/// A managed Redis client can implement this service. SetEx accepts TTL
+/// directly on set. Expire uses separate set and expire operations.
+pub shareable service RedisSessionClient {
+    fn expiry() -> RedisExpiry
+    fn get(key: str, limit: u64) -> Result<Option<str>, str>
+    fn set(key: str, value: str, ttl: Option<u64>) -> Result<(), str>
+    fn expire(key: str, ttl: u64) -> Result<(), str>
+    fn delete(key: str) -> Result<(), str>
+}
+
+pub struct RedisSessions {
+    priv prefix: str,
+    priv ttl: Option<u64>,
+    priv options: ValueStorageOptions,
+}
+
+pub fn RedisSessions.new(prefix: str = "session:", ttl: Option<f64> = .None,
+    options: ValueStorageOptions = ValueStorageOptions {}) -> Result<RedisSessions, str> needs { RedisSessionClient } {
+    let seconds: Option<u64> = .None
+    if ttl is .Some(value) {
+        if !std.f64.is_finite(value) || value > 9_007_199_254_740_991.0 { return .Err("Invalid cache lifetime") }
+        if RedisSessionClient.expiry() == .Unavailable { return .Err("Redis client does not support expiry") }
+        seconds = .Some(if value < 1.0 { 1u64 } else { std.f64.floor(value).to_u64() })
+    }
+    .Ok(RedisSessions { prefix: prefix.clone(), ttl: seconds, options })
+}
+
+priv fn cached_values(id: str, result: Option<str>, opts: ValueStorageOptions)
+    -> Result<ValueSession, str> needs { std.sys.Random } {
+    let .Some(raw) = result else { return fresh_values(id, opts.unknown) }
+    if raw.len() > opts.max_bytes { return .Err("Session value limit exceeded") }
+    let value = std.json.Value.parse(raw) catch { _ => return .Err("Invalid session cache data") }
+    ValueSession.restore(id, value)
+}
+
+pub layer ValueStorage.Redis(config: RedisSessions): ValueStorage needs { RedisSessionClient, std.sys.Random } {
+    fn read(verified: Option<str>) -> Result<ValueSession, str> {
+        let id = verified ?? ""
+        if id.is_empty() { return ValueSession.create() }
+        let record = RedisSessionClient.get("${config.prefix}$id", config.options.max_bytes)?
+        cached_values(id, record, config.options)
+    }
+
+    fn save(session: ValueSession) -> Result<Option<str>, str> {
+        let encoded = encode_values(session, config.options.max_bytes)?
+        let expiry = RedisSessionClient.expiry()
+        if config.ttl.is_some() && expiry == .Unavailable { return .Err("Redis client does not support expiry") }
+        if session.deleted is .Some(id) { RedisSessionClient.delete("${config.prefix}$id")? }
+        let key = "${config.prefix}${session.current}"
+        if session.dead {
+            RedisSessionClient.delete(key)?
+            return .Ok(.Some(""))
+        }
+        let .Some(value) = encoded else { return .Ok(.None) }
+        if config.ttl is .Some(seconds) && expiry == .Expire {
+            RedisSessionClient.set(key, value, .None)?
+            RedisSessionClient.expire(key, seconds)?
+        } else {
+            RedisSessionClient.set(key, value, config.ttl)?
+        }
+        .Ok(.Some(session.id()))
+    }
+}
+
+pub struct MemcacheSessions {
+    priv endpoint: SessionCacheEndpoint,
+    priv prefix: str,
+    priv ttl: u64,
+    priv options: ValueStorageOptions,
+}
+
+pub fn MemcacheSessions.new(endpoint: SessionCacheEndpoint, prefix: str = "remix:session:",
+    ttl_seconds: i64 = 0, options: ValueStorageOptions = ValueStorageOptions {}) -> Result<MemcacheSessions, str> {
+    if ttl_seconds < 0 || ttl_seconds > 4_294_967_295 { return .Err("Invalid Memcache lifetime") }
+    if prefix.len() > 186 { return .Err("Memcache prefix exceeds 186 bytes") }
+    for c in prefix.chars() {
+        if c < '!' || c > '~' { return .Err("Invalid Memcache prefix") }
+    }
+    .Ok(MemcacheSessions { endpoint, prefix: prefix.clone(), ttl: ttl_seconds.to_u64(), options })
+}
+
+priv fn MemcacheSessions.key(config: MemcacheSessions, id: str) -> str {
+    "${config.prefix}${std.enc.hex_str_in(std.crypto.sha256(id), .Lower)}"
+}
+
+priv fn MemcacheSessions.expiry(config: MemcacheSessions) -> Result<u64, str> needs { std.sys.Clock } {
+    if config.ttl <= 2_592_000 { return .Ok(config.ttl) }
+    let now = std.sys.Clock.wall().ns / 1_000_000_000
+    if now < 0 || now.to_u64() + config.ttl > 4_294_967_295 { return .Err("Memcache lifetime out of range") }
+    .Ok(now.to_u64() + config.ttl)
+}
+
+priv fn MemcacheSessions.delete(config: MemcacheSessions, id: str)
+    -> Result<(), str> needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    let _ = session_cache_exchange(config.endpoint, "delete ${config.key(id)}\r\n", .MemDelete)?
+    .Ok(())
+}
+
+pub layer ValueStorage.Memcache(config: MemcacheSessions): ValueStorage
+    needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Random } {
+    fn read(verified: Option<str>) -> Result<ValueSession, str> {
+        let id = verified ?? ""
+        if id.is_empty() { return ValueSession.create() }
+        let key = config.key(id)
+        let record = session_cache_exchange(config.endpoint, "get $key\r\n", .MemRead(key.clone()), config.options.max_bytes)?
+        cached_values(id, record, config.options)
+    }
+
+    fn save(session: ValueSession) -> Result<Option<str>, str> {
+        let encoded = encode_values(session, config.options.max_bytes)?
+        if session.deleted is .Some(id) { config.delete(id)? }
+        if session.dead {
+            config.delete(session.current)?
+            return .Ok(.Some(""))
+        }
+        let .Some(value) = encoded else { return .Ok(.None) }
+        let expires = config.expiry()?
+        let key = config.key(session.current)
+        let _ = session_cache_exchange(config.endpoint, "set $key 0 $expires ${value.len()}\r\n$value\r\n", .MemWrite)?
+        .Ok(.Some(session.id()))
+    }
+}

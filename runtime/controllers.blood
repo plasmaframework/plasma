@@ -1,0 +1,57 @@
+/// Pure handlers and hooks are installed on a worker's own chain. The
+/// application service remains the fallback for actions using effects.
+namespace plasma
+
+pub struct ControllerAction {
+    pub name: str,
+    pub handler: fn(Request) -> Response,
+    pub middleware: Vec<Layer> = [],
+}
+
+priv struct BoundAction {
+    name: str,
+    handler: fn(Request) -> Response,
+}
+
+priv fn controller_handler(chain: Chain, name: str) -> Option<fn(Request) -> Response> {
+    for action in chain.controllers {
+        if action.name == name { return .Some(action.handler) }
+    }
+    .None
+}
+
+/// A custom selector receives the configured matcher and canonical absolute
+/// request URL. Return candidates in priority order with their original indices.
+pub fn Chain.matcher(mut chain: Chain, callback: fn(UrlMatcher, str) -> Result<Vec<UrlMatch>, MatcherError>) {
+    chain.match_urls = .Some(callback)
+}
+
+/// Supply exactly one handler for every direct action. Register nested
+/// groups separately. A mistake installs neither hooks nor handlers.
+pub fn Chain.controller(mut chain: Chain, map: RouteMap, scope: str, move actions: Vec<ControllerAction>,
+                        middleware: Vec<Layer> = []) -> Result<(), str> {
+    map.validate()?
+    let seen: Set<str> = []
+    for action in actions {
+        let .Some(id) = map.names.lookup(action.name) else {
+            if map.groups.contains(action.name) { return .Err("Map a nested controller separately") }
+            return .Err("Unknown action ${action.name}")
+        }
+        if map.entries[id].nested { return .Err("Map a nested controller separately") }
+        let full = map_key(scope, action.name)
+        if full.is_empty() || seen.contains(action.name) || controller_handler(chain, full).is_some() {
+            return .Err("Expected a unique action $full")
+        }
+        seen.insert(action.name.clone())
+    }
+    for entry in map.entries {
+        if !entry.nested && !seen.contains(entry.name) { return .Err("Missing action ${entry.name}") }
+    }
+    for action in move actions {
+        let name = map_key(scope, action.name)
+        for step in middleware { chain.add(step.clone(), name) }
+        for step in move action.middleware { chain.add(move step, name) }
+        chain.controllers.push(BoundAction { name, handler: action.handler })
+    }
+    .Ok(())
+}

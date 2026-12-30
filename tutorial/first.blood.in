@@ -6,13 +6,17 @@ layer FirstPage: plasma.App {
     }
 }
 
-fn serve() -> Result<(), str>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, plasma.App } {
+fn routes() -> plasma.Router {
     let router = plasma.Router.new()
     router.add("GET", "/", "page")
     router.asset("/tutorial", "public/tutorial.html", "text/html; charset=utf-8", plasma.FileOptions { cache_control: "no-cache" })
+    move router
+}
+
+fn serve() -> Result<(), str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, plasma.App } {
     let options = plasma.ServerOptions.from_env()?
-    plasma.serve(router, "Cirrus", options.host, options.port)
+    plasma.serve(routes(), "Cirrus", options.host, options.port)
 }
 
 pub fn main() -> u8 {

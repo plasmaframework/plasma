@@ -1,0 +1,93 @@
+namespace plasma
+
+@derive(std.Json)
+pub struct OAuthTokens {
+    pub access_token: str,
+    pub refresh_token: Option<str> = .None,
+    pub token_type: Option<str> = .None,
+    pub expires_at_ms: Option<i64> = .None,
+    pub scope: Option<Vec<str>> = .None,
+    /// Opaque provider data. Never use it as a verified identity.
+    pub id_token: Option<str> = .None,
+}
+
+priv fn oauth_request(url: str, json: bool = true) -> Result<http.ClientRequest, str> {
+    let _ = oauth_endpoint(url)?
+    let input = http.ClientRequest {
+        method: .Get, url: url.clone(), timeout: http.ClientTimeout { total_ms: 15_000 }, max_response_bytes: 1_048_576,
+    }
+    if json { input.headers.set("Accept", "application/json") catch { _ => return .Err("Invalid request") } }
+    .Ok(move input)
+}
+
+priv fn oauth_fetch(input: http.ClientRequest, message: str) -> Result<std.json.Value, str> needs { http.Client } {
+    let res = http.Client.execute(input) catch { _ => return .Err(message.clone()) }
+    let json = res.json<std.json.Value>() catch { _ => return .Err(message.clone()) }
+    if !res.is_ok() || oauth_field(json, "error").is_some() || oauth_field(json, "error_description").is_some() {
+        for key in ["error_description", "error", "message"] {
+            if oauth_field(json, key) is .Some(value) && !value.is_empty() { return .Err(value.clone()) }
+        }
+        return .Err(message.clone())
+    }
+    .Ok(move json)
+}
+
+priv fn oauth_scopes(data: std.json.Value) -> Option<Vec<str>> {
+    let .Some(text) = oauth_field(data, "scope") else { return .None }
+    if text.is_empty() { return .None }
+    let scopes: Vec<str> = []
+    let scope = ""
+    for ch in text.chars() {
+        if ch == ',' || ch == 32 || ch >= 9 && ch <= 13 || ch == 160 || ch == 5760 || ch == 65279 ||
+            ch >= 8192 && ch <= 8202 || ch == 8232 || ch == 8233 || ch == 8239 || ch == 8287 || ch == 12288 {
+            if !scope.is_empty() { scopes.push(move scope); scope = "" }
+        } else { scope.push_char(ch) }
+    }
+    if !scope.is_empty() { scopes.push(move scope) }
+    .Some(move scopes)
+}
+
+priv fn oauth_tokens(data: std.json.Value) -> Result<OAuthTokens, str> needs { std.sys.Clock } {
+    if !data.is_object() { return .Err("Expected OAuth provider to return a JSON object.") }
+    let access_token = oauth_field(data, "access_token") ?? ""
+    if access_token.is_empty() { return .Err("OAuth token response did not include an access token.") }
+    let tokens = OAuthTokens {
+        access_token, refresh_token: oauth_field(data, "refresh_token"), token_type: oauth_field(data, "token_type"),
+        id_token: oauth_field(data, "id_token"), scope: oauth_scopes(data),
+    }
+    if data.get_view("expires_in") is .Some(expiry) && expiry.as_f64() is .Some(seconds) {
+        let now = std.sys.Clock.wall().ns / 1_000_000
+        let ms = now.to_f64() + seconds * 1000.0
+        if !(ms >= -8640000000000000.0 && ms <= 8640000000000000.0) { return .Err("Invalid OAuth expiry") }
+        tokens.expires_at_ms = .Some(ms.to_i64())
+    }
+    .Ok(move tokens)
+}
+
+priv fn exchange_tokens(provider: OAuthProvider, endpoint: str, code: str, verifier: str, refresh: bool)
+    -> Result<OAuthTokens, str> needs { http.Client, std.sys.Clock } {
+    let input = oauth_request(endpoint)?
+    input.method = .Post
+    input.headers.set("Content-Type", "application/x-www-form-urlencoded") catch { _ => return .Err("Invalid request") }
+    let fields: Vec<Param> = []
+    if refresh {
+        oauth_set(mut fields, "grant_type", "refresh_token")
+        oauth_set(mut fields, "refresh_token", code)
+    } else {
+        oauth_set(mut fields, "code", code)
+        oauth_set(mut fields, "code_verifier", verifier)
+        oauth_set(mut fields, "grant_type", "authorization_code")
+        oauth_set(mut fields, "redirect_uri", provider.options.redirect_uri)
+    }
+    if provider.kind == .X {
+        let pair = "${provider.options.client_id}:${provider.options.client_secret}"
+        let value = std.enc.base64_str(pair, .Standard)
+        input.headers.set("Authorization", "Basic $value") catch { _ => return .Err("Invalid client authorisation") }
+    } else {
+        oauth_set(mut fields, "client_id", provider.options.client_id)
+        oauth_set(mut fields, "client_secret", provider.options.client_secret)
+    }
+    input.body = .Bytes { data: std.bytes.of_str(oauth_form(fields)) }
+    let msg = if refresh { "OAuth refresh token exchange failed." } else { "OAuth token exchange failed." }
+    oauth_tokens(oauth_fetch(input, msg)?)
+}

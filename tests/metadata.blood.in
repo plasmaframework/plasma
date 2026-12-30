@@ -1,0 +1,235 @@
+namespace app
+
+@derive(std.Json)
+struct Input { kind: str, value: str, init: bool }
+
+@derive(std.Json)
+struct Observation {
+    text: str = "", names: Vec<str> = [], values: Vec<str> = [], fields: Vec<Option<str>> = [],
+    flags: Vec<bool> = [], edits: Vec<str> = [],
+}
+
+fn number(value: Option<f64>) -> Option<str> {
+    if value is .Some(n) { return .Some(plasma.field_decimal(n)) }
+    .None
+}
+
+fn observe_cache(value: str, init: bool) -> Observation {
+    let field = if init {
+        plasma.CacheControl {
+            max_age: .Some(90.0), max_stale: .Some(12.0), min_fresh: .Some(45.0), is_private: true,
+            is_public: true, s_maxage: .Some(0.0), no_cache: true, no_store: true, no_transform: true,
+            must_revalidate: true, must_understand: true, immutable: true, proxy_revalidate: true, only_if_cached: true,
+            stale_if_error: .Some(1.0), stale_while_revalidate: .Some(2.0),
+        }
+    } else { plasma.CacheControl.parse(value) }
+    let result = Observation {
+        text: field.stringify(),
+        fields: [number(field.max_age), number(field.max_stale), number(field.min_fresh), number(field.s_maxage),
+                 number(field.stale_if_error), number(field.stale_while_revalidate)],
+        flags: [field.is_public, field.is_private, field.no_cache, field.no_store, field.no_transform, field.must_revalidate,
+                field.must_understand, field.immutable, field.proxy_revalidate, field.only_if_cached],
+    }
+    field.is_public = false
+    field.no_store = true
+    field.max_age = .Some(0.0)
+    result.edits.push(field.stringify())
+    result
+}
+
+fn observe_vary(value: str, init: bool) -> Observation {
+    let field = if init { plasma.Vary.from_names(["Origin", value.clone(), " X ", "x", "Cookie"]) }
+                else { plasma.Vary.parse(value) }
+    let result = Observation {
+        text: field.stringify(), names: field.header_names(), edits: ["${field.size()}"],
+        flags: [field.has("origin"), field.has(" ORIGIN "), field.has("*"), field.has(value)],
+    }
+    field.for_each { name, owner =>
+        assert owner.size() == field.size()
+        result.values.push(name.clone())
+    }
+    field.add("x")
+    field.add("Origin")
+    field.delete("X")
+    field.delete("unknown")
+    result.edits.push(field.stringify())
+    field.add(" * ")
+    field.add("Other")
+    result.edits.push(field.stringify())
+    field.delete("*")
+    field.add(" y ")
+    result.edits.push(field.stringify())
+    field.clear()
+    result.edits.push(field.stringify())
+    result
+}
+
+fn pair(name: str, value: str) -> plasma.Param { plasma.Param { name: name.clone(), value: value.clone() } }
+
+fn observe_cookie(value: str, init: bool) -> Observation {
+    let field = if init {
+        plasma.Cookie.from_pairs([pair("x", "1"), pair("a", value), pair("a", "2"), pair("X", "3")])
+    } else { plasma.Cookie.parse(value) }
+    let result = Observation {
+        text: field.stringify(), names: field.names(), values: field.values(),
+        fields: [field.get("a"), field.get("A"), field.get("absent")],
+        flags: [field.has("a"), field.has("A")], edits: ["${field.size()}"],
+    }
+    for item in field.get_all("a") { result.fields.push(.Some(item.clone())) }
+    field.for_each { name, text, owner =>
+        assert owner.entries().len == field.size()
+        result.edits.push(name.clone())
+        result.edits.push(text.clone())
+    }
+    field.append("a", "b;c")
+    field.append("x", "u v")
+    result.edits.push(field.stringify())
+    field.set("a", "new")
+    field.set("other", "\\z")
+    field.delete("x")
+    field.delete("missing")
+    result.edits.push(field.stringify())
+    field.clear()
+    result.edits.push(field.stringify())
+    result.edits.push(plasma.Cookie.from_pairs([pair("q", value), pair("a", "2")]).stringify())
+    result
+}
+
+fn observe_set(value: str, init: bool) -> Observation {
+    let field = if init {
+        plasma.SetCookie {
+            name: .Some("a"), value: .Some(value.clone()), path: .Some("/"),
+            expires: .Some(std.time.Timestamp { ns: 0 }), http_only: true, max_age: .Some(-10),
+            domain: .Some("example.test"), partitioned: true, secure: true, same_site: .Some(.Lax),
+        }
+    } else { plasma.SetCookie.parse(value) }
+    let result = Observation {
+        text: field.stringify(),
+        fields: [field.name.clone(), field.value.clone(), field.path.clone(), field.domain.clone()],
+        flags: [field.secure, field.http_only, field.partitioned],
+    }
+    result.fields.push(match field.same_site { .Some(s) => .Some(s.stringify()), .None => .None })
+    result.fields.push(match field.max_age { .Some(n) => .Some("$n"), .None => .None })
+    result.fields.push(match field.expires { .Some(t) => .Some(plasma.IfRange.date(t).value), .None => .None })
+    field.path = .Some("/a")
+    field.same_site = .Some(.Strict)
+    field.secure = false
+    result.edits.push(field.stringify())
+    result
+}
+
+fn attempt(mut result: Observation, mut policy: plasma.ContentSecurityPolicy, key: str, values: [str]) {
+    let outcome = match policy.set(key, values) {
+        .Ok(_) => policy.stringify(),
+        .Err(message) => message.clone(),
+    }
+    result.edits.push(move outcome)
+    result.edits.push(policy.stringify())
+}
+
+fn observe_policy(value: str, init: bool) -> Observation {
+    let header = if init {
+        plasma.ContentSecurityPolicy.from_directives([
+            plasma.PolicyDirective { name: "scriptSrcElem", values: ["'self'", value.clone()] },
+            plasma.PolicyDirective { name: "upgradeInsecureRequests" }, plasma.PolicyDirective { name: "sandbox" },
+            plasma.PolicyDirective { name: "defaultSrc", enabled: false },
+            plasma.PolicyDirective { name: "reportTo", values: ["group"] },
+        ])
+    } else { plasma.ContentSecurityPolicy.parse(value) }
+    let field = match header {
+        .Ok(h) => h.clone(),
+        .Err(message) => return Observation { text: message.clone() },
+    }
+    let result = Observation { text: field.stringify(), names: field.get("ScRiPt-SrC") ?? [] }
+    let copy = field.clone()
+    if field.get("script-src") is .Some(words) { words.push("stale") }
+    let words: Vec<str> = ["'self'", "test"]
+    assert field.set("SCRIPT-SRC", words.view_of()) is .Ok(_)
+    words.push("stale")
+    result.values = field.get("script-src") ?? []
+    result.edits.push(field.stringify())
+    result.edits.push(copy.stringify())
+    field.delete("ScRiPt-SrC")
+    field.delete("absent")
+    result.edits.push(field.stringify())
+    attempt(mut result, mut field, "report-to", [])
+    attempt(mut result, mut field, "a b", [])
+    attempt(mut result, mut field, "report-to", ["foo:bar"])
+    attempt(mut result, mut field, "report-to", ["a", "b"])
+    attempt(mut result, mut field, "test", [value.clone()])
+    result
+}
+
+fn observe_tags(value: str, init: bool) -> Observation {
+    let field = if init { plasma.EntityTags.from_tags(["a", value.clone(), "W/\"x\"", ""]) }
+                else { plasma.EntityTags.parse(value) }
+    let result = Observation { text: field.stringify(), names: field.tags.clone(), values: field.tags.clone() }
+    for tag in ["a", "\"a\"", "W/\"a\"", "b", "", "*", "x", value.clone()] {
+        result.flags.push(field.has(tag))
+        result.flags.push(field.has(tag))
+        result.flags.push(field.if_match(tag))
+        result.flags.push(field.if_none_match(tag))
+    }
+    field.tags.push("W/\"late\"")
+    result.edits.push(field.stringify())
+    result.edits.push(field.stringify())
+    result.flags.push(field.if_match("late"))
+    result.flags.push(field.if_none_match("late"))
+    let empty = plasma.EntityTags {}
+    result.flags.push(empty.if_match(value))
+    result.flags.push(empty.if_none_match(value))
+    result
+}
+
+fn observe(row: Input) -> Observation {
+    let value = row.value.clone()
+    match row.kind {
+        "media" => {
+            let field = if row.init {
+                plasma.ContentType { media_type: .Some(value.clone()), boundary: .Some("a; b"), charset: .Some("utf-8") }
+            } else { plasma.ContentType.parse(value) }
+            let result = Observation {
+                text: field.stringify(), fields: [field.media_type.clone(), field.charset.clone(), field.boundary.clone()],
+            }
+            field.charset = .Some("x\"\\ 2")
+            field.boundary = .Some("")
+            result.edits.push(field.stringify())
+            result
+        },
+        "disposition" => {
+            let field = if row.init {
+                plasma.ContentDisposition {
+                    kind: .Some("attachment"), name: .Some("f"), filename: .Some("first"), extended: .Some(value.clone()),
+                }
+            } else { plasma.ContentDisposition.parse(value) }
+            let result = Observation {
+                text: field.stringify(), fields: [field.kind.clone(), field.name.clone(), field.filename.clone(),
+                    field.extended.clone(), field.preferred_filename()],
+            }
+            field.extended = .None
+            field.name = .Some("x y")
+            result.fields.push(field.preferred_filename())
+            result.edits.push(field.stringify())
+            result
+        },
+        "cache" => observe_cache(value, row.init),
+        "vary" => observe_vary(value, row.init),
+        "cookie" => observe_cookie(value, row.init),
+        "set" => observe_set(value, row.init),
+        "csp" => observe_policy(value, row.init),
+        "tags" => observe_tags(value, row.init),
+        _ => Observation { text: "unexpected case" },
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let results: Vec<Observation> = []
+        for row in rows { results.push(observe(row)) }
+        std.sys.Stdio.write_out(std.json.encode(results)) catch { _ => return 4 }
+        0
+    }
+}

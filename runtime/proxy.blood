@@ -1,0 +1,180 @@
+/// Both origins come from application configuration. Never select an
+/// upstream using request headers, route parameters or the incoming path.
+namespace plasma
+
+@derive(Copy, Eq)
+pub enum ProxyForwarding { Remove, Rebuild, KeepTrusted }
+
+@derive(Copy)
+pub struct ProxyOptions {
+    pub forwarding: ProxyForwarding = .Remove,
+    pub rewrite_cookie_domain: bool = true,
+    pub rewrite_cookie_path: bool = true,
+    pub forward_credentials: bool = false,
+    pub timeout_ms: u64 = 30_000,
+    pub max_response_bytes: u64 = 8_388_608,
+}
+
+pub struct FetchProxy {
+    priv origin: str,
+    priv prefix: str,
+    priv query: str,
+    priv host: str,
+    priv authority: str,
+    priv scheme: str,
+    priv port: u16,
+    priv options: ProxyOptions,
+}
+
+pub fn FetchProxy.new(target: str, public_origin: str, options: ProxyOptions = ProxyOptions {})
+    -> Result<FetchProxy, str> {
+    let .Ok(upstream) = try http.parse_url(target) else { return .Err("Invalid upstream URL") }
+    if !session_host(upstream.host) || target.contains("\\") { return .Err("Invalid upstream URL") }
+    let .Some((origin, authority)) = web_origin(public_origin) else { return .Err("Invalid public origin") }
+    let .Ok(site) = try http.parse_url(origin) else { return .Err("Invalid public origin") }
+    if options.timeout_ms == 0 || options.max_response_bytes == 0 { return .Err("Expected positive proxy limits") }
+    let base = if upstream.scheme == .Https { "https://${upstream.host}" } else { "http://${upstream.host}" }
+    if upstream.port != http.default_port(upstream.scheme) { base.push(":${upstream.port}") }
+    let split = upstream.target.find("?") ?? upstream.target.len()
+    let end = split
+    while end > 1 && upstream.target.byte(end - 1) == '/' { end -= 1 }
+    let prefix = upstream.target[0..end].clone()
+    if !safe_request_path(prefix) { return .Err("Invalid upstream path") }
+    .Ok(FetchProxy {
+        origin: move base, prefix: move prefix, query: upstream.target[split..].clone(),
+        host: site.host.clone(), authority: move authority, port: site.port,
+        scheme: if site.scheme == .Https { "https" } else { "http" }, options,
+    })
+}
+
+priv fn proxy_hops(fields: http.ClientHeaders) -> Result<Set<str>, str> {
+    let hops: Set<str> = Set.new()
+    for name in ["connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
+        "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade"] { hops.insert(name.clone()) }
+    for field in fields.entries() {
+        if !field.name.eq_ignore_ascii_case("connection") { continue }
+        let value = std.text.from_utf8(field.value) ?? { return .Err("Invalid Connection field") }
+        for part in value.split_views(",") {
+            let token = part.to_owned().trim().ascii_lower_str()
+            if auth_token(token) { hops.insert(move token) }
+        }
+    }
+    .Ok(move hops)
+}
+
+priv fn proxy_method(method: str) -> Result<http.Method, str> {
+    match method {
+        "GET" => .Ok(.Get), "HEAD" => .Ok(.Head), "POST" => .Ok(.Post), "PUT" => .Ok(.Put),
+        "PATCH" => .Ok(.Patch), "DELETE" => .Ok(.Delete), "OPTIONS" => .Ok(.Options), "QUERY" => .Ok(.Query),
+        _ => .Err("Unsupported proxy method"),
+    }
+}
+
+/// Inspect or dispatch a single-hop request. The transport owns Host, body
+/// framing and connection pooling. There is no automatic redirection.
+pub fn FetchProxy.prepare(proxy: FetchProxy, req: Request) -> Result<http.ClientRequest, str> {
+    if req.invalid || !safe_request_path(req.path) || req.query_string.contains("#") {
+        return .Err("Invalid proxy request")
+    }
+    let url = proxy.origin.clone()
+    if proxy.prefix != "/" || req.path == "/" { url.push(proxy.prefix) }
+    if req.path != "/" { url.push(req.path) }
+    if req.query_string.is_empty() { url.push(proxy.query) } else { url.push("?${req.query_string}") }
+    if (try http.parse_url(url)) is .Err(_) { return .Err("Invalid request target") }
+    let method = proxy_method(req.method)?
+    let input = http.ClientRequest {
+        method, url: move url, timeout: http.ClientTimeout { total_ms: proxy.options.timeout_ms },
+        max_response_bytes: proxy.options.max_response_bytes,
+    }
+    if method == .Get || method == .Head {
+        if !req.body.is_empty() { return .Err("Unexpected retrieval body") }
+    } else if !req.body.is_empty() {
+        input.body = .Bytes { data: req.body.clone() }
+    }
+    let hops = proxy_hops(req.fields)?
+    for field in req.fields.entries() {
+        let name = field.name.ascii_lower_str()
+        if hops.contains(name) || name == "host" || name == "content-length" || name == "accept-encoding" { continue }
+        if !proxy.options.forward_credentials && (name == "authorization" || name == "cookie") { continue }
+        if proxy.options.forwarding != .KeepTrusted && (name == "forwarded" || name.starts_with("x-forwarded-")) {
+            continue
+        }
+        input.headers.append_bytes(name, field.value.view_of()) catch { _ => return .Err("Invalid proxy header") }
+    }
+    if proxy.options.forwarding == .Rebuild {
+        input.headers.set("x-forwarded-host", proxy.authority) catch { _ => return .Err("Invalid public host") }
+        input.headers.set("x-forwarded-proto", proxy.scheme) catch { _ => return .Err("Invalid public scheme") }
+        input.headers.set("x-forwarded-port", "${proxy.port}") catch { _ => return .Err("Invalid public port") }
+    }
+    .Ok(move input)
+}
+
+priv fn proxy_cookie(proxy: FetchProxy, raw: str) -> str {
+    let field = SetCookie.parse(raw)
+    if proxy.options.rewrite_cookie_domain && field.domain.is_some() {
+        field.domain = if proxy.host == "localhost" || proxy.host.starts_with("[") ||
+            http.parse_ip(proxy.host).is_some() { .None } else { .Some(proxy.host.clone()) }
+    }
+    if proxy.options.rewrite_cookie_path && field.path is .Some(path) {
+        if path == proxy.prefix { field.path = .Some("/") }
+        else if path.starts_with("${proxy.prefix}/") { field.path = .Some(path[proxy.prefix.len()..].clone()) }
+    }
+    field.stringify()
+}
+
+/// Opt in to decoded=true only when the caller already decoded a content
+/// coding. Wire framing is always regenerated, including for a HEAD reply.
+pub fn FetchProxy.receive(proxy: FetchProxy, move reply: http.ClientResponse, decoded: bool = false)
+    -> Result<Response, str> {
+    let http.ClientResponse { status, method, body, headers, url: _ } = move reply
+    if status < 200 || status > 599 || body.len() > proxy.options.max_response_bytes {
+        return .Err("Invalid upstream response")
+    }
+    let empty = method == .Head || status == 204 || status == 205 || status == 304
+    let res = Response { status, fields: http.HeaderBuf.new(), body: if empty { [] } else { move body } }
+    let hops = proxy_hops(headers)?
+    for field in headers.entries() {
+        let name = field.name.ascii_lower_str()
+        if hops.contains(name) || (name == "content-encoding" && decoded && !empty) { continue }
+        let raw = std.text.from_utf8(field.value) ?? { return .Err("Invalid upstream field") }
+        if name == "content-length" {
+            if method == .Head && !headers.contains("transfer-encoding") && headers.get_all(name).len() == 1 {
+                res.head_size = try std.num.parse_u64(raw)
+            }
+            continue
+        }
+        let value = if name == "set-cookie" { proxy_cookie(proxy, raw) } else { move raw }
+        if !res.append_header(field.name, value) { return .Err("Invalid upstream field") }
+    }
+    .Ok(move res)
+}
+
+/// Supply alongside std.tasks.PoolTasks. The default HTTP provider requires
+/// TLS and public addresses. Tests can supply a separate loopback provider.
+pub bundle ProxyTransport = { http.DnsLookup, http.Client.Live }
+
+/// Only the caller runs the cancellation check. Stop the child performing
+/// this exchange without cancelling other workers' traffic.
+pub fn FetchProxy.forward(proxy: FetchProxy, req: Request, cancelled: || -> bool)
+    -> Result<Response, str> needs { http.Client, std.tasks.Tasks } {
+    if cancelled() || std.tasks.scope_cancelled() { return .Err("Proxy cancelled") }
+    let batch = [proxy.prepare(req)?]
+    let ready = std.sync.WaitFlag.new()
+    defer ready.close()
+    scope {
+        let job = fork {
+            defer ready.notify_all()
+            http.Client.execute_all(batch, 1)
+        }
+        while !ready.wait_cancel(.Some(5_000_000)) {
+            if cancelled() || std.tasks.scope_cancelled() {
+                std.tasks.scope_token().cancel()
+                break
+            }
+        }
+        let results = std.tasks.Task.join_ok<Vec<Result<http.ClientResponse, http.ClientError>>>(move job)
+        if cancelled() || std.tasks.scope_cancelled() { return .Err("Proxy cancelled") }
+        let .Ok(.Ok(reply)) = try results.pop() else { return .Err("Upstream request failed") }
+        proxy.receive(move reply)
+    }
+}

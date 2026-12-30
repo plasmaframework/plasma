@@ -2,11 +2,15 @@
 /// control and supply the complete history when running or inspecting them.
 namespace plasma.sqlite
 
+@derive(Copy, Eq)
+pub enum MigrationTransaction { Auto, Required, None }
+
 pub struct Migration {
     pub id: str,
     pub name: str,
     pub up: str,
     pub down: Option<str> = .None,
+    pub transaction: Option<MigrationTransaction> = .None,
 }
 
 @derive(Copy, Eq)
@@ -17,6 +21,7 @@ pub struct MigrationOptions {
     pub step: Option<u64> = .None,
     pub to: Option<str> = .None,
     pub dry_run: bool = false,
+    pub allow_unwrapped: bool = false,
     pub journal_table: str = "data_table_migrations",
 }
 
@@ -167,25 +172,29 @@ priv fn selected(plan: Plan, entries: [Migration], opts: MigrationOptions) -> Re
 }
 
 // The pinned runner also takes its transaction directive from the up
-// script on rollback. Keep the native runner transactional in both directions.
-priv fn transaction_policy(script: str) -> Result<(), str> {
-    let seen = false
+// script on rollback. A descriptor override takes precedence over comments.
+priv fn transaction_policy(item: Migration, allow_unwrapped: bool) -> Result<bool, str> {
+    let requested = if item.transaction is .Some(explicit) { explicit } else { script_policy(item.up)? }
+    if requested != .None { return .Ok(true) }
+    if !allow_unwrapped { return .Err("Migration transactions cannot be disabled") }
+    .Ok(false)
+}
+
+priv fn script_policy(script: str) -> Result<MigrationTransaction, str> {
+    let requested: Option<MigrationTransaction> = .None
     for line in script.split("\n") {
         let text = line.trim()
         if !text.starts_with("--") { continue }
         let parts = text.split(":")
         if parts.len() != 2 || parts[0][2..].trim().ascii_lower_str() != "data-table/transaction" { continue }
-        match parts[1].trim().ascii_lower_str() {
-            "auto" | "required" => {
-                if seen { return .Err("Repeated migration transaction directive") }
-                seen = true
-            }
-            "none" => return .Err("Migration transactions cannot be disabled")
-            // Descriptive comments and other spellings have no effect.
-            _ => {}
+        let mode: MigrationTransaction = match parts[1].trim().ascii_lower_str() {
+            "auto" => .Auto, "required" => .Required, "none" => .None,
+            _ => continue,
         }
+        if requested.is_some() { return .Err("Repeated migration transaction directive") }
+        requested = .Some(mode)
     }
-    .Ok(())
+    .Ok(requested ?? .Auto)
 }
 
 // Use the same scanner as bsqlite for trigger bodies, quoted semicolons and
@@ -243,7 +252,8 @@ priv fn apply_step(mut db: Database, plan: Plan, item: Migration, script: str, u
 }
 
 /// Run in ID order, or reverse ID order on rollback. Each script commits
-/// with its own journal change. Earlier successes survive a later failure.
+/// with its own journal change by default. Unwrapped scripts need an
+/// explicit opt-in and can leave changes without a journal entry.
 pub fn Database.migrate(mut db: Database, entries: [Migration], options: MigrationOptions = MigrationOptions {})
     -> Result<MigrationResult, str> needs { std.sys.Fs, std.sys.Clock } {
     let plan = load_journal(mut db, entries, options)?
@@ -253,10 +263,12 @@ pub fn Database.migrate(mut db: Database, entries: [Migration], options: Migrati
     for i in indices {
         let item = entries[i]
         let script = if up { item.up.clone() } else { item.down.clone() ?? { return .Err("Missing down script") } }
-        transaction_policy(item.up)?
+        let wrapped = transaction_policy(item, options.allow_unwrapped)?
         if !options.dry_run {
-            let committed: Result<(), str> = db.transaction_immediate() { mut tx =>
-                apply_step(mut tx, plan, item, script, up)
+            let committed: Result<(), str> = if wrapped {
+                db.transaction_immediate() { mut tx => apply_step(mut tx, plan, item, script, up) }
+            } else {
+                apply_step(mut db, plan, item, script, up)
             }
             if committed is .Err(reason) { return .Err("Migration ${item.id} failed. $reason") }
             if up { plan.count += 1 } else { plan.count -= 1 }

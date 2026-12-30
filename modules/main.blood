@@ -1,0 +1,175 @@
+/// Assemble the private ESM packages directly from the native catalogue.
+/// The CLI, app server and browser have no dependency on this program.
+namespace modules
+
+fn widget(name: str) -> bool {
+    if name.starts_with("ui-") { return true }
+    match name {
+        "choices.js" | "anchor.js" | "motion.js" | "bindings.js" | "notices.js" |
+        "choice-controllers.js" | "choice-controllers.d.ts" | "controls.d.ts" | "controls.js" => true,
+        _ => false,
+    }
+}
+
+fn shared(name: str) -> bool {
+    name == "typed-target.js" || name == "jsx-runtime.js" ||
+        name == "jsx-runtime.d.ts" || name == "component.d.ts"
+}
+
+fn put(path: str, bytes: [u8]) -> Result<(), str> needs { std.sys.Fs } {
+    let fd = std.sys.Fs.open(path, .CreateNew) catch { e => return .Err("$e") }
+    std.sys.Fs.write_all(fd, bytes) catch { e => {
+        std.sys.Fs.close_quiet(move fd)
+        return .Err("$e")
+    }}
+    std.sys.Fs.close(move fd) catch { e => return .Err("$e") }
+    .Ok(())
+}
+
+fn distribute(dir: str, name: str, bytes: [u8]) -> Result<(), str> needs { std.sys.Fs } {
+    if !widget(name) { put("$dir/plasma/$name", bytes)? }
+    if widget(name) || shared(name) { put("$dir/plasma-ui/$name", bytes)? }
+    .Ok(())
+}
+
+fn package_files(dir: str) -> Result<(), str> needs { std.sys.Fs } {
+    let licence = std.sys.Fs.read("LICENSE") catch { e => return .Err("$e") }
+    let types = std.sys.Fs.list("modules/types") catch { e => return .Err("$e") }
+    std.sys.Fs.create_dir_mode(dir, 0o755) catch { e => return .Err("Choose a new directory ($e)") }
+    for name in ["plasma", "plasma-ui"] {
+        let dest = "$dir/$name"
+        std.sys.Fs.create_dir_mode(dest, 0o755) catch { e => return .Err("$e") }
+        let manifest = std.sys.Fs.read("modules/$name.json") catch { e => return .Err("$e") }
+        put("$dest/package.json", manifest)?
+        put("$dest/LICENSE", licence)?
+    }
+    for name in plasma.browser_modules() {
+        let .Some(source) = plasma.browser_source(name) else { return .Err("Missing module $name") }
+        distribute(dir, name, std.bytes.of_str(source))?
+    }
+    // Platform adapters are available only to an explicit package consumer.
+    // Keep them out of the HTTP catalogue and the native CLI bundle.
+    for name in [
+        "multipart-node.js",
+        "node-fetch-server.mjs",
+        "node-fetch-test.mjs",
+        "fetch-proxy.js",
+        "package-fs.js",
+        "file-storage-fs.js",
+        "static-middleware.js",
+        "package-auth.js",
+        "auth-middleware.js",
+        "cop-middleware.js",
+        "cors-middleware.js",
+        "csrf-middleware.js",
+        "logger-middleware.js",
+        "async-context-middleware.js",
+        "compression-middleware.js",
+        "response-compress.js",
+        "terminal.js",
+        "cookie.js",
+        "session.js",
+        "session-middleware.js",
+        "session-storage-memory.js",
+        "session-storage-cookie.js",
+        "session-storage-fs.js",
+        "session-storage-redis.js",
+        "session-storage-memcache.js",
+        "package-auth-fetch.js",
+        "session-state.js",
+        "session-remote.js",
+        "data-table.js",
+        "table-cli.js",
+        "table-migrations-api.js",
+        "table-migrations-node.js",
+        "table-driver-mysql.js",
+        "table-operators.js",
+        "table-driver-postgres.js",
+        "table-sql-helpers.js",
+        "table-driver-sqlite.js",
+        "table-common.js",
+        "table-database.js",
+        "table-db-codec.js",
+        "table-db-hooks.js",
+        "table-db-query.js",
+        "table-db-relations.js",
+        "table-driver-compiler.js",
+        "table-driver-mysql-client.js",
+        "table-driver-network.js",
+        "table-driver-postgres-client.js",
+        "table-driver-sqlite-client.js",
+        "table-metadata.js",
+        "table-migrations.js",
+        "table-predicates.js",
+        "table-query.js",
+        "table-relations.js",
+        "transform.mjs",
+        "asset-components.mjs",
+        "node-components.mjs",
+        "bun-components.mjs",
+        "node-tsx.mjs",
+        "load-entry.mjs",
+        "node-hmr.mjs",
+        "node-hmr-runtime.mjs",
+        "bun-hmr.mjs",
+        "bun-hmr-runtime.mjs",
+        "hmr-boot.mjs",
+        "hmr-channel.mjs",
+        "bun-boot.mjs",
+        "bun-loader.mjs",
+        "hmr-loaders.mjs",
+        "load-module.mjs",
+        "test.js",
+        "test-cli.mjs",
+        "test-clock.js",
+        "test-mock.js",
+        "test-options.mjs",
+        "test-reporters.mjs",
+        "test-coverage.mjs",
+        "file-storage-s3.js",
+        "file-storage-s3-sign.js",
+        "package-assets.js",
+        "asset-files.js",
+        "asset-options.js",
+        "asset-errors.js",
+        "native-host.js",
+        "asset-hot.js",
+        "asset-discovery.js",
+        "asset-transport.js",
+        "asset-code.js",
+        "package-cli.js",
+        "cli-config.js",
+        "package-help.js",
+        "cli-project.js",
+        "cli-assets.js",
+        "cli-database.js",
+        "cli-new.js",
+        "cli-typescript.js",
+        "cli-route-worker.js",
+        "cli-completion.js",
+    ] {
+        let source = std.sys.Fs.read_regular_bounded_nofollow("modules/adapters/$name", 1_048_576) catch { e => return .Err("$e") }
+        put("$dir/plasma/$name", source)?
+    }
+    for item in types {
+        if item.kind != .File || item.name.starts_with(".") || !(item.name.ends_with(".d.ts") || item.name.ends_with(".d.mts")) { continue }
+        let path = "modules/types/${item.name}"
+        let data = std.sys.Fs.read_regular_bounded_nofollow(path, 1_048_576) catch { e => return .Err("$e") }
+        distribute(dir, item.name, data)?
+    }
+    .Ok(())
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || args[0].is_empty() || args[0].starts_with("-") {
+            std.sys.Stdio.eprintln("Usage · blood run modules.main -- NEW_DIRECTORY")
+            return 2
+        }
+        match package_files(args[0]) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 1 },
+        }
+    }
+}

@@ -1,0 +1,95 @@
+/// An ordered, editable policy field. Csp middleware owns nonce
+/// generation and validates its more restrictive template syntax.
+namespace plasma
+
+pub struct ContentSecurityPolicy { priv rules: Map<str, Vec<str>> = Map.new() }
+
+pub fn ContentSecurityPolicy.new() -> ContentSecurityPolicy { ContentSecurityPolicy {} }
+
+pub fn ContentSecurityPolicy.get(policy: ContentSecurityPolicy, name: str) -> Option<Vec<str>> {
+    policy.rules.lookup(name.ascii_lower_str())
+}
+
+pub fn ContentSecurityPolicy.delete(mut policy: ContentSecurityPolicy, name: str) {
+    let _ = policy.rules.shift_remove(name.ascii_lower_str())
+}
+
+pub fn ContentSecurityPolicy.set(mut policy: ContentSecurityPolicy, name: str, values: [str]) -> Result<(), str> {
+    let key = name.ascii_lower_str()
+    if !csp_directive(key) { return .Err("Invalid CSP directive: $name") }
+    if key == "report-to" {
+        if values.len != 1 { return .Err("CSP report-to requires exactly one endpoint") }
+        if !single_token(values[0]) { return .Err("Invalid CSP report-to endpoint: ${values[0]}") }
+    }
+    let owned: Vec<str> = []
+    for token in values {
+        let valid = !token.is_empty()
+        for c in token.chars() {
+            if c <= 32 || c > 126 || c == ',' || c == ';' { valid = false }
+        }
+        if !valid { return .Err("Invalid CSP directive token: $token") }
+        owned.push(token.clone())
+    }
+    policy.rules.insert(move key, move owned)
+    .Ok(())
+}
+
+pub fn ContentSecurityPolicy.parse(raw: str) -> Result<ContentSecurityPolicy, str> {
+    if raw.contains(",") { return .Err("Expected a single Content Security Policy, not a policy list") }
+    let field = ContentSecurityPolicy {}
+    for part in raw.split_views(";") {
+        let key = ""
+        let values: Vec<str> = []
+        let start = 0u64
+        let bytes: [u8] = part
+        for at in 0..bytes.len + 1 {
+            if at < bytes.len {
+                let c = bytes[at]
+                if c != 9 && c != 10 && c != 12 && c != 13 && c != 32 { continue }
+            }
+            if at > start {
+                let word = part[start..at].clone()
+                if key.is_empty() { key = word.lower() }
+                else { values.push(move word) }
+            }
+            start = at + 1
+        }
+        if !key.is_empty() && !field.rules.contains(key) { field.set(key, values.view_of())? }
+    }
+    .Ok(move field)
+}
+
+pub struct PolicyDirective {
+    pub name: str,
+    pub values: Vec<str> = [],
+    pub enabled: bool = true,
+}
+
+/// Structured options accept camel case and ordinary directive names.
+pub fn ContentSecurityPolicy.from_directives(entries: [PolicyDirective]) -> Result<ContentSecurityPolicy, str> {
+    let field = ContentSecurityPolicy {}
+    for entry in entries {
+        if !entry.enabled { continue }
+        let key = ""
+        for c in entry.name.chars() {
+            if c >= 'A' && c <= 'Z' {
+                key.push("-")
+                key.push_char(std.text.lower_char(c))
+            } else { key.push_char(c) }
+        }
+        field.set(key, entry.values.view_of())?
+    }
+    .Ok(move field)
+}
+
+pub fn ContentSecurityPolicy.stringify(policy: ContentSecurityPolicy) -> str {
+    let parts: Vec<str> = []
+    let names = policy.rules.keys_view()
+    let values = policy.rules.values_view()
+    for i in 0..names.len {
+        let part = names[i].clone()
+        for token in values[i] { part.push(" $token") }
+        parts.push(move part)
+    }
+    std.text.join(parts, "; ")
+}

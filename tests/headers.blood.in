@@ -1,0 +1,88 @@
+namespace app
+
+@derive(std.Json)
+struct Input { kind: str, value: str, size: u64 }
+
+@derive(std.Json)
+struct Raw {
+    text: str, names: Vec<str>, cookie: Option<str>, cookies: Vec<str>, field: Option<str>,
+}
+
+@derive(std.Json)
+struct Ranges {
+    text: str, unit: str, members: Vec<plasma.RangeMember>, satisfied: bool, normal: Vec<plasma.RangeMember>,
+    changed: str = "", updated: Vec<plasma.RangeMember> = [],
+}
+
+@derive(std.Json)
+struct Content {
+    text: str, unit: str, start: Option<u64>, end: Option<u64>, length: Option<u64>, unknown: bool,
+    first: str = "", reversed: str = "", changed: str = "",
+}
+
+@derive(std.Json)
+struct Conditions { outcomes: Vec<bool>, date: str, matches: bool }
+
+fn observe(row: Input) -> str {
+    if row.kind == "raw" {
+        let h = plasma.RawHeaders.parse(row.value)
+        return std.json.encode(Raw {
+            text: h.stringify(), names: h.keys(), cookie: h.get("Cookie"), cookies: h.set_cookies(), field: h.get("X-Field"),
+        })
+    }
+    if row.kind == "range" {
+        let h = plasma.RangeHeader.parse(row.value)
+        let result = Ranges {
+            text: h.stringify(), unit: h.unit.clone(), members: h.members.clone(),
+            satisfied: h.can_satisfy(row.size), normal: h.normalise(row.size),
+        }
+        if !h.members.is_empty() { h.members[0].start = .Some(4) }
+        h.members.push(plasma.RangeMember { start: .Some(1) })
+        h.members.push(plasma.RangeMember { end: .Some(0) })
+        result.changed = h.stringify()
+        result.updated = h.normalise(5)
+        return std.json.encode(result)
+    }
+    if row.kind == "if-range" {
+        let h = plasma.IfRange { value: row.value.clone() }
+        let outcomes: Vec<bool> = [
+            h.matches(.None, .None), h.matches(.Some(row.value.clone()), .None), h.matches(.Some("\"A\""), .None),
+            h.matches(.None, .Some(std.time.Timestamp { ns: -1_000_000 })),
+            h.matches(.None, .Some(std.time.Timestamp { ns: 0 })),
+            h.matches(.None, .Some(std.time.Timestamp { ns: 999_000_000 })),
+            h.matches(.None, .Some(std.time.Timestamp { ns: 1_000_000_000 })),
+        ]
+        let date = plasma.IfRange.date(std.time.Timestamp { ns: 999_000_000 })
+        h.value = date.value.clone()
+        return std.json.encode(Conditions {
+            outcomes, date: h.value.clone(), matches: h.matches(.None, .Some(std.time.Timestamp { ns: 0 })),
+        })
+    }
+    let h = plasma.ContentRange.parse(row.value)
+    let result = Content {
+        text: h.stringify(), unit: h.unit.clone(), start: h.start, end: h.end, length: h.length,
+        unknown: h.unknown,
+    }
+    h.end = .Some(0)
+    result.first = h.stringify()
+    h.start = .Some(1)
+    result.reversed = h.stringify()
+    h.length = .None
+    h.unknown = true
+    h.end = .Some(1)
+    result.changed = h.stringify()
+    std.json.encode(result)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let results: Vec<str> = []
+        for row in rows { results.push(observe(row)) }
+        let values = std.text.join(results, ",")
+        std.sys.Stdio.write_out("[$values]") catch { _ => return 4 }
+        0
+    }
+}

@@ -85,10 +85,20 @@ pub fn Request.get<T: std.Json + std.Clone>(req: Request, key: ContextKey<T>) ->
 pub enum Layer {
     Before(fn(mut Request) -> Option<Response>),
     Cors(Cors),
+    CorsWith(Cors, CorsResolvers),
+    CrossOrigin(CrossOriginProtection),
+    Static(StaticFiles),
+    Render(Renderer),
+    RenderWith(fn(mut Request) -> Result<Renderer, str>),
+    CompressPublic(CompressionPolicy),
     After(fn(mut Request, mut Response) -> ()),
     Around { enter: fn(mut Request) -> Option<Response>, leave: fn(mut Request, mut Response) -> () },
-    Form { max_fields: u64 = 1000 },
-    Multipart { limits: UploadLimits = UploadLimits {}, suppress_errors: bool = false },
+    Form { max_fields: u64 = 1000, max_total_size: u64 = std.u64.MAX },
+    Multipart {
+        limits: UploadLimits = UploadLimits {},
+        suppress_errors: bool = false,
+        handler: Option<fn(Upload) -> Result<UploadChoice, str>> = .None,
+    },
     MethodOverride { field: str = "_method" },
 }
 
@@ -99,6 +109,8 @@ priv struct Hook {
 
 pub struct Chain {
     priv hooks: Vec<Hook> = [],
+    priv controllers: Vec<BoundAction> = [],
+    priv match_urls: Option<fn(UrlMatcher, str) -> Result<Vec<UrlMatch>, MatcherError>> = .None,
 }
 
 pub fn Chain.new() -> Chain { Chain {} }
@@ -123,7 +135,7 @@ pub fn Chain.add(mut chain: Chain, move step: Layer, route: str = "") {
 }
 
 priv fn enter_hooks(router: Router, chain: Chain, mut req: Request, mut stack: Vec<u64>, matched: bool,
-                    cancelled: || -> bool) -> Option<Response> {
+                    cancelled: || -> bool) -> Option<Response> needs { std.sys.Fs } {
     let name = req.route.clone()
     for i in 0..chain.hooks.len() {
         let hook = chain.hooks[i]
@@ -136,24 +148,50 @@ priv fn enter_hooks(router: Router, chain: Chain, mut req: Request, mut stack: V
                 let result = before(mut req)
                 if result.is_some() { return result.clone() }
             },
+            .Render(renderer) => req.renderer = .Some(renderer.clone()),
+            .RenderWith(create) => {
+                let .Ok(binding) = create(mut req) else { return .Some(error(500, "Cannot install renderer")) }
+                req.renderer = .Some(binding.clone())
+            },
+            .Static(files) => {
+                match files.serve(req) {
+                    .Ok(.Some(response)) => return .Some(move response),
+                    .Ok(.None) => {},
+                    .Err(_) => return .Some(error(500, "Static file unavailable")),
+                }
+            },
+            .CrossOrigin(policy) => {
+                let result = policy.guard(req)
+                if result.is_some() { return move result }
+            },
             .Cors(policy) => {
                 let result = enter_cors(policy, mut req, i, mut stack)
                 if result.is_some() { return move result }
             },
-            .After(_) => { req.file_body = true; stack.push(i) },
+            .CorsWith(policy, callbacks) => {
+                let result = enter_cors(policy, mut req, i, mut stack, callbacks)
+                if result.is_some() { return move result }
+            },
+            .After(_) | .CompressPublic(_) => { req.file_body = true; stack.push(i) },
             .Around { enter, .. } => {
                 let result = enter(mut req)
                 if result.is_some() { return result.clone() }
                 req.file_body = true
                 stack.push(i)
             },
-            .Form { max_fields } => {
+            .Form { max_fields, max_total_size } => {
+                if !req.form.parsed && req.method != "GET" && req.method != "HEAD" &&
+                    req.has_media_type(FORM_TYPE) && req.body.len() > max_total_size {
+                    return .Some(text("Form too large", 413))
+                }
                 let result = parse_form(mut req, max_fields)
                 if result.is_some() { return move result }
             },
-            .Multipart { limits, suppress_errors } => {
+            .Multipart { limits, suppress_errors, handler } => {
                 let result = parse_multipart(mut req, limits, suppress_errors, cancelled)
                 if result.is_some() { return move result }
+                let response = map_form_uploads(mut req, handler, suppress_errors, cancelled)
+                if response.is_some() { return move response }
             },
             .MethodOverride { field } => override_method(mut req, field),
         }
@@ -170,14 +208,16 @@ priv fn run_hooks(router: Router, chain: Chain, mut req: Request, mut stack: Vec
     if req.body.len() > router.max_body { return error(413, "Body too large") }
     let global = enter_hooks(router, chain, mut req, mut stack, false, cancelled)
     match move global { .Some(res) => return move res, .None => {}, }
-    let resolved = resolve(router, mut req, mut strip)
+    let resolved = resolve(router, mut req, mut strip, chain)
     match move resolved { .Some(res) => return move res, .None => {}, }
     // An override may point at another method for the same action. Do
     // not run a different action’s scoped hooks with staged attachments.
     if !upload_action.is_empty() && req.route != upload_action { return error(400, "Changed upload route") }
+    let action = controller_handler(chain, req.route)
     let scoped = enter_hooks(router, chain, mut req, mut stack, true, cancelled)
     match move scoped { .Some(res) => return move res, .None => {}, }
     if cancelled() { return text("Cancelled", 503) }
+    if action is .Some(callback) { return callback(req).clone() }
     handle(req, cancelled)
 }
 
@@ -208,12 +248,31 @@ priv fn dispatch_with(router: Router, chain: Chain, move req: Request, wire: boo
 // and child requests always discard the previous request’s form first.
 priv fn dispatch_prepared(router: Router, chain: Chain, move req: Request, wire: bool, upload_action: str, cancelled: || -> bool,
                           handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
+    req.context.clear()
+    req.internal_frame = false
+    dispatch_scoped(router, chain, move req, wire, upload_action, cancelled, handle)
+}
+
+/// A frame embedded in a document can use the enclosing CSP nonce.
+/// The form and all other request-local values still start afresh.
+pub fn Router.fetch_document_child(router: Router, parent: Request, move req: Request,
+                                   chain: Chain, cancelled: || -> bool,
+                                   handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
+    req.form = FormData {}
+    req.context.clear()
+    req.internal_frame = true
+    if parent.csp_nonce() is .Some(nonce) { req.context.insert(CSP_KEY.clone(), move nonce) }
+    dispatch_scoped(router, chain, move req, false, "", cancelled, handle)
+}
+
+priv fn dispatch_scoped(router: Router, chain: Chain, move req: Request, wire: bool, upload_action: str,
+                        cancelled: || -> bool, handle: (Request, () -> bool) -> Response) -> Response needs { std.sys.Fs } {
+    req.renderer = .None
     req.route = ""
     req.params.clear()
     req.original = req.method.clone()
     req.file_dev = !router.dev.is_empty()
     req.file_body = false
-    req.context.clear()
     let stack: Vec<u64> = []
     let strip = false
     let res = run_hooks(router, chain, mut req, mut stack, mut strip, upload_action, cancelled, handle)
@@ -221,7 +280,8 @@ priv fn dispatch_prepared(router: Router, chain: Chain, move req: Request, wire:
     while (try stack.pop()) is .Ok(i) {
         match chain.hooks[i].step {
             .After(after) => after(mut req, mut res),
-            .Cors(policy) => leave_cors(policy, req, i, mut res),
+            .CompressPublic(policy) => res = compress_public(policy, req, move res),
+            .Cors(policy) | .CorsWith(policy, _) => leave_cors(policy, req, i, mut res),
             .Around { leave, .. } => leave(mut req, mut res),
             _ => {},
         }

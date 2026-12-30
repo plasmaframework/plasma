@@ -1,0 +1,103 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    kind: str, start: i64 = 0, end: i64 = 0, inner: i64 = 0, stop: i64 = 0,
+    offset: u64 = 0, limit: u64 = 0, path: str = "", key: str = "",
+    deleted: str = "", restore: bool = false, cursor: Option<str> = .None, prefix: str = "",
+}
+
+@derive(std.Json)
+struct Clip {
+    range: Vec<u64>, size: u64, r#type: str, bytes: str, text: str, short: str,
+}
+
+@derive(std.Json)
+struct Memory {
+    keys: Vec<str>, files: Vec<plasma.StoredMetadata>, cursor: Option<str>, simple_cursor: Option<str>,
+    has: bool, bytes: Option<str>,
+}
+
+@derive(std.Json)
+struct Disk { name: str, r#type: str, modified: i64, size: u64, bytes: str }
+
+fn hex(data: Vec<u8>) -> str { std.enc.hex_str_in(data.view_of(), .Lower) }
+
+fn source() -> Result<plasma.LazyFile, plasma.SaveError> {
+    let blob = plasma.LazyBlob.from_text("\u{feff}a", "Text/PLAIN")
+    blob.append(plasma.LazyBlob.from_bytes([0, 255, 13, 10]))?
+    let second = plasma.LazyBlob.from_text("Mu")
+    second.append(plasma.LazyBlob.from_text("sic🎵"))?
+    blob.append(move second)?
+    blob.append(plasma.LazyBlob.from_text("z"))?
+    .Ok(plasma.LazyFile { name: "set.bin", last_modified: 42, content: blob })
+}
+
+fn observe(row: Input) -> Result<str, plasma.SaveError> needs { std.sys.Fs } {
+    if row.kind == "clip" {
+        let file = source()?
+        let range = plasma.BlobRange { start: row.start, end: .Some(row.end) }
+        let (lo, hi) = range.indexes(file.content.size())
+        let whole = file.slice(range, "Audio/ogg")
+        let part = whole.slice(plasma.BlobRange { start: row.inner, end: .Some(row.stop) })
+        return .Ok(std.json.encode(Clip {
+            range: [lo, hi], size: range.byte_length(file.content.size()), r#type: whole.media_type.clone(),
+            bytes: hex(part.bytes(256)?), text: part.text(256)?, short: hex(part.read_chunk(row.offset, row.limit)?),
+        }))
+    }
+    if row.kind == "memory" {
+        let store = plasma.MemoryFileStore.new(1024)
+        for key in ["k/one", "", "k/two", "a", "日本", "k/three", "K/one", "z"] {
+            let content = plasma.LazyBlob.from_text(key, "text/PLAIN")
+            store.set(key, plasma.LazyFile { name: key.clone(), content, last_modified: 24 })?
+        }
+        let _ = store.put("k/two", source()?)?
+        let _ = store.remove(row.deleted)
+        if row.restore {
+            let content = plasma.LazyBlob.from_text("new", "👋")
+            store.set(row.deleted, plasma.LazyFile { name: "new", content, last_modified: -1 })?
+        }
+        let page = store.list(row.prefix, row.limit, row.cursor)
+        let keys = store.list_keys(row.prefix, row.limit, row.cursor)
+        let bytes: Option<str> = match store.get(row.key) {
+            .Some(file) => .Some(hex(file.content.bytes(1024)?)),
+            .None => .None,
+        }
+        return .Ok(std.json.encode(Memory {
+            keys: keys.files.clone(), files: page.files.clone(), cursor: page.cursor.clone(),
+            simple_cursor: keys.cursor.clone(), has: store.has(row.key), bytes,
+        }))
+    }
+    let .Ok(file) = plasma.open_lazy_file(row.path, .Some(row.key.clone()), .None, .Some(29)) else {
+        return .Ok("null")
+    }
+    let part = file.slice(plasma.BlobRange { start: row.start, end: .Some(row.end) })
+    part.save("result.bin", || { false })?
+    let bytes = std.sys.Fs.read("result.bin") catch { _ => return .Err(.Storage) }
+    .Ok(std.json.encode(Disk {
+        name: file.name.clone(), r#type: file.content.media_type.clone(), modified: file.last_modified,
+        size: file.content.size(), bytes: hex(bytes),
+    }))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        if args[0] == "pipe" {
+            let .Ok(file) = plasma.open_lazy_file("source") else { return 5 }
+            let out = std.sys.Fs.open("pipe", .WriteOnly) catch { _ => return 6 }
+            if file.content.write_to(move out, || { false }) is .Err(_) { return 7 }
+            return 0
+        }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let result: Vec<str> = []
+        for row in rows {
+            let .Ok(value) = observe(row) else { return 4 }
+            result.push(move value)
+        }
+        let values = std.text.join(result, ",")
+        std.sys.Stdio.write_out("[$values]") catch { _ => return 5 }
+        0
+    }
+}

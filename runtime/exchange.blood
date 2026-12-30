@@ -14,8 +14,11 @@ pub struct Request {
     pub params: Vec<Param> = [],
     pub body: Vec<u8> = [],
     pub form: FormData = FormData {},
+    priv renderer: Option<Renderer> = .None,
+    priv internal_frame: bool = false,
     priv original: str = "",
     priv session_origin: str = "",
+    priv values_bound: bool = false,
     priv context: Map<str, str> = Map.new(),
     priv fields: http.ClientHeaders = http.ClientHeaders.new(),
     priv invalid: bool = false,
@@ -106,14 +109,25 @@ pub struct Response {
     pub status: u16,
     pub body: Vec<u8>,
     priv fields: http.HeaderBuf,
+    priv reason: str = "",
     priv plan: Option<StreamPlan> = .None,
+    priv encoder: Option<ContentEncoder> = .None,
     priv head_size: Option<u64> = .None,
+    priv no_body: bool = false,
 }
 
 /// In memory, body contains the initial shell only. Producers run on demand
 /// when a concurrent server is writing the response.
 pub fn Response.is_streaming(res: Response) -> bool {
     res.plan.is_some()
+}
+
+/// Body length known to the transport, including a metadata-only HEAD.
+pub fn Response.known_length(res: Response) -> Option<u64> {
+    if res.is_streaming() || res.status == 204 || res.status == 304 ||
+        (res.no_body && res.body.is_empty()) { return .None }
+    if res.body.is_empty() && res.head_size.is_some() { return res.head_size }
+    .Some(res.body.len())
 }
 
 pub fn Response.header(res: Response, name: str) -> Option<str> {

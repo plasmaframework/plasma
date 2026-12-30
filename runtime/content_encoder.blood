@@ -1,0 +1,185 @@
+/// One content-coding stream per response. Keep the sliding history and
+/// checksums across flushes, even when producers run on different workers.
+namespace plasma
+
+@derive(Copy, Eq)
+pub enum Flush { Automatic, Buffered, Sync, Full }
+
+@derive(Copy, Eq)
+pub enum DeflateStrategy { Default, Filtered, Huffman, RunLength, Fixed }
+
+priv const CODING_BLOCK: u64 = 16_384
+
+pub struct ContentEncoder {
+    priv encoding: Encoding,
+    priv level: u8,
+    priv window: u8,
+    priv memory: u8,
+    priv strategy: DeflateStrategy,
+    priv flush: Flush,
+    priv dictionary: Option<u32> = .None,
+    priv history: Vec<u8> = [],
+    priv pending: Vec<u8> = [],
+    priv checksum: u32 = 0,
+    priv size: u32 = 0,
+    priv started: bool = false,
+    priv finished: bool = false,
+}
+
+pub fn ContentEncoder.new(encoding: Encoding, options: Compression = Compression {}, media: str = "")
+    -> Result<ContentEncoder, str> {
+    let br = encoding == .Brotli
+    let level = if br { options.brotli_quality } else { options.level }
+    let window = if br { options.brotli_window } else { options.window_bits }
+    if br {
+        if level > 11 || window < 10 || window > 24 { return .Err("Invalid Brotli options") }
+    } else if level > 9 || window < (if encoding == .Gzip { 9u8 } else { 8u8 }) || window > 15 ||
+        options.memory_level < 1 || options.memory_level > 9 {
+        return .Err("Invalid deflate options")
+    }
+    let flush = options.flush
+    if flush == .Automatic {
+        let name = field_trim(media[0..media.find(";") ?? media.len()]).ascii_lower_str()
+        flush = if name == "text/html" || name == "text/event-stream" { .Sync } else { .Buffered }
+    }
+    let state = ContentEncoder {
+        encoding, level, window: std.num.max<u8>(9, window), memory: if br { 8u8 } else { options.memory_level },
+        strategy: if br { .Default } else { options.strategy }, flush,
+        checksum: if encoding == .Deflate { 1u32 } else { 0u32 },
+    }
+    if encoding == .Deflate && !options.dictionary.is_empty() {
+        state.dictionary = .Some(std.compress.deflate.adler32(options.dictionary.view_of()))
+        let length = std.num.min<u64>(options.dictionary.len(), coding_window(state))
+        state.history = options.dictionary[options.dictionary.len() - length..].to_vec()
+    }
+    .Ok(move state)
+}
+
+priv fn coding_window(state: ContentEncoder) -> u64 {
+    let size = 1u64 << state.window.to_u64()
+    if state.encoding == .Brotli { std.num.min<u64>(32_768, size - 16) } else { size }
+}
+
+@derive(Copy)
+priv struct CodingBits { value: u64 = 0, count: u64 = 0 }
+
+@overflow(wrap)
+priv fn emit_bits(mut bits: CodingBits, mut out: Vec<u8>, value: u64, count: u64) {
+    bits.value |= value << bits.count
+    bits.count += count
+    while bits.count >= 8 {
+        out.push(bits.value.to_u8())
+        bits.value >>= 8
+        bits.count -= 8
+    }
+}
+
+priv fn pad_bits(mut bits: CodingBits, mut out: Vec<u8>) {
+    if bits.count != 0 { emit_bits(mut bits, mut out, 0, 8 - bits.count) }
+}
+
+@derive(Copy)
+priv struct CopyRun { start: u64, length: u64, distance: u64 }
+
+@overflow(wrap)
+priv fn word_bucket(bytes: [u8], i: u64, shift: u64) -> u64 {
+    let word = (bytes[i].to_u32() << 16) | (bytes[i + 1].to_u32() << 8) | bytes[i + 2].to_u32()
+    ((word * 0x9e3779b1u32) >> shift.to_u32()).to_u64()
+}
+
+// Limit every candidate chain, including collision-heavy input. No match
+// can refer to bytes before the advertised window or beyond this block.
+priv fn coding_runs(state: ContentEncoder, input: [u8], start: u64) -> Vec<CopyRun> {
+    let runs: Vec<CopyRun> = []
+    let br = state.encoding == .Brotli
+    let minimum = if br { 16u64 } else if state.strategy == .Filtered { 6u64 } else { 3u64 }
+    if state.level == 0 || state.strategy == .Huffman || input.len() - start < minimum { return runs }
+    let window = coding_window(state)
+    let hash_bits = std.num.min<u64>(state.memory.to_u64() + 7, 15)
+    let heads = Vec.filled<u32>(1u64 << hash_bits, 0)
+    let previous = Vec.filled<u32>(input.len(), 0)
+    let depth = if state.level <= 6 { 1u64 << state.level.to_u64() } else { 64 + 32 * (state.level.to_u64() - 6) }
+    let skip = start
+    for i in 0..input.len() - minimum + 1 {
+        let key = word_bucket(input, i, 32 - hash_bits)
+        let link = heads[key]
+        previous[i] = link
+        heads[key] = (i + 1).to_u32()
+        if i < skip { continue }
+        let longest = 0u64
+        let distance = 0u64
+        let cap = if br { input.len() - i } else { std.num.min<u64>(258, input.len() - i) }
+        for _ in 0..depth {
+            if link == 0 { break }
+            let prior = link.to_u64() - 1
+            if i - prior > window || (state.strategy == .RunLength && prior + 1 != i) { break }
+            link = previous[prior]
+            if input[prior + longest] != input[i + longest] { continue }
+            let n = 0u64
+            while n < cap && input[prior + n] == input[i + n] { n += 1 }
+            if n > longest {
+                longest = n
+                distance = i - prior
+                if longest == cap { break }
+            }
+        }
+        if longest >= minimum {
+            runs.push(CopyRun { start: i - start, length: longest, distance })
+            skip = i + longest
+        }
+    }
+    runs
+}
+
+@overflow(wrap)
+priv fn coding_block(mut state: ContentEncoder, data: [u8], mut output: Vec<u8>) {
+    let start = state.history.len()
+    state.history.push_bytes(data)
+    let runs = coding_runs(state, state.history.view_of(), start)
+    if state.encoding == .Brotli {
+        br_block(state, data, runs, mut output)
+    } else {
+        if state.encoding == .Gzip {
+            state.checksum = std.hash.crc32_from(state.checksum, data)
+            state.size += data.len().to_u32()
+        } else {
+            state.checksum = std.compress.deflate.adler32_from(state.checksum, data)
+        }
+        deflate_block(state, data, runs, mut output)
+    }
+    state.started = true
+    let length = state.history.len()
+    let window = coding_window(state)
+    if state.flush == .Full || state.level == 0 { state.history.clear() }
+    else if length > window { state.history = state.history[length - window..].to_vec() }
+}
+
+/// Append any available compressed output. An empty input is a no-op.
+pub fn ContentEncoder.write(mut state: ContentEncoder, data: [u8], mut output: Vec<u8>) -> Result<(), str> {
+    if state.finished { return .Err("Content encoder already finished") }
+    let pos = 0u64
+    while pos < data.len() {
+        let n = std.num.min<u64>(data.len() - pos, CODING_BLOCK - state.pending.len())
+        state.pending.push_bytes(data[pos..pos + n])
+        pos += n
+        if state.pending.len() == CODING_BLOCK || state.flush != .Buffered {
+            let block = std.mem.replace<Vec<u8>>(mut state.pending, [])
+            coding_block(mut state, block.view_of(), mut output)
+        }
+    }
+    .Ok(())
+}
+
+/// Emit exactly one end marker and the checksum for the entire response.
+pub fn ContentEncoder.finish(mut state: ContentEncoder, mut output: Vec<u8>) -> Result<(), str> {
+    if state.finished { return .Err("Content encoder already finished") }
+    state.finished = true
+    if !state.pending.is_empty() {
+        let block = std.mem.replace<Vec<u8>>(mut state.pending, [])
+        coding_block(mut state, block.view_of(), mut output)
+    }
+    if state.encoding == .Brotli { br_end(state, mut output) }
+    else { deflate_end(state, mut output) }
+    state.history.clear()
+    .Ok(())
+}

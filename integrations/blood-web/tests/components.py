@@ -31,10 +31,15 @@ def check(browser, workspace):
 
     page.route('**/*', serve)
     page.goto('https://components.test/')
-    assert page.evaluate("""async () => {
+    contract = page.evaluate("""async () => {
       const module = await WebAssembly.compileStreaming(fetch('/table.wasm'))
-      return WebAssembly.Module.imports(module)
-    }""") == []
+      const functions = WebAssembly.Module.exports(module)
+        .filter(item => item.kind === 'function').map(item => item.name)
+      return { imports: WebAssembly.Module.imports(module), functions }
+    }""")
+    assert contract['imports'] == []
+    required = {'bw_open', 'bw_close', 'bw_mount', 'bw_resume', 'bw_event', 'bw_flush'}
+    assert required <= set(contract['functions']), contract
 
     def mount(target, props):
         page.evaluate("""async ([target, props]) => {

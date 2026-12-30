@@ -1,0 +1,161 @@
+/// Opt-in URL routing. The deployment supplies the transport scheme. The
+/// Host field selects a virtual host and is never proof of a caller's identity.
+namespace plasma
+
+@derive(Copy)
+pub struct UrlRouting {
+    pub secure: bool = false,
+    pub ignore_case: bool = false,
+    pub limits: MatcherLimits = MatcherLimits {},
+}
+
+pub fn Router.urls(options: UrlRouting = UrlRouting {}) -> Router {
+    Router {
+        scheme: if options.secure { "https" } else { "http" },
+        matcher: UrlMatcher.new(options.ignore_case, options.limits),
+    }
+}
+
+priv fn url_rule(method: str, move pattern: UrlPattern, move name: str) -> Route {
+    Route {
+        method: method.clone(), pattern: pattern.source(), name: move name,
+        program: RoutePattern {}, previous: 0, url: .Some(move pattern),
+    }
+}
+
+priv fn install_url_rule(mut router: Router, move rule: Route) {
+    if !router.problem.is_empty() { return }
+    if rule.url.is_none() {
+        match UrlPattern.parse(rule.pattern) {
+            .Ok(parsed) => { rule.url = .Some(move parsed) },
+            .Err(issue) => { router.problem = issue.message(); return },
+        }
+    }
+    if rule.url is .Some(parsed) {
+        if router.matcher.register(parsed.clone(), rule.name) is .Err(issue) {
+            router.problem = issue.message()
+            return
+        }
+    }
+    let id = router.routes.len() + 1
+    if !router.index.names.contains(rule.name) { let _ = router.index.names.put(rule.name.clone(), id) }
+    router.index.source_bytes = router.matcher.size
+    router.routes.push(move rule)
+}
+
+priv fn add_url_rule(mut router: Router, method: str, path: str, action: str) {
+    let source = nested_path(router, path)
+    if !valid_method(method) || action.is_empty() || source.len() > router.matcher.limits.max_pattern_size {
+        router.problem = "Invalid URL route $method $source ($action)"
+        return
+    }
+    match UrlPattern.parse(source) {
+        .Err(issue) => { router.problem = issue.message() },
+        .Ok(parsed) => install_url_rule(mut router, url_rule(method, move parsed, "${router.scope}$action")),
+    }
+}
+
+/// Apply a pattern and an independent action namespace to a reusable map.
+/// Check every route before installing any of the mount.
+pub fn Router.mount(mut router: Router, prefix: str, scope: str, map: RouteMap) {
+    if !router.problem.is_empty() { return }
+    if router.scheme.is_empty() { router.problem = "Mount requires Router.urls()"; return }
+    if !map.problem.is_empty() { router.problem = map.problem.clone(); return }
+    let base = match UrlPattern.parse(nested_path(router, prefix)) {
+        .Ok(value) => move value,
+        .Err(issue) => { router.problem = issue.message(); return },
+    }
+    let pending: Vec<Route> = []
+    let bytes = router.matcher.size
+    for entry in map.entries {
+        let name = "${router.scope}${map_key(scope, entry.name)}"
+        if name.is_empty() || router.index.names.contains(name) {
+            router.problem = "Expected a unique action $name"
+            return
+        }
+        let rule = url_rule(entry.method, base.join(entry.pattern), move name)
+        bytes += rule.pattern.len()
+        if rule.pattern.len() > router.matcher.limits.max_pattern_size || bytes > router.matcher.limits.max_matcher_size {
+            router.problem = "Mounted URL pattern exceeds the configured limits"
+            return
+        }
+        pending.push(move rule)
+    }
+    for rule in move pending { install_url_rule(mut router, move rule) }
+}
+
+priv fn request_url(router: Router, req: Request) -> Option<str> {
+    let hosts = req.headers("Host")
+    if hosts.len() > 1 || !safe_request_path(req.path) { return .None }
+    if hosts.is_empty() && router.matcher.origins { return .None }
+    let host = if hosts.is_empty() { "localhost" } else { hosts[0].clone() }
+    let (origin, _) = web_origin("${router.scheme}://$host")?
+    if req.query_string.is_empty() { .Some("$origin${req.path}") }
+    else { .Some("$origin${req.path}?${req.query_string}") }
+}
+
+priv fn capture_url_fields(mut req: Request, router: Router, hit: UrlMatch) {
+    // Global middleware can seed parameters. A missing optional overrides a
+    // seed with the same key. Repeated captures use the last supplied value.
+    if !req.params.is_empty() {
+        let declared: Set<str> = []
+        for field in router.matcher.entries[hit.index].pattern.captures() {
+            if field.name != "*" { declared.insert(field.name.clone()) }
+        }
+        let seeded = std.mem.replace<Vec<Param>>(mut req.params, [])
+        for field in move seeded {
+            if !declared.contains(field.name) { req.params.push(move field) }
+        }
+    }
+    let seen: Map<str, u64> = Map.new()
+    for part in [hit.hostname.view_of(), hit.pathname.view_of()] {
+        for span in part {
+            if span.name == "*" { continue }
+            if seen.lookup(span.name) is .Some(index) { req.params[index].value = span.value.clone() }
+            else {
+                let _ = seen.put(span.name.clone(), req.params.len())
+                req.params.push(Param { name: span.name.clone(), value: span.value.clone() })
+            }
+        }
+    }
+}
+
+// A HEAD request prefers an explicit HEAD or ANY at equal specificity.
+// Once the next candidate is less specific, the GET fallback wins.
+priv fn select_url(router: Router, chain: Chain, mut req: Request, mut strip: bool) -> Option<Response> needs { std.sys.Fs } {
+    let .Some(url) = request_url(router, req) else { return .Some(error(400, "Invalid request URL")) }
+    let hits = match selected_urls(router.matcher, chain, url) {
+        .Ok(values) => move values,
+        .Err(_) => return .Some(error(400, "Route match limit exceeded")),
+    }
+    let allowed: Vec<str> = []
+    let fallback = hits.len()
+    for i in 0..hits.len() {
+        let hit = hits[i]
+        if hit.index >= router.routes.len() { return .Some(error(500, "Invalid matcher result")) }
+        if fallback < i && url_priority(hit, hits[fallback]) != 0 { break }
+        let rule = router.routes[hit.index]
+        if rule.method == req.method || rule.method == "ANY" {
+            req.route = rule.name.clone()
+            capture_url_fields(mut req, router, hit)
+            return .None
+        }
+        if rule.method == "GET" && req.method == "HEAD" {
+            if fallback == hits.len() { fallback = i }
+        } else if !allowed.contains(rule.method) { allowed.push(rule.method.clone()) }
+    }
+    if fallback < hits.len() {
+        let hit = hits[fallback]
+        req.route = router.routes[hit.index].name.clone()
+        strip = true
+        capture_url_fields(mut req, router, hit)
+        return .None
+    }
+    if !allowed.is_empty() { return .Some(denied(req.method, allowed)) }
+    asset_or_miss(router, mut req, mut strip)
+}
+
+priv fn selected_urls(matcher: UrlMatcher, chain: Chain, url: str) -> Result<Vec<UrlMatch>, MatcherError> {
+    if chain.match_urls is .Some(custom) { return custom(matcher, url).clone() }
+    matcher.match_all(url)
+}

@@ -1,0 +1,109 @@
+/// Ordered application metadata. Request preconditions on the wire still
+/// go through Validators, which rejects malformed entity tags.
+namespace plasma
+
+pub struct Vary { priv names: Map<str, str> = Map.new() }
+
+pub fn Vary.new() -> Vary { Vary {} }
+
+pub fn Vary.add(mut field: Vary, name: str) {
+    let trimmed = field_trim(name)
+    if trimmed.is_empty() || field.names.contains("*") { return }
+    if trimmed == "*" { field.names.clear() }
+    let key = trimmed.lower()
+    if !field.names.contains(key) { field.names.insert(move key, move trimmed) }
+}
+
+pub fn Vary.parse(value: str) -> Vary {
+    let field = Vary {}
+    for piece in value.split_views(",") { field.add(piece) }
+    field
+}
+
+pub fn Vary.from_names(names: [str]) -> Vary {
+    let field = Vary {}
+    for name in names { field.add(name) }
+    field
+}
+
+pub fn Vary.has(field: Vary, name: str) -> bool { field.names.contains(name.lower()) }
+pub fn Vary.size(field: Vary) -> u64 { field.names.len() }
+pub fn Vary.delete(mut field: Vary, name: str) { let _ = field.names.shift_remove(name.lower()) }
+pub fn Vary.clear(mut field: Vary) { field.names.clear() }
+pub fn Vary.header_names(field: Vary) -> Vec<str> {
+    let names: Vec<str> = []
+    for name in field.names.values_view() { names.push(name.clone()) }
+    names
+}
+pub fn Vary.stringify(field: Vary) -> str { std.text.join(field.header_names(), ", ") }
+
+pub fn Vary.for_each(field: Vary, visit: |str, Vary| -> ()) {
+    for name in field.names.values_view() { visit(name, field) }
+}
+
+priv fn quote_tag(value: str) -> str {
+    if value == "*" { return "*" }
+    if (value.len() >= 2 && value.starts_with("\"") || value.len() >= 4 && value.starts_with("W/\"")) &&
+        value.ends_with("\"") {
+        let quoted = true
+        for c in value.chars() { if field_line_break(c) { quoted = false } }
+        if quoted { return value.clone() }
+    }
+    "\"$value\""
+}
+
+priv fn opaque_tag(value: str) -> view str from { value } {
+    if value.starts_with("W/") { return value[2..] }
+    value
+}
+
+pub struct EntityTags { pub tags: Vec<str> = [] }
+
+pub fn EntityTags.from_tags(tags: [str]) -> EntityTags {
+    let field = EntityTags {}
+    for tag in tags { field.tags.push(quote_tag(tag)) }
+    field
+}
+
+/// Trim only next to a comma. Empty items in an explicit field differ
+/// from an absent field, whose tags vector starts empty.
+pub fn EntityTags.parse(value: str) -> EntityTags {
+    let field = EntityTags {}
+    let start = 0u64
+    let bytes: [u8] = value
+    while start <= bytes.len {
+        let end = start
+        while end < bytes.len && bytes[end] != ',' { end += 1 }
+        let raw = value[start..end]
+        let first = if start == 0 { 0u64 } else { skip_space(raw, 0) }
+        let last = end - start
+        if end < bytes.len {
+            last = first
+            for (index, c) in raw.char_indices() {
+                if !field_space(c) { last = index + std.text.decode_char(raw, index).len }
+            }
+        }
+        field.tags.push(quote_tag(raw[first..last].clone()))
+        start = end + 1
+    }
+    field
+}
+
+pub fn EntityTags.stringify(field: EntityTags) -> str { std.text.join(field.tags, ", ") }
+pub fn EntityTags.has(field: EntityTags, tag: str) -> bool { field.tags.contains(quote_tag(tag)) }
+
+pub fn EntityTags.if_match(field: EntityTags, tag: str) -> bool {
+    if field.tags.is_empty() || field.tags.contains("*") { return true }
+    let quoted = quote_tag(tag)
+    !quoted.starts_with("W/") && field.tags.contains(quoted)
+}
+
+/// True when If-None-Match found a weak match, so a GET can return 304.
+pub fn EntityTags.if_none_match(field: EntityTags, tag: str) -> bool {
+    let quoted = quote_tag(tag)
+    let opaque = opaque_tag(quoted)
+    for candidate in field.tags {
+        if candidate == "*" || opaque_tag(candidate) == opaque { return true }
+    }
+    false
+}

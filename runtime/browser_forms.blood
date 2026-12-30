@@ -1,0 +1,905 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_method_override_middleware_js() -> str {
+    r#"import { isRequestMethod } from './package-router.js'
+
+export function methodOverride(options) {
+  const field = options?.fieldName ?? '_method'
+  return (context, next) => {
+    // Read only previously installed form data. Routing can change without
+    // consuming the body or replacing the original Fetch request.
+    const value = context.get(FormData)?.get(field)
+    if (typeof value === 'string') {
+      const method = value.toUpperCase()
+      if (isRequestMethod(method)) context.method = method
+    }
+    return next()
+  }
+}
+"#
+}
+
+priv fn browser_multipart_parser_js() -> str {
+    r#"import {Fields, Scanner, MaxPartsExceededError, limits, joinBytes, text, requestOptions} from './multipart-core.js'
+
+export {
+  MultipartParseError, MaxFileSizeExceededError, MaxHeaderSizeExceededError,
+  MaxPartsExceededError, MaxTotalSizeExceededError, getMultipartBoundary, isMultipartRequest
+} from './multipart-core.js'
+
+export class MultipartPart extends Fields {
+  constructor(header, content) {
+    super(header)
+    this.content = content
+  }
+  get arrayBuffer() { return this.bytes.buffer }
+  get bytes() { return joinBytes(this.content) }
+  get isText() { return !this.isFile }
+  get size() {
+    let length = 0
+    for (const chunk of this.content) length += chunk.byteLength
+    return length
+  }
+  get text() { return text(this.content.length === 1 ? this.content[0] : this.bytes) }
+}
+
+export class MultipartParser {
+  #scanner
+  #header
+  #body
+  #count = 0
+  constructor(boundary, options) {
+    Object.assign(this, limits(boundary, options))
+    this.#scanner = new Scanner(this)
+  }
+  *write(chunk) {
+    for (const event of this.#scanner.write(chunk)) {
+      if (event === null) {
+        if (++this.#count > this.maxParts) throw new MaxPartsExceededError(this.maxParts)
+        const part = new MultipartPart(this.#header, this.#body)
+        this.#header = this.#body = undefined
+        yield part
+      } else if (event.header) {
+        this.#header = event.header
+        this.#body = []
+      } else this.#body.push(event)
+    }
+  }
+  finish() { this.#scanner.finish() }
+}
+
+export function* parseMultipart(message, options) {
+  const parser = new MultipartParser(options.boundary, options)
+  if (message instanceof Uint8Array) {
+    if (!message.length) return
+    yield* parser.write(message)
+  } else {
+    for (const chunk of message) yield* parser.write(chunk)
+  }
+  parser.finish()
+}
+
+export async function* parseMultipartStream(stream, options) {
+  const parser = new MultipartParser(options.boundary, options)
+  const reader = stream.getReader()
+  try {
+    while (true) {
+      const {done, value} = await reader.read()
+      if (done) break
+      if (value.length) yield* parser.write(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  parser.finish()
+}
+
+export async function* parseMultipartRequest(request, options) {
+  const settings = requestOptions(request.headers.get('content-type'), request.body, options)
+  yield* parseMultipartStream(request.body, settings)
+}
+"#
+}
+
+priv fn browser_multipart_future_js() -> str {
+    r#"import {
+  Fields, Scanner, MaxPartsExceededError, MultipartParseError, limits, requestOptions, joinBytes, text
+} from './multipart-core.js'
+
+export {
+  MultipartParseError, MaxFileSizeExceededError, MaxHeaderSizeExceededError,
+  MaxPartsExceededError, MaxTotalSizeExceededError, getMultipartBoundary, isMultipartRequest
+} from './multipart-core.js'
+
+// Only one owner advances the scanner at a time. Retain the first failure
+// for both the current part and the outer iterator.
+class Source {
+  #scanner
+  #reader
+  #events
+  #failure
+
+  constructor(stream, bounds) {
+    this.#scanner = new Scanner(bounds)
+    this.#reader = stream.getReader()
+  }
+
+  async next() {
+    try {
+      while (true) {
+        if (this.#failure) throw this.#failure.reason
+        const event = this.#events?.next()
+        if (event && !event.done) return event.value
+        const {done, value} = await this.#reader.read()
+        if (done) {
+          // Returning the outer iterator also ends an outstanding read.
+          // Check that EOF against the framing already consumed.
+          this.#reader?.releaseLock()
+          this.#reader = undefined
+          this.#scanner.finish()
+          return
+        }
+        if (this.#failure) throw this.#failure.reason
+        this.#events = value.length ? this.#scanner.write(value) : undefined
+      }
+    } catch (error) {
+      this.stop(error)
+      throw error
+    }
+  }
+
+  stop(reason) {
+    if (this.#failure) return
+    this.#failure = {reason}
+    this.#events = undefined
+    if (this.#reader) {
+      void this.#reader.cancel(reason).catch(() => {})
+      this.#reader.releaseLock()
+      this.#reader = undefined
+    }
+  }
+}
+
+class PartContent {
+  used = false
+  #source
+  #expired = false
+  #active = false
+  #ended = false
+  #resume
+  constructor(source) { this.#source = source }
+
+  async #next() {
+    const item = await this.#source.next()
+    if (item === null) this.#ended = true
+    else if (!(item instanceof Uint8Array)) throw new MultipartParseError('Unexpected multipart part boundary')
+    return item
+  }
+
+  async *chunks() {
+    if (this.used) throw new TypeError('Multipart part body has already been used')
+    this.used = true
+    if (this.#expired) throw new TypeError('Multipart part body is no longer available after moving to the next part')
+    this.#active = true
+    try {
+      while (!this.#ended) {
+        const chunk = await this.#next()
+        if (chunk !== null) yield chunk
+      }
+    } finally {
+      this.#active = false
+      this.#resume?.()
+    }
+  }
+
+  async collect() {
+    const chunks = []
+    for await (const chunk of this.chunks()) chunks.push(chunk)
+    return chunks
+  }
+
+  async advance() {
+    if (this.#active) await new Promise(resolve => { this.#resume = resolve })
+    this.#expired = true
+    // Skipped or partially read parts still incur all byte limits.
+    while (!this.#ended) await this.#next()
+  }
+}
+
+export class MultipartPart extends Fields {
+  #content
+  #body
+  constructor(header, content) {
+    super(header)
+    this.#content = content
+  }
+  get bodyUsed() { return this.#content.used }
+  get body() {
+    if (!this.#body) {
+      const iterator = this.#content.chunks()
+      // Reserve this part synchronously before the outer iterator can
+      // advance. Only prefetch the first chunk and honour downstream demand.
+      let pending = iterator.next()
+      let cancelled = false
+      pending.catch(() => {})
+      this.#body = new ReadableStream({
+        async pull(controller) {
+          const {done, value} = await (pending ?? iterator.next())
+          pending = undefined
+          if (cancelled) return
+          if (done) controller.close()
+          else controller.enqueue(value)
+        },
+        cancel() {
+          // The first read may be waiting on the network. Let the caller
+          // stop the outer parser without waiting for another input frame.
+          cancelled = true
+          void iterator.return().catch(() => {})
+        }
+      }, {highWaterMark:0})
+    }
+    return this.#body
+  }
+  async bytes() { return joinBytes(await this.#content.collect()) }
+  async text() {
+    const chunks = await this.#content.collect()
+    return text(chunks.length === 1 ? chunks[0] : joinBytes(chunks))
+  }
+  [Symbol.asyncIterator]() { return this.#content.chunks() }
+}
+
+export async function* parseMultipartStream(stream, options) {
+  const bounds = limits(options.boundary, options)
+  const source = new Source(stream, bounds)
+  let count = 0, complete = false
+  try {
+    while (true) {
+      const event = await source.next()
+      if (event === undefined) {
+        complete = true
+        return
+      }
+      if (++count > bounds.maxParts) throw new MaxPartsExceededError(bounds.maxParts)
+      const content = new PartContent(source)
+      yield new MultipartPart(event.header, content)
+      await content.advance()
+    }
+  } catch (error) {
+    source.stop(error)
+    throw error
+  } finally {
+    if (!complete) source.stop(new MultipartParseError('Multipart parsing was stopped before the end of the stream'))
+  }
+}
+
+export async function* parseMultipartRequest(request, options) {
+  const settings = requestOptions(request.headers.get('content-type'), request.body, options)
+  yield* parseMultipartStream(request.body, settings)
+}
+"#
+}
+
+priv fn browser_form_data_parser_js() -> str {
+    r#"import { parseMultipartRequest } from './multipart-parser.js'
+import { formParser } from './form-data-common.js'
+
+export { FormDataParseError, MaxFilesExceededError } from './form-data-common.js'
+export {
+  MultipartParseError, MaxHeaderSizeExceededError, MaxFileSizeExceededError,
+  MaxPartsExceededError, MaxTotalSizeExceededError
+} from './multipart-parser.js'
+
+export class FileUpload extends File {
+  constructor(part, fieldName) {
+    super(part.content, part.filename ?? 'file-upload', {
+      type: part.mediaType ?? 'application/octet-stream'
+    })
+    this.fieldName = fieldName
+  }
+
+  // Each reader gets its own cursor and a transferable chunk. Byte mode
+  // lets callers supply their own buffers, including at the end of a file.
+  stream() {
+    let offset = 0
+    return new ReadableStream({
+      type: 'bytes',
+      pull: async controller => {
+        if (offset >= this.size) {
+          controller.close()
+          controller.byobRequest?.respond(0)
+          return
+        }
+        const chunk = await this.slice(offset, offset + 65536).arrayBuffer()
+        offset += chunk.byteLength
+        controller.enqueue(new Uint8Array(chunk))
+      }
+    })
+  }
+}
+
+export const parseFormData = formParser(parseMultipartRequest,
+  (part, fieldName, handler) => handler(new FileUpload(part, fieldName)),
+  part => part.text)
+"#
+}
+
+priv fn browser_form_data_future_js() -> str {
+    r#"import { parseMultipartRequest } from './multipart-future.js'
+import { formParser, isLimit, parseError } from './form-data-common.js'
+import { joinBytes } from './multipart-core.js'
+
+export { FormDataParseError, MaxFilesExceededError } from './form-data-common.js'
+export {
+  MultipartParseError, MaxHeaderSizeExceededError, MaxFileSizeExceededError,
+  MaxPartsExceededError, MaxTotalSizeExceededError
+} from './multipart-future.js'
+
+const decoder = new TextDecoder()
+let finishUpload
+
+export class FileUpload {
+  #part
+  #size
+  #used = false
+  #limit
+
+  static {
+    finishUpload = upload => {
+      upload.#part = undefined
+      // Storage cleanup or a second error cannot turn an observed size
+      // violation into a suppressed malformed form.
+      if (upload.#limit) throw upload.#limit
+    }
+  }
+
+  constructor(part, fieldName) {
+    this.#part = part
+    this.fieldName = fieldName
+    this.lastModified = Date.now()
+    this.name = part.filename ?? 'file-upload'
+    this.type = new File([], '', { type: part.mediaType ?? 'application/octet-stream' }).type
+    this.webkitRelativePath = ''
+  }
+
+  get [Symbol.toStringTag]() { return 'FileUpload' }
+
+  get size() {
+    if (this.#size === undefined) {
+      throw new TypeError('The size of a file upload is not known until its contents have been read. ' +
+        'Use the maxFileSize option to limit the size of uploads.')
+    }
+    return this.#size
+  }
+
+  async arrayBuffer() { return (await this.bytes()).buffer }
+
+  async bytes() {
+    const chunks = []
+    for await (const chunk of this.#open()) chunks.push(chunk)
+    return joinBytes(chunks)
+  }
+
+  async formData() {
+    return new Response(await this.bytes(), { headers: { 'Content-Type': this.type } }).formData()
+  }
+
+  async json() { return JSON.parse(await this.text()) }
+  slice() { throw new TypeError('A file upload cannot be sliced') }
+
+  stream() {
+    // Reserve the read now, but consume nothing until the first pull.
+    const chunks = this.#open()
+    return new ReadableStream({
+      async pull(controller) {
+        const { done, value } = await chunks.next()
+        if (done) controller.close()
+        else controller.enqueue(value)
+      },
+      async cancel() { await chunks.return() }
+    }, { highWaterMark: 0 })
+  }
+
+  async text() { return decoder.decode(await this.bytes()) }
+  toString() {
+    throw new TypeError('Cannot convert a FileUpload to a string. Use .stream() for Response and other streaming APIs.')
+  }
+
+  #open() {
+    if (this.#used) throw new TypeError('The contents of a file upload can only be read once')
+    if (!this.#part) {
+      throw new TypeError('The contents of a file upload are not available after the upload handler returns. ' +
+        'Read them in the upload handler instead.')
+    }
+    this.#used = true
+    return this.#read(this.#part)
+  }
+
+  async *#read(part) {
+    let size = 0
+    try {
+      for await (const chunk of part) {
+        size += chunk.byteLength
+        yield chunk
+      }
+    } catch (error) {
+      if (isLimit(error)) this.#limit = error
+      throw parseError(error)
+    }
+    this.#size = size
+  }
+}
+
+async function handleFile(part, fieldName, handler) {
+  const upload = new FileUpload(part, fieldName)
+  let value
+  try { value = await handler(upload) }
+  finally { finishUpload(upload) }
+  if (value !== upload) return value
+  if (part.bodyUsed) {
+    throw new TypeError('An upload handler cannot return a file upload after reading its contents. ' +
+      'Return the stored file or a reference to it instead.')
+  }
+  const chunks = []
+  try { for await (const chunk of part) chunks.push(chunk) }
+  catch (error) { throw parseError(error) }
+  return new File(chunks, upload.name, {
+    type: part.mediaType ?? 'application/octet-stream', lastModified: upload.lastModified
+  })
+}
+
+async function readText(part) {
+  try { return await part.text() }
+  catch (error) { throw parseError(error) }
+}
+
+export const parseFormData = formParser(parseMultipartRequest, handleFile, readText)
+"#
+}
+
+priv fn browser_form_data_middleware_js() -> str {
+    r#"import { formMiddleware } from './form-data-common.js'
+import { parseFormData } from './form-data-parser.js'
+
+export { FormDataParseError } from './form-data-parser.js'
+export const formData = formMiddleware(parseFormData)
+"#
+}
+
+priv fn browser_form_data_future_middleware_js() -> str {
+    r#"import { formMiddleware } from './form-data-common.js'
+import { parseFormData } from './form-data-future.js'
+
+export { FormDataParseError } from './form-data-future.js'
+export const formData = formMiddleware(parseFormData)
+"#
+}
+
+priv fn browser_form_data_common_js() -> str {
+    r#"import { ContentType } from './header-content-type.js'
+import {
+  InvalidLimit, limit, MaxFileSizeExceededError, MaxHeaderSizeExceededError,
+  MaxPartsExceededError, MaxTotalSizeExceededError
+} from './multipart-core.js'
+
+export class FormDataParseError extends Error {
+  constructor(message, options) {
+    super(message, options)
+    this.name = 'FormDataParseError'
+  }
+}
+
+export class MaxFilesExceededError extends FormDataParseError {
+  constructor(maxFiles) {
+    super('Maximum number of files exceeded: ' + maxFiles)
+    this.name = 'MaxFilesExceededError'
+  }
+}
+
+export function isLimit(error) {
+  return error instanceof MaxFilesExceededError || error instanceof MaxPartsExceededError ||
+    error instanceof MaxTotalSizeExceededError || error instanceof MaxHeaderSizeExceededError ||
+    error instanceof MaxFileSizeExceededError || error instanceof InvalidLimit
+}
+
+export function parseError(error) {
+  return error instanceof FormDataParseError || isLimit(error) ? error :
+    new FormDataParseError('Cannot parse form data', { cause: error })
+}
+
+const encoded = 'application/x-www-form-urlencoded'
+const mediaType = headers => ContentType.from(headers.get('Content-Type')).mediaType?.toLowerCase()
+const keep = upload => upload
+const MiB = 1024 * 1024
+
+async function urlForm(body, maxParts, maxTotalSize) {
+  const form = new FormData()
+  if (!body) return form
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let size = 0, count = 0, inField = false, text = ''
+  try {
+    for (;;) {
+      const { value, done } = await reader.read()
+      if (done) break
+      size += value.byteLength
+      if (size > maxTotalSize) throw new MaxTotalSizeExceededError(maxTotalSize)
+      // Bound the raw body before percent decoding. Repeated separators
+      // contribute bytes but only non-empty fields count towards maxParts.
+      for (const byte of value) {
+        if (byte !== 38) inField = true
+        else if (inField) {
+          if (++count > maxParts) throw new MaxPartsExceededError(maxParts)
+          inField = false
+        }
+      }
+      text += decoder.decode(value, { stream: true })
+    }
+    if (inField && count >= maxParts) throw new MaxPartsExceededError(maxParts)
+  } finally {
+    reader.releaseLock()
+  }
+  for (const [key, value] of new URLSearchParams(text + decoder.decode())) form.append(key, value)
+  return form
+}
+
+async function* checkedParts(iterator) {
+  try { yield* iterator }
+  catch (error) { throw parseError(error) }
+}
+
+export function formParser(parts, upload, readText) {
+  return async function parseFormData(request, options, handler) {
+    if (typeof options === 'function') {
+      handler = options
+      options = undefined
+    }
+    handler ??= keep
+    const maxFiles = limit('maxFiles', options?.maxFiles ?? 20)
+    const maxFileSize = limit('maxFileSize', options?.maxFileSize ?? 2 * MiB)
+    const maxParts = limit('maxParts', options?.maxParts ?? 1000)
+    const maxTotalSize = limit('maxTotalSize',
+      options?.maxTotalSize ?? Math.min(Number.MAX_SAFE_INTEGER, maxFiles * maxFileSize + MiB))
+    const maxHeaderSize = limit('maxHeaderSize', options?.maxHeaderSize ?? 8192)
+    const type = mediaType(request.headers)
+    if (type === encoded) {
+      try { return await urlForm(request.body, maxParts, maxTotalSize) }
+      catch (error) { throw parseError(error) }
+    }
+    if (!type?.startsWith('multipart/')) throw new FormDataParseError('Cannot parse form data')
+
+    const form = new FormData()
+    const iterator = parts(request, { maxFileSize, maxHeaderSize, maxParts, maxTotalSize })
+    let files = 0
+    // Handler exceptions belong to the caller. Only failures reading the
+    // request are wrapped as form data errors.
+    for await (const part of checkedParts(iterator)) {
+      const key = part.name
+      if (!key) continue
+      if (part.isFile) {
+        if (++files > maxFiles) throw new MaxFilesExceededError(maxFiles)
+        const value = await upload(part, key, handler)
+        if (value != null) form.append(key, value)
+      } else form.append(key, await readText(part))
+    }
+    return form
+  }
+}
+
+export function formMiddleware(parse) {
+  return function formData(options) {
+    const upload = options?.uploadHandler
+    const suppress = options?.suppressErrors ?? false
+    return async (context, next) => {
+      let data
+      if (context.has(FormData)) data = context.get(FormData)
+      else if (context.method === 'GET' || context.method === 'HEAD') data = new FormData()
+      else {
+        const type = mediaType(context.headers)
+        if (type !== encoded && !type?.startsWith('multipart/')) data = new FormData()
+        else {
+          try { data = await parse(context.request, options, upload) }
+          catch (error) {
+            if (!suppress || isLimit(error)) throw error
+            data = new FormData()
+          }
+        }
+      }
+      if (data != null) context.set(FormData, data, { property: 'formData' })
+      return next()
+    }
+  }
+}
+"#
+}
+
+priv fn browser_multipart_core_js() -> str {
+    r#"import {ContentDisposition} from './header-content-disposition.js'
+import {ContentType} from './header-content-type.js'
+
+export class MultipartParseError extends Error {
+  constructor(message) {
+    super(message)
+    this.name = 'MultipartParseError'
+  }
+}
+export class MaxHeaderSizeExceededError extends MultipartParseError {
+  constructor(limit) {
+    super('Multipart header size exceeds maximum allowed size of ' + limit + ' bytes')
+    this.name = 'MaxHeaderSizeExceededError'
+  }
+}
+export class MaxFileSizeExceededError extends MultipartParseError {
+  constructor(limit) {
+    super('File size exceeds maximum allowed size of ' + limit + ' bytes')
+    this.name = 'MaxFileSizeExceededError'
+  }
+}
+export class MaxPartsExceededError extends MultipartParseError {
+  constructor(limit) {
+    super('Multipart part count exceeds maximum allowed count of ' + limit)
+    this.name = 'MaxPartsExceededError'
+  }
+}
+export class MaxTotalSizeExceededError extends MultipartParseError {
+  constructor(limit) {
+    super('Multipart content size exceeds maximum allowed size of ' + limit + ' bytes')
+    this.name = 'MaxTotalSizeExceededError'
+  }
+}
+
+export function getMultipartBoundary(contentType) {
+  return ContentType.from(contentType).boundary ?? null
+}
+
+export function multipart(contentType) {
+  return ContentType.from(contentType).mediaType?.toLowerCase().startsWith('multipart/') ?? false
+}
+
+export function isMultipartRequest(request) {
+  return multipart(request.headers.get('content-type'))
+}
+
+export function requestOptions(contentType, body, options) {
+  if (!multipart(contentType)) throw new MultipartParseError('Request is not a multipart request')
+  if (!body) throw new MultipartParseError('Request body is empty')
+  const boundary = getMultipartBoundary(contentType)
+  if (!boundary) throw new MultipartParseError('Invalid Content-Type header: missing boundary')
+  return {...options, boundary}
+}
+
+export class InvalidLimit extends RangeError {}
+
+export function limit(name, value) {
+  if (!Number.isSafeInteger(value) || value < 0) throw new InvalidLimit(name + ' must be a non-negative safe integer')
+  return value
+}
+
+export function limits(boundary, options) {
+  if (boundary.length > 70) throw new MultipartParseError('Multipart boundary exceeds maximum length of 70 characters')
+  const maxFileSize = limit('maxFileSize', options?.maxFileSize ?? 2097152)
+  return {
+    boundary,
+    maxHeaderSize:limit('maxHeaderSize', options?.maxHeaderSize ?? 8192),
+    maxFileSize,
+    maxParts:limit('maxParts', options?.maxParts ?? 1000),
+    maxTotalSize:limit('maxTotalSize', options?.maxTotalSize ?? Math.min(Number.MAX_SAFE_INTEGER, maxFileSize * 20 + 1048576))
+  }
+}
+
+const decoder = new TextDecoder('utf-8', {fatal:true})
+export const text = bytes => decoder.decode(bytes)
+
+export function joinBytes(chunks) {
+  let length = 0
+  for (const chunk of chunks) length += chunk.byteLength
+  const result = new Uint8Array(length)
+  let offset = 0
+  for (const chunk of chunks) {
+    result.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return result
+}
+
+export class Fields {
+  #raw
+  #fields
+  #disposition
+  #type
+  constructor(header) { this.#raw = header }
+  get headers() {
+    if (!this.#fields) {
+      const fields = Object.create(null)
+      for (const line of text(this.#raw).split('\r\n')) {
+        const match = /^([^:]+):(.*)/.exec(line)
+        if (!match) continue
+        const key = match[1].trim().toLowerCase()
+        const value = match[2].trim()
+        fields[key] = key in fields ? fields[key] + ', ' + value : value
+      }
+      this.#fields = Object.freeze(fields)
+      this.#raw = undefined
+    }
+    return this.#fields
+  }
+  get #description() {
+    return this.#disposition ??= ContentDisposition.from(this.headers['content-disposition'] ?? null)
+  }
+  get name() { return this.#description.name }
+  get filename() { return this.#description.preferredFilename }
+  get mediaType() {
+    this.#type ??= ContentType.from(this.headers['content-type'] ?? null)
+    return this.#type.mediaType
+  }
+  get isFile() { return this.filename !== undefined || this.mediaType === 'application/octet-stream' }
+}
+
+// A candidate begins at CR. Compare across the previous tail and current
+// frame without joining a large frame to a handful of undecided bytes.
+function candidate(marker, bytes, start, next) {
+  for (let i = bytes.indexOf(13, start); i !== -1; i = bytes.indexOf(13, i + 1)) {
+    let k = 1
+    for (; k < marker.length; k++) {
+      const pos = i + k
+      const byte = pos < bytes.length ? bytes[pos] : next?.[pos - bytes.length]
+      if (byte === undefined) return i
+      if (byte !== marker[k]) break
+    }
+    if (k === marker.length) return i
+  }
+  return bytes.length
+}
+
+const ending = () => new MultipartParseError('Invalid multipart boundary ending')
+
+// Yield a header, byte views, then null for each part. Suspending between
+// events lets the streaming consumer stop even in the middle of a frame.
+export class Scanner {
+  #bounds
+  #marker
+  #phase = 'preamble'
+  #tail = Uint8Array.of(13, 10) // the first delimiter needs no preceding CRLF
+  #pending
+  #active = false
+  #fragments = []
+  #headerSize = 0
+  #matched = 0
+  #size = 0
+  #total = 0
+
+  constructor(bounds) {
+    this.#bounds = bounds
+    const token = '\r\n--' + bounds.boundary
+    this.#marker = new Uint8Array(token.length)
+    for (let i = 0; i < token.length; i++) this.#marker[i] = token.charCodeAt(i)
+  }
+
+  #data(chunk) {
+    const {maxFileSize, maxTotalSize} = this.#bounds
+    if (chunk.length > maxFileSize - this.#size) throw new MaxFileSizeExceededError(maxFileSize)
+    if (chunk.length > maxTotalSize - this.#total) throw new MaxTotalSizeExceededError(maxTotalSize)
+    this.#size += chunk.length
+    this.#total += chunk.length
+    return chunk
+  }
+
+  #header(chunk, start) {
+    // Track the longest suffix matching CRLFCRLF. A split delimiter does
+    // not count against the header limit until a mismatch rules it out.
+    const max = this.#bounds.maxHeaderSize
+    for (let i = start; i < chunk.length; i++) {
+      const byte = chunk[i]
+      if (byte === 13) this.#matched = this.#matched === 2 ? 3 : 1
+      else if (byte === 10 && this.#matched % 2) this.#matched++
+      else this.#matched = 0
+      if (++this.#headerSize - this.#matched > max) throw new MaxHeaderSizeExceededError(max)
+      if (this.#matched === 4) {
+        const block = chunk.subarray(start, i + 1)
+        const bytes = this.#fragments.length ? joinBytes([...this.#fragments, block]) : block
+        this.#fragments.length = this.#matched = this.#headerSize = 0
+        return {bytes:bytes.subarray(0, -4), next:i + 1}
+      }
+    }
+    this.#fragments.push(chunk.subarray(start))
+  }
+
+  *write(chunk) {
+    if (this.#phase === 'done') throw new MultipartParseError('Unexpected data after end of stream')
+    let i = 0
+    const marker = this.#marker
+    if (this.#tail) {
+      const tail = this.#tail
+      this.#tail = undefined
+      const pos = candidate(marker, tail, 0, chunk)
+      if (pos && this.#active) yield this.#data(tail.subarray(0, pos))
+      if (pos < tail.length) {
+        const needed = marker.length - (tail.length - pos)
+        if (chunk.length < needed) {
+          this.#tail = joinBytes([tail.subarray(pos), chunk])
+          return
+        }
+        i = needed
+        this.#phase = 'separator'
+      }
+    }
+    while (i < chunk.length) {
+      switch (this.#phase) {
+        case 'preamble':
+        case 'content': {
+          if (this.#active && chunk.length - i < marker.length) {
+            this.#tail = chunk.subarray(i)
+            return
+          }
+          const pos = candidate(marker, chunk, i)
+          if (this.#active && pos > i) yield this.#data(chunk.subarray(i, pos))
+          if (pos + marker.length > chunk.length) {
+            if (pos < chunk.length) this.#tail = chunk.subarray(pos)
+            return
+          }
+          i = pos + marker.length
+          this.#phase = 'separator'
+          break
+        }
+        case 'separator': {
+          const first = this.#pending ?? chunk[i++]
+          if (i === chunk.length) {
+            this.#pending = first
+            return
+          }
+          this.#pending = undefined
+          if (first === 45 && chunk[i] === 45) {
+            i++
+            this.#phase = 'closing'
+            if (this.#active) {
+              this.#active = false
+              yield null
+            }
+          } else {
+            if (first === 13) this.#pending = first
+            else if (first !== 9 && first !== 32) throw ending()
+            this.#phase = 'padding'
+          }
+          break
+        }
+        case 'padding':
+        case 'closing': {
+          const byte = chunk[i++]
+          if (this.#pending === 13) {
+            if (byte !== 10) throw ending()
+            this.#pending = undefined
+            this.#phase = this.#phase === 'closing' ? 'epilogue' : 'header'
+            if (this.#active) {
+              this.#active = false
+              yield null
+            }
+          } else if (byte === 13) this.#pending = 13
+          else if (byte !== 9 && byte !== 32) throw ending()
+          break
+        }
+        case 'header': {
+          const result = this.#header(chunk, i)
+          if (!result) return
+          i = result.next
+          this.#phase = 'content'
+          this.#size = 0
+          this.#active = true
+          yield {header:result.bytes}
+          break
+        }
+        case 'epilogue': return
+        case 'done': throw new MultipartParseError('Unexpected data after end of stream')
+      }
+    }
+  }
+
+  finish() {
+    if (this.#phase === 'closing' && this.#pending !== undefined) throw ending()
+    if (!['closing', 'epilogue', 'done'].includes(this.#phase)) {
+      throw new MultipartParseError('Multipart stream not finished')
+    }
+    this.#phase = 'done'
+  }
+}
+"#
+}

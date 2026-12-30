@@ -1,0 +1,92 @@
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, value: str }
+
+@derive(std.Json)
+struct Input {
+    path: str, method: str, mode: str, headers: Vec<Field>, listing: bool, index: Vec<str>,
+}
+
+@derive(std.Json)
+struct Outcome {
+    status: u16 = 0, headers: Map<str, str> = Map.new(), text: str = "", error: str = "",
+}
+
+fn filter(name: str) -> bool { name != "private.txt" && name != "gallery/secret.txt" }
+fn ranges(file: plasma.LazyFile) -> bool { !file.name.ends_with(".html") }
+fn custom(_file: plasma.LazyFile, data: [u8]) -> Result<str, str> { .Ok(std.enc.hex_str_in(data, .Lower)) }
+fn failure(_file: plasma.LazyFile, _data: [u8]) -> Result<str, str> { .Err("callback") }
+fn invalid(_file: plasma.LazyFile, _data: [u8]) -> Result<str, str> { .Ok("value\r\nbad") }
+
+fn observe(row: Input) -> Outcome needs { std.sys.Fs } {
+    let req = plasma.Request.new(row.method, row.path)
+    for field in row.headers { req.set_header(field.name, field.value) }
+    let files = plasma.StaticFiles {
+        root: "public", filter: .Some(filter), accept_ranges: .Some(ranges),
+        list_files: row.listing, index: row.index.clone(),
+        response: plasma.FileResponseOptions {
+            etag: match row.mode { "weak" => .Weak, "off" => .Disabled, _ => .Strong },
+            cache_control: "private", digest: .Sha384,
+        },
+    }
+    match row.mode {
+        "failure" | "off" => files.digest = .Some(failure),
+        "invalid" => files.digest = .Some(invalid),
+        "custom" => files.digest = .Some(custom),
+        _ => {},
+    }
+    let reply = match files.serve(req) {
+        .Ok(.None) => return Outcome {},
+        .Ok(.Some(res)) => move res,
+        .Err(message) => return Outcome { error: move message },
+    }
+    let out = Outcome { status: reply.status, text: reply.body_text() }
+    for name in ["content-type", "x-content-type-options", "etag", "last-modified", "cache-control",
+                 "content-range", "accept-ranges", "content-encoding", "vary"] {
+        if reply.header(name) is .Some(value) { out.headers.insert(name.clone(), move value) }
+    }
+    if (reply.status == 200 || reply.status == 206) && reply.header("x-content-type-options").is_some()
+        && reply.known_length() is .Some(size) { out.headers.insert("content-length", "$size") }
+    out
+}
+
+fn finish(mut _req: plasma.Request, mut reply: plasma.Response) {
+    let _ = reply.set_header("X-Outer", "after")
+}
+
+layer Mount: plasma.Pipeline {
+    fn middleware() -> plasma.Chain {
+        let chain = plasma.Chain.new()
+        chain.add(.After(finish))
+        chain.add(.Static(plasma.StaticFiles {
+            root: "public", prefix: "/assets", list_files: true, filter: .Some(filter), accept_ranges: .Some(ranges),
+        }))
+        chain
+    }
+}
+
+layer App: plasma.WorkerApp {
+    fn respond(req: plasma.Request, _cancelled: || -> bool) -> plasma.Response {
+        plasma.text("Next ${req.method}", 404)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, Mount, App } {
+        let args = std.os.args()
+        if args.len() == 1 {
+            let inputs = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 1 }
+            let out: Vec<Outcome> = []
+            for row in inputs { out.push(observe(row)) }
+            std.sys.Stdio.write_out(std.json.encode(out)) catch { _ => return 2 }
+            return 0
+        }
+        let router = plasma.Router.new()
+        router.default_handler = "next"
+        match plasma.serve_pipeline(router, "Mount", "127.0.0.1", 0) {
+            .Ok(_) => 0,
+            .Err(e) => { std.sys.Stdio.eprintln(e); 3 },
+        }
+    }
+}

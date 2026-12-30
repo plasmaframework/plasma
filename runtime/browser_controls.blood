@@ -1,0 +1,679 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_controls_js() -> str {
+    r#"import {subscribeUiEvent} from './ui-events.js'
+export class ToggleChangeEvent extends Event {
+  constructor(checked) {
+    super('rmx:toggle-change', {bubbles:true})
+    this.checked = checked
+  }
+}
+export class TabsChangeEvent extends Event {
+  constructor(activeTab, previousActiveTab) {
+    super('rmx:tabs-change', {bubbles:true})
+    Object.assign(this, {activeTab, previousActiveTab})
+  }
+}
+export class AccordionChangeEvent extends Event {
+  constructor(value, {accordionType, itemValue}) {
+    super('rmx:accordion-change', {bubbles:true})
+    Object.assign(this, {value, accordionType, itemValue})
+  }
+}
+function subscribe(type) {
+  return (node, listener, options) => subscribeUiEvent(node, type, listener, options)
+}
+export const onToggleChange = subscribe('rmx:toggle-change')
+export const onTabsChange = subscribe('rmx:tabs-change')
+export const onAccordionChange = subscribe('rmx:accordion-change')
+
+const live = new WeakMap()
+function attach(node, opts, setup) {
+  live.get(node)?.destroy()
+  const abort = new AbortController()
+  const {signal} = abort
+  const listen = (target, type, handler, capture=false) =>
+    target.addEventListener(type, handler, {signal,capture})
+  const paint = setup(opts, listen, signal)
+  const controller = {
+    update(patch={}) {
+      if (!signal.aborted) paint(Object.assign(opts, patch))
+    },
+    destroy() {
+      if (signal.aborted) return
+      live.delete(node)
+      abort.abort()
+    }
+  }
+  live.set(node,controller)
+  controller.update()
+  return controller
+}
+function attr(el, key, value) {
+  if (value == null) el.removeAttribute(key)
+  else el.setAttribute(key, String(value))
+}
+const flag = (el, key) => ['', 'true'].includes(el.getAttribute(key))
+export function button(el, options={}) {
+  const native = el.localName === 'button'
+  const link = () => el.localName === 'a' && !!el.getAttribute('href')
+  const aria = flag(el,'aria-disabled')
+  const hostDisabled = el.hasAttribute('disabled')
+  const focusable = el.hasAttribute('data-focusable')
+  const tabIndex = el.getAttribute('tabindex')
+  return attach(el, {...options}, (o,on) => {
+    let armed = false, disabled = false
+    function guard(event) {
+      if (disabled) {
+        event.preventDefault()
+        event.stopImmediatePropagation()
+      }
+    }
+    for (const type of ['mousedown','pointerdown','click']) on(el,type,guard,true)
+    if (native) on(el.getRootNode(),'submit',e => {
+      if (e.submitter === el) guard(e)
+    },true)
+    else if (!el.hasAttribute('role')) el.role = 'button'
+    on(el,'blur',()=>{ armed=false })
+    for (const type of ['keydown','keyup']) {
+      on(el,type,e => {
+        if (disabled && e.target===el && ['Enter',' '].includes(e.key)) e.preventDefault()
+      },true)
+      if (native) continue
+      on(el,type,e => {
+        const space = e.key===' '
+        const up = type==='keyup'
+        if (up && (!space || !armed)) return
+        if (up) armed=false
+        if (disabled || e.isComposing || e.defaultPrevented || e.target!==el) return
+        if (!space && (e.key!=='Enter' || link())) return
+        e.preventDefault()
+        if (space && !up) { armed=true; return }
+        const view=el.ownerDocument.defaultView
+        const Click=view.PointerEvent ?? view.MouseEvent
+        const {altKey,ctrlKey,shiftKey,metaKey}=e
+        el.dispatchEvent(new Click('click',{bubbles:true,composed:true,cancelable:true,
+          altKey,ctrlKey,shiftKey,metaKey}))
+      })
+    }
+    return () => {
+      // Controller options cannot cancel an authored disabled state.
+      const nativeDisabled=hostDisabled || o.disabled===true
+      disabled=aria || nativeDisabled
+      if (disabled) armed=false
+      const blocked=disabled && !(o.focusableWhenDisabled ?? (focusable || (aria && !nativeDisabled)))
+      el.toggleAttribute('data-disabled', disabled)
+      attr(el,'aria-disabled',disabled && (!native || !blocked) ? true : null)
+      if (native) el.disabled=!!blocked
+      else attr(el,'tabindex',blocked ? (link() ? -1 : null) : tabIndex ?? 0)
+    }
+  })
+}
+
+export function toggle(el, options={}) {
+  const input=el.localName==='input'
+  const initial=input ? el.checked : flag(el,'aria-checked')
+  const controlled=el.hasAttribute('data-controlled')
+  const opts={
+    disabled:el.disabled || flag(el,'aria-disabled'),
+    readOnly:el.readOnly || flag(el,'aria-readonly'),
+    required:el.required || flag(el,'aria-required'),
+    tabIndex:el.getAttribute('tabindex'),
+    checked:controlled ? initial : undefined, ...options
+  }
+  let checked
+  if (!controlled && opts.checked===undefined) checked=opts.defaultChecked ?? initial
+  return attach(el,opts,(o,on,signal)=>{
+    el.role='switch'
+    if (!el.hasAttribute('type')) {
+      if (input) el.type='checkbox'
+      if (el.localName==='button') el.type='button'
+    }
+    const current=()=>o.checked ?? (checked ??= o.defaultChecked ?? false)
+    const paint=()=>{
+      el.dataset.state=current() ? 'checked' : 'unchecked'
+      attr(el,'tabindex',input ? o.tabIndex : o.disabled ? null : o.tabIndex ?? 0)
+      attr(el,'aria-checked',input ? null : current())
+      for (const key of ['disabled','readOnly','required']) {
+        attr(el,'aria-'+key.toLowerCase(),!input && o[key] ? true : null)
+        if (input) el[key]=!!o[key]
+      }
+      if (input) {
+        el.checked=current()
+        for (const key of ['name','value','form']) if (key in o) attr(el,key,o[key])
+      }
+    }
+    function request(next) {
+      if (o.disabled || o.readOnly) { paint(); return }
+      if (o.checked===undefined) { checked=next; paint() }
+      o.onCheckedChange?.(next)
+      el.dispatchEvent(new ToggleChangeEvent(next))
+      if (input && o.checked!==undefined) el.checked=current()
+    }
+    on(el,'click',e=>{
+      if (!input) e.preventDefault()
+      request(input ? el.checked : !current())
+    })
+    if (input) {
+      paint()
+      o.inputRef?.(el,signal)
+    } else on(el,'keydown',e=>{
+      if (e.key===' ') { e.preventDefault(); request(!current()) }
+    })
+    return paint
+  })
+}
+
+const owner='[data-plasma-ui="tabs"],[data-plasma-ui="accordion"]'
+function group(root, isTabs, options) {
+  const owned=selector=>Array.from(root.querySelectorAll(selector))
+    .filter(el=>el.closest(owner)===root)
+  const triggers=()=>owned('[data-key][aria-controls]')
+  const key=isTabs ? 'activeTab' : 'value'
+  const controlled=root.hasAttribute('data-controlled')
+  const type=root.dataset.type ?? 'single'
+  let initial
+  if (isTabs) {
+    initial=triggers().find(el=>flag(el,'aria-selected'))?.dataset.key ??
+      owned('[role=tabpanel][data-state=active]')[0]?.dataset.panelKey ?? null
+  } else {
+    const open=JSON.parse(root.dataset.open ?? '[]')
+    initial=type==='multiple' ? open : open[0] ?? null
+  }
+  const opts={
+    type,collapsible:!root.hasAttribute('data-locked'),
+    disabled:root.hasAttribute('data-disabled'), [key]:controlled ? initial : undefined, ...options
+  }
+  const multi=()=>!isTabs && opts.type==='multiple'
+  // Each mode reads its default on first uncontrolled use, then remembers user choices.
+  // An explicit null in single mode means that the user closed the item.
+  let single,many
+  if (!controlled && opts[key]===undefined && opts.type===type) {
+    if (isTabs) single=opts.defaultActiveTab ?? initial
+    else if (multi()) many=[...(opts.defaultValue ?? initial)]
+    else single=opts.defaultValue===undefined ? initial : opts.defaultValue
+  }
+  function current() {
+    if (opts[key]!==undefined) return opts[key]
+    if (multi()) return many ??= [...(opts.defaultValue ?? [])]
+    if (single===undefined) single=(isTabs ? opts.defaultActiveTab : opts.defaultValue) ?? null
+    return single
+  }
+  return attach(root,opts,(o,on,signal)=>{
+    function paint() {
+      root.toggleAttribute('data-disabled',!!o.disabled)
+      if (isTabs) {
+        for (const list of owned('[role=tablist]')) attr(list,'aria-disabled',o.disabled ? true : null)
+      } else root.dataset.type=o.type
+      const buttons=triggers()
+      for (const el of buttons) {
+        const name=el.dataset.key
+        const itemDisabled=o.disabled || el.hasAttribute('data-item-disabled')
+        el.disabled=itemDisabled || el.hasAttribute('data-trigger-disabled')
+        if (isTabs && o.activeTab===undefined && current()===null && !el.disabled) single=name
+        const active=multi() ? current().includes(name) : current()===name
+        const state=isTabs ? (active?'active':'inactive') : (active?'open':'closed')
+        el.dataset.state=state
+        if (isTabs) {
+          el.tabIndex=active && !el.disabled ? 0 : -1
+          attr(el,'aria-selected',active)
+          continue
+        }
+        el.parentElement.dataset.state=state
+        el.parentElement.toggleAttribute('data-disabled',itemDisabled)
+        attr(el,'aria-expanded',active)
+        attr(el,'aria-disabled',active && !multi() && !o.collapsible ? true : null)
+        const id=el.getAttribute('aria-controls')
+        const panel=root.getRootNode().getElementById?.(id) ?? root.querySelector('[id="'+CSS.escape(id)+'"]')
+        if (panel?.closest(owner)!==root) continue
+        panel.dataset.state=state
+        panel.inert=!active
+        attr(panel,'aria-hidden',active ? null : true)
+      }
+      if (!isTabs) return
+      for (const panel of owned('[role=tabpanel]')) {
+        // Older Rust markup identifies panels only through the associated trigger.
+        if (panel.dataset.panelKey===undefined) {
+          const trigger=buttons.find(el=>el.getAttribute('aria-controls')===panel.id)
+          if (!trigger) continue
+          panel.dataset.panelKey=trigger.dataset.key
+        }
+        const active=current()===panel.dataset.panelKey
+        panel.dataset.state=active ? 'active' : 'inactive'
+        panel.inert=!active
+        panel.hidden=!active
+      }
+    }
+    function select(el) {
+      if (o.disabled || el.disabled) return
+      const name=el.dataset.key
+      const prev=current()
+      if (prev===name && (isTabs || !o.collapsible)) return
+      const next=multi() ? (prev.includes(name) ? prev.filter(n=>n!==name) : [...prev,name])
+        : prev===name ? null : name
+      if (o[key]===undefined) {
+        if (multi()) many=next
+        else single=next
+        paint()
+      }
+      if (isTabs) {
+        o.onActiveTabChange?.(next)
+        root.dispatchEvent(new TabsChangeEvent(next,prev))
+      } else {
+        o.onValueChange?.(next)
+        root.dispatchEvent(new AccordionChangeEvent(next,{accordionType:o.type,itemValue:name}))
+      }
+    }
+    const target=e=>{
+      const el=e.target.closest('[data-key][aria-controls]')
+      return el?.closest(owner)===root ? el : null
+    }
+    on(root,'click',e=>{const el=target(e); if (el) select(el)})
+    on(root,'keydown',e=>{
+      const el=target(e)
+      if (!el) return
+      if (isTabs && ['Enter',' '].includes(e.key)) {e.preventDefault(); select(el); return}
+      const keys=['ArrowUp','ArrowDown','Home','End']
+      if (isTabs) keys.push('ArrowLeft','ArrowRight')
+      if (!keys.includes(e.key)) return
+      e.preventDefault()
+      const enabled=triggers().filter(t=>!o.disabled && !t.hasAttribute('data-item-disabled'))
+      if (!enabled.length) return
+      const index=enabled.indexOf(el)
+      const previous=['ArrowUp','ArrowLeft'].includes(e.key)
+      const idx=e.key==='Home' ? 0 : e.key==='End' ? -1 :
+        previous ? (index<=0 ? -1 : index-1) : (index+1)%enabled.length
+      const next=enabled.at(idx)
+      next.focus()
+      if (isTabs) select(next)
+    })
+    const observer=new MutationObserver(paint)
+    observer.observe(root,{childList:true,subtree:true})
+    signal.addEventListener('abort',()=>observer.disconnect())
+    return paint
+  })
+}
+export const tabs=(el,opts={})=>group(el,true,opts)
+export const accordion=(el,opts={})=>group(el,false,opts)
+export function mount(container=document) {
+  const api=new Map()
+  const widgets={button,toggle,tabs,accordion}
+  for (const el of container.querySelectorAll('[data-plasma-ui]')) {
+    const name=el.dataset.plasmaUi
+    if (Object.hasOwn(widgets,name)) api.set(el,live.get(el) ?? widgets[name](el))
+  }
+  return api
+}
+"#
+}
+
+priv fn browser_ui_button_js() -> str {
+    r#"import {button as attach} from './controls.js'
+import {isTrue, isElement, mixin, patch} from './ui-control.js'
+export * from './controls.js'
+
+const behaviour=mixin((handle, tag) => {
+  const native=tag==='button'
+  let disabled=false, armed=false
+  const {on,ref}=handle[Symbol.for('plasma.component')]
+  const guard=event => {
+    if (!disabled) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }
+  const guardKey=event => {
+    if (disabled && event.target===event.currentTarget && (event.key===' ' || event.key==='Enter')) event.preventDefault()
+  }
+  const blockSubmit=(node,signal)=>{
+    node.getRootNode().addEventListener('submit',event=>{
+      if (event.submitter===node) guard(event)
+    },{capture:true,signal})
+  }
+  const key=event => {
+    const node=event.currentTarget
+    const space=event.key===' '
+    const up=event.type==='keyup'
+    if (up && !(armed && space)) return
+    if (up) armed=false
+    if (disabled || event.defaultPrevented || event.isComposing || event.target!==node) return
+    if (!space && (event.key!=='Enter' || (tag==='a' && node.getAttribute('href')))) return
+    event.preventDefault()
+    if (space && !up) {armed=true; return}
+    const view=node.ownerDocument.defaultView
+    const Click=view?.PointerEvent ?? view?.MouseEvent ?? MouseEvent
+    const {altKey,ctrlKey,metaKey,shiftKey}=event
+    node.dispatchEvent(new Click('click', {
+      bubbles:true, cancelable:true, composed:true, altKey, ctrlKey, metaKey, shiftKey
+    }))
+  }
+  // Nested listeners run after authored handlers. Keep the armed state
+  // on the control so replacing a listener cannot start a new key press.
+  const mix=[
+    native&&ref(blockSubmit),
+    on('click',guard,true),on('pointerdown',guard,true),on('mousedown',guard,true),
+    on('keydown',guardKey,true),on('keyup',guardKey,true),
+    !native&&on('keydown',key),!native&&on('keyup',key),!native&&on('blur',()=>{armed=false})
+  ]
+  return (...args) => {
+    const props=args.pop(), options=args[0] ?? {}
+    const hard=options.disabled===true || isTrue(props.disabled)
+    const aria=isTrue(props['aria-disabled'])
+    disabled=hard || aria
+    if (disabled) armed=false
+    const block=disabled && !(options.focusableWhenDisabled ?? (aria && !hard))
+    let tabIndex=props.tabIndex ?? props.tabindex
+    if (!native) tabIndex=block ? (tag==='a' && props.href ? -1 : undefined) : tabIndex ?? 0
+    return patch(handle,{
+      mix,
+      role:native ? props.role : props.role ?? 'button',
+      disabled:native ? block || undefined : props.disabled,
+      'aria-disabled':disabled && (!native || !block) ? 'true' : undefined,
+      'data-disabled':disabled ? '' : undefined, tabIndex,
+      ...('tabindex' in props ? {tabindex:undefined} : {})
+    })
+  }
+})
+
+export function button(...args) {
+  return isElement(args[0]) ? attach(...args) : behaviour(...args)
+}
+"#
+}
+
+priv fn browser_ui_toggle_js() -> str {
+    r#"import {toggle as attach, ToggleChangeEvent, onToggleChange as subscribe} from './controls.js'
+import {changeEvent, isTrue, isElement, mixin, patch} from './ui-control.js'
+export * from './controls.js'
+
+export const onToggleChange = changeEvent('rmx:toggle-change', subscribe)
+const boolean = value => typeof value==='boolean' ? value : undefined
+
+const behaviour=mixin((handle, tag) => {
+  const input=tag==='input'
+  let local, checked, controlled, locked, settings
+  const {on,ref}=handle[Symbol.for('plasma.component')]
+  function request(node,value) {
+    if (locked) {
+      if (input) node.checked=checked
+      return
+    }
+    if (!controlled) {
+      local=value
+      void handle.update()
+    }
+    settings.onCheckedChange?.(value)
+    node.dispatchEvent(new ToggleChangeEvent(value))
+  }
+  const mix=[
+    ref((node,signal)=>{if(input)settings.inputRef?.(node,signal)}),
+    on('click',event=>{
+      const node=event.currentTarget
+      if(!input)event.preventDefault()
+      request(node,input?node.checked:!checked)
+    }),
+    on('keydown',event=>{
+      if(input||event.key!==' ')return
+      event.preventDefault()
+      request(event.currentTarget,!checked)
+    })
+  ]
+  // As in the pinned mixin, an omitted argument is distinct from an
+  // explicit undefined. Use toggle({}) for an uncontrolled switch.
+  return (options={}, props) => {
+    settings=options
+    checked=boolean(options.checked) ?? boolean(props.checked)
+    if (checked===undefined) {
+      local ??= boolean(options.defaultChecked) ?? boolean(props.defaultChecked) ?? false
+      checked=local
+    }
+    controlled=options.checked!==undefined || props.checked!==undefined
+    const disabled=options.disabled===true || isTrue(props.disabled) || isTrue(props['aria-disabled'])
+    const readOnly=options.readOnly===true || isTrue(props.readOnly) || isTrue(props['aria-readonly'])
+    const required=options.required ?? props.required
+    locked=readOnly || disabled
+    const tabIndex=options.tabIndex ?? props.tabIndex
+    const attrs={
+      mix,
+      'aria-checked':input ? undefined : checked,
+      'aria-disabled':!input && disabled || undefined,
+      'aria-readonly':!input && readOnly || undefined,
+      'aria-required':!input && required || undefined
+    }
+    if (input) {
+      Object.assign(attrs,{checked,defaultChecked:undefined,disabled:disabled || undefined,
+        form:options.form ?? props.form, name:options.name ?? props.name,
+        readOnly:readOnly || undefined, required})
+    }
+    attrs.role='switch'
+    attrs.tabIndex=input ? tabIndex : disabled ? undefined : tabIndex ?? 0
+    if (props.type===undefined && (input || tag==='button')) attrs.type=input ? 'checkbox' : 'button'
+    if (input) attrs.value=options.value ?? props.value
+    attrs['data-state']=checked ? 'checked' : 'unchecked'
+    return patch(handle,attrs)
+  }
+})
+
+export function toggle(...args) {
+  return isElement(args[0]) ? attach(...args) : behaviour(...args)
+}
+"#
+}
+
+priv fn browser_ui_tabs_js() -> str {
+    r#"import {TabsChangeEvent, onTabsChange as subscribe} from './controls.js'
+import {arrows, changeEvent, defaults, groupRoot, inserted, mixin, move} from './ui-control.js'
+export * from './controls.js'
+
+export const onTabsChange = changeEvent('rmx:tabs-change', subscribe)
+
+export function Context(handle) {
+  let selection, root, entries=[]
+  const id = name => handle.id+'-'+encodeURIComponent(name).replaceAll('%','-')
+  const tabs = {
+    get activeTab() {
+      if (handle.props.activeTab!==undefined) return handle.props.activeTab
+      if (selection===undefined) selection=handle.props.defaultActiveTab ?? null
+      return selection
+    },
+    get disabled() { return handle.props.disabled ?? false },
+    getTabId: name => id(name)+'-tab',
+    getPanelId: name => id(name)+'-panel',
+    isActiveTab: name => tabs.activeTab===name,
+    registerRoot(node) { root=node },
+    unregisterRoot(node) { if (root===node) root=null },
+    registerTab(entry) {
+      entries.push(entry)
+      if (handle.props.activeTab===undefined && tabs.activeTab===null && !entry.disabled) selection=entry.name
+    },
+    activateTab(name) {
+      if (tabs.disabled || entries.find(entry => entry.name===name)?.disabled) return
+      const previous=tabs.activeTab
+      if (previous===name) return
+      if (handle.props.activeTab===undefined) {
+        selection=name
+        void handle.update()
+      }
+      handle.props.onActiveTabChange?.(name)
+      root?.dispatchEvent(new TabsChangeEvent(name, previous))
+    },
+    activateTabInDirection(name, direction) {
+      const entry=move(entries, name, direction, item=>item.name, item=>item.getTabNode())
+      if (entry) tabs.activateTab(entry.name)
+    }
+  }
+  handle.context.set(tabs)
+  return () => { entries=[]; return handle.props.children }
+}
+
+export const root = groupRoot(Context, tabs => ({'data-disabled':tabs.disabled ? '' : undefined}))
+
+export const list = mixin(handle => {
+  const tabs=handle.context.get(Context)
+  return props => defaults(handle, props, {'aria-disabled':tabs.disabled || undefined, role:'tablist'})
+})
+
+export const tab = mixin((handle, tag) => {
+  const context=handle.context.get(Context)
+  let node, name
+  inserted(handle, (target, signal) => {
+    node=target
+    signal.addEventListener('abort', () => {node=null}, {once:true})
+    target.addEventListener('click', () => context.activateTab(name), {signal})
+    target.addEventListener('keydown', event => {
+      const dir=event.key==='ArrowRight' ? 'next' : event.key==='ArrowLeft' ? 'previous' : arrows(event.key)
+      if (!dir && event.key!=='Enter' && event.key!==' ') return
+      event.preventDefault()
+      if (dir) context.activateTabInDirection(name, dir)
+      else context.activateTab(name)
+    }, {signal})
+  })
+  return (options, props) => {
+    name=options.name
+    const disabled=context.disabled || options.disabled===true || props.disabled===true
+    context.registerTab({name, disabled, getTabNode:()=>node})
+    const active=context.isActiveTab(name)
+    return defaults(handle, props, {
+      'aria-controls':context.getPanelId(name), 'aria-selected':String(active),
+      'data-state':active ? 'active' : 'inactive', disabled:disabled || undefined,
+      id:context.getTabId(name), role:'tab', tabIndex:active && !disabled ? 0 : -1,
+      type:tag==='button' ? 'button' : undefined
+    })
+  }
+})
+
+export const panel = mixin(handle => {
+  const tabs=handle.context.get(Context)
+  return ({name}, props) => {
+    const active=tabs.isActiveTab(name)
+    return defaults(handle, props, {
+      'aria-labelledby':tabs.getTabId(name), 'data-state':active ? 'active' : 'inactive',
+      hidden:!active || undefined, id:tabs.getPanelId(name), inert:!active || undefined, role:'tabpanel'
+    })
+  }
+})
+"#
+}
+
+priv fn browser_ui_accordion_js() -> str {
+    r#"import {AccordionChangeEvent, onAccordionChange as subscribe} from './controls.js'
+import {arrows, changeEvent, defaults, groupRoot, inserted, mixin, move} from './ui-control.js'
+export * from './controls.js'
+
+export const onAccordionChange = changeEvent('rmx:accordion-change', subscribe)
+
+export function Context(handle) {
+  let root, items=[]
+  // Keep separate uncontrolled values across switches of the selection mode.
+  const selection={}
+  const value = () => {
+    if (handle.props.value!==undefined) return handle.props.value
+    const type=group.type
+    if (selection[type]===undefined) {
+      const initial=handle.props.defaultValue
+      selection[type]=type==='multiple' ? [...(initial ?? [])] : initial ?? null
+    }
+    return selection[type]
+  }
+  const group = {
+    get type() {return handle.props.type==='multiple' ? 'multiple' : 'single'},
+    get disabled() {return handle.props.disabled ?? false},
+    get collapsible() {return group.type==='multiple' || (handle.props.collapsible ?? true)},
+    isOpen(name) {return group.type==='multiple' ? value().includes(name) : value()===name},
+    getPanelId: name => handle.id+'-'+name+'-panel',
+    getTriggerId: name => items.find(entry => entry.value===name)?.getTriggerNode()?.id,
+    registerRoot(node) {root=node},
+    unregisterRoot(node) {if (root===node) root=null},
+    registerItem(entry) {items.push(entry)},
+    focusItem(name, direction) {
+      move(items, name, direction, item=>item.value, item=>item.getTriggerNode())
+    },
+    toggleItem(name) {
+      if (group.disabled) return
+      const open=group.isOpen(name)
+      if (open && !group.collapsible) return
+      const multiple=group.type==='multiple'
+      const next=multiple ? (open ? value().filter(item=>item!==name) : [...value(),name]) :
+        (open ? null : name)
+      if (handle.props.value===undefined) {
+        selection[group.type]=next
+        void handle.update()
+      }
+      handle.props.onValueChange?.(next)
+      root?.dispatchEvent(new AccordionChangeEvent(next, {itemValue:name, accordionType:group.type}))
+    }
+  }
+  handle.context.set(group)
+  return () => {items=[]; return handle.props.children}
+}
+
+export function ItemContext(handle) {
+  let node, value=handle.props.value, disabled=false, open=false, lockedOpen=false
+  const item={
+    get value() {return value},
+    get disabled() {return disabled},
+    get open() {return open},
+    get lockedOpen() {return lockedOpen},
+    get panelId() {return handle.id+'-panel'},
+    get triggerId() {return handle.id+'-trigger'},
+    setTriggerNode(next) {node=next}
+  }
+  handle.context.set(item)
+  return () => {
+    const group=handle.context.get(Context)
+    value=handle.props.value
+    disabled=group.disabled || handle.props.disabled===true
+    open=group.isOpen(value)
+    lockedOpen=!group.collapsible && open
+    group.registerItem({value, disabled, getTriggerNode:()=>node})
+    return handle.props.children
+  }
+}
+
+export const root = groupRoot(Context, group => ({
+  'data-disabled':group.disabled ? '' : undefined, 'data-type':group.type
+}))
+
+export const item = mixin(handle => {
+  const item=handle.context.get(ItemContext)
+  return props => defaults(handle, props, {
+    'data-disabled':item.disabled ? '' : undefined, 'data-state':item.open ? 'open' : 'closed'
+  })
+})
+
+export const trigger = mixin(handle => {
+  const group=handle.context.get(Context)
+  const item=handle.context.get(ItemContext)
+  let disabled
+  inserted(handle, (node, signal) => {
+    item.setTriggerNode(node)
+    node.addEventListener('click', () => {
+      if (!disabled && !item.lockedOpen) group.toggleItem(item.value)
+    }, {signal})
+    node.addEventListener('keydown', event => {
+      const direction=arrows(event.key)
+      if (!direction) return
+      event.preventDefault()
+      group.focusItem(item.value,direction)
+    }, {signal})
+  })
+  return (...args) => {
+    const props=args.pop()
+    disabled=item.disabled || args[0]?.disabled===true || props.disabled===true
+    return defaults(handle, props, {
+      'aria-controls':item.panelId, 'aria-disabled':item.lockedOpen || undefined,
+      'aria-expanded':item.open, 'data-state':item.open ? 'open' : 'closed',
+      disabled:disabled || undefined, id:item.triggerId
+    })
+  }
+})
+
+export const content = mixin(handle => {
+  const item=handle.context.get(ItemContext)
+  return props => defaults(handle, props, {
+    'aria-hidden':!item.open || undefined, 'aria-labelledby':item.triggerId,
+    'data-state':item.open ? 'open' : 'closed', id:item.panelId, inert:!item.open || undefined
+  })
+})
+"#
+}

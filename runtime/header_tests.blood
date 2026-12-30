@@ -1,0 +1,171 @@
+namespace plasma
+
+test "raw header parsing keeps cookies separate without admitting invalid names" {
+    let fields = RawHeaders.parse("x-b: 1\r\nBad name: x\r\nsEt-cookie: a=b\r\nSet-Cookie: c=d\r\nX-B: 2")
+    assert fields.get("X-b") == .Some("1, 2")
+    assert fields.set_cookies() == ["a=b", "c=d"]
+    assert fields.stringify() == "Set-Cookie: a=b\r\nSet-Cookie: c=d\r\nX-B: 1, 2"
+    assert !fields.append("X-B", "value\r\nFoo: 1")
+    assert !fields.append("X-B", "⛈")
+    assert fields.append("Cookie", "a=1") && fields.append("cookie", "b=2")
+    assert fields.get("COOKIE") == .Some("a=1; b=2")
+}
+
+test "normalising ranges retains source order and drops unsatisfied members" {
+    let field = RangeHeader.parse("bytes=2-4,-10,11-, 0-")
+    assert field.can_satisfy(4)
+    assert field.stringify() == "bytes=2-4,-10,11-,0-"
+    let items = field.normalise(4)
+    assert items.len() == 3
+    assert items[0].start == .Some(2) && items[0].end == .Some(3)
+    assert items[1].start == .Some(0) && items[1] == items[2]
+    assert field.normalise(0).is_empty()
+    assert RangeHeader.parse("bytes=9007199254740993-9007199254740992").members.is_empty()
+    field.members.push(RangeMember {})
+    assert !field.can_satisfy(4)
+}
+
+test "content range bounds are inclusive and the complete length may be unknown" {
+    let field = ContentRange.parse("bytes 0-3/*")
+    assert field.stringify() == "bytes 0-3/*"
+    field.length = .Some(3)
+    assert field.stringify() == ""
+    field.end = .None
+    assert field.stringify() == "bytes */3"
+    assert ContentRange.parse("bytes 2-1/3").unit.is_empty()
+    assert ContentRange.parse("bytes */0").stringify() == "bytes */0"
+    assert (ContentRange { unit: "bytes" }).stringify() == ""
+}
+
+test "if range accepts only strong tags or the exact modification second" {
+    let now = std.time.Timestamp { ns: 999_999_999 }
+    let field = IfRange.date(now)
+    assert field.matches(.None, .Some(std.time.Timestamp { ns: 0 }))
+    assert !field.matches(.None, .Some(std.time.Timestamp { ns: 1_000_000_000 }))
+    assert !field.matches(.None, .None)
+    field.value = "\"a\""
+    assert field.matches(.Some("\"a\""), .None)
+    field.value = "W/\"a\""
+    assert !field.matches(.Some("W/\"a\""), .None)
+}
+
+test "value headers distinguish a missing parameter from an explicit empty string" {
+    let media = ContentType.parse("text/plain; boundary; Charset=\"\"; charset=late; BOUNDARY=\"a;b\"")
+    assert media.charset == .Some("") && media.boundary == .Some("a;b")
+    assert media.stringify() == "text/plain; boundary=\"a;b\""
+    let field = ContentDisposition.parse("attachment; filename=\"a b\"; filename*=UTF-8'en'caf%C3%A9")
+    assert field.preferred_filename() == .Some("café")
+    field.extended = .Some("UTF-8''")
+    assert field.preferred_filename() == .Some("a b")
+    assert ContentDisposition.parse("form-data; name=\"a\\\"b\"").name == .Some("a\"b")
+}
+
+test "tag lists preserve weak validators and outer whitespace" {
+    let tags = EntityTags.parse("W/\"a\", b, d , c ")
+    assert tags.has("d") && EntityTags.parse("W/\"a\", a ").has("a ")
+    assert tags.has("b") && !tags.has("c") && !tags.has("a")
+    assert tags.if_none_match("a") && !tags.if_match("a")
+    assert tags.if_match("b") && !tags.if_match("W/\"b\"")
+    assert (EntityTags {}).if_match("missing") && !(EntityTags {}).if_none_match("missing")
+    assert EntityTags.parse("*").if_match("W/\"b\"")
+}
+
+test "vary keeps first spelling and resets on wildcard" {
+    let field = Vary.parse(" Foo, bar, FOO, baz, Qux")
+    field.delete("BAR")
+    assert field.stringify() == "Foo, baz, Qux" && field.has("foo") && !field.has(" foo ")
+    field.add("*")
+    field.add("Origin")
+    assert field.size() == 1 && field.stringify() == "*"
+}
+
+test "cookie edits preserve first position and remove all same-name pairs" {
+    let field = Cookie.parse("X=1; id=two; x=3; id=four")
+    assert field.get_all("id") == ["two", "four"]
+    field.set("id", "a;b")
+    assert field.stringify() == "X=1; id=a%3Bb; x=3"
+    field.delete("X")
+    assert field.names() == ["id", "x"]
+    let cookie = SetCookie.parse("a=\"b;c\"; Secure; PaTh=/a; SameSite=none; Max-Age=-5; HttpOnly")
+    assert cookie.stringify() == "a=\"b;c\"; HttpOnly; Max-Age=-5; Path=/a; SameSite=None; Secure"
+}
+
+test "CSP mutations validate before replacing a directive" {
+    let .Ok(policy) = ContentSecurityPolicy.parse("Base-Uri 'self'; report-to valid; base-uri *") else { assert false }
+    assert policy.set("report-to", ["two", "groups"]) is .Err(_)
+    assert policy.set("base-uri", ["ok;"]) is .Err(_)
+    assert policy.stringify() == "base-uri 'self'; report-to valid"
+    assert ContentSecurityPolicy.parse("a, b") is .Err(_)
+}
+
+test "cache control orders flags and distinguishes zero from invalid" {
+    let policy = CacheControl.parse("max-stale, max-age=1, no-cache=\"id, other\", public, MAX-AGE=, s-maxage=.5")
+    assert policy.stringify() == "public, max-age=0, s-maxage=0.5, no-cache, max-stale=NaN"
+    policy.max_age = .Some(120.0)
+    assert policy.stringify().contains("max-age=120, ")
+    assert field_decimal(1.25e-6) == "0.00000125"
+    assert field_decimal(-1.5e20) == "-150000000000000000000"
+    assert field_decimal(1.0e21) == "1e+21"
+}
+
+test "conditional date metadata tolerates a different weekday but checks the grammar" {
+    let h = IfRange { value: "Mon, 01 Jan 1970 00:00:00 GMT" }
+    assert h.matches_millis(.None, .Some(999))
+    assert !h.matches_millis(.None, .Some(-1))
+    h.value = "Mon, 31 Dec 1969 24:00:00 GMT"
+    assert h.matches_millis(.None, .Some(0))
+    h.value = "Mon, 01 Jan 1970 00:00:00 UTC"
+    assert !h.matches_millis(.None, .Some(0))
+}
+
+test "weighted metadata is mutable and distinct from bounded HTTP input" {
+    let field = WeightedHeader.parse(.Media, "text/*;q=.7, text/html;q=0, */*;q=0.1")
+    assert field.stringify() == "text/*;q=0.7,*/*;q=0.1,text/html;q=0"
+    assert field.has("TEXT/HTML") && !field.accepts("text/html")
+    assert field.preferred(["TEXT/PLAIN", "text/html"]) == .Some("TEXT/PLAIN")
+    field.set("Text/Html")
+    assert field.preferred(["text/plain", "TEXT/HTML"]) == .Some("TEXT/HTML")
+    field.delete("TEXT/HTML")
+    assert field.accepts("text/html") && !field.has("text/html")
+    let codes = WeightedHeader.parse(.Encoding, "gzip;q=0")
+    assert codes.accepts("IDENTITY") && codes.preferred(["identity"]).is_none()
+}
+
+test "a malformed weight is a tie during binary insertion" {
+    let field = WeightedHeader.parse(.Encoding, "gzip;q=0.375, identity;q=bad, compress, deflate;q=0.5")
+    assert field.preferred(["GZIP", "br", "identity", "compress", "deflate", "*", "zstd"]) == .Some("GZIP")
+    assert field.has("identity") && !field.accepts("identity")
+}
+
+test "header application merges lists, replaces singletons and preserves cookie order" {
+    let h = RawHeaders.parse("vary: origin\r\nlink: <one>\r\nset-cookie: x=one\r\nHost: first")
+    let additions = RawHeaders.parse("Vary: Origin, Accept\r\nLink: <two>\r\nSet-Cookie: x=two\r\nhost: example")
+    assert h.merge(additions)
+    assert h.get("VARY") == .Some("origin, Accept")
+    assert h.get("Link") == .Some("<one>, <two>")
+    assert h.get("Host") == .Some("example")
+    assert h.set_cookies() == ["x=one", "x=two"]
+    assert h.apply("Host", .None) && !h.has("host")
+    assert !h.set_list("Host", ["x", "y"])
+    assert h.set_tag("a") && h.get("ETag") == .Some("\"a\"")
+}
+
+test "typed edits detach removed pairs and commit validated output" {
+    let h = RawHeaders.parse("Content-Type: text/txt\r\nSet-Cookie: a=b\r\nSet-Cookie: b=c")
+    let failed = h.edit_response_cookies { mut values =>
+        values[0].secure = true
+        values[1].path = .Some("a\r\nX: y")
+    }
+    assert !failed
+    assert h.set_cookies() == ["a=b", "b=c"]
+    let saved = h.edit_response_cookies { mut values =>
+        values[1].secure = true
+        let removed = try values.swap_remove(0)
+        assert removed is .Ok(_)
+    }
+    assert saved && h.set_cookies() == ["b=c; Secure"]
+    let media = h.edit_content_type { mut value => value.charset = .Some("UTF-8") }
+    assert media && h.get("content-type") == .Some("text/txt; charset=UTF-8")
+    let clear = h.edit_content_type { mut value => value.media_type = .None }
+    assert clear && !h.has("CONTENT-TYPE")
+}

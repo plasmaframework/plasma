@@ -1,0 +1,127 @@
+/// A reusable route map retains parsed patterns across mount boundaries.
+/// It contains names and declarations only. A worker binds its own handlers.
+namespace plasma
+
+priv struct MappedRoute {
+    name: str,
+    method: str,
+    pattern: UrlPattern,
+    nested: bool = false,
+}
+
+pub struct RouteMap {
+    priv base: UrlPattern = UrlPattern {},
+    priv entries: Vec<MappedRoute> = [],
+    priv names: Map<str, u64> = Map.new(),
+    priv groups: Set<str> = Set.new(),
+    priv problem: str = "",
+}
+
+pub fn RouteMap.new(base: str = "/") -> RouteMap {
+    match UrlPattern.parse(base) {
+        .Ok(pattern) => RouteMap { base: move pattern },
+        .Err(issue) => RouteMap { problem: issue.message() },
+    }
+}
+
+pub fn RouteMap.validate(map: RouteMap) -> Result<(), str> {
+    if map.problem.is_empty() { .Ok(()) } else { .Err(map.problem.clone()) }
+}
+
+priv fn map_key(parent: str, name: str) -> str {
+    if parent.is_empty() { name.clone() } else { "$parent.$name" }
+}
+
+priv fn map_entry(mut map: RouteMap, method: str, pattern: UrlPattern, move name: str, nested: bool) {
+    if !map.problem.is_empty() { return }
+    if !valid_method(method) || map.groups.contains(name) {
+        map.problem = "Invalid route $name ($method)"
+        return
+    }
+    let entry = MappedRoute { method: method.clone(), name: name.clone(), pattern: map.base.join(pattern), nested }
+    if map.names.lookup(name) is .Some(i) {
+        if nested || map.entries[i].nested { map.problem = "Ambiguous nested action $name"; return }
+        // Replacing a local key preserves the original declaration order.
+        map.entries[i] = move entry
+    } else {
+        let _ = map.names.put(move name, map.entries.len())
+        map.entries.push(move entry)
+    }
+}
+
+pub fn RouteMap.add(mut map: RouteMap, method: str, pattern: str, name: str) {
+    if !map.problem.is_empty() { return }
+    match UrlPattern.parse(pattern) {
+        .Ok(value) => map_entry(mut map, method, value, name.clone(), false),
+        .Err(issue) => { map.problem = issue.message() },
+    }
+}
+
+/// A group adds a name prefix. Only the two patterns contribute to the path.
+pub fn RouteMap.nest(mut map: RouteMap, name: str, child: RouteMap) {
+    if !map.problem.is_empty() { return }
+    if !child.problem.is_empty() { map.problem = child.problem.clone(); return }
+    if name.is_empty() || map.groups.contains(name) || map.names.contains(name) {
+        map.problem = "Expected a unique route group"
+        return
+    }
+    map.groups.insert(name.clone())
+    for route in child.entries {
+        map_entry(mut map, route.method, route.pattern, map_key(name, route.name), true)
+    }
+}
+
+pub fn RouteMap.form(base: str, options: FormRoutes = FormRoutes {}) -> RouteMap {
+    let map = RouteMap.new(base)
+    map.add("GET", "/", options.page)
+    map.add(options.method, "/", options.action)
+    map
+}
+
+priv fn resource_map(base: str, options: ResourceOptions, many: bool) -> RouteMap {
+    let map = RouteMap.new(base)
+    if options.only.is_some() && options.exclude.is_some() {
+        map.problem = "Cannot combine only and exclude"
+        return map
+    }
+    let member = if many { "/:${options.param}" } else { "/" }
+    for action in ["index", "new", "show", "create", "edit", "update", "destroy"] {
+        if !many && action == "index" { continue }
+        if options.only is .Some(items) && !items.contains(action) { continue }
+        if options.exclude is .Some(items) && items.contains(action) { continue }
+        let method = resource_method(action)
+        let target = resource_path(action, member, many)
+        let label = lookup(options.names, action) ?? action.clone()
+        map.add(method, target, label)
+    }
+    map
+}
+
+pub fn RouteMap.resources(base: str, options: ResourceOptions = ResourceOptions {}) -> RouteMap {
+    resource_map(base, options, true)
+}
+
+pub fn RouteMap.resource(base: str, options: ResourceOptions = ResourceOptions {}) -> RouteMap {
+    resource_map(base, options, false)
+}
+
+pub fn RouteMap.href(map: RouteMap, name: str, params: [Param], search: Vec<Param> = [], base_url: str = "")
+    -> Option<str> {
+    if !map.problem.is_empty() { return .None }
+    let id = map.names.lookup(name)?
+    match map.entries[id].pattern.href(params, search, base_url) {
+        .Ok(link) => .Some(move link),
+        .Err(_) => .None,
+    }
+}
+
+pub fn RouteMap.catalogue(map: RouteMap) -> Result<Vec<RouteDescription>, str> {
+    map.validate()?
+    let items: Vec<RouteDescription> = []
+    for route in map.entries {
+        items.push(RouteDescription {
+            name: route.name.clone(), method: route.method.clone(), pattern: route.pattern.source(),
+        })
+    }
+    .Ok(move items)
+}

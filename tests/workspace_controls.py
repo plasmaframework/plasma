@@ -31,7 +31,7 @@ def removed_target(page, origin):
     block = page.locator('.b-database')
     for success in (True, False):
         held = []
-        page.route(endpoint, held.append, times=1)
+        page.route(endpoint, lambda route: held.append(route), times=1)
         with page.expect_request(endpoint):
             page.goto(origin + '/p/home')
         expect(table(page, 'Projects names').get_by_role('link')).to_have_count(4)
@@ -57,7 +57,7 @@ def linked_loading(page, origin):
     """Hold the real property response while the user opens Studio home."""
     url = '**/api/pages/projects'
     held = []
-    page.route(url, held.append, times=2)
+    page.route(url, lambda route: held.append(route), times=2)
     with page.expect_request(url):
         page.goto(origin + '/p/home')
     title(page, 'Studio home')
@@ -69,7 +69,8 @@ def linked_loading(page, origin):
 
     def positions():
         result = []
-        for viewport in [{'width': 320, 'height': 680}, {'width': 390, 'height': 844}, desktop]:
+        for viewport in [{'width': 320, 'height': 680}, {'width': 390, 'height': 844},
+                         {'width': 412, 'height': 915}, desktop]:
             page.set_viewport_size(viewport)
             result.append(block.evaluate("""async node => {
               await document.fonts.ready
@@ -107,7 +108,7 @@ def linked_loading(page, origin):
     title(page, HARBOUR)
     peer_edit(origin, 'cove', title='Cove packaging')
     # A press must still land if the response arrives between down and up.
-    page.route(url, held.append, times=1)
+    page.route(url, lambda route: held.append(route), times=1)
     with page.expect_request(url):
         page.goto(origin + '/p/home')
     title(page, 'Studio home')
@@ -131,7 +132,7 @@ def linked_loading(page, origin):
     page.get_by_label('Filter value', exact=True).fill('Cove')
     button(page, 'Apply').click()
     expect(table(page).get_by_role('link')).to_have_text(['Cove packaging'])
-    page.route(url, held.append, times=1)
+    page.route(url, lambda route: held.append(route), times=1)
     with page.expect_request(url):
         page.reload()
     expect(block.get_by_role('status')).to_have_text('Loading properties…')

@@ -1,0 +1,78 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    method: str, path: str, headers: Vec<Vec<str>>, body: str, public_origin: str,
+    origins: Vec<str>, bypass: Vec<str>, custom: bool, override: bool, field: str, scoped: bool,
+}
+
+@derive(std.Json)
+struct Seen { status: u16, body: str, method: Option<str>, reached: Option<str>, outer: Option<str> }
+
+fn deny(reason: plasma.CopFailure, req: plasma.Request, mut res: plasma.Response) {
+    res = plasma.text(reason.name(), 409)
+    let _ = res.set_header("X-Method", req.method)
+}
+
+fn outer(mut req: plasma.Request, mut res: plasma.Response) {
+    let _ = res.set_header("X-Outer", req.original_method())
+}
+
+layer Endpoint: plasma.App {
+    fn handle(req: plasma.Request) -> plasma.Response {
+        let res = plasma.text("OK", 202)
+        let _ = res.set_header("X-Reached", req.original_method())
+        let _ = res.set_header("X-Method", req.method)
+        move res
+    }
+}
+
+fn chain(r: Input) -> Result<plasma.Chain, str> {
+    let cfg = plasma.CopOptions {
+        trusted_origins: r.origins.clone(), insecure_bypass_patterns: r.bypass.clone(),
+    }
+    if r.custom { cfg.on_deny = .Some(deny) }
+    let policy = plasma.CrossOriginProtection.new(r.public_origin, cfg)?
+    let hooks = plasma.Chain.new()
+    hooks.add(.After(outer))
+    if r.override {
+        hooks.add(.Form {})
+        hooks.add(.MethodOverride {})
+        hooks.add(.MethodOverride { field: r.field.clone() }, "endpoint")
+    }
+    hooks.add(.CrossOrigin(move policy), if r.scoped { "endpoint" } else { "" })
+    .Ok(move hooks)
+}
+
+fn observe(router: plasma.Router, r: Input) -> str needs { plasma.App, std.sys.Fs } {
+    let .Ok(hooks) = chain(r) else { return "null" }
+    let req = plasma.Request.new(r.method, r.path)
+    for pair in r.headers { req.set_header(pair[0], pair[1]) }
+    if !r.body.is_empty() { req.set_body(r.body) }
+    let res = router.fetch(req, hooks)
+    std.json.encode(Seen {
+        status: res.status, body: res.body_text(), method: res.header("X-Method"),
+        reached: res.header("X-Reached"), outer: res.header("X-Outer"),
+    })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Endpoint } {
+        let args = std.os.args()
+        let router = plasma.Router.new()
+        router.add("ANY", "/*path", "endpoint")
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        if args.len() == 2 {
+            let .Ok(hooks) = chain(rows[0]) else { return 4 }
+            match plasma.serve(router, "Origins", "127.0.0.1", 0, hooks) {
+                .Ok(_) => return 0,
+                .Err(e) => { std.sys.Stdio.eprintln(e); return 5 },
+            }
+        }
+        let out: Vec<str> = []
+        for r in rows { out.push(observe(router, r)) }
+        let values = std.text.join(out, ",")
+        std.sys.Stdio.write_out("[$values]") catch { _ => return 6 }
+        0
+    }
+}

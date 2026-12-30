@@ -1,0 +1,743 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_ui_form_js() -> str {
+    r#"import {InputValidationEvent,onInputValidation as subscribe} from './bindings.js'
+import {changeEvent,defaults,inserted,mixin,patch} from './ui-control.js'
+export {InputValidationEvent,bind} from './bindings.js'
+export const onInputValidation=changeEvent('rmx:input-validation',subscribe)
+
+const textTypes=new Set(['text','search','tel','url','email','password','textarea'])
+const actions=new Set(['button','submit','image','reset'])
+const textInputs=new Set(['text','search','tel','url','email','date','month','week','time',
+  'datetime-local','color','hidden','radio',...actions])
+const scalars=new Set(['text','password','checkbox','number'])
+
+// Local schemas may expose public metadata. Inspectable schema objects can
+// instead carry their checks under a private per-module symbol. Read only
+// a matching data property so unrelated symbol getters stay untouched.
+function metadata(schema){
+  const explicit=schema.metadata
+  if(explicit)return explicit
+  for(const key of Object.getOwnPropertySymbols(schema)){
+    if(key.description!=='schemaMetadata')continue
+    const value=Object.getOwnPropertyDescriptor(schema,key).value
+    if(Array.isArray(value?.checks))return value
+  }
+  return {}
+}
+
+export function getConstraints(schema,{type,multiple}){
+  if(type==='hidden'||actions.has(type))return {}
+  const numeric=type==='number'||type==='range'
+  const attrs=numeric?{step:'any'}:{}
+  const {acceptsUndefined,inputChecks,checks}=metadata(schema)
+  if(type!=='range'&&type!=='color'){
+    const empty=multiple?[]:type==='checkbox'?false:undefined
+    const known=empty===undefined?acceptsUndefined:undefined
+    const optional=known??!schema['~run'](empty,{path:[]}).issues
+    if(!optional&&!(multiple&&type==='checkbox'))attrs.required=true
+  }
+  for(const {code,values} of inputChecks??checks??[]){
+    if(numeric){
+      if(code==='number.min'&&typeof values?.min==='number')attrs.min=values.min
+      if(code==='number.max'&&typeof values?.max==='number')attrs.max=values.max
+    }else if(textTypes.has(type)){
+      if(code==='string.min_length'&&typeof values?.min==='number')attrs.minLength=values.min
+      if(code==='string.max_length'&&typeof values?.max==='number')attrs.maxLength=values.max
+    }
+  }
+  return attrs
+}
+
+const records=new WeakMap()
+function binding(owner,prefix,key,entry){
+  const refresh=new Set()
+  const kind=scalars.has(entry.formKind)?entry.formKind:entry.kind
+  let last,state
+  function feedback(){
+    const submission=owner.getSubmission()
+    if(!state||submission!==last){
+      last=submission
+      const fields=submission?.errors.fields
+      const errors=fields&&Object.hasOwn(fields,key)?fields[key]:[]
+      state={errors,touched:false,server:!!errors.length,custom:[]}
+    }
+    return state
+  }
+  const part=encodeURIComponent(key)
+  const field=Object.freeze({
+    kind,name:entry.name??key,id:prefix+'-field-'+part,errorId:prefix+'-error-'+part,
+    get errors(){return feedback().errors},
+    get touched(){return feedback().touched},
+    setCustomErrors(messages){
+      const current=feedback()
+      current.custom=messages.filter(s=>s.length)
+      current.key=undefined
+      for(const update of refresh)update()
+    }
+  })
+  records.set(field,{owner,entry,key,feedback,refresh})
+  return field
+}
+
+export function Context(handle){
+  const {schema,id}=handle.props
+  if(!schema.entries)throw Error('form.Context requires an inspectable data-schema/experimental/form object')
+  const owner={
+    getSubmission:()=>handle.props.submission,
+    changed(previous,current){
+      const {touched,errors}=previous
+      if(touched!==current.touched||errors.length!==current.errors.length||
+        errors.some((s,i)=>s!==current.errors[i]))void handle.update()
+    }
+  }
+  handle.context.set(owner)
+  const fields=Object.freeze(Object.fromEntries(Object.entries(schema.entries)
+    .map(([key,entry])=>[key,binding(owner,id??handle.id,key,entry)])))
+  return ()=>{
+    if(handle.props.schema!==schema)throw Error('Changing form schemas requires a new keyed Context')
+    const messages=owner.getSubmission()?.errors
+    const errors={fields:messages?.fields??{}}
+    if(messages?.form?.length)errors.form=messages.form
+    return handle.props.children({fields,errors})
+  }
+}
+
+function context(handle,name){
+  const owner=handle.context.get(Context)
+  if(!owner)throw Error('form.'+name+'() requires form.Context')
+  return owner
+}
+function lookup(owner,field){
+  const record=records.get(field)
+  if(!record)throw Error('Expected a field binding from form.Context')
+  if(owner!==record.owner)throw Error('Field bindings must be used inside their owning form.Context')
+  return record
+}
+const option=(field,value)=>field.id+'-option-'+encodeURIComponent(String(value))
+export const label=mixin(handle=>{
+  const owner=context(handle,'label')
+  return (field,...args)=>{
+    lookup(owner,field)
+    const value=args[0]
+    const grouped=typeof value==='string'||typeof value==='number'
+    return defaults(handle,args.at(-1),{htmlFor:grouped?option(field,value):field.id})
+  }
+})
+export const error=mixin(handle=>{
+  const owner=context(handle,'error')
+  return (field,props)=>{
+    lookup(owner,field)
+    return defaults(handle,props,{id:field.errorId})
+  }
+})
+
+function describe(value,id,show){
+  const words=typeof value==='string'?value.split(/\s+/).filter(word=>word&&word!==id):[]
+  if(show)words.push(id)
+  return words.join(' ')||undefined
+}
+function attribute(node,key,value){
+  if(value==null)node.removeAttribute(key)
+  else node.setAttribute(key,String(value))
+}
+export const root=mixin(handle=>{
+  context(handle,'root')
+  function native({target:n,type}){
+    if(!n.matches?.('input,textarea,select')||n.hasAttribute('data-form-input'))return
+    if(type==='input'){
+      if(!n.hasAttribute('data-form-error-id')&&!n.hasAttribute('data-touched'))return
+      const id=n.dataset.formErrorId
+      if(id){
+        attribute(n,'aria-describedby',describe(n.getAttribute('aria-describedby'),id,false))
+        const message=n.ownerDocument.getElementById(id)
+        if(message instanceof HTMLElement)message.hidden=true
+        n.removeAttribute('data-form-error-id')
+      }
+    }else n.setAttribute('data-touched','')
+    attribute(n,'aria-invalid',n.validity.valid?undefined:'true')
+  }
+  inserted(handle,(form,signal)=>{
+    for(const type of ['focusout','input','invalid'])form.addEventListener(type,native,{signal,capture:type==='invalid'})
+  })
+  return ()=>handle.element
+})
+
+function inputType(entry,kind,tag,props){
+  const repeated=kind==='fields'
+  // A scalar decoding mode belongs on formKind. Plain extraction entries
+  // can only supply repeated text and files.
+  if(!scalars.has(entry.formKind)&&!repeated&&kind!=='file'&&kind!=='files')
+    throw Error('form.control() requires a form field, repeated text, or file entry')
+  const type=repeated?'checkbox':kind==='files'?'file':kind
+  if(tag==='input'){
+    const requested=String(props.type??type)
+    if(requested===type||(kind==='text'&&textInputs.has(requested))||
+      (kind==='number'&&requested==='range'))return requested
+    throw Error(`Input type ${requested} is incompatible with form ${kind} decoding`)
+  }
+  if(tag==='select'&&(repeated||kind==='text')){
+    if(repeated?props.multiple===false:props.multiple)
+      throw Error('Multiple selects require fd.fields; single selects require fd.text')
+  }else if(tag!=='textarea'||kind!=='text'){
+    throw Error('Select and textarea controls require compatible text form entries')
+  }
+  return type
+}
+
+export const control=mixin((handle,tag)=>{
+  const owner=context(handle,'control')
+  return (field,props)=>{
+    const data=lookup(owner,field)
+    const type=inputType(data.entry,field.kind,tag,props)
+    const grouped=type==='radio'||(field.kind==='fields'&&tag==='input')
+    const value=grouped?String(props.value??'on'):undefined
+    const id=grouped?option(field,value):field.id
+    if(actions.has(type))return defaults(handle,props,{id,name:field.name,type})
+    return validity({data,field,type,id,value,tag})
+  }
+})
+
+function validate(entry,raw,path){
+  const kind=entry.formKind
+  if(!scalars.has(kind))return entry.schema['~run'](raw,{path})
+  let value=raw
+  if(kind==='checkbox')value=typeof raw==='boolean'?raw:raw!==undefined
+  else if(typeof raw==='string'){
+    if(kind==='number'){
+      value=raw.trim()===''?undefined:Number(raw)
+      if(value!==undefined&&!Number.isFinite(value)){
+        const issue={code:'coerce.number',path,input:raw,defaultMessage:'Expected number'}
+        return {issues:[{message:entry.errorMap?.(issue)??issue.defaultMessage}]}
+      }
+    }else if(!value&&entry.empty!=='preserve')value=undefined
+  }
+  const missing=value===undefined||(kind==='checkbox'&&!value)
+  const options=entry.errorMap?{errorMap:info=>entry.errorMap(missing?{...info,code:'value.required'}:info)}:undefined
+  return entry.schema['~run'](value,{path,options})
+}
+
+function attributes({field,data,type,tag,id,value},props,state){
+  const {entry,owner,key}=data
+  const {kind,errorId,name}=field
+  const repeated=kind==='fields',multiple=repeated||kind==='files'
+  const constraints=getConstraints(entry.schema,{type:tag==='input'?type:tag,multiple})
+  if(scalars.has(kind)&&entry.empty==='preserve'&&!validate(entry,'',[]).issues)delete constraints.required
+  const attrs={id,name}
+  if(tag==='input')attrs.type=type
+  if(type==='file'||(repeated&&tag==='select'))attrs.multiple=multiple
+  Object.assign(attrs,constraints)
+  const submission=owner.getSubmission()
+  if(submission){
+    const saved=submission.values[key]
+    if(repeated){
+      const values=Array.isArray(saved)?saved:[]
+      if(tag==='select')attrs.defaultValue=values
+      else attrs.defaultChecked=values.includes(value)
+    }else if(type==='radio')attrs.defaultChecked=!entry.sensitive&&saved===value
+    else if(entry.sensitive||kind==='password'){
+      if(kind==='checkbox')attrs.defaultChecked=false
+      else attrs.defaultValue=''
+    }else if(type!=='file'&&typeof saved==='string')attrs.defaultValue=saved
+    else if(typeof saved==='boolean')attrs.defaultChecked=saved
+  }
+  if(state.server)attrs['data-form-error-id']=errorId
+  Object.assign(attrs,props)
+  if(tag!=='input'){
+    delete attrs.type
+    delete attrs.defaultChecked
+  }
+  attrs['data-form-input']=''
+  return Object.assign(attrs,feedbackProps(field,props,state))
+}
+function feedbackProps({errorId},props,{touched,server,errors}){
+  return {
+    'data-touched':touched?'':undefined,
+    'data-form-error-id':server?errorId:undefined,
+    'aria-invalid':props['aria-invalid']??(errors.length?'true':undefined),
+    'aria-describedby':describe(props['aria-describedby'],errorId,errors.length)
+  }
+}
+// Native groups also include controls outside the form linked by form="id".
+// When a group has no form owner, its tree root defines the lookup boundary.
+function group(node){
+  if(!node.name||!['radio','checkbox'].includes(node.type))return [node]
+  const all=node.form?.elements??node.getRootNode().querySelectorAll('input')
+  return Array.from(all).filter(n=>n.localName==='input'&&n.type===node.type&&n.name===node.name&&n.form===node.form)
+}
+function read(node,members,kind){
+  const active=n=>n.checked&&!n.matches(':disabled')
+  if(kind==='fields'){
+    if(node.localName==='select')return [...node.selectedOptions].filter(o=>!o.matches(':disabled')).map(o=>o.value)
+    return members.filter(active).map(n=>n.value)
+  }
+  if(node.type==='radio')return members.find(active)?.value
+  if(node.type==='checkbox')return node.checked
+  if(node.type==='file')return kind==='files'?[...node.files]:node.files[0]
+  return node.value
+}
+function keyOf(node,value,kind){
+  if(kind==='fields')return JSON.stringify(value)
+  if(node.type==='radio')return JSON.stringify([value])
+  if(node.type==='file')return JSON.stringify(Array.from(node.files,f=>[f.name,f.size,f.type,f.lastModified]))
+  return JSON.stringify([node.value,node.checked])
+}
+function nativeIssue(n){
+  const v=n.validity
+  if(v.valueMissing)return {code:'value.required'}
+  if(v.badInput)return n.type==='number'?{code:'type.number'}:undefined
+  if(v.typeMismatch)return ['email','url'].includes(n.type)?{code:'string.'+n.type}:undefined
+  if(v.patternMismatch)return
+  if(v.tooLong)return {code:'string.max_length',values:{max:n.maxLength}}
+  if(v.tooShort)return {code:'string.min_length',values:{min:n.minLength}}
+  if(n.type==='number'||n.type==='range'){
+    if(v.rangeUnderflow)return {code:'number.min',values:{min:Number(n.min)}}
+    if(v.rangeOverflow)return {code:'number.max',values:{max:Number(n.max)}}
+  }
+}
+function check(node,{data:{entry,key},field:{kind}},state,reset){
+  const repeated=kind==='fields'
+  const members=repeated||node.type==='radio'?group(node):[node]
+  const value=read(node,members,kind)
+  const current=keyOf(node,value,kind)
+  if(reset||(state.key!==undefined&&state.key!==current))state.custom=[]
+  state.key=current
+  const target=node.willValidate?node:repeated&&members.find(n=>n.willValidate)
+  if(!target)return []
+  const previous=target.validity.customError?target.validationMessage:''
+  for(const n of members)n.setCustomValidity('')
+  try{
+    if(target.validity.valid){
+      const result=validate(entry,value,[key])
+      target.setCustomValidity(result.issues?.[0]?.message??'')
+    }else if(entry.errorMap){
+      const issue=nativeIssue(target)
+      if(issue){
+        let input=value===''?undefined:value
+        if(target.type==='number'||target.type==='range')
+          input=target.validity.badInput?NaN:input===undefined?undefined:Number(input)
+        const message=entry.errorMap({...issue,path:[key],input,defaultMessage:target.validationMessage})
+        if(message!==undefined)target.setCustomValidity(message)
+      }
+    }
+    const message=target.validationMessage
+    if(target.validity.valid&&state.custom.length)target.setCustomValidity(state.custom[0])
+    for(const n of members)if(n!==target)n.setCustomValidity(target.validationMessage)
+    return message?[message,...state.custom]:state.custom
+  }catch(error){
+    for(const n of members)n.setCustomValidity(previous||state.custom[0]||'')
+    throw error
+  }
+}
+function restore(node,attrs){
+  if(node.type==='file')node.value=''
+  else if(typeof attrs.defaultChecked==='boolean'&&attrs.checked===undefined)node.checked=attrs.defaultChecked
+  else if(attrs.value===undefined){
+    const value=attrs.defaultValue
+    if(node.localName==='select'&&(Array.isArray(value)||typeof value==='string')){
+      const selected=new Set(Array.isArray(value)?value:[value])
+      let matched=false
+      for(const option of node.options){
+        const on=(node.multiple||!matched)&&selected.has(option.value)
+        option.defaultSelected=on
+        option.selected=on
+        matched||=on
+      }
+    }else if(typeof value==='string')node.value=value
+  }
+}
+
+// Keep listeners on the installed host. Only the latest render may publish a
+// submission change, and teardown removes the control from the live group.
+const validity=mixin(handle=>{
+  let node,config,state,props
+  function update(reason){
+    if(!node)return
+    const {data,field}=config
+    const previous={touched:state.touched,errors:state.errors}
+    const errors=check(node,config,state,reason==='reset')
+    if(reason==='input'||reason==='change'){
+      state.touched||=state.server
+      state.server=false
+    }else if(reason==='reset'){
+      state.touched=state.server=false
+    }else if(reason==='focusout'||reason==='invalid')state.touched=true
+    if(!state.server)state.errors=state.touched?errors:[]
+    const attrs=feedbackProps(field,props,state)
+    for(const key of ['aria-invalid','aria-describedby'])attribute(node,key,attrs[key])
+    node.toggleAttribute('data-touched',state.touched)
+    if(!state.server)node.removeAttribute('data-form-error-id')
+    data.owner.changed(previous,state)
+    node.dispatchEvent(new InputValidationEvent({field:data.key,errorId:field.errorId,
+      touched:state.touched,errors:state.errors}))
+  }
+  function refresh(){
+    state=config.data.feedback()
+    update('custom')
+  }
+  inserted(handle,(target,signal)=>{
+    node=target
+    for(const type of ['input','change','focusout','invalid'])node.addEventListener(type,()=>update(type),{signal})
+    node.form?.addEventListener('reset',event=>queueMicrotask(()=>{
+      if(!signal.aborted&&!event.defaultPrevented)update('reset')
+    }),{signal})
+    signal.addEventListener('abort',()=>{
+      const {data,field}=config
+      node=undefined
+      data.refresh.delete(refresh)
+      if(field.kind==='fields')queueMicrotask(()=>{
+        for(const sync of data.refresh)sync()
+      })
+    },{once:true})
+  })
+  return (next,authored)=>{
+    const previous=state
+    config?.data.refresh.delete(refresh)
+    config=next
+    props=authored
+    state=next.data.feedback()
+    next.data.refresh.add(refresh)
+    const attrs=attributes(next,props,state)
+    const repeated=next.field.kind==='fields'
+    if(!previous&&!repeated)handle.queueTask(()=>{
+      if(node&&config===next)check(node,next,state,false)
+    })
+    if(previous&&previous!==state)handle.queueTask(()=>{
+      if(node&&config===next){
+        restore(node,attrs)
+        update('sync')
+      }
+    })
+    if(repeated||next.type==='radio')handle.queueTask(()=>{
+      if(config===next)update('sync')
+    })
+    return patch(handle,attrs)
+  }
+})
+"#
+}
+
+priv fn browser_bindings_js() -> str {
+    r#"import {subscribeUiEvent} from './ui-events.js'
+// State is private to the owning form. Values always come from its controls.
+export class InputValidationEvent extends Event {
+  constructor({field,errorId,errors,touched}) {
+    super('rmx:input-validation',{bubbles:true})
+    Object.assign(this,{field,errorId,errors:[...errors],touched})
+  }
+}
+export function onInputValidation(node,listener,options) {
+  return subscribeUiEvent(node,'rmx:input-validation',listener,options)
+}
+
+function rawValue(node,group) {
+  const enabled=n=>!n.matches(':disabled')
+  if (node.type==='radio') return group.find(n=>n.checked && enabled(n))?.value
+  if (node.hasAttribute('data-repeated')) {
+    const values=node.localName==='select' ? [...node.selectedOptions] : group.filter(n=>n.checked)
+    return values.filter(enabled).map(n=>n.value)
+  }
+  if(node.type==='file') return node.multiple?[...node.files]:node.files[0]
+  if(node.type==='checkbox') return node.checked
+  if(node.type==='number' || node.type==='range') return !node.value && !node.validity.badInput ? undefined : node.valueAsNumber
+  return node.value
+}
+function keyOf(node,value) {
+  if(node.hasAttribute('data-repeated')||node.type==='radio')return JSON.stringify([value])
+  if(node.type==='file')return JSON.stringify(Array.from(node.files,file=>
+    [file.name,file.size,file.type,file.lastModified]))
+  // The submitted spelling can change even if valueAsNumber stays the same.
+  return JSON.stringify([node.value,node.checked])
+}
+function nativeIssue(node) {
+  const v=node.validity
+  if(v.valueMissing) return {code:'value.required'}
+  if(v.badInput && node.type==='number') return {code:'type.number'}
+  if(v.typeMismatch && ['email','url'].includes(node.type)) return {code:'string.'+node.type}
+  if(v.patternMismatch) return
+  if(v.tooShort) return {code:'string.min_length',values:{min:node.minLength}}
+  if(v.tooLong) return {code:'string.max_length',values:{max:node.maxLength}}
+  if(['number','range'].includes(node.type)) {
+    if(v.rangeUnderflow) return {code:'number.min',values:{min:Number(node.min)}}
+    if(v.rangeOverflow) return {code:'number.max',values:{max:Number(node.max)}}
+  }
+}
+function describe(node,id,show) {
+  const tokens=(node.getAttribute('aria-describedby')??'').split(/\s+/).filter(t=>t && t!==id)
+  if (show) tokens.push(id)
+  if (tokens.length) node.setAttribute('aria-describedby',tokens.join(' '))
+  else node.removeAttribute('aria-describedby')
+}
+// The server emits only the built-in prefix up to the first non-portable callback.
+// Run it after native constraints, including for programmatic value changes.
+function checkInput(node,value,config) {
+  if(value===''&&!node.hasAttribute('data-preserve-empty'))value=undefined
+  const path=[node.dataset.field]
+  const missing=value===undefined||(node.dataset.kind==='checkbox'&&value===false)
+  const issue=(code,message,values)=>config.errorMap?.({
+    code:missing?'value.required':code,values,input:value,path,defaultMessage:message
+  })??message
+  if(value!=null&&node.dataset.checks)for(const {code,values,message} of JSON.parse(node.dataset.checks)){
+    let valid
+    switch(code){
+      case 'trim':value=value.trim();continue
+      case 'length':value=value.length;continue
+      case 'scale':value*=values.factor;continue
+      case 'string.min_length':valid=value.length>=values.min;break
+      case 'string.max_length':valid=value.length<=values.max;break
+      case 'string.email':valid=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);break
+      case 'string.url':valid=URL.canParse(value);break
+      case 'number.min':valid=value>=values.min;break
+      case 'number.max':valid=value<=values.max;break
+      default:continue
+    }
+    if(!valid)return issue(code,message,values)
+  }
+  if(value===undefined&&config.optional)return
+  for(const step of config.pipeline??[]){
+    if(step.transform){
+      value=step.transform(value,node)
+    }else if(step.refine){
+      const result=step.refine(value,node)
+      if(result?.then)throw TypeError('Expected synchronous refinement')
+      if(!result)return step.message??issue('refine.failed','Refinement failed')
+    }else throw TypeError('Expected transform or refine')
+    if(value?.then)throw TypeError('Expected synchronous transform')
+  }
+}
+function groupErrors(node,group,value,custom,config) {
+  const target=node.willValidate?node:node.hasAttribute('data-repeated')?group.find(n=>n.willValidate):null
+  if (!target) return []
+  const previous=target.validity.customError ? target.validationMessage : ''
+  for (const member of group) member.setCustomValidity('')
+  try {
+    if (target.validity.valid) {
+      const error=checkInput(target,value,config)??config.validate?.(value,target)
+      if (error) target.setCustomValidity(error)
+    } else {
+      const issue=nativeIssue(target)
+      const mapped=issue && config.errorMap?.({...issue,input:value===''?undefined:value,
+        path:[node.dataset.field],defaultMessage:target.validationMessage})
+      if (mapped!==undefined) target.setCustomValidity(mapped)
+    }
+    const message=target.validationMessage
+    if (!message && custom.length) target.setCustomValidity(custom[0])
+    for (const member of group) if (member!==target) member.setCustomValidity(target.validationMessage)
+    return message?[message,...custom]:custom.slice()
+  } catch (error) {
+    for (const member of group) member.setCustomValidity(previous || custom[0] || '')
+    throw error
+  }
+}
+
+export function bind(form, rules={}, schema=rules) {
+  const controller=new AbortController(), {signal}=controller
+  const states=new Map()
+  const bound=new WeakMap()
+  const edits=['input','change','focusout','invalid']
+  const fields=Object.create(null)
+  let publishedFields
+  const controls=()=>Array.from(form.elements).filter(n=>n.matches('input,textarea,select'))
+  const members=key=>controls().filter(n=>n.dataset.field===key)
+  function errorNode(id) {
+    const root=form.getRootNode()
+    return root.getElementById ? root.getElementById(id) : root.querySelector('[id="'+CSS.escape(id)+'"]')
+  }
+  function display(state,group) {
+    const invalid=state.errors.length>0
+    for (const n of group) {
+      n.toggleAttribute('data-touched',state.touched)
+      if(!state.server) n.removeAttribute('data-form-error-id')
+      const authored=bound.get(n)
+      if(authored!=null) n.setAttribute('aria-invalid',authored)
+      else if(invalid) n.setAttribute('aria-invalid','true')
+      else n.removeAttribute('aria-invalid')
+      describe(n,state.errorId,invalid)
+    }
+    const error=errorNode(state.errorId)
+    if(error && error.textContent!==state.errors.join(' ')) error.textContent=state.errors.join(' ')
+  }
+  let pending=false
+  function syncGroups(){
+    if (pending) return
+    pending=true
+    queueMicrotask(()=>{
+      pending=false
+      if(signal.aborted) return
+      for(const member of controls()){
+        if(member.hasAttribute('data-form-input') && (member.type==='radio'||member.hasAttribute('data-repeated'))) refresh(member,'sync')
+      }
+    })
+  }
+  function refresh(node,reason) {
+    const field=node.dataset.field, group=members(field)
+    const state=states.get(field)
+    const value=rawValue(node,group)
+    const key=keyOf(node,value)
+    if (reason==='reset' || state.key!==undefined && key!==state.key) state.custom=[]
+    state.key=key
+    const errors=groupErrors(node,group,value,state.custom,Object.hasOwn(rules,field)?rules[field]:{})
+    if (reason==='mount') return
+    const before=JSON.stringify([state.touched,state.errors])
+    if (reason==='reset') state.touched=state.server=false
+    if (reason==='input' || reason==='change') {
+      state.touched ||= state.server
+      state.server=false
+    }
+    if (reason==='invalid' || reason==='focusout') state.touched=true
+    if (!state.server) state.errors=state.touched?errors:[]
+    display(state,group)
+    if (JSON.stringify([state.touched,state.errors])!==before) syncGroups()
+    node.dispatchEvent(new InputValidationEvent(state))
+  }
+  function register(node) {
+    const field=node.dataset.field
+    if (field===undefined) return
+    // Modelled controls handle edits at the target, including events which
+    // do not bubble. Repeated fields share state, but each needs a listener.
+    if(!bound.has(node)) {
+      for(const type of edits)node.addEventListener(type,handle,{signal})
+      // Server errors set aria-invalid temporarily. Preserve author overrides.
+      bound.set(node,node.hasAttribute('data-form-error-id') ? null : node.getAttribute('aria-invalid'))
+    }
+    if (states.has(field)) return
+    const state={field,errorId:node.dataset.error,touched:false,server:node.hasAttribute('data-form-error-id'),
+      errors:JSON.parse(node.dataset.errors??'[]'),custom:[]}
+    states.set(field,state)
+    // The prefix, field key and option value may themselves contain "-option-".
+    const grouped=node.type==='radio' || (node.type==='checkbox' && node.hasAttribute('data-repeated'))
+    const suffix=grouped && '-option-'+encodeURIComponent(node.value)
+    const id=suffix && node.id.endsWith(suffix) ? node.id.slice(0,-suffix.length) : node.id
+    publishedFields=undefined
+    fields[field]=Object.freeze({
+      kind:node.dataset.kind,name:node.name,id,errorId:state.errorId,
+      get errors(){return state.errors.slice()},get touched(){return state.touched},
+      setCustomErrors(messages) {
+        if(signal.aborted) return
+        state.custom=messages.filter(Boolean)
+        state.key=undefined
+        for(const n of members(field)) refresh(n,'custom')
+      }
+    })
+    refresh(node,'mount')
+  }
+  function handle(e) {
+    const n=e.target
+    if(n.form!==form || !n.matches('input,textarea,select')) return
+    if(e.currentTarget===form.ownerDocument && form.contains(n))return
+    if(e.currentTarget!==n && bound.has(n))return
+    if (n.hasAttribute('data-form-input')) {
+      register(n)
+      // A just-inserted control will receive this same event at the target.
+      if(e.type==='invalid' && e.currentTarget!==n)return
+      refresh(n,e.type)
+    } else if (e.type!=='change') {
+      const id=n.dataset.formErrorId
+      if (e.type==='input' && id) {
+        describe(n,id,false)
+        const error=errorNode(id)
+        if (error) error.hidden=true
+        n.removeAttribute('data-form-error-id')
+      } else if(e.type!=='input') n.setAttribute('data-touched','')
+      if(id || n.hasAttribute('data-touched')) {
+        if (n.validity.valid) n.removeAttribute('aria-invalid')
+        else n.setAttribute('aria-invalid','true')
+      }
+    }
+  }
+  for (const n of controls()) register(n)
+  // Delegate inside the form even in detached trees and shadow roots. The
+  // document listener also covers controls associated by a form attribute.
+  for (const type of edits) {
+    form.addEventListener(type,handle,{signal,capture:type==='invalid'})
+    form.ownerDocument.addEventListener(type,handle,{signal,capture:type==='invalid'})
+  }
+  form.addEventListener('reset',e=>queueMicrotask(()=>{
+    if (signal.aborted || e.defaultPrevented) return
+    for (const node of controls()) if(node.hasAttribute('data-form-input')) refresh(node,'reset')
+  }),{signal})
+  const monitor=new MutationObserver(records=>{
+    const keys=new Set()
+    for (const r of records) for(const n of [...r.addedNodes,...r.removedNodes]) {
+      if (n.nodeType!==1) continue
+      for (const c of [n,...n.querySelectorAll('[data-form-input]')]) {
+        if(c.dataset?.field===undefined) continue
+        if(c.form===form) register(c)
+        keys.add(c.dataset.field)
+      }
+    }
+    for(const key of keys) for(const n of members(key)) refresh(n,'sync')
+  })
+  monitor.observe(form,{childList:true,subtree:true})
+  // Retain field references across responses. A replacement resets
+  // feedback for the whole form, even for fields omitted from values.
+  let submission
+  let errors={fields:Object.fromEntries([...states].filter(([,s])=>s.server).map(([key,s])=>[key,s.errors.slice()]))}
+  function applyValue(n,next){
+    const key=n.dataset.field
+    const sensitive=n.hasAttribute('data-redacted')||n.type==='password'
+    const raw=next?.values
+    const value=!sensitive && raw && Object.hasOwn(raw,key)?raw[key]:undefined
+    const multiple=n.hasAttribute('data-repeated')
+    if(n.type==='file'){
+      n.value=''
+    }else if(n.localName==='select'){
+      if(next&&(multiple||sensitive||typeof value==='string')){
+        const wanted=new Set(multiple?Array.isArray(value)?value:[]:[value??''])
+        let matched=false
+        for(const option of n.options){
+          const on=(!matched||n.multiple)&&wanted.has(option.value)
+          option.defaultSelected=option.selected=on
+          matched||=on
+        }
+      }
+    }else if(n.type==='radio'||n.type==='checkbox'){
+      let checked
+      if(next){
+        if(multiple)checked=Array.isArray(value)&&value.includes(n.value)
+        else if(n.type==='radio')checked=value===n.value
+        else if(sensitive||typeof value==='boolean')checked=!sensitive&&value
+      }
+      n.defaultChecked=checked??false
+      if(checked!==undefined)n.checked=checked
+    }else{
+      const text=next&&sensitive?'':typeof value==='string'?value:undefined
+      n.defaultValue=text??''
+      if(text!==undefined)n.value=text
+    }
+  }
+  function replaceSubmission(next,currentSchema=schema){
+    if(signal.aborted)return
+    if(currentSchema!==schema)throw Error('Changing form schemas requires a new keyed Context')
+    if(next===submission){syncGroups();return}
+    const groups=next?.errors?.fields??{}
+    const formErrors=next?.errors?.form
+    const nodes=controls().filter(n=>n.hasAttribute('data-form-input'))
+    for(const n of nodes)register(n)
+    submission=next
+    errors={fields:groups,...(formErrors?.length?{form:formErrors}:{})}
+    for(const [key,s] of states){
+      const messages=Object.hasOwn(groups,key)?groups[key]:[]
+      Object.assign(s,{errors:messages.slice(),server:messages.length>0,touched:false,custom:[],key:undefined})
+    }
+    for(const n of nodes){
+      const s=states.get(n.dataset.field)
+      if(s.server)n.dataset.formErrorId=s.errorId
+      else n.removeAttribute('data-form-error-id')
+      applyValue(n,next)
+    }
+    // Revalidate in DOM order only once all defaults and groups are in place.
+    for(const n of nodes){
+      if(signal.aborted||submission!==next)break
+      refresh(n,'sync')
+      if(n.type==='radio'||n.hasAttribute('data-repeated'))refresh(n,'sync')
+    }
+  }
+  return {
+    get fields(){return publishedFields??=Object.freeze(Object.assign(Object.create(null),fields))},
+    replaceSubmission,get errors(){return errors},destroy(){monitor.disconnect();controller.abort()}
+  }
+}
+"#
+}

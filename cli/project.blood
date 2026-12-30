@@ -33,7 +33,11 @@ fn starter(lesson: u64) -> Starter {
 }
 
 fn load_project() -> Result<Project, str> needs { std.sys.Fs } {
-    let bytes = std.sys.Fs.read_regular_bounded_nofollow("plasma.json", 4096) catch {
+    project_at(".")
+}
+
+fn project_at(root: str) -> Result<Project, str> needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(root, "plasma.json"), 4096) catch {
         _ => return .Err("Run this command in a generated Plasma project.")
     }
     let p = std.json.decode_bytes<Project>(bytes.view_of()) catch { _ => return .Err("Invalid plasma.json") }
@@ -60,7 +64,7 @@ fn workspace_files() -> Vec<(str, str)> {
         ("data/seed.json", "tutorial/workspace/data/seed.json"),
         ("public/tutorial.html", "bin/folio.html"),
     ]
-    for name in ["access", "access_tests", "assets", "changes", "discussion", "discussion_tests", "imports", "main", "media", "media_tests", "model", "opening", "store", "viewer"] {
+    for name in ["access", "access_tests", "assets", "authority", "changes", "discussion", "discussion_tests", "imports", "inventory", "main", "media", "media_tests", "model", "notifications", "opening", "recovery", "revocations", "store", "viewer"] {
         files.push(("app/$name.blood", "tutorial/workspace/app/$name.blood.in"))
     }
     for name in workspace_assets() {
@@ -76,14 +80,52 @@ fn inputs() -> Vec<str> {
         "licenses/blood/LICENSE", "licenses/blood/THIRD-PARTY-NOTICES.md", "licenses/blood/UNICODE-LICENSE.txt",
         "runtime/package.blood", "runtime/exchange.blood", "runtime/exchange_tests.blood",
         "runtime/session.blood", "runtime/session_tests.blood",
-        "runtime/auth.blood", "runtime/session_store.blood", "runtime/auth_tests.blood",
+        "runtime/cookie_codec.blood", "runtime/cookie_codec_tests.blood", "runtime/value_middleware.blood",
+        "runtime/session_cache.blood", "runtime/session_cache_wire.blood", "runtime/session_cache_tests.blood",
+        "runtime/value_session.blood", "runtime/value_session_tests.blood", "runtime/value_storage.blood",
+        "runtime/storage_modes.blood",
+        "runtime/directory_files.blood",
+        "runtime/directory_file_tests.blood",
+        "runtime/auth.blood",
+        "runtime/auth_providers.blood",
+        "runtime/auth_provider_tests.blood",
+        "runtime/external_auth.blood", "runtime/oauth_providers.blood", "runtime/oauth_tokens.blood", "runtime/oauth_identity.blood",
+        "runtime/external_auth_tests.blood", "runtime/session_store.blood", "runtime/auth_tests.blood",
+        "runtime/terminal.blood", "runtime/terminal_tests.blood",
+        "runtime/logger.blood", "runtime/logger_tests.blood",
+        "runtime/cross_origin.blood", "runtime/request_scope.blood",
+        "runtime/csrf.blood", "runtime/csrf_tests.blood",
         "runtime/cors.blood", "runtime/csp.blood", "runtime/policy_tests.blood",
-        "runtime/preferences.blood", "runtime/preferences_tests.blood",
+        "runtime/preferences.blood", "runtime/preferences_tests.blood", "runtime/weighted_header.blood",
+        "runtime/compression.blood", "runtime/compression_tests.blood",
+        "runtime/content_encoder.blood", "runtime/deflate_blocks.blood", "runtime/brotli_blocks.blood", "runtime/content_encoder_tests.blood",
+        "runtime/stream_coding.blood",
+        "runtime/mime.blood", "runtime/mime_data.blood", "runtime/mime_tests.blood",
+        "runtime/raw_headers.blood", "runtime/range_headers.blood", "runtime/header_tests.blood",
+        "runtime/field_parameters.blood", "runtime/field_lists.blood", "runtime/cache_header.blood",
+        "runtime/cookie_headers.blood", "runtime/policy_header.blood", "runtime/typed_headers.blood",
         "runtime/validators.blood", "runtime/validators_tests.blood",
+        "runtime/proxy.blood", "runtime/proxy_tests.blood",
+        "runtime/static_files.blood", "runtime/static_files_tests.blood",
         "runtime/files.blood", "runtime/preload.blood", "runtime/file_conditions.blood", "runtime/files_tests.blood",
         "runtime/forms.blood", "runtime/forms_tests.blood", "runtime/middleware.blood",
-        "runtime/html.blood", "runtime/html_tests.blood", "runtime/routes.blood", "runtime/routes_tests.blood",
+        "runtime/html.blood", "runtime/html_template.blood", "runtime/document_response.blood",
+        "runtime/html_stream.blood", "runtime/html_stream_tests.blood",
+        "runtime/renderer.blood", "runtime/render_nodes.blood",
+        "runtime/render_frames.blood",
+        "runtime/renderer_tests.blood",
+        "runtime/render_host.blood", "runtime/render_imports.blood",
+        "runtime/render_assets.blood",
+        "runtime/render_children.blood",
+        "runtime/render_styles.blood",
+        "runtime/render_elements.blood", "runtime/render_attributes.blood",
+        "runtime/html_tests.blood",
+        "runtime/routes.blood", "runtime/routes_tests.blood", "runtime/catalogue.blood",
         "runtime/route_pattern.blood", "runtime/route_match.blood", "runtime/route_pattern_tests.blood",
+        "runtime/url_pattern.blood", "runtime/url_href.blood", "runtime/url_pattern_tests.blood",
+        "runtime/url_match.blood", "runtime/url_program.blood", "runtime/url_match_tests.blood",
+        "runtime/url_case.blood",
+        "runtime/route_map.blood", "runtime/controllers.blood", "runtime/url_router.blood", "runtime/url_router_tests.blood",
         "runtime/resources.blood", "runtime/resources_tests.blood",
         "runtime/server_options.blood", "runtime/server_options_tests.blood",
         "runtime/transport.blood", "runtime/transport_tests.blood", "runtime/workers.blood",
@@ -97,6 +139,28 @@ fn inputs() -> Vec<str> {
         "runtime/listbox.blood", "runtime/listbox_tests.blood",
         "runtime/menus.blood", "runtime/menus_tests.blood",
         "runtime/notices.blood", "runtime/notices_tests.blood",
+        "runtime/anchor.blood", "runtime/anchor_tests.blood",
+        "runtime/browser_forms.blood", "runtime/parts.blood", "runtime/parts_tests.blood",
+        "runtime/browser_headers.blood",
+        "runtime/browser_tar.blood", "runtime/tar.blood", "runtime/tar_header.blood", "runtime/tar_tests.blood",
+        "runtime/browser_files.blood",
+        "runtime/browser_renderer.blood",
+        "runtime/browser_routing.blood",
+        "runtime/browser_applications.blood",
+        "runtime/browser_notices.blood",
+        "runtime/browser_surfaces.blood",
+        "runtime/browser_suggestions.blood",
+        "runtime/browser_choices.blood",
+        "runtime/browser_controls.blood",
+        "runtime/browser_serialize.blood",
+        "runtime/browser_events.blood",
+        "runtime/browser_form.blood",
+        "runtime/browser_validation.blood",
+        "runtime/browser_motion.blood",
+        "runtime/browser_frames.blood",
+        "runtime/browser_dom.blood",
+        "runtime/browser_component.blood",
+        "runtime/browser.blood", "runtime/browser_tests.blood",
         "runtime/choices.blood", "runtime/choices_tests.blood",
         "runtime/development.blood", "runtime/hot.blood",
         "runtime/hot_modules.blood", "runtime/hot_modules_tests.blood",
@@ -108,6 +172,8 @@ fn inputs() -> Vec<str> {
         "runtime/middleware_tests.blood",
         "runtime/multipart.blood", "runtime/uploads.blood", "runtime/uploads_tests.blood",
         "runtime/upload_stream.blood", "runtime/upload_stream_tests.blood", "runtime/upload_server.blood",
+        "runtime/lazy_response.blood", "runtime/lazy_response_tests.blood",
+        "runtime/lazy_file.blood", "runtime/memory_files.blood", "runtime/lazy_file_tests.blood",
         "runtime/file_store.blood", "runtime/file_store_tests.blood",
         "s3/package.blood", "s3/request.blood", "s3/reply.blood",
         "s3/read.blood", "s3/write.blood", "s3/s3_tests.blood",
@@ -122,15 +188,21 @@ fn inputs() -> Vec<str> {
         "sqlite/create_many.blood", "sqlite/create_many_tests.blood",
         "sqlite/filtered_writes.blood", "sqlite/filtered_writes_tests.blood",
         "sqlite/predicates.blood", "sqlite/predicates_tests.blood",
+        "sqlite/conditions.blood", "sqlite/conditions_tests.blood",
         "sqlite/find_many.blood", "sqlite/find_many_tests.blood",
         "sqlite/counts.blood", "sqlite/counts_tests.blood",
         "sqlite/relations.blood", "sqlite/relations_tests.blood",
+        "sqlite/composite.blood", "sqlite/composite_tests.blood",
+        "sqlite/records.blood", "sqlite/records_tests.blood",
+        "sqlite/expressions.blood", "sqlite/expressions_tests.blood",
         "sqlite/nested.blood", "sqlite/nested_tests.blood",
         "sqlite/through.blood", "sqlite/through_tests.blood",
         "sqlite/migrations.blood", "sqlite/migrations_tests.blood",
+        "sqlite/registry.blood", "sqlite/registry_tests.blood",
+        "sqlite/reset.blood", "sqlite/reset_tests.blood",
         "sqlite/revisions.blood", "sqlite/revisions_tests.blood",
         "sqlite/session.blood", "sqlite/session_tests.blood",
-        "cirrus/package.blood", "cirrus/main.blood", "cirrus/forecast.blood", "cirrus/forecast_tests.blood",
+        "cirrus/package.blood", "cirrus/main.blood", "cirrus/route_map.blood", "tutorial/route_map.blood.in", "cirrus/forecast.blood", "cirrus/forecast_tests.blood",
         "cirrus/pages.blood", "cirrus/view.blood", "cirrus/view_tests.blood", "cirrus/history.blood",
         "cirrus/archive.blood", "cirrus/archive_tests.blood", "cirrus/state.blood", "cirrus/controller.blood",
         "cirrus/notes.blood", "cirrus/notes_tests.blood", "cirrus/application_tests.blood",
@@ -138,7 +210,7 @@ fn inputs() -> Vec<str> {
         "shared/place.html", "shared/shell.html", "public/weather.js", "public/weather.css", "public/harbour.webp",
         "tutorial/first.blood.in", "tutorial/reader-main.blood.in",
         "tutorial/forecast.blood.in", "tutorial/model.blood.in",
-        "tutorial/cards.blood.in", "tutorial/history.blood.in", "tutorial/hello.blood.in",
+        "tutorial/cards.blood.in", "tutorial/history.blood.in", "tutorial/hello.blood.in", "tutorial/hello-routes.blood.in",
         "tutorial/session_store.blood.in",
         "tutorial/albums/main.blood.in", "tutorial/albums/view.blood.in",
         "tutorial/albums/albums.css", "tutorial/albums/README.md",
@@ -247,6 +319,12 @@ fn manifests(mut files: Vec<File>, plan: Starter) -> Result<(), str> needs { std
         if !plan.sqlite && line.contains("\"plasma.sqlite\"") { continue }
         manifest.push(line)
         manifest.push("\n")
+        // Folio uses Blood HTTP directly for private, single-hop services.
+        if plan.example is .Workspace && line.contains("deps: [") {
+            for dep in std.text.lines(text_input("client/package.blood")?) {
+                if dep.contains("\"http\"") { manifest.push(dep); manifest.push("\n") }
+            }
+        }
         if plan.s3 && line.contains("\"plasma\"") {
             manifest.push(line.replace("\"plasma\"", "\"plasma.s3\""))
             manifest.push("\n")
@@ -310,6 +388,8 @@ fn project_files(plan: Starter) -> Result<Vec<File>, str> needs { std.sys.Fs } {
     add_text(mut files, "package.lock", lock)
     add_text(mut files, "PLASMA_VERSION", "$PLASMA_VERSION\n")
     let info = if plan.example is .Airspace { airspace_project(n) } else { project(n) }
+    let dir = project_folder(info)
+    include(mut files, "$dir/route_map.blood", route_template(dir, n == 0 && plan.example is .Default))?
     let meta = std.json.encode_pretty(info)
     add_text(mut files, "plasma.json", "$meta\n")
     .Ok(move files)

@@ -1,0 +1,111 @@
+namespace app
+
+@derive(std.Json)
+struct Item { kind: str, cut: i64, direction: str, limit: u64, offset: u64, name: str }
+
+@derive(std.Json)
+struct Cases { schema: Vec<str>, inputs: Vec<Item> }
+
+fn cell(value: plasma.sqlite.Value) -> std.json.Value {
+    match value {
+        .Int(n) => std.json.Value.from_i64(n),
+        .Text(s) => .Str(s.clone()),
+        _ => .Null,
+    }
+}
+
+fn describe(query: plasma.sqlite.Sql) -> std.json.Value {
+    let out = std.json.object()
+    out.push("text", .Str(query.text.clone()))
+    let items: buf<std.json.Value> = std.buf.new()
+    for v in query.values { items.push(cell(v)) }
+    out.push("values", .List { items })
+    std.json.ObjectBuilder.finish(move out)
+}
+
+fn query(item: Item, teams: plasma.sqlite.TableInfo, jobs: plasma.sqlite.TableInfo,
+    people: plasma.sqlite.TableInfo) -> Result<plasma.sqlite.Sql, str> {
+    let direction = plasma.sqlite.SortDirection.parse(item.direction)?
+    let kind: plasma.sqlite.JoinKind = if item.kind == "left" { .Left }
+        else if item.kind == "right" { .Right } else { .Inner }
+    let joined = plasma.sqlite.Join { table: jobs.clone(), kind, on: .And([
+        .Columns("teams.id", .Eq, "work.team"), .Test("work.score", .Gte(.Int(item.cut))),
+    ]) }
+    let q = plasma.sqlite.Select {
+        columns: [("num", "teams.id"), ("title", "work.label")], joins: [move joined],
+        limit: item.limit, offset: item.offset, order_by: [("teams.id", direction), ("work.id", .Asc)],
+    }
+    if item.kind == "extra" || item.kind == "later" {
+        q.joins.push(plasma.sqlite.Join {
+            table: people.clone(), kind: if item.kind == "later" { .Right } else { .Left },
+            on: .Columns("work.id", .Eq, "people.job"),
+        })
+        q.columns.push(("person", "people.id"))
+        q.order_by.push(("people.id", .Asc))
+    }
+    if item.kind == "where" { q.filter = .Some(.Test("work.label", .Eq(.Text(item.name.clone())))) }
+    if item.kind == "group" || item.kind == "distinct" {
+        q.columns[1].1 = "teams.name"
+        q.order_by = [("teams.id", direction)]
+        if item.kind == "distinct" { q.distinct = true }
+        else {
+            q.group_by = ["teams.id", "teams.name"]
+            q.having = .Some(.Test("teams.id", .Gte(.Int(2))))
+        }
+    }
+    q.compile(teams)
+}
+
+fn read(mut db: plasma.sqlite.Database, item: Item, teams: plasma.sqlite.TableInfo, jobs: plasma.sqlite.TableInfo,
+    people: plasma.sqlite.TableInfo) -> Result<std.json.Value, str> needs { std.sys.Fs, std.sys.Clock } {
+    let out = std.json.object()
+    let sql = if item.kind == "tag" {
+        let part = plasma.sqlite.Sql.raw("score >= ?", [.Int(item.cut)])?
+        let tag = plasma.sqlite.Sql.template(
+            ["SELECT id AS num, label AS title FROM work WHERE ", " AND (label = ", " OR id IN ", ") ORDER BY id"],
+            [.Fragment(part.clone()), .Bind(.Text(item.name.clone())), .List([.Bind(.Int(1)), .Bind(.Int(3)), .Bind(.Int(4))])])?
+        let nested = plasma.sqlite.Sql.template(["values ", ""], [.List([
+            .Bind(.Text(item.name.clone())), .List([.Bind(.Int(item.cut)), .Bind(.Null)]), .Fragment(move part),
+            .List([.Bind(.Int(2)), .List([.Bind(.Int(3)), .Bind(.Int(4))])]),
+        ])])?
+        if plasma.sqlite.Sql.template(["select ", ""], [.List([.Bind(.Int(1)), .List([])])]).is_ok() {
+            return .Err("Accepted empty SQL list")
+        }
+        out.push("tag", describe(tag))
+        out.push("nested", describe(nested))
+        move tag
+    } else { query(item, teams, jobs, people)? }
+    let result = db.select_sql(sql)
+    if result is .Err(message) { return .Err("${item.kind} $message ${sql.text}") }
+    let items: buf<std.json.Value> = std.buf.new()
+    for row in result? {
+        let record = std.json.object()
+        for i in 0..row.columns.len() { record.push(row.columns[i], cell(row.values[i])) }
+        items.push(std.json.ObjectBuilder.finish(move record))
+    }
+    out.push("rows", .List { items })
+    .Ok(std.json.ObjectBuilder.finish(move out))
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let cases = std.json.decode<Cases>(args[0]) catch { _ => return 3 }
+        let .Ok(db) = plasma.sqlite.Database.open(":memory:") else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        for sql in cases.schema { if db.execute(sql, []).is_err() { return 5 } }
+        let .Ok(.Some(teams)) = db.inspect_table("teams") else { return 6 }
+        let .Ok(.Some(jobs)) = db.inspect_table("work") else { return 7 }
+        let .Ok(.Some(people)) = db.inspect_table("people") else { return 8 }
+        let output: Vec<std.json.Value> = []
+        for item in cases.inputs {
+            match read(mut db, item, teams, jobs, people) {
+                .Ok(value) => output.push(move value),
+                .Err(reason) => { std.sys.Stdio.eprintln(reason); return 9 },
+            }
+        }
+        std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 10 }
+        0
+    }
+}

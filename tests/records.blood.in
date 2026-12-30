@@ -1,0 +1,147 @@
+namespace app
+
+@derive(std.Json)
+struct Input { kind: str, key: i64, stop: str, returning: str, rollback: bool, touch: bool }
+
+@derive(std.Json)
+struct Snapshot { rows: Vec<std.json.Value>, affected: i64, inserted: Option<i64> }
+
+@derive(std.Json)
+struct Trace {
+    stage: str, operation: str, value: Option<std.json.Value>, values: Vec<std.json.Value>,
+    affected: i64, inserted: Option<i64>, limit: Option<u64>, offset: u64,
+}
+
+@derive(std.Json)
+struct Outcome { result: Option<Snapshot>, events: Vec<Trace>, stored: Vec<std.json.Value> }
+
+fn value(cell: plasma.sqlite.Value) -> std.json.Value {
+    match cell {
+        .Int(n) => std.json.Value.from_i64(n),
+        .Text(text) => .Str(text.clone()),
+        _ => .Null,
+    }
+}
+
+fn object(fields: [(str, plasma.sqlite.Value)]) -> std.json.Value {
+    let out = std.json.object()
+    for pair in fields { out.push(pair.0, value(pair.1)) }
+    std.json.ObjectBuilder.finish(move out)
+}
+
+fn rows(records: [plasma.sqlite.Row]) -> Vec<std.json.Value> {
+    let result: Vec<std.json.Value> = []
+    for record in records {
+        let out = std.json.object()
+        for i in 0..record.columns.len() { out.push(record.columns[i], value(record.values[i])) }
+        result.push(std.json.ObjectBuilder.finish(move out))
+    }
+    move result
+}
+
+fn number(input: Option<plasma.sqlite.Value>) -> Option<i64> {
+    if input is .Some(n) { return n.as_i64() }
+    .None
+}
+
+fn callback(mut event: plasma.sqlite.TableEvent, stop: str, mut events: Vec<Trace>) -> Result<(), str> {
+    if event.table_name != "cards" { return .Err("Wrong table") }
+    let stage = match event.phase {
+        .BeforeWrite => "before", .Validate => "validate", .AfterRead => "read",
+        .AfterWrite => "written", .BeforeDelete => "deleting", .AfterDelete => "deleted",
+    }
+    let op = match event.operation {
+        .Read => "read", .Update => "update", .Delete => "delete", .Create => "create",
+    }
+    let trace = Trace {
+        stage: stage.clone(), operation: op, value: .None, values: [],
+        affected: event.affected, inserted: number(event.insert_id), limit: .None, offset: 0,
+    }
+    if stage == "read" || stage == "before" || stage == "validate" { trace.value = .Some(object(event.value)) }
+    if event.operation == .Delete && event.scope is .Some(page) { trace.limit = page.limit; trace.offset = page.offset }
+    for fields in event.values { trace.values.push(object(fields)) }
+    events.push(move trace)
+    if stage == stop { return .Err("callback") }
+    if stage == "read" { event.value.push(("loaded", .Int(1))) }
+    for i in 0..event.value.len() {
+        if event.value[i].0 != "title" { continue }
+        let title = event.value[i].1.as_str() ?? ""
+        if stage == "before" { event.value[i].1 = .Text(title.trim().clone()) }
+        if stage == "validate" {
+            if title == "empty" { return .Err("empty") }
+            event.value[i].1 = .Text(std.text.ascii_upper_str(title))
+        }
+    }
+    .Ok(())
+}
+
+fn query(q: Input) -> plasma.sqlite.RecordQuery {
+    let original: Vec<(str, plasma.sqlite.Value)> = [("id", .Int(q.key)), ("title", .Text(" Blue "))]
+    let scope = plasma.sqlite.WriteScope { filter: [("id", .Int(q.key))] }
+    match q.kind {
+        "read" => .Read(plasma.sqlite.FindMany { filter: scope.filter.clone(), order_by: [("id", .Asc)] }),
+        "insert" => .Insert(move original),
+        "missing" => { original.push(("missing", .Text("x"))); .Insert(move original) },
+        "default" => { original.push(("created_at", .Null)); .Insert(move original) },
+        "many" | "reject" => {
+            let title = if q.kind == "reject" { " empty " } else { " Dawn " }
+            .InsertMany([move original, [("id", .Int(q.key + 1)), ("title", .Text(title))]])
+        },
+        "empty" => .InsertMany([]),
+        "merge" => .Upsert { values: move original, conflict: .Some(["id"]), update: .Some([("title", .Text(" Sky "))]) },
+        "ignore" => .Upsert { values: move original, conflict: .None, update: .Some([]) },
+        "upsert" => .Upsert { values: move original, conflict: .None, update: .None },
+        "update" => .Update { changes: [("title", .Text(" Warm "))], scope: move scope },
+        _ => {
+            if q.kind == "page" { scope.limit = .Some(1); scope.order_by = [("id", .Asc)] }
+            .Delete(move scope)
+        },
+    }
+}
+
+fn run(mut db: plasma.sqlite.Database, table: plasma.sqlite.TableInfo, q: Input, mut events: Vec<Trace>)
+    -> Result<plasma.sqlite.RecordResult, str> needs { std.sys.Fs, std.sys.Clock } {
+    let stamp = plasma.sqlite.RecordTimes { now: .Some(.Text("2026-12-30T00:00:00.007Z")) }
+    let options = plasma.sqlite.RecordOptions { touch: q.touch, timestamps: .Some(stamp) }
+    if q.returning == "all" { options.returning = .Some(.All) }
+    if q.returning == "title" { options.returning = .Some(.Columns(["title"])) }
+    db.records(table, query(q), options) { mut event => callback(mut event, q.stop, mut events) }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !(std.sys.Fs.exists(".plasma-records") ?? false) { return 2 }
+        let cases = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let .Ok(db) = plasma.sqlite.Database.open("fixture.sqlite") else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let .Ok(.Some(table)) = db.inspect_table("cards") else { return 5 }
+        let output: Vec<Outcome> = []
+        for q in cases {
+            let events: Vec<Trace> = []
+            let action = if q.rollback {
+                db.transaction() { mut tx => run(mut tx, table, q, mut events) }
+            } else { run(mut db, table, q, mut events) }
+            let result: Option<Snapshot> = match action {
+                .Ok(answer) => .Some(Snapshot {
+                    rows: rows(answer.rows), affected: answer.affected, inserted: number(answer.insert_id),
+                }),
+                .Err(message) => {
+                    if q.kind == "missing" && message != "Unknown insert column" { return 10 }
+                    if q.kind == "reject" && message != "empty" { return 11 }
+                    if !q.stop.is_empty() && message != "callback" { std.sys.Stdio.eprintln(message); return 6 }
+                    if q.stop.is_empty() && q.kind != "insert" && q.kind != "reject" && q.kind != "missing" {
+                        std.sys.Stdio.eprintln(message)
+                        return 7
+                    }
+                    .None
+                },
+            }
+            let sql = "SELECT * FROM cards WHERE id IN (?, ?) ORDER BY id"
+            let .Ok(saved) = db.query(sql, [.Int(q.key), .Int(q.key + 1)]) else { return 8 }
+            output.push(Outcome { result, events: move events, stored: rows(saved) })
+        }
+        std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 9 }
+        0
+    }
+}

@@ -72,7 +72,7 @@ test('debounce, one flight, conditional follow-up and independent copies', async
   assert.deepEqual(sent.body, snapshot(7, {tags:['two']}))
   const {method, credentials, mode, redirect, cache} = sent.init
   assert.deepEqual([method, credentials, mode, redirect, cache],
-                   ['POST', 'same-origin', 'same-origin', 'error', 'no-store'])
+                   ['POST', 'same-origin', 'same-origin', 'manual', 'no-store'])
   assert.equal(sent.init.headers.get('Content-Type'), 'application/json')
   assert.equal(sent.init.headers.get('X-Editor'), 'test')
   draft.edit({tags:['three']})

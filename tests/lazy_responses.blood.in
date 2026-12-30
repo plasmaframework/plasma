@@ -1,0 +1,71 @@
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, value: str }
+
+@derive(std.Json)
+struct Input {
+    method: str, headers: Vec<Field>, media: str, modified: f64, data: Vec<u8>,
+    cache: str, dates: bool, etag: str, digest: str, ranges: Option<bool>,
+}
+
+@derive(std.Json)
+struct Outcome {
+    calls: u64, bytes: Vec<u8> = [], status: u16 = 0, headers: Map<str, str> = Map.new(),
+}
+
+fn observe(row: Input) -> Outcome needs { std.sys.Fs } {
+    let req = plasma.Request.new(row.method, "/")
+    for pair in row.headers { req.set_header(pair.name, pair.value) }
+    let file = plasma.LazyFile {
+        name: "data.bin", last_modified: 0,
+        content: plasma.LazyBlob.from_bytes(row.data.clone(), row.media),
+    }
+    assert file.set_modified_ms(row.modified).is_ok()
+    let options = plasma.FileResponseOptions {
+        cache_control: row.cache.clone(), last_modified: row.dates, accept_ranges: row.ranges,
+        etag: match row.etag { "strong" => .Strong, "weak" => .Weak, _ => .Disabled },
+    }
+    let calls = std.sync.Atomic.new<u64>(0)
+    let result = match row.digest {
+        "custom" | "throw" | "badheader" | "latin" | "zero" => {
+            file.respond_with(req, options, |data: [u8]| -> Result<str, str> {
+                calls.store(calls.load(.Acquire) + 1, .Release)
+                if data.to_vec() != row.data { return .Err("Wrong digest bytes") }
+                match row.digest {
+                    "zero" => .Ok(""), "custom" => .Ok("sample"), "latin" => .Ok("café"),
+                    "badheader" => .Ok("unsafe\r\nx-injected: true"), _ => .Err("digest failed"),
+                }
+            })
+        },
+        _ => {
+            let .Some(alg) = plasma.FileDigest.parse(row.digest) else { return Outcome { calls: 0 } }
+            options.digest = alg
+            file.respond(req, options)
+        },
+    }
+    let out = Outcome { calls: calls.load(.Acquire) }
+    let .Ok(reply) = result else { return move out }
+    out.status = reply.status
+    out.bytes = reply.body.clone()
+    for name in ["content-type", "x-content-type-options", "etag", "last-modified", "cache-control",
+                 "content-range", "accept-ranges", "content-encoding", "vary"] {
+        if reply.header(name) is .Some(value) { out.headers.insert(name.clone(), move value) }
+    }
+    if (reply.status == 200 || reply.status == 206) && reply.known_length() is .Some(size) {
+        out.headers.insert("content-length", "$size")
+    }
+    out
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let result: Vec<Outcome> = []
+        for row in rows { result.push(observe(row)) }
+        std.sys.Stdio.write_out(std.json.encode(result)) catch { _ => return 5 }
+        0
+    }
+}

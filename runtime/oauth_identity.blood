@@ -1,0 +1,81 @@
+namespace plasma
+
+priv fn profile_json(provider: OAuthProvider, url: str, tokens: OAuthTokens, failure: str)
+    -> Result<std.json.Value, str> needs { http.Client } {
+    let input = oauth_request(url, provider.kind != .Facebook)?
+    input.headers.set("Authorization", "Bearer ${tokens.access_token}") catch { _ => return .Err("Invalid provider response") }
+    if provider.kind == .GitHub {
+        input.headers.set("User-Agent", "remix-auth") catch { _ => return .Err("Invalid provider request") }
+    }
+    oauth_fetch(input, failure)
+}
+
+priv fn github_email(rows: std.json.Value) -> Option<str> {
+    let .List { items } = rows else { return .None }
+    let first: Option<str> = .None
+    for i in 0..items.len() {
+        let item = items.get(i)
+        if !((item.get("verified") ?? .Null) is .Bool(true)) { continue }
+        let .Some(value) = oauth_field(item, "email") else { continue }
+        if (item.get("primary") ?? .Null) is .Bool(true) { return .Some(value.clone()) }
+        if first.is_none() { first = .Some(value.clone()) }
+    }
+    first
+}
+
+priv fn github_profile(value: std.json.Value, email: str) -> std.json.Value {
+    let fields = std.json.object()
+    if value is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys.get(i) != "email" { fields.push(keys.get(i), values.get(i).clone()) }
+        }
+    }
+    fields.push("email", .Str(email.clone()))
+    std.json.ObjectBuilder.finish(move fields)
+}
+
+priv fn fetch_account(provider: OAuthProvider, endpoints: OAuthEndpoints, req: Request, move tokens: OAuthTokens)
+    -> Result<ExternalAuth, str> needs { http.Client } {
+    let name = provider.name
+    if endpoints.profile.is_empty() { return .Err("OIDC provider \"$name\" did not publish a userinfo_endpoint.") }
+    let message = match provider.kind {
+        .GitHub => "Failed to load GitHub profile.",
+        .Facebook => "Failed to load Facebook profile.",
+        .X => "Failed to load X profile.",
+        .Oidc => "Failed to load OIDC profile for \"$name\".",
+    }
+    let profile = profile_json(provider, endpoints.profile, tokens, message)?
+    let id = match provider.kind {
+        .Oidc => {
+            let account = oauth_field(profile, "sub") ?? ""
+            if account.is_empty() { return .Err("OIDC provider \"$name\" did not return a valid \"sub\" claim.") }
+            if provider.options.map_profile is .Some(mapper) {
+                profile = mapper(profile, tokens, endpoints.metadata, req).clone()?
+            }
+            move account
+        },
+        .GitHub => {
+            let value = profile.get("id") ?? .Null
+            let .Some(number) = value.as_i64() else { return .Err("GitHub profile did not include a valid id.") }
+            if (profile.get("email") ?? .Null).is_null() {
+                let rows = profile_json(provider, "https://api.github.com/user/emails", tokens,
+                                        "Failed to load GitHub email addresses.")?
+                if github_email(rows) is .Some(email) { profile = github_profile(profile, email) }
+            }
+            "$number"
+        },
+        .Facebook => {
+            let account = oauth_field(profile, "id") ?? ""
+            if account.is_empty() { return .Err("Facebook profile did not include a valid id.") }
+            move account
+        },
+        .X => {
+            profile = profile.get("data") ?? .Null
+            for key in ["id", "username", "name"] {
+                if (oauth_field(profile, key) ?? "").is_empty() { return .Err("X profile did not include a valid $key.") }
+            }
+            oauth_field(profile, "id") ?? ""
+        },
+    }
+    .Ok(ExternalAuth { provider: name.clone(), account_id: move id, profile: move profile, tokens: move tokens })
+}

@@ -83,6 +83,10 @@ layer Example(move records: std.sync.Mutex<Record>): plasma.WorkerApp needs { st
     defer close(move records)
     fn respond(req: plasma.Request, cancelled: || -> bool) -> plasma.Response {
         if req.route == "module" { return plasma.actions_script() }
+        if req.route == "destination" {
+            let _ = try std.sys.write_text("followed", req.method)
+            return plasma.text("Destination")
+        }
         let wait = req.form_data().get("gate") ?? ""
         if (wait == "before" || wait == "timeout" || wait == "dispose") && !gate(wait, cancelled) {
             return plasma.error(503, "Cancelled")
@@ -104,6 +108,8 @@ pub fn main() -> u8 {
         routes.add("GET", "/push", "push")
         routes.add("GET", "/actions.js", "module")
         routes.add("POST", "/edit", "edit")
+        routes.add("POST", "/moved", "destination")
+        routes.add("GET", "/moved", "destination")
         match plasma.serve_concurrent(routes, "Actions", "127.0.0.1", 0, plasma.Workers { count: 3 }) {
             .Ok(_) => 0,
             .Err(e) => { std.sys.Stdio.eprintln(e); 1 },

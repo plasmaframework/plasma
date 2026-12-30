@@ -1,0 +1,57 @@
+namespace plasma.sqlite
+
+test "composite relation keys keep each tenant and repeated source position separate" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE shelf(team TEXT, id INTEGER, PRIMARY KEY(team, id))", []))?
+        let _ = expect(db.execute("CREATE TABLE book(tenant TEXT COLLATE NOCASE, parent INTEGER, id INTEGER, PRIMARY KEY(tenant, id))", []))?
+        let _ = expect(db.execute("INSERT INTO shelf VALUES ('A',1),('a',1),(NULL, 1)", []))?
+        let _ = expect(db.execute("INSERT INTO book VALUES ('A',1,23),('b',1,24),('a',1,25),(NULL,1,30)", []))?
+        let shelf = expect(db.inspect_table("shelf"))?.get()?
+        let book = expect(db.inspect_table("book"))?.get()?
+        let inputs = expect(db.query("SELECT * FROM shelf UNION ALL SELECT * FROM shelf", []))?
+        let page = FindMany { select: .Columns(["id"]), order_by: [("id", .Asc)] }
+        let link = expect(Relation.keys(.HasMany, ["tenant", "parent"], ["team", "id"], page))?
+        let groups = expect(db.related(shelf, inputs, book, link))?
+        assert groups.len() == 6 && groups[0].len() == 1 && groups[1].len() == 1 && groups[2].len() == 1
+        assert groups[0][0].values[0].as_i64() == .Some(23)
+        assert groups[1][0].values[0].as_i64() == .Some(25)
+        assert groups[2][0].values[0].as_i64() == .Some(30)
+        assert groups[3][0].values[0].as_i64() == .Some(23)
+        assert Relation.keys(.HasMany, [], [], page).is_err()
+        assert Relation.keys(.HasMany, ["tenant"], ["team", "id"], page).is_err()
+        let partial = expect(db.query("SELECT team FROM shelf", []))?
+        assert db.related(shelf, partial, book, link) is .Err("Missing relation source column")
+    }
+}
+
+
+test "composite target identities survive a single-column bridge and a repeated link" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE sets(id INTEGER PRIMARY KEY)", []))?
+        let _ = expect(db.execute("CREATE TABLE links(id INTEGER PRIMARY KEY, owner INTEGER, code TEXT)", []))?
+        let _ = expect(db.execute("CREATE TABLE items(room TEXT, id INTEGER, code TEXT, PRIMARY KEY(room,id))", []))?
+        let _ = expect(db.execute("INSERT INTO sets VALUES(1),(2)", []))?
+        let _ = expect(db.execute("INSERT INTO links VALUES(1,1,'x'),(2,1,'x'),(3,1,'y'),(4,2,NULL)", []))?
+        let _ = expect(db.execute("INSERT INTO items VALUES('a',1,'x'),('b',1,'x'),('a',NULL,'y'),('a',NULL,'y'),('c',1,NULL)", []))?
+        let sets = expect(db.inspect_table("sets"))?.get()?
+        let links = expect(db.inspect_table("links"))?.get()?
+        let items = expect(db.inspect_table("items"))?.get()?
+        let rows = expect(db.query("SELECT * FROM sets ORDER BY id", []))?
+        let a = expect(Relation.keys(.HasMany, ["owner"], ["id"], FindMany { order_by: [("id", .Asc)] }))?
+        let b = expect(Relation.keys(.HasMany, ["code"], ["code"], FindMany {
+            select: .Aliases([("label", "room")]), order_by: [("room", .Asc), ("id", .Desc)], offset: 1,
+        }))?
+        let result = expect(db.related_through(sets, rows, links, a, items, b, .Remix35))?
+        assert result.len() == 2 && result[0].len() == 2 && result[1].is_empty()
+        assert result[0][0].get("label").get()?.as_str() == .Some("a")
+        assert result[0][1].get("label").get()?.as_str() == .Some("b")
+        let c = expect(Relation.keys(.HasMany, ["code", "id"], ["code", "id"], b.page))?
+        a.page.select = .Aliases([("code", "code"), ("id", "owner")])
+        assert db.related_nested(sets, rows, links, a, items, c).is_err()
+        assert db.related_through(sets, rows, links, a, items, c).is_err()
+    }
+}

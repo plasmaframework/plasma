@@ -100,10 +100,12 @@ def wire(app):
         workspace.read_text().replace('["runtime", "client", "app"]', '["client"]')
     )
     shutil.copyfile(BLOOD / 'tests/wire.blood.in', app / 'client/probe.blood')
-    # Without the runtime, html becomes an indirect HTTP dependency. Blood
-    # drops its direct ref. Retain the exact revision, digest and capabilities.
+    # Dropping the runtime removes its Brotli dependency. HTML becomes an
+    # indirect HTTP dependency and loses its direct ref. Check all other bytes.
     lock = app / 'package.lock'
-    before = lock.read_bytes()
+    before, removed = re.subn(rb'    LockedDep \{\n      name: "brotli"\n.*?\n    \}\n',
+                              b'', lock.read_bytes(), flags=re.S)
+    assert removed == 1
     expected, changed = re.subn(
         rb'(name: "html"\n[^\n]*\n[^\n]*\n)      ref: "refs/tags/v[^"]+"\n',
         rb'\1', before,

@@ -5,6 +5,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect
 
+from workspace_picker import choose_file
 from workspace_store import read
 
 
@@ -65,9 +66,7 @@ def journey(page, origin, phone):
         return current_id()
 
     def attach(locator):
-        with page.expect_file_chooser() as picker:
-            click(locator)
-        picker.value.set_files({'name': 'sample.png', 'mimeType': 'image/png', 'buffer': PNG})
+        choose_file(page, lambda: click(locator), {'name': 'sample.png', 'mimeType': 'image/png', 'buffer': PNG})
 
     page.goto(origin)
     expect(title).to_have_value('Studio home')

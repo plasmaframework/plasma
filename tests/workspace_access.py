@@ -1,6 +1,6 @@
 """Exercise Folio's private mode with generated keys, a temporary database and real browsers."""
 from base64 import b64decode
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 from http.client import HTTPConnection
 import json
 import os
@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
+import sqlite3
 import subprocess
 from tempfile import TemporaryDirectory
 import time
@@ -18,6 +19,7 @@ from playwright.sync_api import expect, sync_playwright
 
 from server import serve
 from workspace import BROWSERS, generate
+from workspace_cancellation import pending_readers
 from workspace_controls import status_button
 from workspace_import import batch, item
 from workspace_store import page
@@ -26,6 +28,13 @@ from workspace_tables import HARBOUR, button, table, title
 
 def key():
     return secrets.token_hex(32)
+
+
+def replace_json(path, value):
+    replacement = path.with_suffix('.next')
+    replacement.touch(mode=0o600)
+    replacement.write_text(json.dumps(value))
+    replacement.replace(path)
 
 
 class Workspace:
@@ -39,10 +48,15 @@ class Workspace:
                                 FOLIO_SESSION_KEY=key(), FOLIO_EMPTY='0')
 
     def publish(self, workspace='atlas'):
-        replacement = self.path.with_suffix('.next')
-        replacement.touch(mode=0o600)
-        replacement.write_text(json.dumps(dict(workspace=workspace, members=list(self.members.values()))))
-        replacement.replace(self.path)
+        replace_json(self.path, dict(workspace=workspace, members=list(self.members.values())))
+
+    def refuse(self, **changes):
+        env = dict(self.environment, FOLIO_ORIGIN='https://notes.example', HOST='127.0.0.1', PORT='0')
+        settings = {k: v for k, v in (dict(os.environ) | env | changes).items() if v is not None}
+        result = subprocess.run([self.app / 'bin/app'], cwd=self.app, env=settings, capture_output=True, timeout=10)
+        assert result.returncode == 1 and result.stdout == b''
+        assert env['FOLIO_SESSION_KEY'].encode() not in result.stderr
+        assert all(m['key'].encode() not in result.stderr for m in self.members.values())
 
     @contextmanager
     def running(self, public=None, **settings):
@@ -77,7 +91,7 @@ class Workspace:
                 conn.putheader(name, value)
             conn.endheaders(body)
             with conn.getresponse() as reply:
-                assert reply.status == status, (path, reply.status, status)
+                assert reply.status in (status if isinstance(status, tuple) else (status,)), (path, reply.status, status)
                 if check_cache:
                     assert reply.getheader('Cache-Control') == 'no-store', (path, reply.status)
                 raw = reply.read()
@@ -86,9 +100,11 @@ class Workspace:
                 assert self.environment['FOLIO_SESSION_KEY'].encode() not in raw
                 if reply.getheader('Content-Type', '').startswith('application/json') and raw:
                     raw = json.loads(raw)
+                if isinstance(status, tuple):
+                    return raw, reply.headers, reply.status
                 return raw, reply.headers
 
-    def login(self, who):
+    def login(self, who, *, denied=False):
         member = self.members[who]
         login, headers = self.request('/p/home')
         assert b'Sign in to your workspace' in login and b'Studio home' not in login
@@ -103,8 +119,11 @@ class Workspace:
 
         attempt(403, member['key'], token='')
         attempt(403, member['key'], source='https://untrusted.example')
-        denied, _ = attempt(401, key())
-        assert b'Check your account' in denied
+        refusal, _ = attempt(401, key())
+        assert b'Check your account' in refusal
+        if denied:
+            attempt(401, member['key'])
+            return
         _, headers = attempt(303, member['key'])
         assert headers['Location'] == '/p/home'
         signed = headers['Set-Cookie'].split(';')[0]
@@ -119,15 +138,7 @@ class Workspace:
 
 
 def configuration_errors(space):
-    env = dict(space.environment, FOLIO_ORIGIN='https://notes.example', HOST='127.0.0.1', PORT='0')
-
-    def refuse(**changes):
-        settings = {k: v for k, v in (dict(os.environ) | env | changes).items() if v is not None}
-        result = subprocess.run([space.app / 'bin/app'], cwd=space.app, env=settings, capture_output=True, timeout=10)
-        assert result.returncode == 1 and result.stdout == b''
-        assert env['FOLIO_SESSION_KEY'].encode() not in result.stderr
-        assert all(m['key'].encode() not in result.stderr for m in space.members.values())
-
+    refuse = space.refuse
     for name in ('FOLIO_ACCESS_FILE', 'FOLIO_ORIGIN', 'FOLIO_SESSION_KEY'):
         refuse(**{name: None})
     refuse(FOLIO_PRIVATE='0')
@@ -136,6 +147,9 @@ def configuration_errors(space):
     refuse(FOLIO_SESSION_KEY=space.members['admin']['key'])
     refuse(FOLIO_SESSION_TTL='0')
     refuse(FOLIO_ACCESS_FILE='public/style.css')
+    refuse(FOLIO_ROLES_FILE='public/style.css')
+    refuse(FOLIO_ROLES_FILE=str(space.path))
+    refuse(FOLIO_ROLES_FILE=str(space.path.with_name('absent.json')))
     refuse(FOLIO_DB='public/unavailable.sqlite')
     bad = space.path.with_suffix('.link')
     bad.symlink_to(space.path)
@@ -152,6 +166,276 @@ def configuration_errors(space):
     space.publish(workspace='wrong')
     refuse()
     space.publish()
+
+
+def role_pair(app, folder):
+    spaces = []
+    for name in ('atlas', 'coast'):
+        (folder / name).mkdir()
+        space = Workspace(app, folder / name)
+        space.publish(name)
+        spaces.append(space)
+    return *spaces, folder / 'roles.json'
+
+
+def publish_roles(path, atlas, coast):
+    replace_json(path, [
+        dict(workspace=workspace, members=[dict(id=user, role=role) for user, role in accounts.items()])
+        for workspace, accounts in [('atlas', atlas), ('coast', coast)]
+    ])
+
+
+def coordinated_roles(app, folder):
+    atlas, coast, roles = role_pair(app, folder)
+
+    # Join an existing private database to a shared file. An old session
+    # must be checked against the new policy even when its role is unchanged.
+    with atlas.running('https://atlas.example'):
+        before = atlas.login('editor')
+    both = dict(editor='editor', admin='admin', viewer='admin')
+    publish_roles(roles, both, both)
+    roles.chmod(0o644)
+    atlas.refuse(FOLIO_ROLES_FILE=str(roles))
+    roles.chmod(0o600)
+    link = roles.with_suffix('.link')
+    link.symlink_to(roles)
+    atlas.refuse(FOLIO_ROLES_FILE=str(link))
+    endpoint = '/api/pages/shared'
+    draft = dict(revision=0, state=page('Atlas only'))
+    with atlas.running('https://atlas.example', FOLIO_ROLES_FILE=str(roles)), coast.running(FOLIO_ROLES_FILE=str(roles)):
+        atlas.request('/api/pages', 401, before)
+        left, right = atlas.login('editor'), coast.login('editor')
+        admin = coast.login('admin')
+        atlas.request(endpoint, 403, atlas.login('viewer'), body=draft)
+        atlas.request(endpoint, 200, left, body=draft)
+        coast.request(endpoint, 404, right)
+        coast.request(endpoint, 200, right, body=dict(revision=0, state=page('Coast only')))
+
+        # A single replacement demotes one editor and removes the other.
+        publish_roles(roles, dict(editor='viewer'), dict(admin='admin'))
+        edit = dict(revision=1, state=page('Must not be saved'))
+        atlas.request(endpoint, 401, left, body=edit)
+        coast.request(endpoint, 401, right, body=edit)
+        reader = atlas.login('editor')
+        atlas.request(endpoint, 403, reader, body=edit)
+        coast.login('editor', denied=True)
+        assert atlas.request(endpoint, 200, reader)[0]['state']['title'] == 'Atlas only'
+        assert coast.request(endpoint, 200, admin)[0]['state']['title'] == 'Coast only'
+
+        # Validate the entire file before using any entry. A missing
+        # workspace also fails closed, even on a previously valid session.
+        publish_roles(roles, dict(editor='viewer'), dict(admin='invalid'))
+        atlas.request(endpoint, 503, reader)
+        coast.request(endpoint, 503, admin)
+        replace_json(roles, [dict(workspace='atlas', members=[])])
+        coast.request(endpoint, 503, admin)
+        atlas.request(endpoint, 401, reader)
+        roles.unlink()
+        coast.request(endpoint, 503, admin)
+        publish_roles(roles, both, both)
+        coast.request(endpoint, 200, admin)
+        coast.request(endpoint, 401, right)
+        atlas.request(endpoint, 401, left)
+        atlas.request(endpoint, 200, atlas.login('editor'), body=dict(revision=1, state=page('Restored')))
+    # Forgetting the shared file on restart must never restore local access.
+    atlas.refuse()
+    coast.refuse()
+    with coast.running(FOLIO_ROLES_FILE=str(roles)):
+        coast.request(endpoint, 200, coast.login('admin'))
+    print('Private Folio • coordinated role changes, isolated data and restart binding passed.')
+
+
+def waiting_writer(app, folder):
+    space = Workspace(app, folder)
+    roles = folder / 'roles.json'
+    registry = folder / 'group.sqlite'
+    registry.touch(mode=0o600)
+    registry_command(app, registry, 'init-shared')
+    both = dict(admin='admin', editor='editor')
+    publish_roles(roles, both, {})
+    with space.running(FOLIO_ROLES_FILE=str(roles), FOLIO_REVOCATIONS_DB=str(registry)), \
+            closing(sqlite3.connect(space.environment['FOLIO_DB'])) as db:
+        admin = space.login('admin')
+        initial = space.request('/api/pages', session=admin)[0]
+        address = urlsplit(space.origin)
+        for change in ['limit', 'local', 'invalid', 'revoked', 'unchanged']:
+            writer = space.login('editor')
+            path = '/api/pages/waiting'
+            with ExitStack() as stack, db:
+                db.execute('BEGIN IMMEDIATE')
+                conn = stack.enter_context(closing(HTTPConnection(address.netloc, timeout=8)))
+                conn.request('POST', path, json.dumps(dict(revision=0, state=page('Waiting'))), {
+                    'Origin': space.origin, 'Content-Type': 'application/json', 'X-Folio': '1',
+                    'Cookie': writer[0], 'X-CSRF-Token': writer[1]})
+                # Admission refusal proves the app holds its mutex awaiting our writer.
+                readers = pending_readers(stack, address.port, conn.sock, initial, cookie=admin[0])
+                if change == 'limit':
+                    publish_roles(roles, dict(admin='admin', editor='viewer'), {})
+                elif change == 'local':
+                    space.members['editor']['role'] = 'viewer'
+                    space.publish()
+                elif change == 'invalid':
+                    replace_json(roles, [])
+                elif change == 'revoked':
+                    registry_command(app, registry, 'revoke-shared', 'editor')
+                db.commit()
+                with conn.getresponse() as response:
+                    assert response.status == {'unchanged': 200, 'invalid': 503}.get(change, 401), (change, response.status)
+                    response.read()
+                for reader in readers:
+                    with reader.getresponse() as response:
+                        assert response.status == (503 if change == 'invalid' else 200)
+                        response.read()
+            publish_roles(roles, both, {})
+            space.members['editor']['role'] = 'editor'
+            space.publish()
+            if change != 'unchanged':
+                space.request(path, 404, admin)
+                assert space.request('/api/pages', session=admin)[0] == initial
+                if change != 'invalid':
+                    space.request('/api/pages', 401, writer)
+            else:
+                assert space.request(path, 200, admin)[0]['revision'] == 1
+    print('Private Folio • membership changes while waiting for SQLite passed.')
+
+
+def registry_command(app, path, action, *args, ok=True):
+    env = dict(os.environ, FOLIO_REVOCATIONS_DB=str(path))
+    result = subprocess.run([app / 'bin/app', 'access', action, *args], cwd=app, env=env,
+                            timeout=10, capture_output=True)
+    assert result.returncode == (0 if ok else 1), (action, result.stderr)
+    assert not result.stdout
+
+
+def shared_revocations(app, folder):
+    registry = folder / 'group.sqlite'
+    settings = dict(FOLIO_REVOCATIONS_DB=str(registry))
+    registry_command(app, registry, 'revoke-shared', 'editor', ok=False)
+    assert not registry.exists()
+    registry.touch(mode=0o600)
+    registry_command(app, registry, 'init-shared')
+    registry_command(app, registry, 'init-shared', ok=False)
+    registry_command(app, registry, 'revoke-shared', 'bad id', ok=False)
+    spaces = []
+    for name in ('atlas', 'coast', 'inland'):
+        (folder / name).mkdir()
+        space = Workspace(app, folder / name)
+        space.publish(name)
+        spaces.append(space)
+    atlas, coast, inland = spaces
+    with atlas.running():
+        old = atlas.login('editor')
+    with atlas.running(**settings), coast.running(**settings):
+        atlas.request('/api/pages', 401, old)
+        sessions = [s.login('editor') for s in (atlas, coast)]
+        keep = [s.login('admin') for s in (atlas, coast)]
+        with inland.running(**settings):
+            offline = inland.login('editor')
+        registry_command(app, registry, 'revoke-shared', 'editor')
+        for s, removed, admin in zip((atlas, coast), sessions, keep):
+            s.request('/api/pages', 401, removed)
+            s.request('/api/pages', 200, admin)
+        with inland.running(**settings):
+            inland.request('/api/pages', 401, offline)
+        dormant = coast.login('editor')
+        registry_command(app, registry, 'suspend-shared', 'editor')
+        registry_command(app, registry, 'revoke-shared', 'editor')
+        atlas.login('editor', denied=True)
+        coast.login('editor', denied=True)
+        registry_command(app, registry, 'resume-shared', 'editor')
+        registry_command(app, registry, 'resume-shared', 'editor', ok=False)
+        coast.request('/api/pages', 401, dormant)
+        coast.login('editor')
+        moved = folder / 'held.sqlite'
+        registry.rename(moved)
+        try:
+            atlas.request('/api/pages', 503, keep[0])
+            assert not registry.exists()
+        finally:
+            moved.rename(registry)
+        atlas.request('/api/pages', 200, keep[0])
+    atlas.refuse(FOLIO_REVOCATIONS_DB=None)
+    other = folder / 'other.sqlite'
+    other.touch(mode=0o600)
+    registry_command(app, other, 'init-shared')
+    atlas.refuse(FOLIO_REVOCATIONS_DB=str(other))
+    registry.chmod(0o644)
+    atlas.refuse(**settings)
+    registry.chmod(0o600)
+    with closing(sqlite3.connect(registry)) as db:
+        assert db.execute('pragma integrity_check').fetchall() == [('ok',)]
+        db.execute('DROP TABLE folio_revocations')
+    atlas.refuse(**settings)
+    print('Private Folio • group revocation, suspension, offline member, isolation and binding passed.')
+
+
+def recovery(app, folder):
+    space = Workspace(app, folder)
+    original = space.members['editor']['key']
+    settings = space.environment | dict(FOLIO_ORIGIN='https://atlas.example')
+
+    def manage(action, who='editor', *, ok=True, **changes):
+        env = dict(os.environ) | settings | changes
+        result = subprocess.run([app / 'bin/app', 'access', action, who], cwd=app,
+                                env=env, capture_output=True, timeout=10)
+        assert result.returncode == (0 if ok else 1), result.returncode
+        assert not result.stdout
+        for secret in [original, space.members['editor']['key'], settings['FOLIO_SESSION_KEY']]:
+            assert secret.encode() not in result.stderr
+
+    missing = folder / 'absent.sqlite'
+    manage('suspend', ok=False, FOLIO_DB=str(missing))
+    assert not missing.exists()
+    with space.running(settings['FOLIO_ORIGIN']):
+        first, second, admin = map(space.login, ('editor', 'editor', 'admin'))
+        manage('suspend', 'unknown', ok=False)
+        manage('recover', ok=False)
+        space.request('/api/pages', 200, first)
+        manage('suspend')
+        with closing(sqlite3.connect(space.environment['FOLIO_DB'])) as db:
+            assert not db.execute("SELECT 1 FROM plasma_sessions WHERE user='editor'").fetchone()
+        manage('recover', ok=False)
+        space.login('editor', denied=True)
+        space.request('/api/pages', 200, admin)
+        space.members['editor']['key'] = key()
+        space.publish()
+        space.login('editor', denied=True)
+    # Neither existing session contacted the server during the suspension.
+    with space.running(settings['FOLIO_ORIGIN']):
+        space.login('editor', denied=True)
+        manage('recover')
+        space.request('/api/pages', 401, first)
+        space.request('/api/pages', 401, second)
+        space.request('/api/pages', 200, admin)
+        fresh = space.login('editor')
+        space.request('/api/pages', 200, fresh)
+        # Restoring an earlier members file must not reactivate a retired key.
+        space.members['editor']['key'] = original
+        space.publish()
+        space.request('/api/pages', 401, fresh)
+        space.login('editor', denied=True)
+    roles = folder / 'roles.json'
+    publish_roles(roles, dict(admin='admin', editor='viewer'), {})
+    settings['FOLIO_ROLES_FILE'] = str(roles)
+    with space.running(settings['FOLIO_ORIGIN'], FOLIO_ROLES_FILE=str(roles)):
+        space.login('editor', denied=True)
+        dormant = space.login('admin')
+        publish_roles(roles, dict(editor='viewer'), {})
+        manage('revoke-sessions', 'admin')
+        publish_roles(roles, dict(admin='admin', editor='viewer'), {})
+        space.request('/api/pages', 401, dormant)
+        space.login('admin')
+        manage('suspend', 'admin')
+        space.members['admin']['key'] = key()
+        space.publish()
+        manage('recover', 'admin')
+        space.login('admin')
+    space.refuse()
+    with closing(sqlite3.connect(space.environment['FOLIO_DB'])) as db:
+        assert not db.execute("SELECT 1 FROM plasma_sessions WHERE user='editor'").fetchone()
+        db.execute('DROP TABLE folio_retired')
+    space.refuse(FOLIO_ROLES_FILE=str(roles))
+    print('Private Folio • suspension, recovery, stale file, restart and shared policy binding passed.')
 
 
 def prepared(space):
@@ -280,6 +564,27 @@ def sign_in(tab, account, code):
     tab.get_by_label('Account', exact=True).fill(account)
     tab.get_by_label('Access key', exact=True).fill(code)
     button(tab, 'Sign in').click()
+
+
+def coordinated_browsers(browser, app, folder):
+    atlas, coast, roles = role_pair(app, folder)
+    publish_roles(roles, dict(editor='editor'), dict(editor='editor'))
+    with (atlas.running(FOLIO_ROLES_FILE=str(roles)), coast.running(FOLIO_ROLES_FILE=str(roles)),
+          browser.new_page() as left, browser.new_page() as right):
+        # Independent profiles keep loopback cookies separate across ports.
+        for space, tab in [(atlas, left), (coast, right)]:
+            tab.goto(space.origin + '/p/notes')
+            sign_in(tab, 'editor', space.members['editor']['key'])
+            expect(tab.get_by_role('textbox', name='Page title')).to_have_value('Weekly notes')
+        publish_roles(roles, dict(editor='viewer'), {})
+        for space, tab in [(atlas, left), (coast, right)]:
+            tab.bring_to_front()
+            expect(tab.get_by_label('Access key', exact=True)).to_be_visible(timeout=12000)
+            expect(tab.get_by_role('textbox', name='Page title')).to_have_count(0)
+            sign_in(tab, 'editor', space.members['editor']['key'])
+        expect(left.get_by_role('heading', name='Weekly notes', exact=True)).to_be_visible()
+        expect(left.locator('[contenteditable],textarea')).to_have_count(0)
+        expect(right.get_by_role('alert')).to_have_text('Check your account and access key.')
 
 
 def linked_editors(browser, space):
@@ -411,6 +716,11 @@ def reader_flow(browser, space):
 
 
 def check(app, engines=BROWSERS):
+    import workspace_recovery
+    import workspace_quota
+    import workspace_authority
+    import workspace_notices
+    import workspace_inventory
     with patch.dict(os.environ):
         for name in list(os.environ):
             if name.startswith('FOLIO_'):
@@ -422,6 +732,28 @@ def check(app, engines=BROWSERS):
             configuration_errors(space)
             wire(space)
             persistence(space)
+        with TemporaryDirectory(prefix='folio-roles-') as tmp:
+            coordinated_roles(app, Path(tmp))
+        with TemporaryDirectory(prefix='folio-writer-') as tmp:
+            waiting_writer(app, Path(tmp))
+        with TemporaryDirectory(prefix='folio-recovery-') as tmp:
+            recovery(app, Path(tmp))
+        with TemporaryDirectory(prefix='folio-revoke-') as tmp:
+            shared_revocations(app, Path(tmp))
+        with TemporaryDirectory(prefix="folio-authority-") as tmp:
+            workspace_authority.check(app, Path(tmp))
+        with TemporaryDirectory(prefix="folio-admission-") as tmp:
+            workspace_authority.admission(app, Path(tmp))
+        with TemporaryDirectory(prefix='folio-self-') as tmp:
+            workspace_recovery.check(Workspace(app, Path(tmp)))
+        with TemporaryDirectory(prefix="folio-notices-") as tmp:
+            workspace_notices.check(app, Path(tmp))
+        with TemporaryDirectory(prefix="folio-throttle-") as tmp:
+            workspace_recovery.throttle(Workspace(app, Path(tmp)))
+        with TemporaryDirectory(prefix="folio-inventory-") as tmp:
+            workspace_inventory.check(app, Path(tmp))
+        with TemporaryDirectory(prefix="folio-quota-") as tmp:
+            workspace_quota.check(Workspace(app, Path(tmp)))
         with sync_playwright() as pw:
             for engine in engines:
                 with getattr(pw, engine).launch() as browser, TemporaryDirectory(prefix='folio-browser-') as tmp:
@@ -429,7 +761,12 @@ def check(app, engines=BROWSERS):
                     browser_flow(browser, space)
                     reader_flow(browser, space)
                     linked_editors(browser, space)
-                    print(engine, '• private edits, phone status update, role change, sign-out, live revocation and no-script reading passed.')
+                    coordinated_browsers(browser, app, Path(tmp))
+                    with TemporaryDirectory(prefix='folio-codes-') as codes:
+                        workspace_recovery.browser_flow(browser, Workspace(app, Path(codes)))
+                    with TemporaryDirectory(prefix="folio-admin-") as admin:
+                        workspace_quota.browser_flow(browser, Workspace(app, Path(admin)))
+                    print(engine, '• private edits, phone status update, two-workspace role changes, sign-out, live revocation and no-script reading passed.')
 
 
 if __name__ == '__main__':

@@ -1,0 +1,217 @@
+namespace plasma
+
+pub enum RenderNode {
+    Empty,
+    Text(str),
+    Number(f64),
+    Markup(SafeHtml),
+    List(Vec<RenderNode>),
+    Element {
+        tag: str, attributes: Vec<Param> = [], props: std.json.Value = .Null, key: Option<str> = .None,
+        styles: Vec<std.json.Value> = [], srcdoc: Option<SafeHtml> = .None,
+        children: Vec<RenderNode> = [],
+    },
+    Component {
+        name: str, entry: str = "", props: std.json.Value = .Null, key: Option<str> = .None,
+        slots: Vec<RenderSlot> = [], children: Vec<RenderNode> = [],
+    },
+    Fragment { children: Vec<RenderNode>, key: Option<str> = .None },
+    Portal { children: Vec<RenderNode>, key: Option<str> = .None },
+    ImportMap { value: std.json.Value, attributes: Vec<Param> = [] },
+    Frame { src: str, name: Option<str> = .None, body: SafeHtml },
+    Deferred { src: str, name: Option<str> = .None, fallback: SafeHtml },
+    Lazy { src: str, name: Option<str> = .None, fallback: Option<SafeHtml> = .None },
+}
+
+pub struct RenderSlot { pub name: str, pub node: RenderNode }
+
+priv struct RenderState {
+    trusted_markup: bool = false,
+    assets: RenderAssets = RenderAssets {},
+    context: Vec<RenderContext> = [],
+    src: str = "",
+    top: str = "",
+    seed: u64 = 0,
+    counter: u64 = 0,
+    fold_depth: u64 = 0,
+    entries: u64 = 0,
+    sheet: str = "",
+    styles: Set<str> = Set.new(),
+    in_head: bool = false,
+    html_depth: u64 = 0,
+    html_end: Option<u64> = .None,
+    selection: SelectValues = SelectValues {},
+    label: Option<str> = .None,
+    svg: bool = false,
+    streaming: bool = true,
+    page: Frames = Frames.new(),
+    body_end: Option<u64> = .None,
+    head_at: Option<u64> = .None,
+    html_at: Option<u64> = .None,
+    document: bool = false,
+    nonce: Option<str> = .None,
+}
+
+priv fn node_text(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+}
+
+priv fn node_attribute(text: str) -> str {
+    node_text(text).replace("\"", "&quot;").replace("'", "&#39;")
+}
+
+priv fn script_string(text: str) -> str { std.json.encode(text).replace("<", "\\u003c") }
+
+priv fn render_region(mut state: RenderState, src: str, name: Option<str>, content: str, status: str, fallback: bool)
+    -> Result<(), str> {
+    let page = std.mem.replace(mut state.page, Frames.new())
+    if page.count >= MAX_FRAMES || src.len() > MAX_SOURCE { return .Err("Frame limit exceeded") }
+    page.count += 1
+    let id = frame_id(state.seed + page.count)
+    if !page.metadata.is_empty() { page.metadata.push(",") }
+    page.metadata.push("\"$id\":{\"status\":\"$status\"")
+    if status == "lazy" { page.metadata.push(",\"fallback\":$fallback") }
+    if name is .Some(label) { page.metadata.push(",\"name\":${script_string(label)}") }
+    page.metadata.push(",\"src\":${script_string(src)}}")
+    page.markup.push("<!-- rmx:f:$id -->$content<!-- /rmx:f -->")
+    if status == "pending" { page.pending.push(FrameSource { id, src: src.clone() }) }
+    state.page = move page
+    .Ok(())
+}
+
+priv fn element_identifier(value: str, trusted_markup: bool = false) -> bool {
+    if value.is_empty() { return false }
+    let first = true
+    for ch in value.chars() {
+        if !(ch >= 'a' && ch <= 'z' || ch >= 'A' && ch <= 'Z' ||
+            (trusted_markup && ch == ' ') ||
+            ((!first || trusted_markup) && (ch >= '0' && ch <= '9' || ch == '-' || ch == '_' ||
+                ch == ':' || ch == '.'))) { return false }
+        first = false
+    }
+    true
+}
+
+fn render_node(mut state: RenderState, value: RenderNode, depth: u64) -> Result<(), str> needs { RenderHost } {
+    if depth > 128 { return .Err("Component depth exceeded") }
+    match value {
+        .Empty => {},
+        .Text(text) => {
+            if state.label is .Some(label) { state.label = .Some("$label$text") }
+            state.page.markup.push(node_text(text))
+        },
+        .Number(n) => {
+            let text = field_decimal(n)
+            if state.label is .Some(label) { state.label = .Some("$label$text") }
+            state.page.markup.push(text)
+        },
+        .Markup(raw) => state.page.markup.push(raw.markup),
+        .List(items) | .Fragment { children: items, .. } => {
+            if state.fold_depth >= 128 { return .Err("Fragment depth exceeded") }
+            state.fold_depth += 1
+            for item in items { render_node(mut state, item, depth)? }
+            state.fold_depth -= 1
+        },
+        .Portal { .. } => {},
+        .Component { .. } => mount_component(mut state, value, depth)?,
+        .ImportMap { value: map, attributes } => {
+            if !state.in_head || !state.document { return .Err("ImportMap must be rendered inside a document head") }
+            if state.assets.managed.is_some() { return .Err("Only one ImportMap can be rendered per document") }
+            state.assets.managed = .Some(map.clone())
+            state.assets.map_at = state.page.markup.len()
+            let has_nonce = false
+            for attr in attributes {
+                let name = attr.name.ascii_lower_str()
+                if !element_identifier(name) || name.starts_with("on") || name.starts_with("data-") ||
+                    view_token("src type integrity innerhtml", name) { continue }
+                if name == "nonce" { has_nonce = true }
+                state.assets.map_attributes.push(" $name=\"${node_attribute(attr.value)}\"")
+            }
+            if !has_nonce && state.nonce is .Some(nonce) {
+                state.assets.map_attributes.push(" nonce=\"${node_attribute(nonce)}\"")
+            }
+        },
+        .Frame { src, name, body } => render_region(mut state, src, name, body.markup, "resolved", false)?,
+        .Deferred { src, name, fallback } => render_region(mut state, src, name, fallback.markup, "pending", true)?,
+        .Lazy { src, name, fallback } => {
+            let content = match fallback { .Some(html) => html.markup.clone(), .None => "" }
+            render_region(mut state, src, name, content, "lazy", fallback.is_some())?
+        },
+        .Element { .. } => render_element(mut state, value, depth)?,
+    }
+    .Ok(())
+}
+
+priv struct Insertion { at: u64, markup: str }
+
+priv fn insert_extras(state: RenderState, move extras: RenderExtras) -> str {
+    let body = state.page.markup
+    let changes: Vec<Insertion> = []
+    // Apply high offsets first. Insert the managed script before any
+    // generated resources at the same boundary, preserving authored order.
+    if !extras.data.is_empty() {
+        changes.push(Insertion { at: state.body_end ?? state.html_end ?? body.len(), markup: move extras.data })
+    }
+    if state.document && state.nonce is .Some(nonce) {
+        let meta = "<meta name=\"rmx-nonce\" content=\"\" nonce=\"${node_attribute(nonce)}\">"
+        extras.head = "$meta${extras.head}"
+    }
+    extras.head.push(state.sheet)
+    if !extras.head.is_empty() {
+        let at = state.head_at ?? state.html_at ?? 0
+        if state.head_at.is_none() { extras.head = "<head>${extras.head}</head>" }
+        changes.push(Insertion { at, markup: move extras.head })
+    }
+    if !extras.managed.is_empty() {
+        changes.push(Insertion { at: state.assets.map_at, markup: move extras.managed })
+    }
+    let text = body.clone()
+    while !changes.is_empty() {
+        let i = 0u64
+        for j in 1..changes.len() { if changes[j].at > changes[i].at { i = j } }
+        let .Ok(change) = try changes.remove(i) else { break }
+        let at = change.at
+        text = "${text[0..at]}${change.markup}${text[at..]}"
+    }
+    text
+}
+
+priv fn build_nodes(req: Request, input: RenderNode, mut state: RenderState) -> Result<str, str> needs { RenderHost } {
+    render_node(mut state, input, 0)?
+    let extras = resolve_assets(mut state.assets, req, state.page.metadata, state.trusted_markup)?
+    .Ok(insert_extras(state, move extras))
+}
+
+@derive(Copy)
+priv enum NodeOutput { Document, String, Stream }
+
+priv fn render_nodes(req: Request, input: RenderNode, init: RenderInit, output: NodeOutput = .Document,
+                     mode: MarkupMode = .Checked)
+    -> Result<Response, str> needs { RenderHost } {
+    let streaming = !(output is .String)
+    let (src, top) = if streaming { req.frame_sources() } else { ("", "") }
+    let settings = req.renderer() ?? Renderer {}
+    let state = RenderState {
+        nonce: req.csp_nonce(), src, top, streaming, seed: settings.marker_seed.to_u64(),
+        trusted_markup: mode == .TrustedRemix35,
+    }
+    let body = match build_nodes(req, input, mut state) {
+        .Ok(text) => move text,
+        .Err(message) => {
+            if !req.internal_frame { RenderHost.on_error(req, message) }
+            return .Err(move message)
+        },
+    }
+    if streaming {
+        let marker = if state.document { "document" } else { "fragment" }
+        body.push("<!-- rmx:flush $marker -->")
+    }
+    let bytes = if output is .Document { document_text(move body) } else { std.text.into_bytes(move body).into_vec() }
+    let res = init.respond(move bytes)?
+    if !state.page.pending.is_empty() {
+        if !streaming { return .Err("No resolveFrame provided") }
+        if res.body.len() > MAX_SHELL { return .Err("Frame shell too large") }
+        res.plan = .Some(.Frames { sources: move state.page.pending, count: state.page.count })
+    }
+    .Ok(move res)
+}

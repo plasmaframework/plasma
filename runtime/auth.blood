@@ -68,18 +68,8 @@ pub fn Request.identity(req: Request) -> Option<Identity> {
     state.identity.clone()
 }
 
-priv fn auth_accept(mut req: Request, move state: AuthState) -> Option<Response> {
-    let _ = req.context.put(AUTH_KEY.clone(), std.json.encode(state))
-    .None
-}
-
 priv fn bad_auth() -> Option<Response> {
     .Some(access_error(500, "Invalid authentication configuration"))
-}
-
-priv fn auth_fail(mut req: Request, method: str, move failure: AuthFailure) -> Option<Response> {
-    if !auth_printable(failure.challenge) { return bad_auth() }
-    auth_accept(mut req, AuthState { method: method.clone(), failure: .Some(move failure) })
 }
 
 priv fn auth_name(scheme: AuthScheme) -> str {
@@ -109,82 +99,137 @@ priv fn auth_valid(schemes: [AuthScheme]) -> bool {
     true
 }
 
+priv enum AuthCandidate {
+    Skip,
+    Denied(AuthFailure),
+    Check { value: str, default_challenge: str },
+}
+
+priv fn auth_candidate(req: Request, item: AuthScheme) -> Result<AuthCandidate, str> {
+    let value = ""
+    let challenge = ""
+    match item {
+        .Bearer { header, scheme, challenge: custom, .. } => {
+            challenge = if custom.is_empty() { scheme.clone() } else { custom.clone() }
+            if !session_single(req, header) {
+                return .Ok(.Denied(AuthFailure { challenge }))
+            }
+            let .Some(raw) = req.header(header) else { return .Ok(.Skip) }
+            let line = raw.replace("\t", " ").trim()
+            let i = line.find(" ") ?? {
+                return .Ok(.Denied(AuthFailure { challenge, message: "$header header is malformed" }))
+            }
+            if !line[0..i].eq_ignore_ascii_case(scheme) { return .Ok(.Skip) }
+            value = line[i + 1..].trim()
+            if value.is_empty() {
+                return .Ok(.Denied(AuthFailure {
+                    challenge, code: "missing_credentials", message: "$scheme token is missing",
+                }))
+            }
+        },
+        .ApiKey { header, .. } => {
+            if !session_single(req, header) { return .Ok(.Denied(AuthFailure {})) }
+            let .Some(raw) = req.header(header) else { return .Ok(.Skip) }
+            value = raw.trim()
+            if value.is_empty() {
+                return .Ok(.Denied(AuthFailure {
+                    code: "missing_credentials", message: "$header header is empty",
+                }))
+            }
+        },
+        .Session { .. } => {
+            let .Some(user) = session_subject(req) else { return .Err("Missing session middleware") }
+            if user.is_empty() { return .Ok(.Skip) }
+            value = move user
+        },
+        .Custom(_) => {},
+    }
+    .Ok(.Check { value: move value, default_challenge: move challenge })
+}
+
+priv fn bind_auth(mut req: Request, state: AuthState) -> Result<(), str> {
+    if req.context.contains(AUTH_KEY) { return .Err("Authentication already resolved") }
+    let _ = req.context.put(AUTH_KEY.clone(), std.json.encode(state))
+    .Ok(())
+}
+
+priv fn auth_state(method: str, move result: AuthDecision, move challenge: str) -> Result<Option<AuthState>, str> {
+    let failure = match move result {
+        .Abstain => return .Ok(.None),
+        .Success(user) => {
+            if user.subject.trim().is_empty() { return .Err("Missing identity subject") }
+            return .Ok(.Some(AuthState { method: method.clone(), identity: .Some(move user) }))
+        },
+        .Failure(reason) => {
+            if reason.challenge.is_empty() { reason.challenge = move challenge }
+            move reason
+        },
+        .Challenge(line) => {
+            if line.trim().is_empty() { return .Err("Empty authentication challenge") }
+            AuthFailure { challenge: move line }
+        },
+    }
+    if !auth_printable(failure.challenge) { return .Err("Invalid authentication challenge") }
+    .Ok(.Some(AuthState { method: method.clone(), failure: .Some(move failure) }))
+}
+
 /// Process schemes in order. The verifier sees the method name, its candidate
 /// value and the original request. Custom schemes read the request themselves.
 /// A refusal records an error for require_auth. It never tries another scheme.
 pub fn Request.authenticate(mut req: Request, schemes: [AuthScheme],
                             verify: |str, str, Request| -> AuthDecision from {}) -> Option<Response> {
-    if req.context.contains(AUTH_KEY) || !auth_valid(schemes) { return bad_auth() }
-    for item in schemes {
+    let result = req.authenticate_checked(schemes) { name, value, input => .Ok(verify(name, value, input)) }
+    if result.is_err() { return bad_auth() }
+    .None
+}
+
+/// Keep provider errors separate from a negative decision. No later
+/// provider or protected action should run after a verifier has failed.
+pub fn Request.authenticate_checked(mut req: Request, schemes: [AuthScheme],
+                                    verify: |str, str, Request| -> Result<AuthDecision, str> from {})
+    -> Result<(), str> {
+    if req.context.contains(AUTH_KEY) { return .Err("Authentication already resolved") }
+    if !auth_valid(schemes) { return .Err("Invalid authentication configuration") }
+    resolve_auth(mut req, schemes) { _, method, candidate, request => verify(method, candidate, request) }
+}
+
+priv fn resolve_auth(mut req: Request, schemes: [AuthScheme],
+                     verify: |u64, str, str, Request| -> Result<AuthDecision, str> from {}) -> Result<(), str> {
+    for i in 0..schemes.len {
+        let item = schemes[i]
         let method = auth_name(item)
-        let value = ""
+        let candidate = auth_candidate(req, item)?
         let challenge = ""
-        match item {
-            .Bearer { header, scheme, challenge: custom, .. } => {
-                challenge = if custom.is_empty() { scheme.clone() } else { custom.clone() }
-                if !session_single(req, header) {
-                    return auth_fail(mut req, method, AuthFailure { challenge })
-                }
-                let .Some(raw) = req.header(header) else { continue }
-                let line = raw.replace("\t", " ").trim()
-                let i = line.find(" ") ?? {
-                    return auth_fail(mut req, method, AuthFailure { challenge, message: "$header header is malformed" })
-                }
-                if !line[0..i].eq_ignore_ascii_case(scheme) { continue }
-                value = line[i + 1..].trim()
-                if value.is_empty() {
-                    return auth_fail(mut req, method, AuthFailure {
-                        challenge, code: "missing_credentials", message: "$scheme token is missing",
-                    })
-                }
-            },
-            .ApiKey { header, .. } => {
-                if !session_single(req, header) { return auth_fail(mut req, method, AuthFailure {}) }
-                let .Some(raw) = req.header(header) else { continue }
-                value = raw.trim()
-                if value.is_empty() {
-                    return auth_fail(mut req, method, AuthFailure {
-                        code: "missing_credentials", message: "$header header is empty",
-                    })
-                }
-            },
-            .Session { .. } => {
-                let .Some(user) = session_subject(req) else { return bad_auth() }
-                if user.is_empty() { continue }
-                value = move user
-            },
-            .Custom(_) => {},
-        }
-        let result = verify(method, value, req)
-        match move result {
-            .Abstain => continue,
-            .Success(user) => {
-                if user.subject.trim().is_empty() { return bad_auth() }
-                return auth_accept(mut req, AuthState { method, identity: .Some(move user) })
-            },
-            .Failure(failure) => {
-                if failure.challenge.is_empty() { failure.challenge = move challenge }
-                return auth_fail(mut req, method, move failure)
-            },
-            .Challenge(line) => {
-                if line.trim().is_empty() { return bad_auth() }
-                return auth_fail(mut req, method, AuthFailure { challenge: move line })
+        let result = match move candidate {
+            .Skip => continue,
+            .Denied(failure) => AuthDecision.Failure(move failure),
+            .Check { value, default_challenge } => {
+                challenge = move default_challenge
+                verify(i, method, value, req)?
             },
         }
+        let decision = auth_state(method, move result, move challenge)?
+        if decision is .Some(state) { return bind_auth(mut req, state) }
     }
-    auth_accept(mut req, AuthState {})
+    bind_auth(mut req, AuthState {})
 }
 
 /// The caller supplies the denial response. An existing challenge takes priority.
 pub fn Request.require_auth_with(req: Request, reject: |AuthState| -> Response from {}) -> Option<Response> {
-    let .Some(state) = req.auth() else { return bad_auth() }
-    if state.identity.is_some() { return .None }
-    let res = reject(state)
+    let result = req.require_auth_checked() { _, state => .Ok(reject(state)) }
+    match move result { .Ok(value) => move value, .Err(_) => bad_auth() }
+}
+
+pub fn Request.require_auth_checked(req: Request, reject: |Request, AuthState| -> Result<Response, str> from {})
+    -> Result<Option<Response>, str> {
+    let .Some(state) = req.auth() else { return .Err("Authentication middleware required") }
+    if state.identity.is_some() { return .Ok(.None) }
+    let res = reject(req, state)?
     if state.failure is .Some(reason) && !reason.challenge.is_empty() && res.header("WWW-Authenticate").is_none() {
-        if !res.append_header("WWW-Authenticate", reason.challenge) { return bad_auth() }
+        if !res.append_header("WWW-Authenticate", reason.challenge) { return .Err("Invalid authentication challenge") }
     }
     let _ = res.set_header("Cache-Control", "no-store")
-    .Some(move res)
+    .Ok(.Some(move res))
 }
 
 pub fn Request.require_auth(req: Request) -> Option<Response> {

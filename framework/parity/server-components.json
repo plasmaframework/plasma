@@ -1,0 +1,171 @@
+{
+  "output": [
+    {
+      "name": "svg descendants",
+      "html": "<svg viewBox=\"0 0 20 20\"><path stroke-width=\"2\" fill-rule=\"evenodd\" d=\"M0 0\"></path><use href=\"#id\"></use></svg>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "svg namespace restoration",
+      "html": "<svg><foreignObject><label for=\"field\"></label></foreignObject><path stroke-width=\"2\" fill-rule=\"evenodd\" d=\"M0 0\"></path></svg><input readonly />",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "unset provider masks outer",
+      "html": "undefined",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "field defaults",
+      "html": "<input type=\"checkbox\" value=\"a&amp;b\" checked />",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "explicit false and empty",
+      "html": "<input value=\"\" />",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "null input",
+      "html": "<input />",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "textarea default",
+      "html": "<textarea>&lt;&amp;</textarea>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "textarea value",
+      "html": "<textarea rows=\"2\">0</textarea>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "scalar selection",
+      "html": "<select><optgroup label=\"Group\"><option value=\"1\" selected>First</option><option value=\"1\">Duplicate</option><option value=\"2\">Two</option></optgroup></select>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "multiple selection",
+      "html": "<select multiple><option value=\"1\" selected>First</option><option value=\"1\" selected>Duplicate</option><option value=\"2\" selected>Two</option></select>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "clear selection",
+      "html": "<select multiple><option value=\"1\">First</option><option value=\"1\">Duplicate</option><option value=\"2\">Two</option></select>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "computed label",
+      "html": "<select><option selected>  Blue\t &amp;  green </option></select>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "selection isolation",
+      "html": "<select><option value=\"1\">First</option><option value=\"1\">Duplicate</option><option value=\"2\" selected>Two</option></select><select><option value=\"1\">First</option><option value=\"1\">Duplicate</option><option value=\"2\" selected>Two</option></select>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "host flags",
+      "html": "<label for=\"a\" class=\"one two\" readonly autofocus contenteditable=\"false\" data-x=\"false\" aria-checked=\"true\" title=\"it&#39;s\"></label>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "blocked URL",
+      "html": "<a href=\"javascript:throw new Error(&#39;Remix has blocked a javascript: URL as a security precaution.&#39;)\">safe</a>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "detached update",
+      "html": null,
+      "error": "Cannot call handle.update() while Detached is running its render function. Call it from an event handler or handle.queueTask() instead.",
+      "warnings": []
+    },
+    {
+      "name": "nearest provider shadows",
+      "html": "<section data-provider=\"outer\"><section data-provider=\"inner\"><p data-tone=\"inner\">read</p></section></section>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "sibling providers isolate",
+      "html": "<main><section data-provider=\"a\"><p data-tone=\"a\">a</p></section><section data-provider=\"b\"><p data-tone=\"b\">b</p></section><p>none</p></main>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "provider reads parent not self",
+      "html": "<aside data-parent=\"none\"><aside data-parent=\"outer\">self</aside></aside>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "fragment and primitives",
+      "html": "<div>a0&lt;&amp;&gt;2</div>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "component handle",
+      "html": "<output data-setup-update=\"true\" data-signal=\"true\" data-src=\"\">inspect</output>",
+      "error": null,
+      "warnings": [
+        "Ignored handle.update() while Inspect is running its setup function. The initial render includes setup changes."
+      ]
+    },
+    {
+      "name": "render update error",
+      "html": "<output data-error=\"Cannot call handle.update() while UpdateDuringRender is running its render function. Call it from an event handler or handle.queueTask() instead.\">update</output>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "nested generated style",
+      "html": "<head><style data-rmx-style=\"rmxc-1t4ojskq6lad7\" nonce=\"n&amp;&quot;\">@layer rmx { .rmxc-1t4ojskq6lad7 {\n  color: red;\n  padding: 4px;\n} }</style></head><section data-provider=\"style\"><div class=\"base rmxc-1t4ojskq6lad7 rmxc-1t4ojskq6lad7\"><p data-tone=\"style\">styled</p></div></section>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "host attributes",
+      "html": "<form accept-charset=\"utf-8\" hidden style=\"margin-top: 4px; opacity: 0.5;\"><input required value=\"&lt;&amp;&quot;\" /></form>",
+      "error": null,
+      "warnings": []
+    },
+    {
+      "name": "setup error",
+      "html": null,
+      "error": "component setup failed",
+      "warnings": []
+    },
+    {
+      "name": "render error",
+      "html": null,
+      "error": "component render failed",
+      "warnings": []
+    },
+    {
+      "name": "missing render function",
+      "html": null,
+      "error": "NoRender must return a render function, received number",
+      "warnings": []
+    }
+  ],
+  "trace": [
+    "label setup"
+  ]
+}

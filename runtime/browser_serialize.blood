@@ -1,0 +1,1110 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_component_server_js() -> str {
+    r#"import {Frame,Portal,TypedEventTarget,readUnsafeHTML} from './component.js'
+import {streamResponse} from './server-stream.js'
+import {Resources,hydrationScript} from './server-resources.js'
+import {Fragment} from './jsx-runtime.js'
+import {composeServer,renderServerStyles,attachRenderer} from './mixins.js'
+import {inlineStyle,isMixin,cssType} from './styles.js'
+
+const elementBrand=Symbol.for('remix.element')
+const isElement=value=>value!==null&&typeof value==='object'&&value[elementBrand]===true&&
+  (typeof value.type==='string'||typeof value.type==='function')&&value.props!==null&&typeof value.props==='object'
+const voidElements=new Set(['area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr'])
+import {stringFlags,htmlName,svgName} from './styles.js'
+const urlNames=new Set(['href','src','action','formaction','xlink:href'])
+// Server handles never mount. A real, shared EventTarget would retain
+// component closures across every request handled by a reusable worker.
+const serverSignal=Object.freeze({
+  aborted:false,reason:undefined,
+  get onabort(){return null},set onabort(_){},
+  addEventListener(){},removeEventListener(){},throwIfAborted(){},
+  dispatchEvent(){return true},
+})
+const escapeText=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;')
+const escapeAttribute=value=>escapeText(value).replaceAll('"','&quot;').replaceAll("'","&#39;")
+const nameOf=fn=>fn.name||'Anonymous'
+
+function attribute(key,value,type,svg,trusted){
+  if(!key||/^on/i.test(key)||key==='__proto__'||/[\x00-\x20"'/>=]/.test(key))return ''
+  if(key==='children'||key==='mix'||key==='innerHTML'||key==='outerHTML'||key==='key'||key==='animate'||typeof value==='function')return ''
+  if(typeof value==='symbol'&&key!=='class'&&key!=='style')return ''
+  const name=key==='className'?'class':svg?svgName(key):htmlName(key)
+  if(value==null)return ''
+  const presence=name==='data-rmx-document'||name==='data-rmx-preserve-dom'
+  if(typeof value==='boolean'&&(presence||!stringFlags.has(name)&&!/^(aria|data)-/.test(name)))return value?' '+name:''
+  if(name==='style')value=inlineStyle(value)
+  if(value==null||value==='')return value===''?` ${name}=""`:''
+  if(urlNames.has(name.toLowerCase())||(type==='object'&&name==='data')){
+    value=String(value)
+    const scheme=value.replace(/^[\x00-\x20]+/,'').replace(/[\t\r\n]/g,'')
+    if(!trusted&&/^vbscript:/i.test(scheme))return ''
+    if(/^javascript:/i.test(scheme))value="javascript:throw new Error('Remix has blocked a javascript: URL as a security precaution.')"
+  }
+  return ` ${name}="${escapeAttribute(value)}"`
+}
+
+function attributes(props,type,svg,trusted=false){
+  // Emit a merged class where className appeared. An unaliased class
+  // follows the other attributes, including a generated script nonce.
+  let attrs='',deferredClass,emitted=false
+  const control=!svg&&(type==='select'||type==='textarea')
+  for(const key in props){
+    if(!Object.hasOwn(props,key)||key==='children'||key==='mix'||key==='key')continue
+    const value=props[key]
+    if(value==null||control&&(key==='value'||key==='defaultValue'))continue
+    if(!svg&&type==='input'&&(key==='defaultValue'||key==='defaultChecked'))continue
+    if(key==='class'){
+      if(!emitted)deferredClass=value
+    }else if(key==='className'){
+      emitted=true
+      const own=deferredClass??(Object.hasOwn(props,'class')?props.class:undefined)
+      const first=typeof own==='string'&&own
+      const second=typeof value==='string'&&value
+      const merged=first&&second?first+' '+second:first||second||(own??value)
+      attrs+=attribute('class',merged,type,svg,trusted)
+    }else attrs+=attribute(key,value,type,svg,trusted)
+  }
+  if(!emitted&&deferredClass!==undefined)attrs+=attribute('class',deferredClass,type,svg,trusted)
+  return attrs
+}
+
+// A component may retain or spread its handle. Keep the render session,
+// provider chain and pending resource callbacks private. Avoid allocating
+// context closures and frame targets for components that never use them.
+class ServerHandle{
+  #type
+  #state
+  #parent
+  #value
+  #id
+  #context
+  #update
+  #phase='setup'
+  constructor(element,state,parent,id){
+    this.props={...element.props}
+    this.#type=element.type
+    this.#state=state
+    this.#parent=parent
+    this.#id=id
+  }
+  get signal(){return serverSignal}
+  get frame(){return registry(this.#state).current}
+  get frames(){return registry(this.#state).frames}
+  get context(){
+    return this.#context??={
+      set:value=>{this.#value=value},
+      get:provider=>this.#parent?.lookup(provider),
+    }
+  }
+  lookup(provider){
+    for(let h=this;h;h=h.#parent)if(h.#type===provider)return h.#value
+  }
+  get id(){
+    const state=this.#state
+    return this.#id??=`${state.scope??=identifier("s")}-${++state.nextId}`
+  }
+  get update(){return this.#update??=this.#requestUpdate.bind(this)}
+  #requestUpdate(){
+    const name=nameOf(this.#type)
+    if(this.#phase==='setup'){
+      const warning=`Ignored handle.update() while ${name} is running its setup function. The initial render includes setup changes.`
+      if(this.#state.onWarning)this.#state.onWarning(warning)
+      else globalThis.console?.warn(warning)
+      return new Promise(()=>{})
+    }
+    const when=this.#phase==='render'?`while ${name} is running its render function`:`before ${name}'s initial render commits`
+    throw new Error(`Cannot call handle.update() ${when}. Call it from an event handler or handle.queueTask() instead.`)
+  }
+  queueTask(){}
+  renderOnce(){
+    const render=this.#type(this)
+    if(typeof render!=='function')throw new Error(`${nameOf(this.#type)} must return a render function, received ${typeof render}`)
+    this.#phase='render'
+    try{return render()}
+    finally{this.#phase='idle'}
+  }
+}
+
+attachRenderer(ServerHandle.prototype)
+
+function invoke(element,state,parent,id){
+  const handle=new ServerHandle(element,state,parent,id)
+  return {output:handle.renderOnce(),handle}
+}
+
+function checkHostContent(props,unwrap){
+  if(props.outerHTML!==undefined)throw Error('Framework invariant: Invalid outerHTML prop: outerHTML is not supported on host elements')
+  let raw
+  // HTML parsers fold attribute names, including every casing of srcdoc.
+  for(const key in props){
+    if(key!=='innerHTML'&&!/^srcdoc$/i.test(key))continue
+    if(!Object.hasOwn(props,key)||props[key]===undefined)continue
+    const value=readUnsafeHTML(props[key])
+    if(value===undefined)throw Error('Framework invariant: Invalid '+key+' prop: expected a value created with unsafeHTML()')
+    if(key==='innerHTML')raw=value
+    else if(unwrap)props[key]=value
+  }
+  return raw
+}
+
+// Keep ordinary props lazy. Reading all values up front would run a children
+// getter before the opening tag, even when an attribute later throws.
+function hostProps(props){
+  for(const key in props){
+    if(key==='innerHTML'||key==='outerHTML'||/^srcdoc$/i.test(key))return {...props}
+  }
+  return props
+}
+
+// Resolve defaults before enumerating attributes. A void input with explicit
+// values need never touch its children, including throwing getters.
+function inputProps(props){
+  const value=props.value===undefined&&props.defaultValue!==undefined?props.defaultValue:props.value
+  const checked=props.checked===undefined&&props.defaultChecked!==undefined?props.defaultChecked:props.checked
+  if(value===props.value&&checked===props.checked)return props
+  const result={...props}
+  if(value!==undefined)result.value=value
+  if(checked!==undefined)result.checked=checked
+  return result
+}
+
+function hostChildren(type,props,state,parent,svg){
+  if(type==='head')return props.children==null?'':renderNode(props.children,state,parent)
+  const children=props.children
+  if(children==null)return ''
+  if(svg){
+    const previous=state.svg
+    state.svg=type!=='foreignObject'
+    try{return renderNode(children,state,parent)}
+    finally{state.svg=previous}
+  }
+  if(type==='select'){
+    const value=props.value??props.defaultValue
+    const array=Array.isArray(value)
+    const selected=value==null?undefined:new Set(array?value.map(String):[String(value)])
+    const many=(props.multiple===''||!!props.multiple)&&(props.value==null||array)
+    const previous=state.selection
+    state.selection=selected&&{selected,many}
+    try{return renderNode(children,state,parent)}
+    finally{state.selection=previous}
+  }
+  return renderNode(children,state,parent)
+}
+
+function renderHost(element,state,parent){
+  const type=element.type
+  const name = state.trustedMarkup ? /^[a-zA-Z0-9:._ -]+$/ : /^[a-zA-Z][a-zA-Z0-9:._-]*$/
+  if(!name.test(type))throw Error('Invalid host element name')
+  // Reject invalid content before setup can run. Check the composed props
+  // again when unwrapping, since a mixin may introduce another spelling.
+  const mixed=type!=='head'&&element.props.mix!==undefined
+  if(mixed)checkHostContent(element.props,false)
+  // Head renders its authored children. Never let a mixin or raw HTML
+  // replace the resource collection points.
+  let props=!mixed?hostProps(element.props):composeServer(type,element.props,{
+    get:provider=>parent?.lookup(provider),
+    styleCache:state.styleCache??=new Map(),
+    signal:serverSignal,
+    createFrame:()=>frameHandle(state.registry?.current.src??state.src,{styleCache:state.styleCache}),
+    nonce:state.nonce,
+    onError:state.onError,
+    collectOnly:true,
+  }).props
+  if(type==='head'&&props!==element.props){
+    delete props.innerHTML
+    delete props.outerHTML
+  }
+  let body
+  const svg=state.svg||type==='svg'
+  const raw=mixed||props!==element.props?checkHostContent(props,true):undefined
+  if(voidElements.has(type)){
+    if(!svg&&type==='input')props=inputProps(props)
+    return `<${type}${attributes(props,type,svg,state.trustedMarkup)} />`
+  }
+  if(!svg&&type==='option'&&state.selection){
+    if(raw!==undefined&&props.value==null)
+      throw Error('Framework invariant: option elements with innerHTML must have an explicit value when their select has a value or defaultValue')
+    // Label setup can change the option value. Match the raw text before
+    // escaping and only then snapshot attributes, leaving caller props intact.
+    const previous=state.label
+    const label=state.label=[]
+    state.depth++
+    try{body=raw??renderNode(props.children,state,parent)}
+    finally{state.depth--;state.label=previous}
+    const value=props.value??label.join('').replace(/[\t\n\f\r ]+/g,' ').replace(/^ | $/g,'')
+    const {selected,many}=state.selection
+    const match=selected.has(String(value))
+    if(match&&!many)selected.clear()
+    props={...props,selected:match}
+  }
+  const attrs=attributes(props,type,svg,state.trustedMarkup)
+  if(!svg&&type==='textarea'){
+    body=escapeText(props.value??props.defaultValue??'')
+  }else if(raw!==undefined){
+    if(!svg&&(type==='select'&&(props.value??props.defaultValue)!=null||type==='optgroup'&&state.selection))
+      throw Error('Framework invariant: select value and defaultValue require options rendered as JSX children, not through select or optgroup innerHTML')
+    body=raw
+  }else if(type==='script'){
+    if(typeof props.children==='string'){
+      if(state.insideHead)state.resources.author(props)
+    }else if(props.children!=null)console.error(Error('script elements with children must have a single string child'))
+    body=typeof props.children==='string'?props.children.replace(/(<\/?)(s)(cript)/gi,
+      (_,opening,s,end)=>opening+(s==='s'?'\\u0073':'\\u0053')+end):''
+  }
+  // Use the actual JSX boundaries for injection. Raw HTML, nested documents
+  // and script text must never redirect the head or hydration payload.
+  const document=type==='html'&&state.documentDepth===undefined
+  if(document)state.documentDepth=state.depth
+  const direct=state.depth===state.documentDepth+1
+  const head=direct&&type==='head'&&!state.hasHead
+  const main=direct&&type==='body'&&!state.hasBody
+  if(head)state.hasHead=true
+  if(main)state.hasBody=true
+  const previous=state.insideHead
+  if(type==='head')state.insideHead=true
+  state.depth++
+  try{body??=hostChildren(type,props,state,parent,svg)}
+  finally{state.depth--;state.insideHead=previous}
+  const open=`<${type}${attrs}>`,close=`</${type}>`
+  if(document)return [open,()=>state.hasHead?'':wrapHead(state.head),body,()=>state.hasBody?'':state.data,close]
+  if(head||main)return [open,body,()=>head?state.head:state.data,close]
+  return typeof body==='string'?open+body+close:[open,body,close]
+}
+
+function renderNode(node,state,parent){
+  if(node==null||node===false||node===true)return ''
+  if(Array.isArray(node)){
+    // Rendering a sibling can synchronously append more frames. Read the
+    // current length on every visit and keep the output independent.
+    const parts=[]
+    for(let i=0;i<node.length;i++)parts.push(renderNode(node[i],state,parent))
+    return parts
+  }
+  if(typeof node==='string'||typeof node==='number'||typeof node==='bigint'){
+    state.label?.push(String(node))
+    return escapeText(node)
+  }
+  if(!isElement(node))return ''
+  if(node.type===Fragment)return renderNode(node.props?.children,state,parent)
+  if(node.type===Frame)return renderFrame(node.props,state,parent)
+  if(node.type===ImportMap){
+    if(state.documentDepth===undefined||!state.insideHead)throw Error('ImportMap must be rendered inside a document head')
+    return state.resources.manage(node.props,state.nonce,attributes)
+  }
+  if(typeof node.type==='function'){
+    const id=node.type.$entry===true?identifier('h'):undefined
+    const {output,handle}=invoke(node,state,parent,id)
+    const body=renderNode(output,state,handle)
+    if(!id)return body
+    state.resources.handles.set(node,handle)
+    const propsJson=hydrationProps(node.props,state,handle)
+    state.resources.entries.push({id,component:node.type,entryId:node.type.$entryId,propsJson})
+    return [`<!-- rmx:h:${id} -->`,body,'<!-- /rmx:h -->']
+  }
+  if(typeof node.type==='string')return renderHost(node,state,parent)
+  return ''
+}
+
+// A non-secure development origin may lack randomUUID.
+const identifier=prefix=>prefix+(crypto.randomUUID?.().slice(0,8)??
+  crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8,'0'))
+const wrapHead=markup=>markup?'<head>'+markup+'</head>':''
+const reserved=['$rmx','$rmxFrame','$rmxFragment','$rmxPortal','$rmxEntry','$rmxMixin','$rmxObject']
+const descriptorKey=key=>typeof key==='string'||Number.isFinite(key)?key:undefined
+
+// JSON.stringify preserves toJSON, omission rules and cycle diagnostics.
+// Keep the enclosing provider with each descriptor during the traversal.
+function hydrationProps(props,state,initial){
+  const parents=new WeakMap(),escaped=new WeakMap(),contents=new WeakSet()
+  const resources=state.resources
+  const json=JSON.stringify(props,function(key,value){
+    let parent=parents.get(this)??initial
+    while(isElement(value)){
+      const {type,props}=value
+      if(type===Frame)value={$rmxFrame:true,props,key:value.key}
+      else if(type===Fragment)value={$rmxFragment:true,props,key:descriptorKey(value.key)}
+      else if(type===Portal){
+        if(props.container!==undefined)throw Error('Framework invariant: Portals with custom containers cannot be serialized.')
+        value={$rmxPortal:true,props,key:descriptorKey(value.key)}
+      }else if(typeof type==='string')value={$rmx:true,type,props,key:descriptorKey(value.key)}
+      else if(type?.$entry===true){
+        if(!resources.props.has(type))resources.props.set(type,identifier('e'))
+        parent=resources.handles.get(value)??parent
+        value={$rmxEntry:resources.props.get(type),props,key:descriptorKey(value.key)}
+      }else if(typeof type==='function'){
+        const {output,handle}=invoke(value,state,parent,'SERIALIZED')
+        value=output
+        parent=handle
+        continue
+      }else return null
+      parents.set(value,parent)
+      return value
+    }
+    if(!value||typeof value!=='object')return value
+    if(isMixin(value))return value.type===cssType?{$rmxMixin:'css',args:value.args}:{$rmxMixin:null}
+    if(!Array.isArray(value)&&!contents.has(value)&&reserved.some(tag=>Object.hasOwn(value,tag))){
+      // Keep wrapper identity for cycle detection while evaluating getters
+      // on each visit, just as JSON.stringify does for ordinary properties.
+      // Only enumerable string properties belong in JSON. Object spread
+      // would also invoke getters on private symbol fields.
+      const data=Object.fromEntries(Object.entries(value))
+      if(typeof data.toJSON==='function')delete data.toJSON
+      contents.add(data)
+      const wrapper=escaped.get(value)??{}
+      wrapper.$rmxObject=data
+      escaped.set(value,wrapper)
+      value=wrapper
+    }
+    parents.set(value,parent)
+    return value
+  })
+  if(json===undefined)throw TypeError('Client entry props must serialize to JSON')
+  return json
+}
+
+function renderFrame(props,state,parent){
+  const id=identifier('f')
+  // Hydration metadata describes the original declaration. A fallback
+  // may change the props before the actual resolver call.
+  ;(state.frameData??={})[id]={
+    status:props.loading==='lazy'?'lazy':props.fallback?'pending':'resolved',
+    fallback:props.loading==='lazy'?!!props.fallback:undefined,
+    name:props.name,src:props.src
+  }
+  // The fallback runs in the parent and may change its frame handles.
+  // Resolve this request from the URLs in effect when the frame began.
+  let body
+  if(props.loading==='lazy'){
+    body=renderNode(props.fallback,state,parent)
+  }else{
+    const {current,top}=registry(state)
+    const context={currentFrameSrc:current.src,topFrameSrc:top.src,nonce:state.nonce}
+    const pending=!!props.fallback
+    if(pending)body=renderNode(props.fallback,state,parent)
+    const {src,name}=props
+    if(!state.resolveFrame)throw Error('No resolveFrame provided')
+    const resolved=state.resolveFrame(src,name,context)
+    const slot=state.session.resolve(id,pending,resolved)
+    if(!pending)body=()=>slot.html
+  }
+  return [`<!-- rmx:f:${id} -->`,body,'<!-- /rmx:f -->']
+}
+
+function frameHandle(src,runtime){
+  // Server frames have no live document. Interactive operations are
+  // synchronous errors, including within a server mixin.
+  const handle=Object.assign(new TypedEventTarget(),{src,
+    replace(){throw Error('replace not implemented')},
+    reload(){throw Error('reload not implemented')}
+  })
+  if(runtime)handle.$runtime=runtime
+  return handle
+}
+function registry(state){
+  if(state.registry)return state.registry
+  const top=frameHandle(state.topSrc)
+  const current=state.src===state.topSrc?top:frameHandle(state.src)
+  return state.registry={current,top,frames:{top,get:()=>undefined}}
+}
+function serialize(value){
+  if(typeof value==='string')return value
+  if(typeof value==='function')return value()
+  return value.map(serialize).join('')
+}
+
+function renderState(options,streaming){
+  const trustedMarkup=Object.hasOwn(options,'trustedMarkup')&&options.trustedMarkup==='remix-3.5.0'
+  const src=String(options.frameSrc??options.src??options.topFrameSrc??'')
+  const topSrc=String(options.topFrameSrc??src)
+  const resolveFrame=streaming?options.resolveFrame:undefined
+  const nonce=options.nonce
+  const onWarning=options.onWarning
+  return {
+    src,topSrc,nextId:0,depth:0,nonce,onError:streaming?undefined:options.onError,onWarning,
+    trustedMarkup,resolveFrame,resources:new Resources(escapeAttribute,nonce,onWarning,trustedMarkup)
+  }
+}
+
+function build(node,options,state,session){
+  state.session=session
+  const {resources}=state
+  const parts=renderNode(node,state,undefined)
+  const finish=({h,e})=>{
+    state.data=hydrationScript(h,state.frameData,e)
+    const doc=state.documentDepth!==undefined
+    const meta=doc&&state.nonce!==undefined?`<meta name="rmx-nonce" content=""${resources.nonce}>`:''
+    state.head=meta+resources.head()+(state.styleCache?renderServerStyles(state.styleCache.values(),state.nonce):'')
+    const html=doc?serialize(parts):wrapHead(state.head)+serialize(parts)+state.data
+    return session?html+`<!-- rmx:flush ${doc?'document':'fragment'} -->`:html
+  }
+  if(!session)return {entries:resources.resolve(),finish}
+  return {
+    finish,
+    hoist:html=>resources.hoist(html),
+    resolve(withFrames=false){
+      // A frame-only shell never needs to look up a client manifest.
+      if(withFrames&&!resources.entries.length&&!resources.props.size)return
+      return resources.resolve(options.resolveClientEntry)
+    }
+  }
+}
+
+export function createVNode(type,props,key){return {type,props,key}}
+export function ImportMap(){return ()=>null}
+export function renderToStream(node,options={}){
+  const onError=options.onError,signal=options.signal
+  if(signal?.aborted)return new ReadableStream({start(controller){controller.close()}})
+  const compatibility=Object.hasOwn(options,'compatibility')?options.compatibility:undefined
+  if(compatibility!==undefined&&compatibility!=='remix-3.5.0')throw TypeError('Unsupported renderer compatibility version')
+  const state=renderState(options,true)
+  return streamResponse({onError,signal,maxFrameBytes:options.maxFrameBytes,eager:compatibility!==undefined},
+    session=>build(node,options,state,session))
+}
+export async function renderToString(node,options={}){
+  const {entries,finish}=build(node,options,renderState(options,false))
+  // Entry resolution introduces a microtask even for the default manifest.
+  if(entries.h||entries.e)await undefined
+  return finish(entries)
+}
+"#
+}
+
+priv fn browser_server_stream_js() -> str {
+    r#"// A frame contributes its first renderable chunk to the parent shell. Following
+// chunks are independent updates and must travel unchanged, even across UTF-8
+// boundaries. Each tail prefetches one chunk. The response applies shared backpressure.
+const encoder=new TextEncoder()
+// The native tag getter recognises buffers from other realms, without
+// accepting ordinary objects that provide their own Symbol.toStringTag.
+const arrayTag=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(Uint8Array.prototype),Symbol.toStringTag).get
+const withoutDoctype=html=>html.replace(/<!doctype(?:\s[^>]*)?>/gi,'')
+const content=html=>withoutDoctype(html).replace(/<!--\s*rmx:flush\s+(?:fragment|document)\s*-->/g,'')
+
+function incomplete(bytes){
+  for(let i=bytes.length-1;i>=Math.max(0,bytes.length-3);i--){
+    const b=bytes[i]
+    if((b&192)===128)continue
+    const length=b>=240?4:b>=224?3:b>=192?2:1
+    if(bytes.length-i<length)return Uint8Array.from(bytes.subarray(i))
+    break
+  }
+}
+
+async function split(value,session){
+  if(typeof value==='string'){
+    const limit=session.maxFrameBytes
+    // Only encode to measure when the UTF-16 length is inconclusive.
+    if(value.length>limit||value.length*3>limit&&encoder.encode(value).length>limit)
+      throw Error('Frame byte limit exceeded')
+    return {html:content(value)}
+  }
+  if(session.closed){
+    if(!session.eager)value.cancel(session.reason).catch(()=>{})
+    return {html:''}
+  }
+  // A string is ready now. A byte stream first has to complete a read,
+  // even when its first chunk has already been queued.
+  return readStream(value,session)
+}
+
+async function readStream(value,session){
+  const reader=value.getReader()
+  session.readers.add(reader)
+  session.active++
+  let html='',suffix,total=0
+  const decoder=new TextDecoder()
+  try{
+    for(;;){
+      const {value:bytes,done}=await reader.read()
+      if(done||!bytes||session.closed){
+        session.active--
+        session.release(reader)
+        return {html:''}
+      }
+      total+=bytes.byteLength
+      if(total>session.maxFrameBytes)throw Error('Frame byte limit exceeded')
+      const decoded=decoder.decode(bytes,{stream:true})
+      html+=decoded
+      // The decoder holds any split code point. Keep only those same bytes
+      // for the case where this chunk also completes the shell.
+      const end=suffix&&bytes.length<4?new Uint8Array([...suffix,...bytes]):bytes
+      suffix=incomplete(end)
+      // Every earlier chunk contained only whitespace and complete doctypes.
+      // An unfinished tag would already have counted as renderable text.
+      if(withoutDoctype(decoded).trim()){
+        // Keep a split code point ahead of the next bytes, with the same
+        // single-chunk lookahead as a frame whose shell ends on a boundary.
+        const flow={limit:Infinity}
+        let pulled=suffix?1:0
+        const tail=new ReadableStream({
+          start(c){if(suffix)c.enqueue(suffix)},
+          async pull(c){
+            // Pause before requesting another chunk. A chunk already in
+            // flight must keep its place relative to deferred templates.
+            if(pulled>=flow.limit)await new Promise(resume=>flow.resume=resume)
+            if(session.closed)return c.close()
+            pulled++
+            const chunk=await reader.read()
+            if(chunk.done){
+              c.close()
+              // Another frame can reuse the exhausted stream while a
+              // sibling or manifest is still holding back the shell.
+              session.release(reader)
+              return
+            }
+            // The migration iterator forwards the producer's values.
+            // A Fetch Response still enforces its own byte contract.
+            if(session.eager||arrayTag.call(chunk.value)==='Uint8Array')c.enqueue(chunk.value)
+            else throw TypeError('Frame stream must yield Uint8Array chunks')
+          }
+        })
+        return {html:content(html),tail,reader,flow}
+      }
+      const turn=session.cooperate()
+      if(turn){
+        await turn
+        if(session.closed)return {html:''}
+      }
+    }
+  }catch(error){
+    session.active--
+    session.cancel(reader,error)
+    throw error
+  }
+}
+
+class Session{
+  readers=new Set()
+  // An exhausted reader may be released before its buffered tail drains.
+  // Preserve that tail's reservation until the consumer catches up.
+  active=0
+  waiters=[]
+  window=0
+  offered=0
+  template=false
+  blocking=[]
+  deferred=[]
+  closed=false
+  reads=0
+
+  constructor(controller,options){
+    this.controller=controller
+    this.eager=options.eager
+    this.maxFrameBytes=options.maxFrameBytes??Infinity
+    this.signal=options.signal
+    this.report=options.onError??(error=>console.error(error))
+    this.abort=()=>this.interrupt(this.signal.reason,true)
+  }
+  watch(){
+    if(this.signal?.aborted)this.abort()
+    else if(this.signal){
+      this.signal.addEventListener('abort',this.abort,{once:true})
+      this.watching=true
+    }
+  }
+  unwatch(){
+    if(!this.watching)return
+    this.signal.removeEventListener('abort',this.abort)
+    this.watching=false
+  }
+  resolve(id,pending,source){
+    const slot={id}
+    slot.task=Promise.resolve(source).then(async value=>{
+      if(pending)return split(value,this)
+      // Hoist as soon as the blocking frame resolves. A separate continuation
+      // here would let a pending template overtake an already buffered tail.
+      const {html,reader,tail,flow}=await split(value,this)
+      if(this.closed)return
+      slot.html=this.hoist(html)
+      if(reader)this.tails.push({reader,tail,flow})
+    })
+    // A sibling may reject while an earlier frame still gates the response.
+    slot.task.catch(()=>{})
+    if(pending)this.deferred.push(slot)
+    else this.blocking.push(slot)
+    return slot
+  }
+  release(reader){
+    if(this.readers.delete(reader))reader.releaseLock()
+  }
+  cancel(reader,reason){
+    if(!this.readers.has(reader))return
+    // The producer's cleanup may itself fail or never settle. Cancellation
+    // closes pending reads immediately and must preserve the original error.
+    reader.cancel(reason).catch(()=>{})
+    this.release(reader)
+  }
+  interrupt(reason,close=false){
+    if(this.closed)return
+    // Trusted finite sources own their cleanup. Wait for an in-flight
+    // read or lookup so a distinct failure can still reach the consumer.
+    // A reader cancellation already closes its end of the stream.
+    if(this.eager&&!close){
+      this.readerCancelled=true
+      this.unwatch()
+    }
+    if(this.cancelled)return
+    this.cancelled=true
+    this.reason=reason
+    if(!this.eager||close&&!this.watching)this.stop(reason,close)
+  }
+  finishAbort(){
+    if(!this.cancelled)return false
+    this.stop(this.reason,!this.readerCancelled)
+    return true
+  }
+  stop(reason,close=false){
+    if(this.closed)return
+    this.closed=true
+    this.reason=reason
+    this.unwatch()
+    this.resume()
+    for(const reader of this.readers){
+      if(this.eager)this.release(reader)
+      else this.cancel(reader,reason)
+    }
+    if(close)this.controller.close()
+  }
+  // A producer of immediate chunks can monopolise the promise queue even
+  // under backpressure when the consumer is also ready. Give I/O and aborts
+  // a turn. Siblings share one gate so they resume in arrival order.
+  cooperate(){
+    // In the trusted finite profile, even a single task boundary can
+    // move an unrelated pending template ahead of a ready tail.
+    if(this.eager)return
+    if(this.turn)return this.turn
+    if(++this.reads<128)return
+    this.reads=0
+    this.turn=new Promise(resolve=>{
+      const resume=()=>{this.turn=undefined;resolve()}
+      if(typeof setImmediate==='function')setImmediate(resume)
+      else setTimeout(resume,0)
+    })
+    return this.turn
+  }
+  resume(){
+    for(const flow of this.waiters){
+      flow.limit=Infinity
+      flow.resume?.()
+      flow.resume=undefined
+    }
+    this.waiters.length=0
+  }
+  send(bytes,flow,sent){
+    if(this.closed)return
+    this.controller.enqueue(bytes)
+    if(this.eager)return
+    // Hold the active reader high-water mark until the queue drains.
+    // A sibling finishing midway through a burst must not put a ready
+    // tail behind an unrelated template. Writers share one FIFO gate.
+    const queued=1-this.controller.desiredSize
+    this.window=Math.max(this.window,this.active)
+    // Keep two tail slots per reader until the consumer has taken a tail.
+    // Once it has, reserve one more for the next round of ready siblings.
+    // A client that only read the shell never receives that extra credit.
+    const flowing=++this.offered>queued
+    const capacity=this.window*(flowing?3:2)
+    // A prefetched chunk can arrive after the consumer made room but
+    // before pull() sees an empty queue. Release the previous round in
+    // order. At capacity the current writer starts the next pause.
+    if(flowing&&this.waiters.length&&queued<=capacity)this.resume()
+    if(flow.limit===Infinity&&(this.waiters.length||queued>=capacity)){
+      // Count the one prefetched chunk even if the tail stream's pull
+      // callback has not run yet. Never grant a second slot while paused.
+      flow.limit=sent+1
+      this.waiters.push(flow)
+    }
+  }
+  frameFailure(error){
+    // An observed lookup or pending read may fail independently of a
+    // signal abort or reader cancellation. Only silence the exact reason.
+    // Cancelling without a reason generates a fresh AbortError upstream.
+    if(this.cancelled?this.reason===undefined||error!==this.reason:!this.closed)
+      this.report(error)
+  }
+  async update(slot){
+    try{
+      const value=await slot.task
+      if(this.closed||this.cancelled)return
+      const escaped=value.html.replace(/<\/template/gi,'<\\/template')
+      const template=encoder.encode(`<template id="${slot.id}">${escaped}<!--rmx:template-end--></template>`)
+      // Each deferred slot commits at most one template, independently of
+      // demand. Only recurring tail chunks consume the shared read window.
+      this.template=true
+      try{this.controller.enqueue(template)}finally{this.template=false}
+      // This is a second error boundary for a deferred frame. If reporting
+      // its tail fails, let the enclosing update handle that failure before
+      // failing the entire response and cancelling healthy siblings.
+      if(value.tail)await this.drain(value)
+    }catch(error){
+      this.frameFailure(error)
+    }
+  }
+  async drain({reader,tail:stream,flow}){
+    const tail=stream.getReader()
+    let sent=0
+    try{
+      while(!this.closed&&!this.cancelled){
+        const chunk=await tail.read()
+        if(chunk.done||this.cancelled)break
+        this.send(chunk.value,flow,++sent)
+        const turn=this.cooperate()
+        if(turn)await turn
+      }
+    }catch(error){
+      if(!this.eager)this.cancel(reader,error)
+      this.frameFailure(error)
+    }finally{
+      // A frame ending at its shell did not contribute to this burst.
+      // Reclaim its reservation before an unrelated live tail can use it.
+      if(!sent)this.window=Math.max(0,this.window-1)
+      this.active--
+      tail.releaseLock()
+      this.release(reader)
+    }
+  }
+  fail(error,synchronous=false){
+    if(this.closed)return
+    if(this.cancelled&&this.reason!==undefined&&error===this.reason){
+      this.finishAbort()
+      return
+    }
+    this.stop(error)
+    this.reportFailure(error,synchronous)
+  }
+  reportFailure(error,synchronous){
+    try{this.report(error)}
+    catch(reportError){
+      if(synchronous)throw reportError
+      error=reportError
+    }
+    this.controller.error(error)
+  }
+  complete(html){
+    if(this.closed)return
+    this.controller.enqueue(encoder.encode(html))
+    this.stop(undefined,true)
+  }
+  run(build){
+    try{
+      const page=build(this)
+      if(this.closed)return
+      if(this.blocking.length||this.deferred.length){
+        this.watch()
+        if(!this.closed)return this.shell(page)
+        return
+      }
+      // Without frames, commit a synchronous manifest before returning the
+      // stream. A failing onError hook can still throw to the caller here.
+      const entries=page.resolve()
+      if(!entries.then){
+        const result=page.finish(entries)
+        if(this.signal?.aborted)this.abort()
+        else this.complete(result)
+      }else{
+        this.watch()
+        return this.shell(page,entries)
+      }
+    }catch(error){
+      // During synchronous setup only the actual abort reason is silent.
+      if(this.signal?.aborted&&this.signal.reason===error)this.abort()
+      else this.fail(error,true)
+    }
+  }
+  async shell({resolve,finish,hoist},pending){
+    try{
+      // Resources and tail readers become available in resolution order.
+      // The shell slots keep the positions assigned during traversal.
+      this.hoist=hoist
+      const tails=this.tails=[]
+      try{
+        for(const slot of this.blocking){
+          await slot.task
+          if(this.closed&&!this.cancelled)return
+        }
+      }catch(error){
+        // Keep document order even if later children reject first. Deferred
+        // slots have no observer until the shell is committed.
+        if(!this.cancelled||this.eager)throw error
+        this.frameFailure(error)
+        return
+      }
+      if(!pending&&(this.finishAbort()||this.closed))return
+      // Observe a pre-started manifest even if its resolver aborted the
+      // request. Handle failures in the same continuation as successful
+      // entries so a later cancellation cannot erase a settled failure.
+      const entries=pending??resolve(true)
+      const data=entries===undefined?{}:await entries
+      if(this.finishAbort()||this.closed)return
+      const html=finish(data)
+      if(this.finishAbort()||this.closed)return
+      if(!tails.length&&!this.deferred.length)return this.complete(html)
+      this.controller.enqueue(encoder.encode(html))
+      // Let the stream own shell failures, including throwing error hooks.
+      // Tails must run independently so pull() can release paused writers.
+      void this.forward(tails)
+    }catch(error){this.fail(error,true)}
+  }
+  async forward(tails){
+    const tasks=[
+      ...tails.map(result=>this.drain(result)),
+      ...this.deferred.map(slot=>this.update(slot))
+    ]
+    try{
+      await Promise.all(tasks)
+      if(!this.finishAbort())this.stop(undefined,true)
+    }catch(error){
+      if(!this.eager)return this.fail(error)
+      // A throwing hook fails the response immediately. Finite siblings
+      // may still have genuine failures to report. Releasing their locks
+      // now would replace those failures with a synthetic read error.
+      this.unwatch()
+      if(this.cancelled&&this.reason!==undefined&&error===this.reason){
+        if(!this.readerCancelled)this.controller.close()
+      }else this.reportFailure(error)
+      await Promise.allSettled(tasks)
+      this.stop(this.reason)
+    }
+  }
+}
+
+export function streamResponse(options,build){
+  let session
+  return new ReadableStream({
+    start(controller){
+      session=new Session(controller,options)
+      return session.run(build)
+    },
+    pull(){
+      // The response queue has drained. Resume producers in arrival order.
+      if(session)session.window=0
+      session?.resume()
+    },
+    cancel(reason){
+      session?.interrupt(reason)
+    }
+  },{size(){return session?.template?0:1}})
+}
+"#
+}
+
+priv fn browser_server_resources_js() -> str {
+    r#"// Rendering resources belong to one response. Null-prototype tables keep
+// module names such as "__proto__" and "constructor" ordinary specifiers.
+const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)
+const dict=()=>Object.create(null)
+const addresses=value=>record(value)&&Object.values(value).every(v=>v===null||typeof v==='string')
+const valid=value=>record(value)&&
+  (value.imports===undefined||addresses(value.imports))&&
+  (value.scopes===undefined||record(value.scopes)&&Object.values(value.scopes).every(addresses))&&
+  (value.integrity===undefined||record(value.integrity)&&Object.values(value.integrity).every(v=>typeof v==='string'))
+const escapeJSON=text=>text.replaceAll('<','\\u003c')
+// Diagnostics display the address as authored. Script data still needs JSON
+// encoding and escaping even when its containing map also produced a warning.
+const warningAddress=value=>value===null?'null':'"'+value+'"'
+const script=(value,attrs)=>`<script data-rmx-import-map type="importmap"${attrs}>${escapeJSON(JSON.stringify(value))}</script>`
+
+// propsJson is the result of JSON.stringify with the hydration replacer.
+// Parsing it again here would round raw numbers before sending the HTML.
+export function hydrationScript(h,f,e){
+  if(!h&&!f&&!e)return ''
+  const fields=[]
+  if(h){
+    const rows=[]
+    for(const id of Object.keys(h)){
+      const {exportName,moduleUrl,propsJson}=h[id]
+      const name=JSON.stringify(exportName)??'null'
+      const url=JSON.stringify(moduleUrl)??'null'
+      rows.push(JSON.stringify(id)+':{"exportName":'+name+',"moduleUrl":'+url+',"props":'+propsJson+'}')
+    }
+    fields.push('"h":{'+rows.join(',')+'}')
+  }
+  if(f)fields.push('"f":'+JSON.stringify(f))
+  if(e)fields.push('"e":'+JSON.stringify(e))
+  return '<script type="application/json" id="rmx-data">{'+escapeJSON(fields.join(','))+'}</script>'
+}
+
+function merge(target,source,authored=false,legacyKeys=false){
+  const insert=(table,entries,scope,integrity=false)=>{
+    for(const [name,value] of Object.entries(entries)){
+      if(legacyKeys&&!integrity&&name==='__proto__')continue
+      if(Object.hasOwn(table,name)){
+        if(authored||table[name]===value)continue
+        const where=scope?' in scope "'+scope+'"':''
+        throw Error('Conflicting framework import map '+(integrity?'integrity ':'')+'entry for "'+name+'"'+where)
+      }
+      if(integrity&&typeof value!=='string')continue
+      table[name]=typeof value==='string'?value:null
+    }
+  }
+  if(source.imports)insert(target.imports??=dict(),source.imports)
+  if(source.scopes){
+    target.scopes??=dict()
+    for(const [scope,entries] of Object.entries(source.scopes)){
+      if(record(entries))insert(target.scopes[scope]??=dict(),entries,scope)
+    }
+  }
+  if(source.integrity)insert(target.integrity??=dict(),source.integrity,undefined,true)
+}
+
+function defaultEntry(id,component){
+  const index=id.lastIndexOf('#')
+  const exportName=(index>=0&&id.slice(index+1))||component.name
+  if(!exportName)throw Error('clientEntry() requires either an export name in the entry ID (e.g., "/js/module.js#ComponentName"), a named component function, or a resolveClientEntry hook that resolves one. Received "'+id+'".')
+  return {exportName,href:index<0?id:id.slice(0,index)}
+}
+
+function validate(id,entry){
+  const fail=message=>{throw Error('resolveClientEntry '+message+'. Received "'+id+'".')}
+  if(!entry||typeof entry!=='object')fail('must return an object with href and exportName')
+  if(!entry.href)fail('must return a non-empty href')
+  if(!entry.exportName)fail('must return a non-empty exportName')
+  if(entry.preloads!==undefined){
+    if(!Array.isArray(entry.preloads))fail('preloads must be an array')
+    for(const item of entry.preloads)if(typeof item!=='string'||!item)fail('preloads must contain non-empty strings')
+  }
+  if(entry.importMap!==undefined&&!valid(entry.importMap))fail('importMap must be a valid import map')
+}
+
+export class Resources{
+  preloads=new Set()
+  discovered={}
+  authored={}
+  entries=[]
+  props=new Map()
+  handles=new WeakMap()
+  constructor(escape,nonce,warn,trustedMarkup){
+    this.trustedMarkup=trustedMarkup
+    this.escape=escape
+    this.nonce=nonce===undefined?'':` nonce="${escape(nonce)}"`
+    this.warn=warn??(message=>console.warn(message))
+  }
+  author(props){
+    if(props.type?.toLowerCase?.()!=='importmap'||(props.src!=null&&props.src!==false))return
+    let map
+    try{map=JSON.parse(props.children)}catch{return}
+    if(!record(map)||['imports','scopes','integrity'].some(key=>key in map&&!record(map[key])))return
+    merge(this.authored,map,true)
+  }
+  manage(props,nonce,attributes){
+    if(this.managed)throw Error('Only one ImportMap can be rendered per document')
+    const value=props.value
+    if(!valid(value))throw TypeError('ImportMap value must be a valid import map')
+    // Validate before touching script attributes. Keep the first value
+    // when a getter supplies a different object during prop collection.
+    const {value:ignored,...scriptProps}=props
+    if(scriptProps.nonce===undefined&&nonce!==undefined)scriptProps.nonce=nonce
+    const attrs=attributes(scriptProps,'script',false)
+    // The caller may finish the map while the asset manifest resolves.
+    // Keep the original separate from the framework-owned merge target.
+    this.managed=value
+    return ()=>script(this.combined,attrs)
+  }
+  hoist(html){
+    if(!html.startsWith('<head>'))return html
+    const end=html.indexOf('</head>')
+    if(end<0)return html
+    let head=html.slice(6,end)
+    const map=head.match(/^<script data-rmx-import-map type="importmap"(?: nonce="[^"]*")?>([\s\S]*?)<\/script>/)
+    let value
+    if(map){
+      try{value=JSON.parse(map[1])}catch{}
+      if(!valid(value))throw Error('Invalid framework-owned import map in frame head')
+      head=head.slice(map[0].length)
+    }
+    // A broken marked link invalidates the whole prefix. Stage the escaped
+    // hrefs before merging any resources into the enclosing response.
+    const start='<link data-rmx-module-preload rel="modulepreload" href="'
+    const finish='" />'
+    const links=[]
+    while(head.startsWith(start)){
+      const quote=head.indexOf('"',start.length)
+      if(quote<0)return html
+      const close=head.indexOf(finish,quote)
+      if(close<0)return html
+      links.push(head.slice(start.length,quote))
+      head=head.slice(close+finish.length)
+    }
+    if(head.length===end-6)return html
+    if(value)merge(this.discovered,value)
+    for(const link of links)this.preloads.add(link)
+    return (head?'<head>'+head+'</head>':'')+html.slice(end+7)
+  }
+  resolve(resolveEntry=defaultEntry){
+    if(!this.entries.length&&!this.props.size)return {}
+    const cache=new Map()
+    const h=dict(),e=dict()
+    const items=this.props.size?this.entries.slice():this.entries
+    for(const [component,id] of this.props)items.push({component,id,entryId:component.$entryId})
+    const result={h:this.entries.length?h:undefined,e:this.props.size?e:undefined}
+    const record=(item,entry=cache.get(item.component))=>{
+      const {component,id,propsJson}=item
+      if(!cache.has(component)){
+        validate(item.entryId,entry)
+        for(const href of entry.preloads??[])this.preloads.add(this.escape(href))
+        if(entry.importMap)merge(this.discovered,entry.importMap)
+        cache.set(component,entry)
+      }
+      const {exportName,href:moduleUrl}=entry
+      if(propsJson===undefined)e[id]={exportName,moduleUrl}
+      else h[id]={exportName,moduleUrl,propsJson}
+    }
+    // Synchronous manifests can commit immediately. After the first pending
+    // lookup each new component is awaited separately in discovery order.
+    const resume=async(index,pending)=>{
+      record(items[index],await pending)
+      for(index++;index<items.length;index++){
+        const item=items[index]
+        if(cache.has(item.component))record(item)
+        else record(item,await resolveEntry(item.entryId,item.component))
+      }
+      return result
+    }
+    for(let index=0;index<items.length;index++){
+      const item=items[index]
+      if(cache.has(item.component)){record(item);continue}
+      const entry=resolveEntry(item.entryId,item.component)
+      if(typeof entry?.then==='function')return resume(index,entry)
+      record(item,entry)
+    }
+    return result
+  }
+  head(){
+    let result=''
+    if(this.managed){
+      if(!valid(this.managed))throw TypeError('ImportMap value must be a valid import map')
+      this.combined={}
+      merge(this.combined,this.managed,false,this.trustedMarkup)
+      merge(this.combined,this.discovered,false,this.trustedMarkup)
+    }else {
+      const delta={}
+      const add=(found,existing,scope,integrity=false)=>{
+        const rows=dict()
+        for(const [key,value] of Object.entries(found??{})){
+          if(!existing||!Object.hasOwn(existing,key))rows[key]=value
+          else if(existing[key]!==value){
+            const where=scope?' in scope "'+scope+'"':''
+            this.warn(`[remix] Ignoring conflicting import map ${integrity?'integrity ':''}entry for "${key}"${where}: ${warningAddress(existing[key])} is already authored, but the discovered map points to ${warningAddress(value)}`)
+          }
+        }
+        return Object.keys(rows).length?rows:undefined
+      }
+      const imports=add(this.discovered.imports,this.authored.imports)
+      if(imports)delta.imports=imports
+      for(const [name,scope] of Object.entries(this.discovered.scopes??{})){
+        const rows=add(scope,this.authored.scopes?.[name],name)
+        if(rows)(delta.scopes??=dict())[name]=rows
+      }
+      const integrity=add(this.discovered.integrity,this.authored.integrity,undefined,true)
+      if(integrity)delta.integrity=integrity
+      if(Object.keys(delta).length)result=script(delta,this.nonce)
+    }
+    for(const href of this.preloads)result+=`<link data-rmx-module-preload rel="modulepreload" href="${href}"${this.nonce} />`
+    return result
+  }
+}
+"#
+}

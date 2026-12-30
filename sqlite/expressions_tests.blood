@@ -1,0 +1,56 @@
+namespace plasma.sqlite
+
+test "SQL expressions keep nested bindings ordered and never treat a value as a fragment" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let create = expect(Sql.raw("CREATE TABLE cards(id INTEGER PRIMARY KEY, title TEXT)"))?
+        let _ = expect(db.execute_sql(create))?
+        let input = "?, \"\", ' text; ☁"
+        let insert = expect(Sql.template(["INSERT INTO cards VALUES ", ""],
+            [.List([.Bind(.Int(1)), .Bind(.Text(input.clone()))])]))?
+        assert expect(db.execute_sql(insert))? == 1
+        let fragment = expect(Sql.raw("title = ?", [.Text(input.clone())]))?
+        let query = expect(Sql.template(["SELECT title FROM cards WHERE ", " AND id IN ", ""],
+            [.Fragment(move fragment), .List([.Bind(.Int(2)), .Bind(.Int(1))])]))?
+        assert query.text == "SELECT title FROM cards WHERE title = ? AND id IN (?, ?)"
+        assert query.values.len() == 3 && query.values[0].as_str() == .Some(input.clone())
+        assert expect(db.select_sql(query))?[0].values[0].as_str() == .Some(input)
+        assert Sql.template(["", ""], [.List([.Bind(.Int(1)), .List([])])]).is_err()
+        assert Sql.template([""], [.Bind(.Null)]).is_err()
+        assert Sql.raw("empty\0").is_err()
+        let control = expect(Sql.raw("BEGIN"))?
+        assert db.execute_sql(control).is_err() && !db.is_in_transaction()
+    }
+}
+
+test "SQL expressions reject ambiguous joins and fields outside the visible tables" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE teams(id INTEGER PRIMARY KEY)", []))?
+        let _ = expect(db.execute("CREATE TABLE work(id INTEGER PRIMARY KEY, team INTEGER)", []))?
+        let _ = expect(db.execute("INSERT INTO teams VALUES(1),(2)", []))?
+        let _ = expect(db.execute("INSERT INTO work VALUES(1,1),(2,NULL)", []))?
+        let teams = expect(db.inspect_table("teams"))?.get()?
+        let work = expect(db.inspect_table("work"))?.get()?
+        let query = Select {
+            joins: [Join { table: work, on: .Columns("teams.id", .Eq, "work.team"), kind: .Left }],
+            columns: [("number", "teams.id"), ("assigned", "work.id")],
+            order_by: [("teams.id", .Asc)],
+        }
+        let rows = expect(db.select_sql(expect(query.compile(teams))?))?
+        assert rows.len() == 2 && rows[1].values[1] is .Null
+        query.joins[0].kind = .Right
+        let other = expect(db.select_sql(expect(query.compile(teams))?))?
+        assert other.len() == 2 && other[0].values[0] is .Null
+        query.columns[0].1 = "id"
+        assert query.compile(teams) is .Err("Ambiguous select column")
+        query.columns[0].1 = "teams.id"
+        query.joins[0].on = .Columns("teams.id", .Eq, "private.id")
+        assert query.compile(teams) is .Err("Unknown select column")
+        query.joins[0].on = .Columns("teams.id", .Eq, "work.team")
+        query.joins.push(query.joins[0].clone())
+        assert query.compile(teams) is .Err("Repeated join table")
+    }
+}

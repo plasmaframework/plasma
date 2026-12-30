@@ -1,0 +1,176 @@
+/// Style values are authored program data. Keep the same property names
+/// and UTF-16 selector calculation as the installed browser style manager.
+namespace plasma
+
+priv const UNITLESS_STYLES: str = "animation animationiterationcount aspectratio basepalette bookmarklevel borderimage borderimageoutset borderimageslice borderimagewidth maskborder maskborderoutset maskborderslice maskborderwidth maskboximage maskboximageoutset maskboximageslice maskboximagewidth boxflex boxflexgroup boxordinalgroup columns columncount columnspan flex flexgrow flexlinecount flexnegative flexorder flexpositive flexshrink floatdefer fontsizeadjust fontweight forcebrokenimageicon gridarea gridcolumn gridcolumnend gridcolumnspan gridcolumnstart gridrow gridrowend gridrowspan gridrowstart hyphenatelimitchars hyphenatelimitlines initialletter lineclamp lineheight mathdepth maxlines fillopacity floodopacity stopopacity strokeopacity opacity order orphans readingorder scale shapeimagethreshold tabsize voicebalance widows zindex zoom strokedasharray strokedashoffset strokemiterlimit strokewidth"
+
+priv fn css_name(key: str) -> str {
+    if key.starts_with("--") { return key.clone() }
+    let name = ""
+    for ch in key.chars() {
+        if ch >= 'A' && ch <= 'Z' { name.push("-"); name.push_char(std.text.Char(ch + 32)) }
+        else { name.push_char(ch) }
+    }
+    for prefix in ["ms-", "moz-", "webkit-", "o-"] {
+        if name.starts_with(prefix) { return "-$name" }
+    }
+    name
+}
+
+fn js_prop_string(value: std.json.Value, separator: str = ",") -> str {
+    match value {
+        .Str(text) => text.clone(),
+        .Object { .. } => "[object Object]",
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() {
+                let item = items.get(i)
+                parts.push(if item.is_null() { "" } else { js_prop_string(item) })
+            }
+            std.text.join(parts, separator)
+        },
+        .Number(_) => field_decimal(value.as_f64() ?? 0.0),
+        _ => value.encode(),
+    }
+}
+
+priv fn css_declaration(key: str, value: std.json.Value, inline: bool) -> Option<str> {
+    if value.is_null() || value.is_bool() { return .None }
+    let name = css_name(key)
+    let text = js_prop_string(value, if inline { ", " } else { "," })
+    if value.is_number() && text != "0" && !name.starts_with("--") {
+        let property = name.clone()
+        for prefix in ["-ms-", "-moz-", "-webkit-", "-o-"] {
+            if name.starts_with(prefix) { property = name[prefix.len()..].clone(); break }
+        }
+        if !view_token(UNITLESS_STYLES, property.replace("-", "")) { text.push("px") }
+    }
+    .Some("$name: $text;")
+}
+
+fn inline_css(value: std.json.Value) -> str {
+    let .Object { keys, values } = value else { return js_prop_string(value) }
+    let declarations: Vec<str> = []
+    for i in 0..keys.len() {
+        if css_declaration(keys.get(i), values.get(i), true) is .Some(text) { declarations.push(move text) }
+    }
+    std.text.join(declarations, " ")
+}
+
+priv fn css_block(label: str, body: str) -> str {
+    let text = "$label {\n"
+    if !body.is_empty() {
+        for line in body.split_views("\n") {
+            if !line.is_empty() { text.push("  $line") }
+            text.push("\n")
+        }
+    }
+    text.push("}")
+    text
+}
+
+@derive(Copy)
+priv enum CssScope { Sheet, Nested, Definition, Step }
+
+priv fn css_rules(style: std.json.Value, selector: str, mode: CssScope, depth: u64) -> Result<str, str> {
+    if depth > 64 { return .Err("Style depth exceeded") }
+    let .Object { keys, values } = style else { return .Err("Expected style object") }
+    let before: Vec<str> = []
+    let after: Vec<str> = []
+    let declarations: Vec<str> = []
+    let nested: Vec<str> = []
+    for i in 0..keys.len() {
+        let key = keys.get(i)
+        let value = values.get(i)
+        if !value.is_object() {
+            if css_declaration(key, value, false) is .Some(text) { declarations.push(move text) }
+            continue
+        }
+        if mode is .Step { continue }
+        if mode is .Definition {
+            if key.starts_with("@") { nested.push(css_block(key, css_rules(value, selector, .Definition, depth + 1)?)) }
+        } else if mode is .Sheet && key.starts_with("@") {
+            let token = "@"
+            for c in key[1..].chars() {
+                if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-') { break }
+                token.push_char(c)
+            }
+            token = token.ascii_lower_str()
+            if view_token("@layer @media @supports @scope @starting-style @container", token) {
+                let body = css_rules(value, selector, .Sheet, depth + 1)?
+                if body.is_empty() { body = css_block(selector, "") }
+                after.push(css_block(key, body))
+            } else if view_token("@keyframes @-moz-keyframes @-webkit-keyframes @-o-keyframes", token) {
+                let steps: Vec<str> = []
+                if value is .Object { keys: labels, values: rules } {
+                    for j in 0..labels.len() {
+                        if rules.get(j).is_object() {
+                            steps.push(css_block(labels.get(j), css_rules(rules.get(j), selector, .Step, depth + 1)?))
+                        }
+                    }
+                }
+                before.push(css_block(key, std.text.join(steps, "\n")))
+            } else { before.push(css_block(key, css_rules(value, selector, .Definition, depth + 1)?)) }
+        } else {
+            let body = css_rules(value, selector, .Nested, depth + 1)?
+            if !body.is_empty() { nested.push(css_block(key, body)) }
+        }
+    }
+    for text in move nested { declarations.push(move text) }
+    let body = std.text.join(declarations, "\n")
+    if !(mode is .Sheet) { return .Ok(move body) }
+    if !body.is_empty() { before.push(css_block(selector, body)) }
+    for text in move after { before.push(move text) }
+    .Ok(std.text.join(before, "\n"))
+}
+
+@overflow(wrap)
+priv fn selector_part(key: str, seed: u32) -> str {
+    let n = seed
+    for c in key.chars() {
+        let unit: u32 = c
+        if c >= 65536 {
+            n = (n ^ (55296u32 + ((c - 65536) >> 10))) * 16777619
+            unit = 56320 + ((c - 65536) & 1023)
+        }
+        n = (n ^ unit) * 16777619
+    }
+    let digits = "0123456789abcdefghijklmnopqrstuvwxyz"
+    let output = ""
+    loop {
+        let at = (n % 36).to_u64()
+        output = "${digits[at..at + 1]}$output"
+        n /= 36
+        if n == 0 { break }
+    }
+    output
+}
+
+fn add_style(mut state: RenderState, value: std.json.Value) -> Result<str, str> {
+    let key = value.encode()
+    if key == "{}" { return .Ok("") }
+    let selector = "rmxc-${selector_part(key, 2166136261)}${selector_part(key, 3421674724)}"
+    if !state.styles.contains(key) {
+        let rules = css_rules(value, ".$selector", .Sheet, 0)?.trim()
+        state.styles.insert(move key)
+        if !rules.is_empty() {
+            let nonce = match state.nonce { .Some(n) => " nonce=\"${node_attribute(n)}\"", .None => "" }
+            let body = replace_style_ends(rules)
+            state.sheet.push("<style data-rmx-style=\"$selector\"$nonce>@layer rmx { $body }</style>")
+        }
+    }
+    .Ok(move selector)
+}
+
+priv fn replace_style_ends(text: str) -> str {
+    let data = text.ascii_lower_str()
+    let start = 0u64
+    let out = ""
+    while (try data[start..].find("</style")) is .Ok(i) {
+        out.push(text[start..start + i])
+        out.push("\\3C/style")
+        start += i + 7
+    }
+    out.push(text[start..])
+    out
+}

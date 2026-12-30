@@ -50,7 +50,7 @@ priv fn asset_input(path: str) -> str {
 
 fn airspace_inputs() -> Vec<str> {
     let paths = ["tutorial/airspace.md"]
-    for name in ["package", "server", "assets", "first", "atlas", "world", "world_tests",
+    for name in ["package", "server", "route_map", "assets", "first", "atlas", "world", "world_tests",
                  "main", "connected", "shared", "feed", "feed_positions", "feed_store", "feed_tests",
                  "room", "room_tests", "application_tests"] {
         paths.push("tutorial/airspace/airspace/$name.blood.in")

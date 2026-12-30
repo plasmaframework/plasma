@@ -1,0 +1,32 @@
+/// Request-local state is an explicit Blood service. A bound layer is
+/// shared by its structured child tasks and released on every exit.
+namespace plasma
+
+pub shareable service RequestScope default RequestScope.Empty {
+    fn current() -> Result<Request, str>
+    fn edit(change: |mut Request| -> ()) -> Result<(), str>
+}
+
+pub layer RequestScope.Empty: RequestScope {
+    fn current() -> Result<Request, str> { .Err("No request context found") }
+    fn edit(_change: |mut Request| -> ()) -> Result<(), str> { .Err("No request context found") }
+}
+
+priv fn scope_state(request: Request) -> std.sync.Mutex<Request> {
+    std.sync.Mutex.new<Request>(request.clone())
+}
+
+pub layer RequestScope.Bound(request: Request): RequestScope {
+    let state: std.sync.Mutex<Request> = scope_state(request)
+
+    fn current() -> Result<Request, str> {
+        if state.is_held_by_current_task() { return .Err("Already editing request context") }
+        .Ok(std.sync.Mutex.with<Request, Request>(state) { mut value => value.clone() })
+    }
+
+    fn edit(change: |mut Request| -> ()) -> Result<(), str> {
+        if state.is_held_by_current_task() { return .Err("Already editing request context") }
+        std.sync.Mutex.with<Request, ()>(state) { mut value => change(mut value) }
+        .Ok(())
+    }
+}

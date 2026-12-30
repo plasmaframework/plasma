@@ -1,0 +1,113 @@
+/// A registry belongs to its application. Defaults are immutable and shared.
+/// Extension lookup is independent of the filesystem and does not sniff data.
+namespace plasma
+
+pub struct MimeDefinition {
+    pub extensions: Vec<str>,
+    pub mime_type: str,
+    pub compressible: Option<bool> = .None,
+    pub charset: Option<str> = .None,
+}
+
+pub struct MimeTypes {
+    priv types: Map<str, str> = Map.new(),
+    priv charsets: Map<str, str> = Map.new(),
+    priv coding: Map<str, bool> = Map.new(),
+    priv longest: u64 = 0,
+}
+
+pub fn MimeTypes.new() -> MimeTypes { MimeTypes {} }
+
+// Both catalogues are sorted ASCII lines. Keep the bounds on line
+// boundaries and compare in place. A lookup never builds a registry.
+priv fn mime_entry(table: str, key: str) -> Option<(u64, u64)> {
+    let low = 0u64
+    let high = table.len()
+    while low < high {
+        let first = (low + high) / 2
+        while first > low && table.byte(first - 1) != '\n' { first -= 1 }
+        let end = std.text.find_byte_in(table, first, high, '\n')
+        let space = std.text.find_byte_in(table, first, end, ' ')
+        match std.text.cmp(table[first..space], key) {
+            .Less => low = end + 1,
+            .Greater => high = first,
+            .Equal => return .Some((space, end)),
+        }
+    }
+    .None
+}
+
+pub fn MimeTypes.define(mut registry: MimeTypes, definition: MimeDefinition) {
+    for ext in definition.extensions {
+        let normal = field_trim(ext).lower()
+        let start = if normal.starts_with(".") { 1u64 } else { 0u64 }
+        let key = normal[start..].clone()
+        if key.len() > registry.longest { registry.longest = key.len() }
+        registry.types.insert(move key, definition.mime_type.clone())
+    }
+    if definition.charset is .Some(cs) { registry.charsets.insert(definition.mime_type.clone(), cs.clone()) }
+    if definition.compressible is .Some(value) { registry.coding.insert(definition.mime_type.clone(), value) }
+}
+
+priv fn registered(registry: MimeTypes, name: str) -> Option<str> {
+    if registry.types.is_empty() { return .None }
+    let start = if name.starts_with(".") { 1u64 } else { 0u64 }
+    if registry.types.lookup_str(name[start..]) is .Some(found) { return .Some(move found) }
+    let file = 0u64
+    for slash in ["/", "\\"] {
+        if (try name.rfind(slash)) is .Ok(i) && i + 1 > file { file = i + 1 }
+    }
+    let end = name.len()
+    let dot = std.text.find_byte_in(name, file, end, '.')
+    if dot == end { return .None }
+    if file != 0 && file != dot && registry.types.lookup_str(name[file..]) is .Some(found) {
+        return .Some(move found)
+    }
+    // Prefer the longest matching suffix. Skip prefixes that cannot
+    // match even the longest configured compound extension.
+    if end - dot - 1 > registry.longest {
+        dot = std.text.find_byte_in(name, end - registry.longest - 1, end, '.')
+    }
+    while dot < end {
+        if registry.types.lookup_str(name[dot + 1..]) is .Some(found) { return .Some(move found) }
+        dot = std.text.find_byte_in(name, dot + 1, end, '.')
+    }
+    .None
+}
+
+pub fn MimeTypes.detect(registry: MimeTypes, path: str) -> Option<str> {
+    let name = field_trim(path).lower()
+    if registered(registry, name) is .Some(found) { return .Some(move found) }
+    let start = if (try name.rfind(".")) is .Ok(i) { i + 1 } else { 0u64 }
+    let .Some((space, end)) = mime_entry(MIME_TYPES, name[start..]) else { return .None }
+    .Some(MIME_TYPES[space + 1..end].clone())
+}
+
+pub fn MimeTypes.content_type(registry: MimeTypes, mime: str) -> str {
+    if mime.contains("charset") || mime == "text/xml" { return mime.clone() }
+    if registry.charsets.lookup_str(mime) is .Some(cs) { return "$mime; charset=$cs" }
+    if mime.starts_with("text/") || mime.ends_with("+json") ||
+        mime == "application/javascript" || mime == "application/json" {
+        return "$mime; charset=utf-8"
+    }
+    mime.clone()
+}
+
+pub fn MimeTypes.detect_content_type(registry: MimeTypes, path: str) -> Option<str> {
+    let .Some(mime) = registry.detect(path) else { return .None }
+    if mime.is_empty() { return .None }
+    .Some(registry.content_type(mime))
+}
+
+priv fn compressible(mime: str) -> bool {
+    let lower = mime.ascii_lower_str()
+    lower.starts_with("text/") || lower.ends_with("+text") || lower.ends_with("+json") ||
+        lower.ends_with("+xml") || mime_entry(COMPRESSIBLE_TYPES, mime).is_some()
+}
+
+pub fn MimeTypes.is_compressible(registry: MimeTypes, value: str) -> bool {
+    if value.is_empty() { return false }
+    let mime = if (try value.find(";")) is .Ok(i) { field_trim(value[0..i]) } else { value.clone() }
+    if registry.coding.lookup_str(mime) is .Some(flag) { return flag }
+    compressible(mime)
+}

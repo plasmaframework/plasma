@@ -225,7 +225,7 @@ def check(cli, root, defaults):
     app = root / 'hello'
     help_text = subprocess.check_output([command, '--help'], cwd=root, text=True, timeout=30)
     assert '127.0.0.1:8055' in help_text and '[--client] [--sqlite]' in help_text
-    release = '0.1.0-alpha.4'
+    release = '0.1.0-alpha.5'
     assert f'Plasma {release} · developer alpha' in help_text and 'Blood is pre-alpha' in help_text
     assert 'Plasma and Blood are early pre-alpha' not in help_text
     assert 'Do not use in production.' in help_text

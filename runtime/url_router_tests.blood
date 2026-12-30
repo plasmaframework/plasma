@@ -1,0 +1,94 @@
+namespace plasma
+
+priv fn show_mounted(req: Request) -> Response {
+    text("${req.route}:${req.param("team") ?? "-"}:${req.param("id") ?? "-"}")
+}
+
+priv fn mounted_selector(matcher: UrlMatcher, url: str) -> Result<Vec<UrlMatch>, MatcherError> {
+    if url.ends_with("/hidden") { return .Ok([]) }
+    matcher.match_all(url)
+}
+
+test "URL routers use the configured scheme and require a canonical host for origin routes" {
+    let router = Router.urls(UrlRouting { secure: true })
+    let items = RouteMap.resources("/items", ResourceOptions { only: .Some(["show", "index"]) })
+    router.mount("https://:team.example/store(/)", "items", items)
+    router.add("GET", "/*tail", "elsewhere")
+    assert router.validate().is_ok()
+    let args = [Param { name: "team", value: "blue" }, Param { name: "id", value: "A/B" }]
+    assert router.href("items.show", args) == .Some("https://blue.example/store/items/A%2FB")
+    assert router.redirect("items.show", args).status == 500
+    let chain = Chain.new()
+    chain.matcher(mounted_selector)
+    let actions: Vec<ControllerAction> = [
+        ControllerAction { name: "show", handler: show_mounted },
+        ControllerAction { name: "index", handler: show_mounted },
+    ]
+    chain.controller(items, "items", move actions).value()?
+    provide { EchoRoute, std.sys.Fs.Empty } {
+        let req = Request.new("GET", "/store/items/A%2FB")
+        assert router.fetch(req, chain).status == 400
+        req.set_header("Host", "blue.example:443")
+        req.set_header("X-Forwarded-Host", "red.example")
+        req.set_header("X-Forwarded-Proto", "http")
+        assert router.fetch(req, chain).body_text() == "items.show:blue:A/B"
+        req.path = "/store/items/hidden"
+        assert router.fetch(req, chain).status == 404
+        req.path = "/store/items"
+        req.set_header("Host", "blue.example:8090")
+        assert router.fetch(req, chain).body_text() == "elsewhere"
+        req.set_header("Host", "red.example/user")
+        assert router.fetch(req, chain).status == 400
+    }
+}
+
+test "URL mounts and controller validation are atomic and enforce direct action scope" {
+    let map = RouteMap.new()
+    map.add("GET", "/first", "first")
+    map.add("GET", "/last", "last")
+    map.nest("child", RouteMap.form("/edit"))
+    let router = Router.urls(UrlRouting { limits: MatcherLimits { max_matcher_size: 13 } })
+    router.add("GET", "/a", "old")
+    router.mount("/", "", map)
+    assert router.validate().is_err() && router.routes.len() == 1 && router.matcher.len() == 1
+    assert router.href("first", []).is_none()
+    let limited = Router.urls(UrlRouting { limits: MatcherLimits { max_matcher_size: 10 } })
+    limited.resources("/books", "books")
+    assert limited.validate().is_err() && limited.routes.is_empty()
+    let chain = Chain.new()
+    for key in ["child", "child.index", "missing", "first"] {
+        let actions: Vec<ControllerAction> = [ControllerAction { name: key.clone(), handler: show_mounted }]
+        assert chain.controller(map, "", move actions).is_err()
+        assert chain.controllers.is_empty() && chain.hooks.is_empty()
+    }
+    let actions: Vec<ControllerAction> = [
+        ControllerAction { name: "first", handler: show_mounted },
+        ControllerAction { name: "last", handler: show_mounted },
+    ]
+    assert chain.controller(map, "", move actions).is_ok()
+    assert chain.controllers.len() == 2
+}
+
+test "route maps preserve local key replacement, arbitrary labels and missing parameters" {
+    let items = RouteMap.resources("/items", ResourceOptions {
+        param: "item", only: .Some(["new", "show", "edit", "unknown"]),
+        names: [Param { name: "new", value: "add item" }, Param { name: "show", value: "edit" }],
+    })
+    let routes = items.catalogue().value()?
+    assert routes.len() == 2 && routes[0].name == "add item" && routes[1].name == "edit"
+    assert items.href("add item", []) == .Some("/items/new")
+    assert items.href("edit", []).is_none()
+    assert items.href("edit", [Param { name: "item", value: "x" }]) == .Some("/items/x/edit")
+    let router = Router.new()
+    router.mount("/", "items", items)
+    assert router.validate().is_err()
+}
+
+test "URL workers leave case folding and wildcard positions to the URL matcher" {
+    let router = Router.urls(UrlRouting { ignore_case: true })
+    router.add("GET", "/albums/:id", "show")
+    router.add("GET", "/*directory/:file", "file")
+    let lanes = router.worker_patterns()
+    assert lanes.len() == 16 && lanes.contains("/{p0}/{p1}")
+    assert lanes.contains("/{p0}/{p1}/{p2}") && !lanes.contains("/albums/{p0}")
+}

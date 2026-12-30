@@ -14,7 +14,7 @@ from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from events import exchange, frame, next_event
-from server import HOST, serve
+from server import HOST, reset_on_close, serve
 from workspace_extras import fetch
 from workspace_import import batch, item
 from workspace_store import page, read, save
@@ -30,13 +30,13 @@ def refuse(conn):
         response.read()
 
 
-def pending_readers(stack, port, client, initial):
+def pending_readers(stack, port, client, initial, *, cookie=None):
     # One active POST owns Folio's mutex while waiting for our external
     # writer. Fill the other 15 slots. A refusal is a positive barrier.
     readers = {}
     for _ in range(48):
         conn = stack.enter_context(closing(HTTPConnection(HOST, port, timeout=8)))
-        conn.request('GET', '/api/pages')
+        conn.request('GET', '/api/pages', headers={'Cookie': cookie} if cookie else {})
         readers[conn.sock] = conn
         if len(readers) != 16:
             continue
@@ -52,7 +52,7 @@ def pending_readers(stack, port, client, initial):
     raise AssertionError('Did not reach Folio admission limit')
 
 
-def delayed(origin, locker, path, data, *, kind='application/json', disconnect=True):
+def delayed(origin, locker, path, data, *, kind='application/json', disconnect=True, half_close=False):
     address = urlsplit(origin)
     port = address.port
     body = data if isinstance(data, bytes) else json.dumps(data).encode()
@@ -72,7 +72,11 @@ def delayed(origin, locker, path, data, *, kind='application/json', disconnect=T
             first.begin()
             assert first.status == 200 and first.read() and not first.will_close
         pending = pending_readers(stack, port, sock, initial)
+        if half_close:
+            assert not disconnect
+            sock.shutdown(socket.SHUT_WR)
         if disconnect:
+            reset_on_close(sock)
             sock.close()
             # Drive the reactor past the close on new connections while the
             # database writer is still held. No sleeps or guessed duration.
@@ -122,11 +126,16 @@ def check(app):
                 delayed(origin, locker, '/api/pages/live', dict(revision=0, state=page('Live')), disconnect=False)
                 event, _, data = next_event(stream)
                 assert event == 'event: changed' and json.loads(data[6:])['id'] == 'live'
+                delayed(origin, locker, '/api/pages/fin', dict(revision=0, state=page('Half closed')),
+                        disconnect=False, half_close=True)
+                event, _, data = next_event(stream)
+                assert event == 'event: changed' and json.loads(data[6:])['id'] == 'fin'
             assert read(origin, 'first') == dict(revision=1, state=page('First'))
             assert read(origin, 'live') == dict(revision=1, state=page('Live'))
+            assert read(origin, 'fin') == dict(revision=1, state=page('Half closed'))
             assert locker.execute('PRAGMA integrity_check').fetchall() == [('ok',)]
             assert locker.execute('PRAGMA foreign_key_check').fetchall() == []
-    print('Folio skipped five disconnected writes after lock acquisition and committed the connected edit.')
+    print('Folio skipped five reset writes and committed the connected and half-closed edits.')
 
 
 if __name__ == '__main__':

@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
-from server import ROOT, request, serve
+from server import ROOT, request, serve, unfollowed_redirect
 
 
 def open_editor(page, origin):
@@ -44,7 +44,7 @@ def replay(browser, origin):
     with browser.new_page() as left, browser.new_page() as right:
         for tab in (left, right):
             tab.on('pageerror', lambda error: errors.append(error))
-            tab.on('request', lambda req: redirects.append(req.url) if urlsplit(req.url).path == '/elsewhere' else None)
+            tab.on('requestfinished', lambda req: redirects.append(req.url) if urlsplit(req.url).path == '/elsewhere' else None)
         a, b = open_editor(left, origin), open_editor(right, origin)
         a.fill('Notes • 旅\nTwo lines')
         save(left, 'draft.flush()', 200)
@@ -65,7 +65,7 @@ def replay(browser, origin):
         assert left.evaluate('draft.view.error') == 'Write a note.'
         expect(a).to_have_value(' ')
         a.fill('redirect')
-        # With redirect:error the browser can hide the redirect response.
+        # A manual redirect is opaque to browser code.
         # Check the exact HTTP result separately, then the editor's refusal.
         redirected = left.request.post(
             origin + '/note', data={'revision': 2, 'state': 'redirect'}, max_redirects=0,
@@ -76,6 +76,7 @@ def replay(browser, origin):
             assert not left.evaluate('draft.flush()')
         assert sent.value.post_data_json == {'revision': 2, 'state': 'redirect'}
         assert left.evaluate('draft.view.dirty')
+        assert left.evaluate('draft.view.error') == 'Could not confirm the save.'
         assert not redirects
 
         # Send the write through to the application. Drop only its response.
@@ -138,7 +139,7 @@ def check(project):
     with sync_playwright() as pw:
         for engine in ('chromium', 'firefox', 'webkit'):
             with serve(project, binary, name='Drafts', clean_path=True, check_exit=True) as origin:
-                with getattr(pw, engine).launch() as browser:
+                with unfollowed_redirect(project, origin, '/elsewhere'), getattr(pw, engine).launch() as browser:
                     replay(browser, origin)
                     print(engine, browser.version, 'conditional edits, conflicts, retry and disposal passed', flush=True)
 

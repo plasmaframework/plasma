@@ -187,7 +187,7 @@ def check(app):
                 # the existing payload to avoid allocating 128 MiB in CI.
                 conn.execute("""
                     WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n<1021)
-                    INSERT INTO folio_media SELECT printf('%064x',n),mime,size,content
+                    INSERT INTO folio_media(id,mime,size,content) SELECT printf('%064x',n),mime,size,content
                     FROM ids,(SELECT mime,size,content FROM folio_media LIMIT 1)
                 """)
                 conn.commit()

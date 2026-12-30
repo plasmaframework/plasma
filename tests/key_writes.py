@@ -310,7 +310,7 @@ def compare_peer(root, peer, command):
     for name, cases, differences in [('key', CASES, DIFFERENCES), ('create', CREATIONS, CREATE_DIFFERENCES)]:
         series(root / f'{peer}-{name}', peer, command, [(op, op.error) for op in cases])
         for i, (op, native, remix) in enumerate(differences):
-            steps = [(op, native if peer == 'plasma' else remix)]
+            steps = [(op, native if peer == 'plasma' and '--remix35' not in command else remix)]
             series(root / f'{peer}-{name}-{i}', peer, command, steps)
 
 
@@ -319,9 +319,12 @@ def compare(root, binary):
     assert len(CREATIONS) == 34 and sum(bool(op.error) for op in CREATIONS) == 15 and len(CREATE_DIFFERENCES) == 4
     compare_peer(root, 'remix', ['node', ORACLE])
     compare_peer(root, 'plasma', [binary])
+    alternate = root / 'explicit'
+    alternate.mkdir()
+    compare_peer(alternate, 'plasma', [binary, '--remix35'])
     print('41 keyed writes matched, including 15 refusals. Seven differences checked separately.')
     print('34 creates matched, including 15 refusals. Four differences checked separately.')
-    print('Checked every table, integrity and references after 172 calls, reopening each file every time.')
+    print('Checked every table, integrity and references after 258 calls including 86 in explicit Remix mode, reopening each file every time.')
 
 
 def build(root):

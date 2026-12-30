@@ -1,0 +1,17 @@
+{
+  "linux-arm64": {
+    "filename": "blood-0.0.26-linux-arm64.tar.gz",
+    "sha256": "5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870",
+    "executable": "8d0df82d3051b200ef1c2b041ec62920c60455dab84893e99ebab2fb51ef47a0"
+  },
+  "linux-x86_64": {
+    "filename": "blood-0.0.26-linux-x86_64.tar.gz",
+    "sha256": "48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6",
+    "executable": "f6f1c44da629d35f7fc79dfb3fe16bbc4ed8aaeaba0877659229b579e2413f40"
+  },
+  "macos-arm64": {
+    "filename": "blood-0.0.26-macos-arm64.tar.gz",
+    "sha256": "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028",
+    "executable": "24396022cdd65d8bbf61c8f4d4e3e091847107a4add767a15f679929cf5aef7b"
+  }
+}

@@ -1,0 +1,57 @@
+namespace plasma
+
+priv layer NoRedisTtl: RedisSessionClient {
+    fn expiry() -> RedisExpiry { .Unavailable }
+    fn get(_key: str, _limit: u64) -> Result<Option<str>, str> { .Ok(.None) }
+    fn set(_key: str, _value: str, _ttl: Option<u64>) -> Result<(), str> { .Err("set") }
+    fn expire(_key: str, _ttl: u64) -> Result<(), str> { .Err("expire") }
+    fn delete(_key: str) -> Result<(), str> { .Err("delete") }
+}
+
+test "session cache refuses missing Redis expiry and propagates failed operations" {
+    provide { std.sys.Random.Fixed, NoRedisTtl } {
+        assert RedisSessions.new("test:", .Some(1.7)).is_err()
+        let plain = RedisSessions.new().value()?
+        provide { ValueStorage.Redis(plain) } {
+            let s = ValueStorage.read(.Some("missing")).value()?
+            assert s.id() != "missing"
+            assert ValueStorage.save(s) == .Ok(.None)
+            assert s.set("x", true).is_ok()
+            assert ValueStorage.save(s) == .Err("set")
+            s.destroy()
+            assert ValueStorage.save(s) == .Err("delete")
+        }
+    }
+}
+
+test "session cache validates server names and ports before opening a socket" {
+    provide { std.sys.Dns.Memory } {
+        std.sys.DnsTable.set("cache.test", ["127.0.0.1"])
+        let mem = SessionCacheEndpoint.memcache("cache.test").value()?
+        assert mem.address.port() == 11211
+        assert SessionCacheEndpoint.redis("127.0.0.1/").value()?.address.port() == 6379
+        assert SessionCacheEndpoint.memcache("[::1]:12000").value()?.address.port() == 12000
+        assert SessionCacheEndpoint.memcache("[::1]").value()?.address.port() == 11211
+        assert SessionCacheEndpoint.memcache("cache.test:80").value()?.address.port() == 80
+        assert SessionCacheEndpoint.memcache("cache.test", 0).is_err()
+        for server in ["", "missing.test", "cache.test:0", "cache.test:65536", "cache.test?x",
+            "cache.test/path", "cache.test#fragment", "name@cache.test", "http://cache.test"] {
+            assert SessionCacheEndpoint.memcache(server).is_err()
+        }
+        assert MemcacheSessions.new(mem, "a b").is_err()
+        assert MemcacheSessions.new(mem, "x", -1).is_err()
+    }
+}
+
+test "session cache rounds Redis lifetimes down with a one second minimum" {
+    provide { std.sys.Dns.Memory, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Clock.Fixed } {
+        let server = SessionCacheEndpoint.redis("127.0.0.1").value()?
+        provide { RedisSessionClient.Tcp(server) } {
+            assert RedisSessions.new().value()?.ttl.is_none()
+            assert RedisSessions.new("", .Some(-10.0)).value()?.ttl == .Some(1)
+            assert RedisSessions.new("", .Some(0.0)).value()?.ttl == .Some(1)
+            assert RedisSessions.new("", .Some(30.9)).value()?.ttl == .Some(30)
+            assert RedisSessions.new("", .Some(std.f64.NAN)).is_err()
+        }
+    }
+}

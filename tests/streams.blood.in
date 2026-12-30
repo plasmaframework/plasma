@@ -133,8 +133,11 @@ layer TestApp: plasma.WorkerApp needs { std.sys.Fs } {
     fn chunk(source: str, index: u64, cancelled: || -> bool) -> plasma.Chunk {
         if source == "split" {
             if index == 0 {
+                // Linux WebKit waits for 512 HTML bytes or EOF before
+                // committing navigation. Keep the template split mid-word.
+                let spacing = std.text.repeat(" ", 512)
                 return .More(std.bytes.of_str("""
-                    <!doctype html><html><body><main data-plasma-view="test"><!-- rmx:f:f12345678 --><p>Pending</p><!-- /rmx:f --></main>
+                    <!doctype html><html><body><!--$spacing--><main data-plasma-view="test"><!-- rmx:f:f12345678 --><p>Pending</p><!-- /rmx:f --></main>
                     <script src="/frames.js"></script>
                     <script id="rmx-data" type="application/json">{"f":{"f12345678":{"status":"pending","src":"/split"}}}</script>
                     </body></html><!-- rmx:flush document -->

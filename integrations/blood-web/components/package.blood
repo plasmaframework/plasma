@@ -1,7 +1,6 @@
 Package {
     name: "plasma_components"
     src: "."
-    entry: "plasma_components.root"
     deps: [Dep { name: "web", caps: [] }]
     caps: []
     test_caps: []

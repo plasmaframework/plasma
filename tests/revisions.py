@@ -9,7 +9,7 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from read_check import response
-from server import HOST, ROOT, serve, wait_for
+from server import HOST, ROOT, reset_on_close, serve, wait_for
 from workers import raw
 
 
@@ -145,6 +145,7 @@ def cancellation(port, app):
             response(conn, 'POST', URL, 503, body=b'x', headers=APPLY)
             response(conn, 'GET', '/entries', 503)
             response(conn, 'GET', '/regular', 503)
+        reset_on_close(writers[1].sock)
         writers[1].close()
         wait_for(app / 'abandoned')
         for index, key in ((0, 'hold'), (2, 'last')):

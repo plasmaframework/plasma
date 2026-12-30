@@ -6,7 +6,7 @@ struct Field { name: str, source: str }
 
 @derive(std.Json)
 struct Input {
-    mode: str, fields: Option<Vec<Field>>, aliases: bool,
+    compat: bool, mode: str, fields: Option<Vec<Field>>, aliases: bool,
     id: i64, day: Option<str>, named: bool, limit: u64, offset: u64,
 }
 
@@ -61,15 +61,16 @@ fn row_key(input: Input) -> plasma.sqlite.Key {
 fn read(mut db: plasma.sqlite.Database, table: plasma.sqlite.TableInfo, input: Input)
     -> Result<Vec<Vec<Cell>>, str> needs { std.sys.Fs, std.sys.Clock } {
     let out: Vec<Vec<Cell>> = []
+    let mode: plasma.sqlite.TableMode = if input.compat { .Remix35 } else { .Guarded }
     if input.mode == "page" {
         let page = plasma.sqlite.FindMany {
             select: projection(input), filter: [("opened", .Null)],
             order_by: [("rank\"by", .Desc), ("id", .Asc)],
             limit: input.limit, offset: input.offset,
         }
-        for row in db.find_many(table, page)? { out.push(cells(row)) }
+        for row in db.find_many(table, page, mode)? { out.push(cells(row)) }
     } else {
-        let lookup = table.projected_lookup(projection(input))?
+        let lookup = table.projected_lookup(projection(input), mode)?
         if db.find(lookup, row_key(input))? is .Some(row) { out.push(cells(row)) }
     }
     .Ok(move out)

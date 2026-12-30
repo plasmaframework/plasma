@@ -1,0 +1,77 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    data: str, media: str, width: u64, body: bool, boundary: str, count: u64, total: u64, header: u64, size: u64,
+}
+
+@derive(std.Json)
+struct Part {
+    headers: std.json.Value, name: Option<str>, filename: Option<str>, media: Option<str>, file: bool, bytes: Vec<u8>,
+}
+
+@derive(std.Json)
+struct Report { parts: Vec<Part> = [], error: str = "" }
+
+fn part(fields: plasma.PartHeaders, move bytes: Vec<u8>) -> Part {
+    let values = std.json.object()
+    for (name, value) in fields.fields.entries_cloned() { values.push(name, .Str(value.clone())) }
+    Part { headers: std.json.ObjectBuilder.finish(move values), name: fields.name.clone(),
+           filename: fields.filename.clone(), media: fields.media_type.clone(), file: fields.is_file(), bytes }
+}
+
+fn parse(row: Input, data: [u8], mut out: Report) -> Result<(), plasma.PartFailure> {
+    let limits = plasma.UploadLimits {
+        max_file_size: row.size, max_parts: row.count, max_total_size: row.total, max_header_size: row.header,
+    }
+    if row.width == 0 {
+        for item in plasma.parse_parts(data, row.boundary, limits)? {
+            out.parts.push(part(item.headers, item.bytes.clone()))
+        }
+        return .Ok(())
+    }
+    let parser = plasma.MultipartReader.from_type(row.media, limits, row.body)?
+    let buf = std.bytes.Bytes.new()
+    let at = 0u64
+    let meta: Option<plasma.PartHeaders> = .None
+    let body: Vec<u8> = []
+    loop {
+        let last = at == data.len
+        if !last {
+            let end = std.num.min<u64>(data.len, at + row.width)
+            buf.push_bytes(data[at..end])
+            at = end
+        }
+        loop {
+            let event = parser.read(mut buf, last)?
+            match move event {
+                .More => { if last { return .Err(.Truncated) }; break },
+                .Finished => return .Ok(()),
+                .Header(h) => meta = .Some(move h),
+                .Data(bytes) => body.append_move(move bytes),
+                .EndPart => {
+                    let .Some(h) = std.mem.replace<Option<plasma.PartHeaders>>(mut meta, .None)
+                        else { return .Err(.InvalidText) }
+                    out.parts.push(part(h, std.mem.replace<Vec<u8>>(mut body, [])))
+                },
+            }
+        }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let result: Vec<Report> = []
+        for row in rows {
+            let bytes = std.enc.base64_decode_vec(row.data, .Standard) catch { _ => return 4 }
+            let report = Report {}
+            if parse(row, bytes.view_of(), mut report) is .Err(reason) { report.error = reason.message() }
+            result.push(move report)
+        }
+        std.sys.Stdio.write_out(std.json.encode(result)) catch { _ => return 5 }
+        0
+    }
+}

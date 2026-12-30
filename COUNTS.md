@@ -29,7 +29,7 @@ test "show the unread count above one page of messages" {
 
 ## Choose the filter
 
-Use a [table inspected from the main schema](SCHEMA.md). For an [ordered page](FIND-MANY.md) call `db.count(table, page.filter, page.predicates)` or `db.exists(table, page.filter, page.predicates)`. Omit both vectors to include every row. Use one equality per field in `filter`. [`predicates`](PREDICATES.md) can combine multiple comparisons on the same field.
+Use a [table inspected from the main schema](SCHEMA.md). For an [ordered page](FIND-MANY.md) call `db.count(table, page.filter, page.predicates, page.condition)` or `db.exists(table, page.filter, page.predicates, page.condition)`. Omit all three filter arguments to include every row. Use one equality per field in `filter`. [`predicates`](PREDICATES.md) can combine multiple comparisons on the same field.
 
 Plasma requires exact column names. It binds each value and combines the conditions with `AND`. An equality with a null value tests `IS NULL`. Equality uses the column’s SQLite affinity and collation.
 

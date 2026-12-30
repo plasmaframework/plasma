@@ -1,0 +1,105 @@
+namespace plasma
+
+test "value session flash moves to the next request and expires on save" {
+    let user = ValueSession.new("a")
+    assert !user.dirty() && user.size() == 0
+    assert user.set("account", 42u64).is_ok()
+    assert user.flash("next", "saved").is_ok()
+    assert user.dirty() && user.size() == 1 && !user.has("next")
+    let later = ValueSession.restore("a", user.data()).value()?
+    assert later.dirty() && later.get("next").get()?.as_str() == .Some("saved")
+    assert later.size() == 2 && later.get("account").get()?.as_u64() == .Some(42)
+    assert later.set("next", false).is_ok() && later.size() == 3
+    assert later.get("next").get()?.as_bool() == .Some(false)
+    assert later.unset("next").is_ok() && later.has("next")
+    let fresh = ValueSession.restore("a", later.data()).value()?
+    assert !fresh.dirty() && fresh.size() == 1 && !fresh.has("next")
+    assert ValueSession.restore("a", .Null).is_err()
+}
+
+test "value session rotation retains the original identifier and rejects changes after destruction" {
+    provide { std.sys.Random.Fixed } {
+        let user = ValueSession.new("a")
+        assert user.regenerate_id().is_ok() && user.delete_id().is_none()
+        assert user.id().len() == 36 && user.id().byte(14) == '4'
+        assert user.regenerate_id(true).is_ok() && user.delete_id() == .Some("a")
+        user.destroy()
+        assert user.destroyed() && user.size() == 0 && user.data().encode() == "[{},{}]"
+        assert user.set("a", true).is_err() && user.unset("a").is_err()
+        assert user.flash("a", true).is_err() && user.regenerate_id().is_err()
+    }
+}
+
+test "value session can rotate in a full memory store without evicting a neighbour" {
+    provide { std.sys.Random.Fixed, ValueStorage.Memory(ValueStorageOptions { max_bytes: 80 }, 1) } {
+        let first = ValueSession.new("first")
+        assert ValueStorage.save(first) == .Ok(.None)
+        assert first.set("count", 3u64).is_ok()
+        assert ValueStorage.save(first) == .Ok(.Some("first"))
+        let other = ValueSession.new("other")
+        assert other.set("count", 10u64).is_ok()
+        assert ValueStorage.save(other).is_err()
+        assert first.regenerate_id(true).is_ok()
+        assert first.set("large", std.text.repeat("x", 100)).is_ok()
+        assert ValueStorage.save(first).is_err()
+        assert ValueStorage.read(.Some("first")).value()?.get("count").get()?.as_u64() == .Some(3)
+        assert first.unset("large").is_ok() && ValueStorage.save(first) == .Ok(.Some(first.id()))
+        assert !ValueStorage.read(.Some("first")).value()?.has("count")
+        first.destroy()
+        assert ValueStorage.save(first) == .Ok(.Some(""))
+        assert ValueStorage.save(other) == .Ok(.Some("other"))
+    }
+}
+
+test "value session cookie codec reports rotation and refuses oversize data" {
+    provide { std.sys.Random.Fixed, std.sys.Stdio.Capture, LogOutput.Console, ValueStorage.VerifiedCookie(160) } {
+        let s = ValueSession.new("initial")
+        assert s.set("sort", "name").is_ok()
+        let payload = ValueStorage.save(s).value()?
+        let copy = ValueStorage.read(payload).value()?
+        assert copy.id() == "initial" && !copy.dirty() && copy.size() == 1
+        assert copy.regenerate_id(true).is_ok() && ValueStorage.save(copy).is_ok()
+        let output = std.sys.Stdio.Capture.stdout_text()?
+        assert output.contains("cannot revoke") && !output.contains("initial")
+        assert copy.set("oversize", std.text.repeat("a", 200)).is_ok()
+        assert ValueStorage.save(copy).is_err()
+        assert ValueStorage.read(.Some("bad")).value()?.size() == 0
+    }
+}
+
+test "value session files isolate keys, clear consumed flash and refuse invalid roots" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let path = "private/state"
+        let dir = SessionDirectory.open(path).value()?
+        provide { ValueStorage.Files(dir) } {
+            let s = ValueSession.new("key Å")
+            assert s.flash("welcome", "Hello").is_ok()
+            let stored = ValueStorage.save(s).value()?
+            let copy = ValueStorage.read(stored).value()?
+            assert copy.size() == 1 && copy.dirty()
+            let _ = ValueStorage.save(copy).value()?
+            assert ValueStorage.read(stored).value()?.size() == 0
+            copy.destroy()
+            assert ValueStorage.save(copy) == .Ok(.Some(""))
+            assert ValueStorage.save(copy) == .Ok(.Some(""))
+        }
+        std.sys.Fs.write("private/leaf", std.bytes.of_str("Data"))?
+        assert SessionDirectory.open("private/leaf").is_err()
+    }
+}
+
+test "file session retry delays only cover Windows sharing violations" {
+    let delay = 10u64
+    let elapsed = 0u64
+    for _ in 0..7 {
+        for kind in [std.sys.IoKind.Denied, .NotPermitted, .Other { code: 16 }, .Other { code: 32 }, .Other { code: 33 }] {
+            assert retry_storage(kind, delay, true)
+            assert !retry_storage(kind, delay, false)
+        }
+        assert !retry_storage(.NotFound, delay, true)
+        assert !retry_storage(.Other { code: 5 }, delay, true)
+        elapsed += delay
+        delay *= 2
+    }
+    assert elapsed == 1270 && !retry_storage(.Denied, delay, true)
+}

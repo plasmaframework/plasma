@@ -155,9 +155,12 @@ export function createActions({ initial, action, signal, headers, optimistic = s
     const timer = setTimeout(() => controller.abort(), timeout)
     try {
       const response = await fetch(url, {
-        method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'error',
+        method: 'POST', mode: 'same-origin', credentials: 'same-origin', redirect: 'manual',
         cache: 'no-store', headers: requestHeaders, body, signal: controller.signal
       })
+      // Never resend a write to Location. Manual mode also avoids a WebKit
+      // page error for a rejected redirect, even when the rejection is caught.
+      if (response.type === 'opaqueredirect') return failure('Could not confirm the change.')
       const { status } = response
       if (!/^application\/json(?:;|$)/i.test(response.headers.get('Content-Type') ?? ''))
         return failure('Expected a JSON action response.', status)

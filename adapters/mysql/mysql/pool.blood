@@ -1,0 +1,83 @@
+/// Reserve capacity before any network work. The idle list is locked only
+/// when adding or removing a handle. Callbacks can run concurrently.
+namespace plasma.mysql
+
+@derive(Copy)
+pub struct PoolOptions {
+    pub capacity: u64 = 4,
+    pub wait_ms: u64 = 0,
+    pub connection: Options = Options {},
+}
+
+pub struct Pool {
+    priv source: Config,
+    priv options: PoolOptions,
+    priv permits: std.sync.Semaphore,
+    priv idle: std.sync.Mutex<Vec<Database>>,
+}
+
+pub fn Pool.new(source: Config, options: PoolOptions = PoolOptions {}) -> Result<Pool, str> {
+    if options.capacity == 0 || options.capacity > 128 || options.wait_ms > 120000 {
+        return .Err("Invalid MySQL pool limits")
+    }
+    validate(source, options.connection)?
+    .Ok(Pool {
+        source: source.clone(), options,
+        permits: std.sync.Semaphore.new(options.capacity),
+        idle: std.sync.Mutex.new<Vec<Database>>(Vec.new_linear<Database>()),
+    })
+}
+
+/// Includes slots that have not opened their first connection yet.
+pub fn Pool.available(pool: Pool) -> u64 { pool.permits.available_permits() }
+
+pub fn Pool.close(move pool: Pool) needs { Native } {
+    let Pool { idle, .. } = move pool
+    let handles = std.sync.Mutex.into_inner<Vec<Database>>(move idle)
+    for db in move handles { Database.close(move db) }
+}
+
+priv fn acquire_connection(pool: Pool) -> Result<Database, str>
+    needs { Native } {
+    // Replace a stale idle socket only before entering application code.
+    // A failed request is never a reason to replay that callback.
+    let spare = std.sync.Mutex.with<Vec<Database>, Option<Database>>(pool.idle) { mut handles =>
+        (try handles.pop_linear()).ok()
+    }
+    match move spare {
+        .Some(db) => {
+            if db.one("SELECT 1", []) is .Ok(.Some(_)) { return .Ok(move db) }
+            Database.close(move db)
+        },
+        .None => {},
+    }
+    Database.open_with(pool.source, pool.options.connection)
+}
+
+priv fn recycle(mut db: Database) -> bool needs { Native } {
+    if db.migration_lock || db.is_in_transaction() || ready(db).is_err() { return false }
+    let .Ok(code) = try reset_session(db.raw, db.schema) else { return false }
+    code == 0 && Native.status(db.raw) == 0
+}
+
+/// A failed reset retires the connection without changing the operation
+/// result. A transaction and all its savepoints use this one connection.
+pub fn Pool.with_connection<T>(pool: Pool, work: |mut Database| -> Result<T, str>)
+    -> Result<T, str> needs { Native } {
+    let wait = pool.options.wait_ms
+    let permit = if wait == 0 { pool.permits.try_acquire_one() }
+        else { pool.permits.acquire_timeout(1, std.time.millis(wait.to_i64())) }
+    if !permit { return .Err("MySQL connection pool busy") }
+    defer pool.permits.release(1)
+    let db = acquire_connection(pool)?
+    let result = work(mut db)
+    if recycle(mut db) {
+        let pending: Option<Database> = .Some(move db)
+        std.sync.Mutex.with<Vec<Database>, ()>(pool.idle) { mut handles =>
+            let handle = std.mem.replace<Option<Database>>(mut pending, .None)
+            match move handle { .Some(stored) => handles.push_linear(move stored), .None => () }
+        }
+        match move pending { .Some(unused) => Database.close(move unused), .None => () }
+    } else { Database.close(move db) }
+    result
+}

@@ -30,6 +30,8 @@ pub fn main() -> u8 {
 
 Use `plasma.serve_live_pipeline` when providing a middleware chain. The ordinary concurrent server keeps events disabled. `Router.fetch` exposes the response headers and streaming flag without retaining a listener. Authorise each subscription and mutation in the application. Channel names and event IDs are visible to clients and convey no access rights.
 
+If your application starts background publishers before serving, open `std.sys.Signals.open([.Int, .Term])` on the parent thread **before** forking. Pass the watcher to `plasma.serve_live_watched(router, name, host, port, signals, workers)` with your pipeline or `plasma.Pipeline.Empty`. Join the publishers before closing the watcher. This ensures Linux tasks inherit the signal mask and lets the server handle interruption and termination. The [background publisher](tests/events.blood.in) shows the order.
+
 ## Send a change
 
 After committing a successful write and releasing application locks, call `plasma.Events.publish("board", "changed", std.json.encode(snapshot))` from a handler or a background task. It returns the opaque ID on success or a validation or capacity error. A successful publication records one entry even when nobody is connected. It wakes the reactor outside the log mutex. Several concurrent publishers can commit and notify in different orders, so include an application revision with each state update.

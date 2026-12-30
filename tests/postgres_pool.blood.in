@@ -1,0 +1,22 @@
+layer FixtureRoots(move path: str): std.sys.TlsRoots needs { std.sys.Fs } {
+    fn system_roots() -> std.sys.RootSource fails { std.sys.IoError } {
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, 65536)?
+        .Pem { bytes: move bytes }
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if !(std.sys.Fs.exists(".plasma-pool-test") ?? false) { return 2 }
+        let url = std.sys.Env.var("PLASMA_PG_FIXTURE") ?? { return 2 }
+        let host = std.sys.Env.var("PLASMA_POOL_HOST") ?? { return 2 }
+        if !url.starts_with("postgresql://plasma_fixture:") || !url.contains("@$host:") ||
+            !url.ends_with("/plasma_candidate?sslmode=verify-full") { return 2 }
+        let ca = std.sys.Env.var("PLASMA_POOL_CA") ?? { return 2 }
+        let reject = ca == "unrelated.pem"
+        provide { FixtureRoots(move ca) } {
+            if exercise(url, reject) is .Err(reason) { std.sys.Stdio.eprintln(reason); return 3 }
+        }
+        0
+    }
+}

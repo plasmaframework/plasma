@@ -107,8 +107,7 @@ def compare(root, binary):
             assert path.read_bytes() == before, (command, 'database changed')
             assert observed == expected, (command, stage, observed, expected)
     assert 2 * len(STAGES) * len(PROBES) == 128
-    # Expression indexes are outside the native driver's supported catalogue.
-    # Keep the difference visible and verify that the file stays intact.
+    # Keep the writable driver's refusal separate from read-only metadata.
     script = 'CREATE TABLE Pages(Title TEXT); CREATE UNIQUE INDEX folded ON Pages(lower(Title));'
     expected = snapshot(path, script)
     before = path.read_bytes()
@@ -117,6 +116,27 @@ def compare(root, binary):
     result = subprocess.run([binary, data], cwd=root, env=dict(os.environ, PATH=''), capture_output=True, timeout=30)
     assert (result.returncode, result.stderr.strip()) == (4, b'unsupported SQLite feature'), result
     assert not result.stdout and path.read_bytes() == before
+    for extra in ['', """
+        INSERT INTO Pages VALUES ('First');
+        CREATE INDEX terms ON Pages(substr(Title, 1, 3), Title DESC, length(Title)) WHERE Title IS NOT NULL;
+        CREATE TABLE Projects(id INTEGER PRIMARY KEY, title TEXT REFERENCES Pages(Title));
+        CREATE TABLE Link(owner TEXT REFERENCES Projects(id) ON DELETE SET NULL,
+                          "key" INT, region TEXT, FOREIGN KEY ("key",region) REFERENCES States(k,r) ON UPDATE CASCADE);
+        CREATE TABLE States(k INT, r TEXT, PRIMARY KEY(k,r));
+        CREATE INDEX regional ON Link(lower(region), "key");
+    """]:
+        if extra:
+            # The reference to Pages uses a separate ordinary unique index.
+            expected = snapshot(path, 'CREATE UNIQUE INDEX plain ON Pages(Title);' + extra)
+        before = path.read_bytes()
+        for command, env in [(['node', ORACLE, data], None),
+                             ([binary, data, '--read-only'], dict(os.environ, PATH=''))]:
+            actual = json.loads(subprocess.check_output(command, cwd=root, timeout=30, env=env))
+            assert path.read_bytes() == before
+            assert actual == expected, (actual, expected)
+        assert any(term['cid'] == -2 and term['name'] is None
+                   for table in expected['tables'] for ix in table['indexes'] for term in ix['terms'])
+    print('Two read-only expression catalogues matched including mixed terms and foreign keys.')
     print('128 SQLite predicates matched, including 16 unknown-schema errors. '
           'Index, column and foreign key metadata matched four read-only snapshots.')
 

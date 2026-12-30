@@ -1,0 +1,98 @@
+namespace app
+
+@derive(std.Json)
+struct Input {
+    kind: str, limit: u64, offset: u64, skip: u64, take: u64, direction: str, filter: bool, bad: str,
+}
+
+fn object(row: plasma.sqlite.Row, name: str, move nested: std.json.Value) -> Result<std.json.Value, str> {
+    let out = std.json.object()
+    for i in 0..row.columns.len() {
+        let cell: std.json.Value = match row.values[i] {
+            .Int(n) => std.json.Value.from_i64(n),
+            .Text(s) => .Str(s.clone()),
+            .Null => .Null,
+            _ => return .Err("Unexpected fixture value"),
+        }
+        out.push(row.columns[i], cell)
+    }
+    if !name.is_empty() { out.push(name, nested) }
+    .Ok(std.json.ObjectBuilder.finish(move out))
+}
+
+priv fn group(rows: [plasma.sqlite.Row]) -> Result<std.json.Value, str> {
+    let items: buf<std.json.Value> = std.buf.new()
+    for row in rows { items.push(object(row, "", .Null)?) }
+    .Ok(.List { items })
+}
+
+
+fn read(mut db: plasma.sqlite.Database, spec: Input, shelves: plasma.sqlite.TableInfo,
+    books: plasma.sqlite.TableInfo, notes: plasma.sqlite.TableInfo) -> Result<std.json.Value, str>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let reverse = spec.kind == "belongsTo"
+    let kind: plasma.sqlite.RelationKind = if reverse { .BelongsTo }
+        else if spec.kind == "hasOne" { .HasOne } else { .HasMany }
+    let source = if reverse { books.clone() } else { shelves.clone() }
+    let target = if reverse { shelves.clone() } else { books.clone() }
+    let first = if reverse { "owner" } else { "tenant" }
+    let rows = db.find_many(source, plasma.sqlite.FindMany { order_by: [(first, .Asc), ("id", .Asc)] })?
+    let direction = plasma.sqlite.SortDirection.parse(spec.direction)?
+    let page = plasma.sqlite.FindMany {
+        limit: spec.limit, offset: spec.offset, order_by: [("score", direction), ("id", .Asc)],
+    }
+    if spec.filter { page.filter = [("code", .Text("X"))] }
+    if reverse { page.order_by = [("label", direction)] }
+    let foreign: Vec<str> = ["owner", "shelf"]
+    if spec.bad == "width" { foreign = ["shelf"] }
+    if spec.bad == "missing" { foreign[0] = "missing" }
+    let outer = plasma.sqlite.Relation.keys(kind, foreign, ["tenant", "id"], page)?
+    let inner = plasma.sqlite.Relation.keys(.HasMany, ["tenant", "code"], ["owner", "code"],
+        plasma.sqlite.FindMany { order_by: [("rank", direction), ("id", .Asc)], limit: spec.take, offset: spec.skip })?
+    let result: buf<std.json.Value> = std.buf.new()
+    if spec.kind == "nested" {
+        let groups = db.related_nested(source, rows, target, outer, notes, inner)?
+        for records in groups {
+            let items: buf<std.json.Value> = std.buf.new()
+            for record in records { items.push(object(record.row, "notes", group(record.related)?)?) }
+            result.push(.List { items })
+        }
+    } else {
+        let groups = if spec.kind == "through" { db.related_through(source, rows, target, outer, notes, inner)? }
+            else { db.related(source, rows, target, outer)? }
+        for records in groups {
+            if kind == .HasMany { result.push(group(records)?) }
+            else if records.is_empty() { result.push(.Null) }
+            else { result.push(object(records[0], "", .Null)?) }
+        }
+    }
+    .Ok(.List { items: result })
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        if !(std.sys.Fs.exists(".plasma-composite") ?? false) { return 2 }
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let cases = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let .Ok(db) = plasma.sqlite.Database.open_read_only("fixture.sqlite") else { return 4 }
+        defer plasma.sqlite.Database.close(move db)
+        let .Ok(.Some(shelves)) = db.inspect_table("shelves") else { return 5 }
+        let .Ok(.Some(books)) = db.inspect_table("books") else { return 6 }
+        let .Ok(.Some(notes)) = db.inspect_table("notes") else { return 7 }
+        let output: Vec<std.json.Value> = []
+        for spec in cases {
+            match read(mut db, spec, shelves, books, notes) {
+                .Ok(value) => output.push(move value),
+                .Err(message) => {
+                    if (spec.bad == "width" && message == "Expected 1 to 16 matching relation keys") ||
+                       (spec.bad == "missing" && message == "Unknown relation column") {
+                        output.push(.Str("refused"))
+                    } else { std.sys.Stdio.eprintln(message); return 8 }
+                },
+            }
+        }
+        std.sys.Stdio.write_out(std.json.encode(output)) catch { _ => return 9 }
+        0
+    }
+}

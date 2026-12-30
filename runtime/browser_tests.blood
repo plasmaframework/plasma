@@ -1,0 +1,20 @@
+namespace plasma
+
+test "browser module catalogue serves only exact published names" {
+    let request = Request.new("GET", "/lib/component.js")
+    let seen: Set<str> = Set.new()
+    for name in browser_modules() {
+        assert !seen.contains(name)
+        let _ = seen.insert(name.clone())
+        assert name.ends_with(".js") && !name.contains("/")
+        let source = browser_source(name).get()?
+        assert !source.is_empty() && !source.contains("node_modules")
+        let res = request.browser_module(name)
+        assert res.status == 200 && res.body == std.bytes.of_str(source)
+        assert res.header("Content-Type") == .Some("text/javascript; charset=utf-8")
+    }
+    for name in ["", "/component.js", "COMPONENT.js", "../component.js", "node:fs", "component.js.map"] {
+        assert request.browser_module(name).status == 404
+    }
+    assert Request.new("POST", "/").browser_module("component.js").status == 405
+}

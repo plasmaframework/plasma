@@ -38,7 +38,7 @@ test "count the matching cards and open the first page" {
 }
 ```
 
-Plasma combines every condition with `AND`. Use `filter` for one equality per field and `predicates` for comparisons. A predicate may refer to a field more than once. For example, `[("points", .Gte(.Int(2))), ("points", .Lt(.Int(5)))]` excludes five. `Between` includes both endpoints.
+Plasma combines the top-level fields with `AND`. Use `filter` for one equality per field and `predicates` for comparisons. A predicate may refer to a field more than once. For example, `[("points", .Gte(.Int(2))), ("points", .Lt(.Int(5)))]` excludes five. `Between` includes both endpoints.
 
 Pass both vectors to [`count` and `exists`](COUNTS.md) so that the total and page use the same criteria. Both arguments default to empty. Use `db.count(cards, [], page.predicates)` when there are only comparisons. These totals ignore page limits and offsets. Use a [transaction](PACKAGES.md#statement-results) when the reads must share a snapshot. A [relation](RELATIONS.md) filters its target before it takes a page for each parent.
 
@@ -57,7 +57,7 @@ Each entry pairs an exact [catalogue column name](SCHEMA.md) with a `plasma.sqli
 
 SQLite keeps rows where the condition is true. An unknown result, such as comparing a score to a null bound, excludes the row. In particular, `.NotInList([.Int(3), .Null])` matches no rows. In a pattern, `%` matches any sequence and `_` matches one character. Case handling follows SQLite. The operators provide no Unicode case folding of their own.
 
-Use up to 128 entries in `predicates` and 1,000 operands across those entries. Both endpoints of a range count. Each member of a list counts, including duplicates and nulls. The zero-argument null tests add no operands. These budgets apply to the predicate vector. The existing equality, row and relation limits still apply separately.
+Use up to 128 entries in `predicates` and 1,000 operands across those entries. Both endpoints of a range count. Each member of a list counts, including duplicates and nulls. The zero-argument null tests add no operands. These budgets include the leaves of the optional condition tree. The existing equality, row and relation limits still apply separately.
 
 ## Comparison scope
 
@@ -71,4 +71,14 @@ The driver checks 417 requests in three groups.
 
 That replay covered 415 distinct combinations of query and fixture. Six differences are checked separately for qualified names, repeated equality filters and the native budgets. Plasma treats a column name literally. With a column named `due.day`, Plasma binds that exact column and Remix expects a qualifier. With an ordinary `team` column, Remix accepts `cards.team` and Plasma requires `team`.
 
-The comparison covers literal values on SQLite and conjunctions of the listed predicates. Logical alternatives, nested groups, comparisons between columns, JSON conversions and joins remain outside this API. Use [bound SQL](PACKAGES.md#statement-results) for those queries.
+## Combine alternatives
+
+Set `page.condition` to `.Some(.Or([.Test("state", .Eq(.Text("open"))), .Columns("points", .Gt, "estimate")]))` to select open cards and any others that exceeded their estimate. Both columns must belong to the inspected table. A `.Test` always binds its value, even when that text looks like a column. `.Columns` takes two column names and one of `.Eq`, `.Ne`, `.Gt`, `.Gte`, `.Lt` and `.Lte`.
+
+Use `.And` and `.Or` recursively. An empty conjunction matches all rows. An empty disjunction matches none. `Condition.equalities(fields)` constructs an ordered conjunction and supports repeated fields. Use an exact plain name or qualify with the current table, as in `cards.team`. Use the original predicate vector for a literal dot inside a column name. `tree.columns()` lists the fields in operand order, retaining duplicates. Each tree can contain 256 nodes with at most 32 nested groups.
+
+Pass `page.condition` after the two vectors to `count` and `exists`. Relation pages apply it before pagination. For changes use `WriteScope.condition` with the same tree. The write guard refuses an unrestricted group, including an alternative that matches every row by construction. Include your application's ownership filter separately when restricting access.
+
+Use `Value.boolean` for SQLite integers, `Value.json` for JSON columns and `Value.timestamp` for UTC text with millisecond precision. A null JSON operand binds SQL NULL. Whole seconds omit the fraction. The corresponding `as_boolean`, `as_json` and `as_timestamp` readers preserve legacy JSON text and recognise only timestamps that round-trip exactly. See [the generated consumer](tests/logical_filters.blood.in).
+
+Run `python3 -B tests/logical_filters.py` for 315 nested and scalar cases including 205 writes. Independent SQLite files exercise the same operators with named column references, JSON object and list values, booleans, dates, byte arrays, empty groups, rejected columns and combinations of all operators.

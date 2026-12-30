@@ -1,0 +1,113 @@
+/// The renderer is a request-local binding. Install a default or allocate
+/// a fresh one at entry to a named scope. No application state is global.
+namespace plasma
+
+pub struct RenderInit {
+    pub status: u16 = 200,
+    pub status_text: str = "",
+    pub headers: RawHeaders = RawHeaders.new(),
+}
+
+pub struct ScriptEntry {
+    pub href: str,
+    pub export_name: str = "",
+    pub import_map: Option<std.json.Value> = .None,
+    pub preloads: Vec<str> = [],
+}
+
+pub struct Renderer {
+    pub origin: str = "",
+    pub custom: str = "",
+    pub asset_server: str = "",
+    /// Vary the marker range when combining independently rendered fragments.
+    pub marker_seed: u32 = 0,
+}
+
+/// Workers can share this service. A request only carries the factory's
+/// serialisable options, never a borrowed callback or a process-global hook.
+pub shareable service RenderHost default RenderHost.Default {
+    fn custom(_name: str, _req: Request, _node: RenderNode, _init: RenderInit) -> Result<Response, str> {
+        .Err("Unknown renderer")
+    }
+    fn script(_server: str, _source: str) -> Result<ScriptEntry, str> { .Err("Missing script entry") }
+    fn on_error(_req: Request, _message: str) {}
+    fn on_warning(_message: str) {}
+    fn component(_name: str, mut _handle: ServerHandle, _props: std.json.Value, children: [RenderNode])
+        -> Result<RenderNode, str> {
+        .Ok(.List(children.to_vec()))
+    }
+}
+
+pub layer RenderHost.Default: RenderHost {}
+
+pub fn Request.renderer(req: Request) -> Option<Renderer> { req.renderer.clone() }
+pub fn Response.status_text(res: Response) -> str { res.reason.clone() }
+
+/// Use for an explicit bodyless result. An empty byte buffer is a body.
+pub fn response_without_body(status: u16, headers: RawHeaders = RawHeaders.new()) -> Result<Response, str> {
+    let res = response_fields(status, headers)?
+    res.no_body = true
+    .Ok(move res)
+}
+
+pub fn Request.script_entry(req: Request, id: str, name: str = "") -> Result<ScriptEntry, str> needs { RenderHost } {
+    let options = req.renderer() ?? Renderer {}
+    let split = id.rfind("#") ?? id.len()
+    let source = id[0..split].clone()
+    let export_name = if split + 1 < id.len() { id[split + 1..].clone() } else { name.clone() }
+    let local = source.starts_with("file:")
+    if local && options.asset_server.is_empty() {
+        return .Err("A file entry requires an asset server")
+    }
+    if export_name.is_empty() { return .Err("Expected a named client entry") }
+    if !local { return .Ok(ScriptEntry { href: source, export_name }) }
+    let entry = RenderHost.script(options.asset_server, source)?
+    entry.export_name = move export_name
+    .Ok(move entry)
+}
+
+pub fn Request.render(req: Request, input: RenderNode, init: RenderInit = RenderInit {})
+    -> Result<Response, str> needs { RenderHost } {
+    let .Some(renderer) = req.renderer else { return .Err("No renderer installed") }
+    if !renderer.custom.is_empty() {
+        return RenderHost.custom(renderer.custom, req, input, init)
+    }
+    render_nodes(req, input, init)
+}
+
+/// Construct the response after the shell succeeds. All headers, including
+/// additional cookies, are still available to outer middleware.
+pub fn RenderInit.respond(init: RenderInit, move body: Vec<u8>, media: str = "text/html; charset=UTF-8")
+    -> Result<Response, str> {
+    if init.status == 204 || init.status == 205 || init.status == 304 {
+        return .Err("Response constructor: Invalid response status code ${init.status}")
+    }
+    let res = response_fields(init.status, init.headers)?
+    for ch in init.status_text.chars() {
+        if (ch != 9 && ch < 32) || ch == 127 || ch > 255 { return .Err("Invalid status text") }
+    }
+    res.reason = init.status_text.clone()
+    if !init.headers.has("Content-Type") && !res.set_header("Content-Type", media) { return .Err("Invalid media type") }
+    res.body = move body
+    .Ok(move res)
+}
+
+/// Offline conversion of reviewed application markup only. The document
+/// middleware always uses the default mode.
+@derive(Copy, Eq)
+pub enum MarkupMode { Checked, TrustedRemix35 }
+
+/// A component fragment has no implicit doctype or flush marker.
+pub fn Request.render_to_string(req: Request, input: RenderNode, mode: MarkupMode = .Checked)
+    -> Result<str, str> needs { RenderHost } {
+    let result = render_nodes(req, input, RenderInit {}, .String, mode)?
+    .Ok(result.body_text())
+}
+
+/// Render with the streaming marker and any pending children. Only the
+/// document middleware adds a doctype to the first bytes.
+pub fn Request.render_to_stream(req: Request, input: RenderNode, init: RenderInit = RenderInit {},
+                                mode: MarkupMode = .Checked)
+    -> Result<Response, str> needs { RenderHost } {
+    render_nodes(req, input, init, .Stream, mode)
+}

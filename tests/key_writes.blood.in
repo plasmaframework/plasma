@@ -24,17 +24,17 @@ fn pairs(items: [Field]) -> Vec<(str, plasma.sqlite.Value)> {
     move fields
 }
 
-fn exercise(mut db: plasma.sqlite.Database, probe: Probe) -> Result<Answer, str> needs { std.sys.Fs, std.sys.Clock } {
+fn exercise(mut db: plasma.sqlite.Database, mode: plasma.sqlite.TableMode, probe: Probe) -> Result<Answer, str> needs { std.sys.Fs, std.sys.Clock } {
     let .Some(info) = db.inspect_table(probe.name)? else { return .Err("Fixture missing") }
     let row = if probe.create {
-        db.create(info, pairs(probe.changes))?
+        db.create(info, pairs(probe.changes), mode)?
     } else {
         let key: plasma.sqlite.Key = if probe.named { .Named(pairs(probe.keys)) } else { .Scalar(input(probe.keys[0])) }
         if probe.remove {
-            let deleted = db.delete_by_key(info, key)?
+            let deleted = db.delete_by_key(info, key, mode)?
             return .Ok(Answer { removed: .Some(deleted) })
         }
-        db.update_by_key(info, key, pairs(probe.changes))?
+        db.update_by_key(info, key, pairs(probe.changes), mode)?
     }
     let fields: Vec<Field> = []
     for i in 0..row.columns.len() {
@@ -49,14 +49,16 @@ fn exercise(mut db: plasma.sqlite.Database, probe: Probe) -> Result<Answer, str>
 pub fn main() -> u8 {
     provide { std.sys.Host } {
         let args = std.os.args()
-        if args.len() != 1 || !(std.sys.Fs.exists(".key-write-test") ?? false) ||
+        let mode: plasma.sqlite.TableMode = if args.len() == 2 && args[0] == "--remix35" { .Remix35 }
+            else if args.len() == 1 { .Guarded } else { return 2 }
+        if !(std.sys.Fs.exists(".key-write-test") ?? false) ||
             !(std.sys.Fs.exists("fixture.sqlite") ?? false) { return 2 }
-        let parsed: Option<Probe> = try std.json.decode<Probe>(args[0])
+        let parsed: Option<Probe> = try std.json.decode<Probe>(args[args.len() - 1])
         let .Some(probe) = move parsed else { return 3 }
         let options = plasma.sqlite.Options { foreign_keys: true }
         let .Ok(db) = plasma.sqlite.Database.open_with("fixture.sqlite", options) else { return 4 }
         defer plasma.sqlite.Database.close(move db)
-        let answer = match exercise(mut db, probe) {
+        let answer = match exercise(mut db, mode, probe) {
             .Ok(value) => move value,
             .Err(reason) => Answer { error: .Some(reason.clone()) },
         }

@@ -59,10 +59,11 @@ function initialPage(space, index, id) {
 
 // Only the native app supplies a replay cursor. Studio uses its existing
 // IndexedDB snapshot through the same transport abstraction.
-async function readIndex(previous, after, watch) {
+async function readIndex({ previous, after, watch, signal } = {}) {
   let cursor, discussion
   const path = after ? '/api/changes?' + new URLSearchParams({ after, watch }) : '/api/pages'
   const { space, pages, total } = await request(path, {
+    signal,
     onHeaders: headers => {
       cursor = headers.get('X-Folio-Cursor')
       discussion = headers.has('X-Folio-Discussion')
@@ -81,7 +82,7 @@ async function readIndex(previous, after, watch) {
   }
   // One import notice can stand for a whole batch. Never apply a partial
   // tree, and never advance the replay cursor until the catch-up succeeds.
-  if (total && total !== byId.size) return { ...await readIndex(), discussion: true }
+  if (total && total !== byId.size) return { ...await readIndex({ signal }), discussion: true }
   const items = [...byId.values()]
   if (items.length !== previous.items.length)
     items.sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
@@ -111,6 +112,7 @@ class Workspace {
   session = null
   editor = null
   online = true
+  background = new AbortController()
   target = 0
   constructor() {
     this.bind()
@@ -198,8 +200,8 @@ class Workspace {
     this.preferences({ stars: stars.includes(id) ? stars.filter(k => k !== id) : [...stars, id] })
     this.renderNav()
   }
-  load(id, revision) {
-    return request(endpoint(id) + (revision ? '/history/' + revision : ''))
+  load(id, revision, signal) {
+    return request(endpoint(id) + (revision ? '/history/' + revision : ''), { signal })
   }
   async database(id) {
     if (id === this.id) return this.state
@@ -347,14 +349,24 @@ class Workspace {
     }
   }
 
+  // A cached document may be restored while an earlier read is still
+  // settling. Keep writes independent of these read cancellations.
+  readSignal() {
+    return AbortSignal.any([this.background.signal, AbortSignal.timeout(20000)])
+  }
   // Events only wake the reader. Replaying from the last applied cursor
   // covers missed notifications, reconnects and the first connection race.
   schedule(delay = 110) {
     if (this.timer || !this.events) return
-    this.timer = setTimeout(() => this.refresh().catch(() => this.connection(false)), delay)
+    const { signal } = this.background
+    this.timer = setTimeout(() => this.refresh().catch(() => {
+      if (!signal.aborted) this.connection(false)
+    }), delay)
   }
   refresh() {
     if (this.switched) return Promise.reject(new Error('Reload to switch workspaces.'))
+    const { signal } = this.background
+    if (signal.aborted) return Promise.reject(signal.reason)
     clearTimeout(this.timer)
     this.timer = null
     this.repeat = true
@@ -364,7 +376,10 @@ class Workspace {
           this.repeat = false
           const previous = this.index
           const watch = this.id
-          const { index, cursor, space, discussion } = await readIndex(previous, this.cursor, watch)
+          const { index, cursor, space, discussion } = await readIndex({
+            previous, after: this.cursor, watch, signal: this.readSignal(),
+          })
+          signal.throwIfAborted()
           if (this.switched) return
           if (space !== this.space) {
             this.workspaceChanged()
@@ -378,7 +393,8 @@ class Workspace {
           const meta = index.find(this.id)
           let data
           if (session && meta && meta.revision > this.revision) {
-            data = await this.load(this.id)
+            data = await this.load(this.id, null, this.readSignal())
+            signal.throwIfAborted()
             if (this.switched) return
             if (session !== this.session) {
               this.repeat = true
@@ -398,6 +414,7 @@ class Workspace {
           else if (!session && !this.id && index.home) destination = index.home.id
           if (destination !== undefined && !this.navigating) {
             await this.go(destination, { replace: true })
+            signal.throwIfAborted()
             continue
           }
           // A remote removal of the current page must not supersede the
@@ -415,12 +432,16 @@ class Workspace {
         if (this.retryMs && this.events && (this.events.readyState ?? 1) === 1) this.connection(true)
         this.retryMs = 0
       } catch (error) {
+        signal.throwIfAborted()
         if (networked && this.events && !this.switched && ![401, 403].includes(error.status)) {
           this.retryMs = Math.min((this.retryMs || 250) * 2, 10000)
           this.schedule(this.retryMs)
         }
         throw error
-      } finally { this.syncing = null }
+      } finally {
+        // A restored page may already have started a fresh read.
+        if (!signal.aborted) this.syncing = null
+      }
     })()
     return this.syncing
   }
@@ -591,8 +612,9 @@ class Workspace {
     if (!host) return
     const reading = this.backlinkRead = Symbol()
     try {
-      const ids = await request(endpoint(id) + '/backlinks')
-      if (reading !== this.backlinkRead || id !== this.id || !host.isConnected) return
+      const signal = this.readSignal()
+      const ids = await request(endpoint(id) + '/backlinks', { signal })
+      if (signal.aborted || reading !== this.backlinkRead || id !== this.id || !host.isConnected) return
       const pages = ids.filter(k => this.index.visible(k)).map(k => this.index.find(k))
       host.replaceChildren()
       if (pages.length) host.append(el('details', '',
@@ -605,8 +627,9 @@ class Workspace {
     if (!this.state) return
     const reading = this.commentRead = Symbol()
     try {
-      const { comments } = await request(endpoint(id) + '/comments')
-      if (reading !== this.commentRead || this.id !== id) return
+      const signal = this.readSignal()
+      const { comments } = await request(endpoint(id) + '/comments', { signal })
+      if (signal.aborted || reading !== this.commentRead || this.id !== id) return
       this.discussion = comments.filter(c => !c.parent && !c.resolved).length
       const badge = $('.discussion-count')
       if (badge) badge.textContent = this.discussion || ''
@@ -942,14 +965,31 @@ class Workspace {
         event.returnValue = true
       }
     })
+    // Send a queued edit early. A previous save may have committed even
+    // if its reply was lost. Hiding the page is no reason to retry it.
+    const flushPending = () => {
+      if (this.session?.status === 'pending') this.flush()
+    }
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') this.flush()
+      if (document.visibilityState === 'hidden') flushPending()
       else if (this.space) this.schedule()
     })
     window.addEventListener('online', () => { if (this.space) this.connect() })
     if (networked) window.addEventListener('offline', () => this.connection(false))
-    window.addEventListener('pagehide', () => { this.disconnect(); this.flush() })
-    window.addEventListener('pageshow', event => { if (event.persisted && this.space) this.connect() })
+    window.addEventListener('pagehide', () => {
+      this.disconnect()
+      this.background.abort()
+      this.syncing = null
+      flushPending()
+    })
+    window.addEventListener('pageshow', event => {
+      if (!event.persisted || this.switched) return
+      this.background = new AbortController()
+      if (!this.space) return
+      this.connect()
+      this.backlinks()
+      this.commentCount()
+    })
     window.addEventListener('plasma:error', event => {
       console.error(event.detail)
       toast('Couldn’t update this view. Check your latest save.', 'error')

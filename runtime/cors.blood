@@ -1,5 +1,17 @@
 namespace plasma
 
+/// A resolver may also return a fixed serialised origin. A browser
+/// compares that value with the requesting origin before sharing a reply.
+pub enum CorsOrigin { Deny, Reflect, Public, Fixed(str) }
+
+/// Function pointers live on the worker that builds the chain.
+/// The static Cors configuration remains shareable across workers.
+@derive(Copy)
+pub struct CorsResolvers {
+    pub resolve_origin: Option<fn(str, Request) -> CorsOrigin> = .None,
+    pub resolve_headers: Option<fn(Request) -> Option<Vec<str>>> = .None,
+}
+
 /// Exact, serialised web origins. An empty list opts out of cross-origin
 /// sharing. "*" must stand alone and cannot accompany credentials.
 pub struct Cors {
@@ -72,8 +84,11 @@ priv fn cors_failure() -> Option<Response> {
 
 /// Decide against the original fields before any inner middleware can mutate
 /// them. Bind only a grant for this step, never a credential or a CSRF waiver.
-fn enter_cors(policy: Cors, mut req: Request, index: u64, mut stack: Vec<u64>) -> Option<Response> {
+fn enter_cors(policy: Cors, mut req: Request, index: u64, mut stack: Vec<u64>,
+                callbacks: CorsResolvers = CorsResolvers {}) -> Option<Response> {
     if policy.preflight_status != 200 && policy.preflight_status != 204 { return cors_failure() }
+    if callbacks.resolve_origin.is_some() && !policy.origins.is_empty() ||
+        callbacks.resolve_headers.is_some() && policy.allowed_headers.is_some() { return cors_failure() }
     let allowed = false
     let public = false
     if !session_single(req, "Origin") { return .Some(access_error(400, "Invalid origin")) }
@@ -84,6 +99,23 @@ fn enter_cors(policy: Cors, mut req: Request, index: u64, mut stack: Vec<u64>) -
             public = true
         } else if !cors_origin(entry) { return cors_failure() }
         if origin is .Some(value) && entry == value { allowed = true }
+    }
+    let granted = origin.clone() ?? ""
+    if callbacks.resolve_origin is .Some(resolve) && origin is .Some(value) {
+        let decision = resolve(value, req)
+        match decision {
+            .Deny => {},
+            .Reflect => allowed = cors_origin(value),
+            .Public => {
+                if policy.credentials { return cors_failure() }
+                public = true
+            },
+            .Fixed(name) => {
+                if !cors_origin(name) { return cors_failure() }
+                granted = name.clone()
+                allowed = true
+            },
+        }
     }
     let verb = req.header("Access-Control-Request-Method")
     let preflight = req.method == "OPTIONS" && verb.is_some()
@@ -98,12 +130,17 @@ fn enter_cors(policy: Cors, mut req: Request, index: u64, mut stack: Vec<u64>) -
         if !preflight || policy.preflight_continue { return .None }
         return .Some(text("", if origin.is_none() { policy.preflight_status } else { 403 }))
     }
-    let granted = if public { "*" } else { origin ?? "" }
+    if public { granted = "*" }
     let grant = CorsGrant { origin: move granted, preflight }
     if preflight {
         let .Some(methods) = cors_names(policy.methods, true) else { return cors_failure() }
         grant.methods = move methods
-        if policy.allowed_headers is .Some(fixed) {
+        let fixed_names = policy.allowed_headers.clone()
+        if callbacks.resolve_headers is .Some(resolve) {
+            grant.reflect = true
+            fixed_names = resolve(req).clone()
+        }
+        if fixed_names is .Some(fixed) {
             let .Some(names) = cors_names(fixed, false) else { return cors_failure() }
             grant.headers = move names
         } else if req.header("Access-Control-Request-Headers") is .Some(line) && !line.trim().is_empty() {

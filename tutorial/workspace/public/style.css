@@ -833,3 +833,19 @@ body.login-screen {
 .login-panel button:hover { background: #10355d; }
 .login-panel button:focus-visible { outline: 3px solid #ffad59; outline-offset: 3px; }
 .login-panel .login-error { font-weight: 550; color: #a03325; }
+.login-panel a { color: #155390; text-underline-offset: 3px; }
+.login-panel a:focus-visible { outline: 3px solid #ffad59; outline-offset: 3px; }
+.login-panel code {
+  display: block;
+  background: #eef3f8;
+  border-left: 3px solid #ef8934;
+  border-radius: 6px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+  user-select: all;
+  font: 16px/1.6 ui-monospace, monospace;
+}
+
+.account-list { margin: 24px 0; padding: 0; list-style: none; border-top: 2px solid #ef8934; }
+.account-list li { display: grid; gap: 5px; padding: 16px 0; border-bottom: 1px solid #dde6ef; overflow-wrap: anywhere; }
+.account-list span { color: #435d76; font-size: 14px; font-variant-numeric: tabular-nums; }

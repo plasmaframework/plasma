@@ -1,0 +1,15 @@
+namespace plasma.sqlite
+
+test "migration registry snapshots preserve directory names and lexical order" {
+    let a = Migration.from_directory("10_ leading space ", "SELECT 1").value()?
+    let b = Migration.from_directory("2_☁_day", "SELECT 2").value()?
+    let registry = MigrationRegistry.new([b.clone(), a.clone()]).value()?
+    assert registry.register(b).is_err() && MigrationRegistry.new([a.clone(), a.clone()]).is_err()
+    let first = registry.list()
+    assert first[0].name == " leading space " && first[1].name == "☁_day"
+    registry.register(Migration.from_directory("01_first", "SELECT 3").value()?).value()?
+    assert registry.list()[0].id == "01" && first[0].id == "10"
+    for raw in ["01_", "no", "_one", "3_a\n", "3_\r", "３_wide", "1_a\u{2029}b"] {
+        assert Migration.from_directory(raw, "").is_err()
+    }
+}

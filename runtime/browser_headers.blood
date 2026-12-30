@@ -1,0 +1,1647 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_headers_js() -> str {
+    r#"import {Accept} from './header-accept.js'
+import {AcceptEncoding} from './header-accept-encoding.js'
+import {AcceptLanguage} from './header-accept-language.js'
+import {CacheControl} from './header-cache-control.js'
+import {ContentDisposition} from './header-content-disposition.js'
+import {ContentRange} from './header-content-range.js'
+import {ContentType} from './header-content-type.js'
+import {Cookie} from './header-cookie.js'
+import {IfMatch} from './header-if-match.js'
+import {IfNoneMatch} from './header-if-none-match.js'
+import {IfRange} from './header-if-range.js'
+import {Range} from './header-range.js'
+import {Vary} from './header-vary.js'
+import {SetCookie} from './header-set-cookie.js'
+import {observe, changed} from './header-params.js'
+import {entityTag} from './header-validator.js'
+
+export * from './header-accept.js'
+export * from './header-accept-encoding.js'
+export * from './header-accept-language.js'
+export * from './header-cache-control.js'
+export * from './header-content-disposition.js'
+export * from './header-content-range.js'
+export * from './header-content-security-policy.js'
+export * from './header-content-type.js'
+export * from './header-cookie.js'
+export * from './header-if-match.js'
+export * from './header-if-none-match.js'
+export * from './header-if-range.js'
+export * from './header-range.js'
+export * from './header-raw-headers.js'
+export * from './header-set-cookie.js'
+export * from './header-vary.js'
+export {SuperHeaders as default}
+
+// Only this table grants property semantics. Raw names still pass through
+// native Headers, including names which coincide with Object members.
+const properties = new Map()
+const append = new Set(['accept','accept-encoding','accept-language','cache-control','if-match','if-none-match','set-cookie','cookie','vary'])
+const structured = {accept:Accept, acceptEncoding:AcceptEncoding, acceptLanguage:AcceptLanguage, cacheControl:CacheControl, contentDisposition:ContentDisposition, contentRange:ContentRange, contentType:ContentType, cookie:Cookie, ifMatch:IfMatch, ifNoneMatch:IfNoneMatch, ifRange:IfRange, range:Range, vary:Vary}
+const methods = new Set([Accept, AcceptEncoding, AcceptLanguage, Cookie, Vary])
+function declare(names, kind) {
+  for (const property of names.split(' ')) {
+    const key = property.replace(/[A-Z]/g, c => '-' + c.toLowerCase())
+    properties.set(property, {property, key, kind})
+    if (kind === 'list') append.add(key)
+  }
+}
+for (const [property, type] of Object.entries(structured)) declare(property, type)
+const lists = new Set('acceptCharset acceptPatch acceptPost acceptRanges accessControlAllowHeaders accessControlAllowMethods accessControlExposeHeaders accessControlRequestHeaders allow connection contentEncoding contentLanguage link permissionsPolicy pragma prefer preferenceApplied tracestate via wwwAuthenticate xForwardedFor xRobotsTag'.split(' '))
+const textFields = 'accessControlAllowCredentials accessControlAllowOrigin accessControlRequestMethod authorization contentLocation contentSecurityPolicy contentSecurityPolicyReportOnly crossOriginEmbedderPolicy crossOriginEmbedderPolicyReportOnly crossOriginOpenerPolicy crossOriginOpenerPolicyReportOnly crossOriginResourcePolicy etag expect forwarded from host idempotencyKey keepAlive location origin referer referrerPolicy refresh retryAfter server strictTransportSecurity traceparent userAgent xContentTypeOptions xForwardedHost xForwardedProto xFrameOptions xPoweredBy'.split(' ')
+for (const field of [...lists, ...textFields].sort()) declare(field, lists.has(field) ? 'list' : 'string')
+declare('accessControlMaxAge age contentLength maxForwards upgradeInsecureRequests', 'number')
+declare('date expires ifModifiedSince ifUnmodifiedSince lastModified', 'date')
+declare('setCookie', 'cookies')
+
+// Keep the shape of the public classes, including instanceof and accessors,
+// without proxies. Allocate field descriptors once per kind of live value.
+const livePrototypes = new Map()
+const sources = new WeakMap()
+const original = Headers.prototype
+const clear = Symbol('detach')
+class Span {
+  constructor(value) { this.start = value.start; this.end = value.end }
+}
+
+function detach(value) {
+  if (!value || typeof value !== 'object') return
+  observe(value, undefined)
+  value[clear]?.()
+}
+
+function live(source, notify) {
+  const kind = source.constructor
+  if (methods.has(kind)) {
+    observe(source, notify)
+    return source
+  }
+  let proto = livePrototypes.get(kind)
+  if (!proto) {
+    proto = Object.create(Object.getPrototypeOf(source))
+    for (const key of Object.keys(source)) {
+      Object.defineProperty(proto, key, {
+        get() { return sources.get(this)[key] },
+        set(value) {
+          const fields = sources.get(this)
+          if (key === 'tags' || key === 'ranges') {
+            detach(fields[key])
+            value = collection(key, value, this)
+          }
+          fields[key] = value
+          changed(this)
+        },
+        configurable:true,
+      })
+    }
+    if (kind === Range || kind === IfMatch || kind === IfNoneMatch) {
+      proto[clear] = function() {
+        const fields = sources.get(this)
+        detach(fields.tags ?? fields.ranges)
+      }
+    }
+    livePrototypes.set(kind, proto)
+  }
+  const view = Object.create(proto)
+  sources.set(view, source)
+  if (kind === Range) source.ranges = collection('ranges', source.ranges, view)
+  if (kind === IfMatch || kind === IfNoneMatch) source.tags = collection('tags', source.tags, view)
+  observe(view, notify)
+  return view
+}
+
+const span = (value, notify) => live(new Span(value), notify)
+const cookie = (value, notify) => live(SetCookie.from(value), notify)
+function collection(key, items, parent) {
+  return new LiveList(items, key === 'ranges' ? span : undefined, () => changed(parent))
+}
+function index(length, position, fallback) {
+  if (position === undefined) return fallback
+  const n = Math.trunc(Number(position)) || 0
+  return n < 0 ? Math.max(0, length + n) : Math.min(n, length)
+}
+
+// Native array methods produce ordinary snapshots. The mutating methods
+// below publish exactly once, after removing old observers. Direct numeric
+// assignments follow ordinary Array behaviour and do not publish a change.
+class LiveList extends Array {
+  #convert
+  static get [Symbol.species]() { return Array }
+  constructor(items, convert, notify) {
+    super()
+    if (convert) {
+      const update = () => changed(this)
+      this.#convert = item => convert(item, update)
+    }
+    for (let i = 0; i < items.length; i++) this[i] = this.#wrap(items[i])
+    observe(this, notify)
+  }
+  #wrap(item) { return this.#convert ? this.#convert(item) : item }
+  [clear]() {
+    if (this.#convert) for (const item of this) detach(item)
+    this.#convert = undefined
+  }
+  splice(start, count, ...items) {
+    if (!arguments.length) return []
+    const removed = arguments.length === 1 ? super.splice(start)
+      : super.splice(start, count, ...items.map(item => this.#wrap(item)))
+    if (this.#convert) for (const item of removed) detach(item)
+    if (items.length || removed.length) changed(this)
+    return removed
+  }
+  push(...items) { if (items.length) this.splice(this.length, 0, ...items); return this.length }
+  unshift(...items) { if (items.length) this.splice(0, 0, ...items); return this.length }
+  pop() { if (this.length) return this.splice(-1, 1)[0] }
+  shift() { if (this.length) return this.splice(0, 1)[0] }
+  sort(compare) {
+    if (this.length > 1) { super.sort(compare); changed(this) }
+    return this
+  }
+  reverse() {
+    if (this.length > 1) { super.reverse(); changed(this) }
+    return this
+  }
+  fill(item, start, end) {
+    const from = index(this.length, start, 0)
+    const to = index(this.length, end, this.length)
+    for (let i = from; i < to; i++) {
+      if (this.#convert) detach(this[i])
+      this[i] = this.#wrap(item)
+    }
+    if (from < to) changed(this)
+    return this
+  }
+  copyWithin(target, start, end) {
+    const to = index(this.length, target, 0)
+    const from = index(this.length, start, 0)
+    const last = Math.min(index(this.length, end, this.length), from + this.length - to)
+    if (last <= from) return this
+    // Snapshot before replacing an overlapping span, preserving sparse slots.
+    const copy = this.slice(from, last).map(v => v === undefined ? v : this.#wrap(v))
+    for (let i = 0; i < copy.length; i++) {
+      if (this.#convert) detach(this[to+i])
+      if (i in copy) this[to+i] = copy[i]
+      else delete this[to+i]
+    }
+    changed(this)
+    return this
+  }
+}
+
+function serialise({kind, property}, value) {
+  if (value == null) return null
+  if (kind === 'cookies') {
+    const items = Array.isArray(value) ? value : [value]
+    return items.map(v => typeof v === 'string' ? v : SetCookie.from(v).toString())
+  }
+  if (typeof kind === 'function') {
+    return typeof value === 'string' ? value : kind.from(value).toString() || null
+  }
+  if (kind === 'date' && typeof value !== 'string') {
+    if (typeof value === 'number') value = new Date(value)
+    if (!(value instanceof Date)) throw new TypeError(property+' must be a string, number, Date, null, or undefined')
+    return value.toUTCString()
+  }
+  if (property === 'etag') return entityTag(String(value))
+  return kind === 'list' && Array.isArray(value) ? value.map(String).join(', ') : String(value)
+}
+
+function write(headers, key, value) {
+  if (Array.isArray(value)) {
+    original.delete.call(headers, key)
+    for (const line of value) if (line) original.append.call(headers, key, line)
+  } else if (value == null) original.delete.call(headers, key)
+  else original.set.call(headers, key, value)
+}
+function snapshot(headers, key) {
+  return key === 'set-cookie' ? original.getSetCookie.call(headers) : original.get.call(headers, key)
+}
+function same(a, b) {
+  return a === b || Array.isArray(a) && a.length === b.length && a.every((v, i) => v === b[i])
+}
+
+export class SuperHeaders extends Headers {
+  #cache
+  constructor(init) {
+    super()
+    if (init !== undefined) this.#load(init, false)
+  }
+  #forget(key) {
+    const entry = this.#cache?.get(key)
+    if (!entry) return
+    detach(entry.view)
+    this.#cache.delete(key)
+  }
+  append(name, value) {
+    super.append(name, value)
+    this.#forget(name.toLowerCase())
+  }
+  delete(name) {
+    super.delete(name)
+    this.#forget(name.toLowerCase())
+  }
+  set(name, value) {
+    super.set(name, value)
+    this.#forget(name.toLowerCase())
+  }
+  apply(init) {
+    this.#load(init, true)
+    return this
+  }
+  #load(init, merge) {
+    if (typeof init === 'string') throw new TypeError('SuperHeaders does not parse raw header strings; use parse() instead')
+    if (typeof init?.[Symbol.iterator] === 'function') {
+      for (const [key, value] of init) {
+        if (merge) this.#merge(key, value)
+        else super.append(key, value)
+      }
+      return
+    }
+    for (const name of Object.getOwnPropertyNames(init)) {
+      const field = properties.get(name)
+      const key = field?.key ?? name
+      const value = init[name]
+      if (merge && value == null) this.delete(key)
+      else if (merge && field && append.has(key)) {
+        // Apply the same Fetch normalisation as a standalone field,
+        // including separate Set-Cookie lines.
+        for (const [k, v] of new SuperHeaders({[name]:value})) this.#merge(k, v)
+      } else if (field) this.#put(field, value)
+      else if (merge) this.#merge(key, String(value))
+      else if (value != null) super.set(key, String(value))
+    }
+  }
+  #merge(name, value) {
+    const key = name.toLowerCase()
+    if (!append.has(key)) return this.set(key, value)
+    if (key === 'cookie' || key === 'vary') {
+      const type = key === 'cookie' ? Cookie : Vary
+      const incoming = type.from(value)
+      if (!incoming.size) return
+      const current = type.from(this.get(key))
+      if (key === 'cookie') for (const [k,v] of incoming) current.append(k,v)
+      else for (const item of incoming) current.add(item)
+      return this.set(key, current.toString())
+    }
+    if (value !== '') this.append(name, value)
+  }
+  #put(field, value) {
+    write(this, field.key, serialise(field, value))
+    this.#forget(field.key)
+  }
+  #read({key, kind}) {
+    const raw = snapshot(this, key)
+    if (kind === 'number') {
+      const n = Number.parseInt(raw, 10)
+      return Number.isNaN(n) ? null : n
+    }
+    if (kind === 'date') return raw == null ? null : new Date(raw)
+    if (typeof kind !== 'function' && kind !== 'cookies') return raw
+    const cache = this.#cache ??= new Map()
+    const last = cache.get(key)
+    if (last && same(last.raw, raw)) return last.view
+    if (last) this.#forget(key)
+    const entry = {raw}
+    const update = () => {
+      const value = kind === 'cookies' ? serialise({kind}, entry.view) : entry.view.toString() || null
+      write(this, key, value)
+      entry.raw = snapshot(this, key)
+    }
+    entry.view = kind === 'cookies' ? new LiveList(raw, cookie, update) : live(kind.from(raw), update)
+    cache.set(key, entry)
+    return entry.view
+  }
+  static {
+    for (const field of properties.values()) {
+      Object.defineProperty(this.prototype, field.property, {
+        configurable:true,
+        get() { return this.#read(field) },
+        set(value) { this.#put(field, value) },
+      })
+    }
+  }
+}
+"#
+}
+
+priv fn browser_header_accept_js() -> str {
+    r#"import { WeightedHeaderValue } from './header-weighted.js'
+
+function match(range, value) {
+  const [major, minor] = range.split('/', 2)
+  const [type, subtype] = value.split('/', 2)
+  if (major !== type && major !== '*' && type !== '*') return null
+  if (minor !== subtype && minor !== '*' && subtype !== '*') return null
+  return Number(major === type && type !== '*') + Number(minor === subtype && subtype !== '*')
+}
+
+export class Accept extends WeightedHeaderValue {
+  constructor(init) { super(init, match) }
+  get mediaTypes() { return Array.from(this, ([name]) => name) }
+  static from(value) { return new Accept(value) }
+}
+"#
+}
+
+priv fn browser_header_accept_encoding_js() -> str {
+    r#"import { WeightedHeaderValue } from './header-weighted.js'
+
+function match(range, value) {
+  return range === '*' || value === '*' ? 0 : null
+}
+
+export class AcceptEncoding extends WeightedHeaderValue {
+  constructor(init) { super(init, match) }
+  get encodings() { return Array.from(this, ([name]) => name) }
+
+  accepts(encoding) {
+    // Identity is an implicit fallback, never an implicitly weighted offer.
+    if (encoding.toLowerCase() === 'identity' && !this.has('*') && !this.has('identity')) return true
+    return super.accepts(encoding)
+  }
+
+  static from(value) { return new AcceptEncoding(value) }
+}
+"#
+}
+
+priv fn browser_header_accept_language_js() -> str {
+    r#"import { WeightedHeaderValue } from './header-weighted.js'
+
+function match(range, value) {
+  const accepted = range.split('-'), offered = value.split('-')
+  if (accepted[0] === '*' || offered[0] === '*') return 0
+  const overlap = Math.min(accepted.length, offered.length)
+  for (let i = 0; i < overlap; i++) {
+    if (accepted[i] !== offered[i]) return null
+  }
+  return overlap
+}
+
+export class AcceptLanguage extends WeightedHeaderValue {
+  constructor(init) { super(init, match) }
+  get languages() { return Array.from(this, ([name]) => name) }
+  static from(value) { return new AcceptLanguage(value) }
+}
+"#
+}
+
+priv fn browser_header_cache_control_js() -> str {
+    r#"import {parameters} from './header-params.js'
+
+// The order on the wire is independent of the order in which options arrive.
+const directives = new Map([
+  'public','private','maxAge','sMaxage','noCache','noStore','noTransform','onlyIfCached',
+  'mustRevalidate','proxyRevalidate','mustUnderstand','immutable','staleWhileRevalidate',
+  'staleIfError','maxStale','minFresh'
+].map(key => [key.replace(/[A-Z]/g, c => '-' + c.toLowerCase()), key]))
+const seconds = new Set(['maxAge','maxStale','minFresh','sMaxage','staleWhileRevalidate','staleIfError'])
+
+export class CacheControl {
+  maxAge
+  maxStale
+  minFresh
+  sMaxage
+  noCache
+  noStore
+  noTransform
+  onlyIfCached
+  mustRevalidate
+  proxyRevalidate
+  mustUnderstand
+  private
+  public
+  immutable
+  staleWhileRevalidate
+  staleIfError
+
+  constructor(init) {
+    if (init) return CacheControl.from(init)
+  }
+
+  toString() {
+    const parts = []
+    for (const [name,key] of directives) {
+      const value = this[key]
+      if (seconds.has(key)) {
+        if (typeof value === 'number') parts.push(name + '=' + value)
+      } else if (value) parts.push(name)
+    }
+    return parts.join(', ')
+  }
+
+  static from(value) {
+    const field = new CacheControl()
+    if (typeof value === 'string') {
+      for (const [name,raw] of parameters(value,',')) {
+        const key = directives.get(name.toLowerCase())
+        if (key) field[key] = seconds.has(key) ? Number(raw) : true
+      }
+    } else if (value !== null) {
+      for (const key of Object.keys(field)) field[key] = value[key]
+    }
+    return field
+  }
+}
+"#
+}
+
+priv fn browser_header_content_disposition_js() -> str {
+    r#"import {parameters, quote} from './header-params.js'
+
+// An extended filename contains byte escapes in a named encoding. Using
+// decodeURIComponent here would reject both legacy encodings and stray '%'.
+function filename(value) {
+  const match = /^([\w-]+)'[^']*'(.+)$/.exec(value)
+  if (!match) return
+  const [,encoding,encoded] = match
+  const raw = encoded.replace(/%([\da-f]{2})/gi, (_,byte) => String.fromCharCode(Number.parseInt(byte,16)))
+  try {
+    const decoder = new TextDecoder(encoding)
+    const bytes = new Uint8Array(raw.length)
+    for (let i = 0; i < bytes.length; i++) bytes[i] = raw.charCodeAt(i)
+    return decoder.decode(bytes)
+  } catch (error) {
+    console.warn('Failed to decode filename from charset ' + encoding + ':', error)
+    return raw
+  }
+}
+
+export class ContentDisposition {
+  filename
+  filenameSplat
+  name
+  type
+
+  constructor(init) {
+    if (init) return ContentDisposition.from(init)
+  }
+
+  get preferredFilename() {
+    const extended = this.filenameSplat
+    return (extended && filename(extended)) || this.filename
+  }
+
+  toString() {
+    if (!this.type) return ''
+    const fields = [this.type]
+    if (this.name) fields.push('name=' + quote(this.name))
+    if (this.filename) fields.push('filename=' + quote(this.filename))
+    if (this.filenameSplat) fields.push('filename*=' + quote(this.filenameSplat))
+    return fields.join('; ')
+  }
+
+  static from(value) {
+    const field = new ContentDisposition()
+    if (typeof value === 'string') {
+      const params = parameters(value)
+      field.type = params.next().value?.[0]
+      for (const [name,text] of params) {
+        if (name === 'filename*') field.filenameSplat = text
+        else if (name === 'name' || name === 'filename') field[name] = text
+      }
+    } else if (value !== null) {
+      for (const key of Object.keys(field)) field[key] = value[key]
+    }
+    return field
+  }
+}
+"#
+}
+
+priv fn browser_header_content_range_js() -> str {
+    r#"import {formatContentRange, validContentRange} from './header-validator.js'
+
+export class ContentRange {
+  unit = ''
+  start = null
+  end = null
+  size
+  constructor(init) {
+    if (init) return ContentRange.from(init)
+  }
+  toString() {
+    return formatContentRange(this.unit, this.start, this.end, this.size)
+  }
+  static from(value) {
+    const header = new ContentRange()
+    if (value === null) return header
+    if (typeof value === 'string') {
+      const parts = /^(\w+)\s+(\*|(\d+)-(\d+))\/(\*|\d+)$/.exec(value)
+      if (!parts) return header
+      value = {
+        unit:parts[1],
+        start:parts[2] === '*' ? null : Number.parseInt(parts[3], 10),
+        end:parts[2] === '*' ? null : Number.parseInt(parts[4], 10),
+        size:parts[5] === '*' ? '*' : Number.parseInt(parts[5], 10)
+      }
+    }
+    const {unit = '', start = null, end = null, size} = value
+    if (validContentRange(start, end, size)) {
+      header.unit = unit
+      header.start = start
+      header.end = end
+      header.size = size
+    }
+    return header
+  }
+}
+"#
+}
+
+priv fn browser_header_content_security_policy_js() -> str {
+    r#"// Values are visible ASCII excluding comma and semicolon. The report-to
+// endpoint is further restricted to an HTTP token.
+const sourceToken = /^[\x21-\x2b\x2d-\x3a\x3c-\x7e]+$/
+const endpoint = /^[\w!#$%&'*+.^\x60|~-]+$/
+
+export class ContentSecurityPolicy {
+  #policy = new Map()
+
+  constructor(init) {
+    if (typeof init === 'string') {
+      if (init.includes(',')) throw new TypeError('Expected a single Content Security Policy, not a policy list')
+      for (const clause of init.split(';')) {
+        const words = clause.match(/[^\t\n\f\r ]+/g)
+        if (!words) continue
+        const name = words[0].toLowerCase()
+        if (!this.#policy.has(name)) this.set(name, words.slice(1))
+      }
+    } else if (init instanceof ContentSecurityPolicy) {
+      for (const [name,list] of init.#policy) this.set(name,list)
+    } else if (init != null) {
+      for (const [key,input] of Object.entries(init)) {
+        if (input === false || input === undefined) continue
+        const name = key.replace(/[A-Z]/g,c => '-' + c.toLowerCase())
+        const list = input === true ? [] : typeof input === 'string' ? [input] : input
+        this.set(name,list)
+      }
+    }
+  }
+
+  get(name) { return this.#policy.get(name.toLowerCase())?.slice() }
+
+  set(name,values) {
+    if (!/^[a-z\d-]+$/i.test(name)) throw new TypeError('Invalid CSP directive: ' + name)
+    const key = name.toLowerCase()
+    // Validate the same snapshot we store, even if the caller uses getters.
+    const list = [...values]
+    if (key === 'report-to') {
+      if (list.length !== 1) throw new TypeError('CSP report-to requires exactly one endpoint')
+      if (!endpoint.test(list[0])) throw new TypeError('Invalid CSP report-to endpoint: ' + list[0])
+    }
+    for (const token of list) {
+      if (!sourceToken.test(token)) throw new TypeError('Invalid CSP directive token: ' + token)
+    }
+    this.#policy.set(key,list)
+  }
+
+  delete(name) { this.#policy.delete(name.toLowerCase()) }
+
+  toString() {
+    const clauses = []
+    for (const [name,sources] of this.#policy) clauses.push([name,...sources].join(' '))
+    return clauses.join('; ')
+  }
+
+  static from(value) { return new ContentSecurityPolicy(value) }
+}
+"#
+}
+
+priv fn browser_header_content_type_js() -> str {
+    r#"import {parameters, quote} from './header-params.js'
+
+export class ContentType {
+  boundary
+  charset
+  mediaType
+
+  constructor(init) {
+    if (init) return ContentType.from(init)
+  }
+
+  toString() {
+    if (!this.mediaType) return ''
+    const fields = [this.mediaType]
+    if (this.charset) fields.push('charset=' + quote(this.charset))
+    if (this.boundary) fields.push('boundary=' + quote(this.boundary))
+    return fields.join('; ')
+  }
+
+  static from(value) {
+    const field = new ContentType()
+    if (typeof value === 'string') {
+      const params = parameters(value.trim())
+      field.mediaType = params.next().value?.[0]
+      for (const [key,text] of params) {
+        const name = key.toLowerCase()
+        if (name === 'boundary' || name === 'charset') field[name] ??= text
+      }
+    } else if (value !== null) {
+      for (const key of Object.keys(field)) field[key] = value[key]
+    }
+    return field
+  }
+}
+"#
+}
+
+priv fn browser_header_cookie_js() -> str {
+    r#"import {changed, quote} from './header-params.js'
+
+// The request Cookie grammar splits even quoted values at semicolons.
+// Preserve a leading quote when no matching end exists.
+function cookieValue(raw) {
+  if (raw.startsWith('"')) {
+    for (let i = 1; i < raw.length; i++) {
+      if (raw[i] === '"') {
+        raw = raw.slice(1,i)
+        break
+      }
+      if (raw[i] === '\\' && /[\n\r\u2028\u2029]/.test(raw[++i])) break
+    }
+  }
+  return raw.replace(/\\(.)/g,'$1').trim()
+}
+
+export class Cookie {
+  #pairs
+
+  constructor(init) {
+    if (init) return Cookie.from(init)
+    this.#pairs = []
+  }
+
+  get names() { return this.#pairs.map(pair => pair[0]) }
+  get values() { return this.#pairs.map(pair => pair[1]) }
+  get size() { return this.#pairs.length }
+
+  get(name) {
+    return this.#pairs.find(pair => pair[0] === name)?.[1] ?? null
+  }
+
+  getAll(name) {
+    const values = []
+    for (const pair of this.#pairs) if (pair[0] === name) values.push(pair[1])
+    return values
+  }
+
+  set(name,value) {
+    const index = this.#pairs.findIndex(pair => pair[0] === name)
+    if (index < 0) this.#pairs.push([name,value])
+    else {
+      // Keep the first position, including for iterators already in progress.
+      this.#pairs[index] = [name,value]
+      this.#pairs = this.#pairs.filter((pair,i) => i === index || pair[0] !== name)
+    }
+    changed(this)
+  }
+
+  append(name,value) {
+    this.#pairs.push([name,value])
+    changed(this)
+  }
+
+  delete(name) {
+    if (this.has(name)) {
+      this.#pairs = this.#pairs.filter(pair => pair[0] !== name)
+      changed(this)
+    }
+  }
+
+  has(name) { return this.#pairs.some(pair => pair[0] === name) }
+
+  clear() {
+    if (this.#pairs.length) {
+      this.#pairs = []
+      changed(this)
+    }
+  }
+
+  *entries() {
+    for (const pair of this.#pairs) yield [...pair]
+  }
+
+  [Symbol.iterator]() { return this.entries() }
+
+  forEach(callback,thisArg) {
+    for (const [name,value] of this) callback.call(thisArg,name,value,this)
+  }
+
+  toString() {
+    return this.#pairs.map(([name,value]) => name + '=' + quote(value.replace(/;/g,'%3B'))).join('; ')
+  }
+
+  static from(value) {
+    const field = new Cookie()
+    if (value === null) return field
+    if (typeof value === 'string') {
+      for (const segment of value.split(';')) {
+        const text = segment.trimStart()
+        const match = /^([^\s=]+)\s*(=?)/.exec(text)
+        if (!match) continue
+        const raw = match[2] ? text.slice(match[0].length).trimStart() : ''
+        field.#pairs.push([match[1],cookieValue(raw)])
+      }
+    } else if (typeof value?.[Symbol.iterator] === 'function') {
+      for (const [name,text] of value) field.#pairs.push([name,text])
+    } else {
+      for (const key of Object.getOwnPropertyNames(value)) field.#pairs.push([key,value[key]])
+    }
+    return field
+  }
+}
+"#
+}
+
+priv fn browser_header_if_match_js() -> str {
+    r#"import {entityTag, tagList, tagMatches} from './header-validator.js'
+
+export class IfMatch {
+  tags = []
+  constructor(init) {
+    if (init) return IfMatch.from(init)
+  }
+  has(tag) { return this.tags.includes(entityTag(tag)) }
+  matches(tag) { return tagMatches(this.tags, tag, false) }
+  toString() { return this.tags.join(', ') }
+  static from(value) {
+    const header = new IfMatch()
+    if (value !== null) header.tags = tagList(value)
+    return header
+  }
+}
+"#
+}
+
+priv fn browser_header_if_none_match_js() -> str {
+    r#"import {entityTag, tagList, tagMatches} from './header-validator.js'
+
+export class IfNoneMatch {
+  tags = []
+  constructor(init) {
+    if (init) return IfNoneMatch.from(init)
+  }
+  has(tag) { return this.tags.includes(entityTag(tag)) }
+  matches(tag) { return tagMatches(this.tags, tag, true) }
+  toString() { return this.tags.join(', ') }
+  static from(value) {
+    const header = new IfNoneMatch()
+    if (value !== null) header.tags = tagList(value)
+    return header
+  }
+}
+"#
+}
+
+priv fn browser_header_if_range_js() -> str {
+    r#"import {matchesRange} from './header-validator.js'
+
+export class IfRange {
+  value = ''
+  constructor(init) {
+    if (init) return IfRange.from(init)
+  }
+  matches(resource) { return matchesRange(this.value, resource) }
+  toString() { return this.value }
+  static from(value) {
+    const header = new IfRange()
+    if (value !== null) header.value = typeof value === 'string' ? value : value.toUTCString()
+    return header
+  }
+}
+"#
+}
+
+priv fn browser_header_range_js() -> str {
+    r#"import {resolveRange, scanRanges} from './header-validator.js'
+
+function bound(value) {
+  return value === undefined || value === Infinity || Number.isInteger(value) && value >= 0
+}
+
+export class Range {
+  unit = ''
+  ranges = []
+  constructor(init) {
+    if (init) return Range.from(init)
+  }
+  canSatisfy(size) {
+    if (!this.unit || !Number.isSafeInteger(size) || size < 0) return false
+    let usable = false
+    for (const {start, end} of this.ranges) {
+      if (!bound(start) || !bound(end)) return false
+      if (start === undefined) {
+        if (end === undefined) return false
+        if (end > 0) usable = true
+      } else {
+        if (end !== undefined && end < start) return false
+        if (start < size) usable = true
+      }
+    }
+    return usable
+  }
+  normalize(size) {
+    const spans = []
+    if (size > 0 && this.canSatisfy(size)) {
+      const add = (start, end) => spans.push({start, end})
+      for (const {start, end} of this.ranges) resolveRange(start, end, size, add)
+    }
+    return spans
+  }
+  toString() {
+    if (!this.unit || !this.ranges.length) return ''
+    const entries = this.ranges.map(({start, end}) => {
+      if (start === undefined) return end === undefined ? '' : '-' + end
+      return start + '-' + (end === undefined ? '' : end)
+    })
+    return this.unit + '=' + entries.join(',')
+  }
+  static from(value) {
+    const header = new Range()
+    if (typeof value === 'string') {
+      const prefix = /^(\w+)=(?=.)/.exec(value)
+      if (prefix && !/[\r\n\u2028\u2029]/.test(value)) {
+        header.unit = prefix[1]
+        const valid = scanRanges(value, prefix[0].length, (start, end) => header.ranges.push({start, end}))
+        if (!valid) header.ranges.length = 0
+      }
+    } else if (value !== null) {
+      if (value.unit !== undefined) header.unit = value.unit
+      if (value.ranges !== undefined) header.ranges = value.ranges
+    }
+    return header
+  }
+}
+"#
+}
+
+priv fn browser_header_raw_headers_js() -> str {
+    r#"// Raw blocks are a diagnostic and interchange format. Let the host's
+// Headers implementation enforce its own byte and name requirements.
+const spelling = new Map(Object.entries({
+  ct:'CT', etag:'ETag', te:'TE', www:'WWW', xss:'XSS'
+}))
+
+export function parse(raw) {
+  const headers = new Headers()
+  for (const line of raw.split('\r\n')) {
+    const i = line.indexOf(':')
+    if (i <= 0) continue
+    const name = line.slice(0, i).trim()
+    const value = line.slice(i + 1).split(/[\r\n\u2028\u2029]/, 1)[0].trim()
+    try {
+      headers.append(name, value)
+    } catch (cause) {
+      if (!(cause instanceof TypeError)) throw cause
+    }
+  }
+  return headers
+}
+
+function title(word) {
+  return spelling.get(word) ?? word.charAt(0).toUpperCase() + word.slice(1)
+}
+
+export function stringify(headers) {
+  const lines = []
+  for (const [key, value] of headers) {
+    lines.push(key.toLowerCase().split('-').map(title).join('-') + ': ' + value)
+  }
+  return lines.join('\r\n')
+}
+"#
+}
+
+priv fn browser_header_set_cookie_js() -> str {
+    r#"import {parameters, quote} from './header-params.js'
+
+function title(value) {
+  return value.charAt(0).toUpperCase() + value.slice(1).toLowerCase()
+}
+
+function attribute(field, key, text) {
+  const name = key.toLowerCase()
+  if (name === 'path' || name === 'domain') field[name] = text
+  else if (name === 'secure' || name === 'partitioned') field[name] = true
+  else if (name === 'httponly') field.httpOnly = true
+  else if (text !== undefined) {
+    if (name === 'expires') {
+      const date = new Date(text)
+      if (!Number.isNaN(date.getTime())) field.expires = date
+    } else if (name === 'max-age') {
+      const seconds = Number.parseInt(text,10)
+      if (!Number.isNaN(seconds)) field.maxAge = seconds
+    } else if (name === 'samesite' && /^(?:none|lax|strict)$/i.test(text)) {
+      field.sameSite = title(text)
+    }
+  }
+}
+
+export class SetCookie {
+  domain
+  expires
+  httpOnly
+  maxAge
+  name
+  partitioned
+  path
+  sameSite
+  secure
+  value
+
+  constructor(init) {
+    if (init) return SetCookie.from(init)
+  }
+
+  toString() {
+    if (!this.name) return ''
+    const fields = [this.name + '=' + quote(this.value || '')]
+    if (this.domain) fields.push('Domain=' + this.domain)
+    if (this.expires) fields.push('Expires=' + this.expires.toUTCString())
+    if (this.httpOnly) fields.push('HttpOnly')
+    if (this.maxAge != null) fields.push('Max-Age=' + this.maxAge)
+    if (this.partitioned) fields.push('Partitioned')
+    if (this.path) fields.push('Path=' + this.path)
+    if (this.sameSite) fields.push('SameSite=' + title(this.sameSite))
+    if (this.secure) fields.push('Secure')
+    return fields.join('; ')
+  }
+
+  static from(value) {
+    const field = new SetCookie()
+    if (typeof value === 'string') {
+      const params = parameters(value)
+      const first = params.next().value
+      if (first) [field.name,field.value] = first
+      for (const [key,text] of params) attribute(field,key,text)
+    } else if (value !== null) {
+      for (const key of Object.keys(field)) {
+        field[key] = key === 'sameSite' ? (value.sameSite ? title(value.sameSite) : undefined) : value[key]
+      }
+    }
+    return field
+  }
+}
+"#
+}
+
+priv fn browser_header_vary_js() -> str {
+    r#"import { changed } from './header-params.js'
+
+export class Vary {
+  #names
+
+  constructor(init) {
+    if (init) return Vary.from(init)
+    this.#names = new Map()
+  }
+
+  get headerNames() { return [...this.#names.values()] }
+  get size() { return this.#names.size }
+  has(headerName) { return this.#names.has(headerName.toLowerCase()) }
+
+  add(headerName) {
+    const name = headerName.trim()
+    if (!name || this.#names.has('*')) return
+    const key = name.toLowerCase()
+    if (this.#names.has(key)) return
+    if (key === '*') this.#names.clear()
+    this.#names.set(key, name)
+    changed(this)
+  }
+
+  delete(headerName) {
+    if (this.#names.delete(headerName.toLowerCase())) changed(this)
+  }
+
+  clear() {
+    if (this.#names.size) {
+      this.#names.clear()
+      changed(this)
+    }
+  }
+
+  forEach(callback, thisArg) {
+    for (const name of this) callback.call(thisArg, name, this)
+  }
+
+  [Symbol.iterator]() { return this.#names.values() }
+  toString() { return this.headerNames.join(', ') }
+
+  static from(value) {
+    const header = new Vary()
+    if (value === null) return header
+    const names = typeof value === 'string' ? value.split(',')
+      : Array.isArray(value) ? value : value.headerNames
+    for (const name of names) header.add(name)
+    return header
+  }
+}
+"#
+}
+
+priv fn browser_mime_js() -> str {
+    let source = r#"// See runtime/mime_data.blood for the origin of this MIME catalogue.
+// MIT License
+//
+// Copyright (c) 2025 Shopify Inc.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+// The native registry and the Fetch helpers share one catalogue. Keep
+// overrides in this module instance and leave the imported defaults intact.
+const catalogue = {
+  extensions: Object.fromEntries("#
+    source.push(std.json.encode(MIME_TYPES))
+    source.push(r#".trimEnd().split('\n').map(row=>row.split(' '))),
+  compressible: "#)
+    source.push(std.json.encode(COMPRESSIBLE_TYPES))
+    source.push(r#".trimEnd().split('\n')
+}
+
+const compressible = new Set(catalogue.compressible)
+const types = new Map()
+const charset = new Map()
+const compression = new Map()
+const key = extension => extension.startsWith('.') ? extension.slice(1) : extension
+
+export function defineMimeType(definition) {
+  const {extensions, mimeType} = definition
+  for (const ext of Array.isArray(extensions) ? extensions : [extensions]) {
+    types.set(key(ext.trim().toLowerCase()), mimeType)
+  }
+  if (definition.charset !== undefined) charset.set(mimeType, definition.charset)
+  if (definition.compressible !== undefined) compression.set(mimeType, definition.compressible)
+}
+
+export function detectMimeType(extension) {
+  const path = extension.trim().toLowerCase()
+  if (types.size) {
+    // An exact path registration wins. Then try the basename and suffixes
+    // in longest-first order, including compound extensions like .tar.gz.
+    const exact = types.get(key(path))
+    if (exact !== undefined) return exact
+    const file = path.slice(1 + Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')))
+    const dot = file.indexOf('.')
+    if (dot >= 0) {
+      const whole = types.get(key(file))
+      if (whole !== undefined) return whole
+    }
+    for (let i = dot; i >= 0; i = file.indexOf('.', i + 1)) {
+      const match = types.get(file.slice(i + 1))
+      if (match !== undefined) return match
+    }
+  }
+  const suffix = path.slice(path.lastIndexOf('.') + 1)
+  if (Object.hasOwn(catalogue.extensions, suffix)) return catalogue.extensions[suffix]
+}
+
+export function isCompressibleMimeType(value) {
+  if (!value) return false
+  const end = value.indexOf(';')
+  const type = end < 0 ? value : value.slice(0, end).trim()
+  return compression.get(type) ?? (compressible.has(type) || /^text\/|\+(json|text|xml)$/i.test(type))
+}
+
+export function mimeTypeToContentType(type) {
+  if (type === 'text/xml' || type.includes('charset')) return type
+  const encoding = charset.get(type)
+  if (encoding !== undefined) return type + '; charset=' + encoding
+  if (type.startsWith('text/') || type.endsWith('+json') ||
+      type === 'application/json' || type === 'application/javascript') {
+    return type + '; charset=utf-8'
+  }
+  return type
+}
+
+export function detectContentType(extension) {
+  const type = detectMimeType(extension)
+  if (type) return mimeTypeToContentType(type)
+}
+"#)
+    source
+}
+
+priv fn browser_html_template_js() -> str {
+    r#"// Box only the final fragment. String conversion drops the local trust
+// marker, so text crossing a serialisation boundary is escaped again.
+const brand = Symbol('safeHtml')
+const fragments = new WeakSet()
+const entities = {'&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;'}
+const escape = character => entities[character]
+
+export function isSafeHtml(value) {
+  // The symbol remains visible for inspection, but copying or inheriting
+  // it cannot turn an arbitrary toString() into trusted markup.
+  return fragments.has(value) && value[brand] === true
+}
+
+function append(output, value, raw) {
+  if (value == null) return output
+  if (isSafeHtml(value)) return output + value.toString()
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) output = append(output, value[i], raw)
+    return output
+  }
+  const text = String(value)
+  if (raw || typeof value === 'boolean' || typeof value === 'number') return output + text
+  return output + text.replace(/[&<>"']/g, escape)
+}
+
+function tag(parts, values, raw) {
+  if (!Array.isArray(parts) || !('raw' in parts)) {
+    throw new TypeError((raw ? 'html.raw' : 'html') + ' must be used as a template tag')
+  }
+  let output = ''
+  for (let i = 0; i < parts.length; i++) {
+    output += parts[i]
+    if (i < values.length) output = append(output, values[i], raw)
+  }
+  const fragment = new String(output)
+  fragment[brand] = true
+  fragments.add(fragment)
+  return fragment
+}
+
+export const html = Object.assign(function htmlHelper(parts, ...values) {
+  return tag(parts, values, false)
+}, {
+  raw(parts, ...values) { return tag(parts, values, true) }
+})
+"#
+}
+
+priv fn browser_response_file_js() -> str {
+    r#"import {isCompressibleMimeType, mimeTypeToContentType} from './mime.js'
+import {formatContentRange, matchesRange, resolveRange, scanRanges, seconds, tagList, tagMatches} from './header-validator.js'
+
+async function digestFile(file, algorithm) {
+  if (typeof algorithm === 'function') return algorithm(file)
+  const data = await file.arrayBuffer()
+  const hash = new Uint8Array(await crypto.subtle.digest(algorithm, data))
+  if (hash.toHex) return hash.toHex()
+  let hex = ''
+  for (const byte of hash) hex += byte.toString(16).padStart(2, '0')
+  return hex
+}
+
+function precondition(headers, tag, modified) {
+  // The presence of each tag field suppresses its date counterpart, even
+  // when the application has disabled entity tags for this file.
+  const required = headers.get('If-Match')
+  if (required !== null) {
+    if (tag && !tagMatches(tagList(required), tag, false)) return 412
+  } else if (modified) {
+    const until = headers.get('If-Unmodified-Since')
+    if (until !== null && seconds(modified) > seconds(Date.parse(until))) return 412
+  }
+  const cached = headers.get('If-None-Match')
+  if (cached !== null) {
+    if (tag && tagMatches(tagList(cached), tag, true)) return 304
+  } else if (modified) {
+    const since = headers.get('If-Modified-Since')
+    if (since !== null && seconds(modified) <= seconds(Date.parse(since))) return 304
+  }
+}
+
+function byteRange(value, size) {
+  const eq = value.indexOf('=')
+  if (eq <= 0) return 400
+  const unit = value.slice(0, eq)
+  if (unit.toLowerCase() !== 'bytes') {
+    // Ignore unknown token units. Non-token characters indicate bad syntax.
+    return /^[!#$%&'*+.^_\x60|~\w-]+$/.test(unit) ? undefined : 400
+  }
+  let count = 0, start, end
+  const choose = (first, last) => {
+    count++
+    start = first
+    end = last + 1
+  }
+  if (!scanRanges(value, eq + 1, (a, b) => resolveRange(a, b, size, choose))) return 400
+  return count === 1 && Number.isSafeInteger(size) ? {start, end} : 416
+}
+
+export async function createFileResponse(file, request, options = {}) {
+  const {etag = 'weak', digest = 'SHA-256', lastModified = true, acceptRanges, cacheControl} = options
+  const type = mimeTypeToContentType(file.type)
+  const size = file.size
+  let tag
+  if (etag === 'weak') tag = 'W/"' + size + '-' + file.lastModified + '"'
+  if (etag === 'strong') tag = '"' + await digestFile(file, digest) + '"'
+  const modified = lastModified ? file.lastModified : undefined
+  const ranges = acceptRanges === undefined ? !isCompressibleMimeType(type) : acceptRanges
+  const status = precondition(request.headers, tag, modified)
+  const headers = new Headers({'X-Content-Type-Options':'nosniff'})
+  let span
+  if (!status && ranges && request.method === 'GET') {
+    const value = request.headers.get('Range')
+    if (value !== null) {
+      const result = byteRange(value, size)
+      if (result === 400) return new Response('Bad Request', {status:400, headers})
+      if (result && size > 0 && matchesRange(request.headers.get('If-Range'), {etag:tag, lastModified:modified})) {
+        if (result === 416) {
+          headers.set('Content-Range', formatContentRange('bytes', null, null, size))
+          return new Response('Range Not Satisfiable', {status:416, headers})
+        }
+        span = result
+        headers.set('Content-Range', formatContentRange('bytes', span.start, span.end - 1, size))
+      }
+    }
+  }
+  if (tag) headers.set('ETag', tag)
+  if (modified != null) headers.set('Last-Modified', new Date(modified).toUTCString())
+  if (ranges) headers.set('Accept-Ranges', 'bytes')
+  if (status) return new Response(status === 412 ? 'Precondition Failed' : null, {status, headers})
+  if (type) headers.set('Content-Type', type)
+  if (cacheControl) headers.set('Cache-Control', cacheControl)
+  headers.set('Content-Length', String(span ? span.end - span.start : size))
+
+  // Open only the requested bytes after validating the headers. Passing
+  // through the source stream preserves backpressure and cancellation.
+  const body = request.method === 'HEAD' ? null : (span ? file.slice(span.start, span.end) : file).stream()
+  return new Response(body, {status:span ? 206 : 200, headers})
+}
+"#
+}
+
+priv fn browser_response_html_js() -> str {
+    r#"import {isSafeHtml} from './html-template.js'
+
+const declaration = '<!DOCTYPE html>'
+const prefix = new TextEncoder().encode(declaration)
+const declared = /^\s*<!doctype html/i
+const media = 'text/html; charset=UTF-8'
+
+// Inspect only the first chunk. Decode small windows so a long run of
+// leading whitespace does not require a second copy of the entire shell.
+function firstChunk(bytes) {
+  const decoder = new TextDecoder()
+  let start = ''
+  let offset = 0
+  do {
+    const text = decoder.decode(bytes.subarray(offset, offset + 64), {stream:true})
+    start += start ? text : text.trimStart()
+    offset += 64
+  } while (offset < bytes.length && start.length < 14)
+  if (declared.test(start)) return bytes
+  const combined = new Uint8Array(prefix.length + bytes.byteLength)
+  combined.set(prefix)
+  combined.set(bytes, prefix.length)
+  return combined
+}
+
+function documentStream(source, eager) {
+  const reader = source.getReader()
+  let first = true, stopped = false
+  function cancel(reason) {
+    stopped = true
+    return reader.cancel(reason).catch(() => {})
+  }
+  async function forward(controller) {
+    try {
+      do {
+        const {done, value} = await reader.read()
+        if (stopped) return
+        if (done) {
+          if (first) controller.enqueue(prefix.slice())
+          controller.close()
+          return
+        }
+        controller.enqueue(first ? firstChunk(value) : value)
+        first = false
+      } while (eager)
+    } catch (error) {
+      controller.error(error)
+      void cancel(error)
+    }
+  }
+  // A finite replay can drain immediately. The ordinary path accepts one
+  // chunk per pull, including when no consumer has started reading yet.
+  return new ReadableStream(eager ? {start:forward, cancel} : {pull:forward, cancel})
+}
+
+function documentBody(body, eager) {
+  if (isSafeHtml(body)) body = String(body)
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) body = new TextDecoder().decode(body)
+  if (typeof body === 'string') return declared.test(body) ? body : declaration + body
+  if (body instanceof Blob) body = body.stream()
+  if (body instanceof ReadableStream) return documentStream(body, eager)
+  if (body == null) return body
+  // Fetch would otherwise coerce a forged fragment to unescaped text.
+  throw new TypeError('Expected HTML text, a template, a Blob, a buffer or a byte stream')
+}
+
+export function createHtmlResponse(body, init) {
+  const profile = init != null && Object.hasOwn(init, 'compatibility') ? init.compatibility : undefined
+  if (profile !== undefined && profile !== 'remix-3.5.0') throw new TypeError('Unsupported HTML response compatibility version')
+  const payload = documentBody(body, profile !== undefined)
+  try {
+    if (init?.headers == null) return new Response(payload, {...init, headers:{'Content-Type':media}})
+    const headers = new Headers(init.headers)
+    if (!headers.has('Content-Type')) headers.set('Content-Type', media)
+    return new Response(payload, {...init, headers})
+  } catch (error) {
+    if (payload instanceof ReadableStream) void payload.cancel(error).catch(() => {})
+    throw error
+  }
+}
+"#
+}
+
+priv fn browser_response_redirect_js() -> str {
+    r#"export function createRedirectResponse(location, init) {
+  const options = typeof init === 'number' ? {status:init} : init
+  const headers = new Headers(options?.headers)
+  if (!headers.has('Location')) {
+    headers.set('Location', typeof location === 'string' ? location : location.toString())
+  }
+  return new Response(null, {status:302, ...options, headers})
+}
+
+export {createRedirectResponse as redirect}
+"#
+}
+
+priv fn browser_header_params_js() -> str {
+    r#"// Only split at field boundaries. A quoted Cache-Control value can contain
+// commas and escaped quotes, and a quality parameter can itself be quoted.
+export function* parameters(text, separator = ';') {
+  let at = 0
+  while (at < text.length) {
+    while (/\s/.test(text[at])) at++
+    const start = at
+    while (at < text.length && text[at] !== separator && !/[=\s]/.test(text[at])) at++
+    const name = text.slice(start, at)
+    while (/\s/.test(text[at])) at++
+    let value
+    if (name && text[at] === '=') {
+      at++
+      while (/\s/.test(text[at])) at++
+      if (text[at] === '"') {
+        at++
+        value = ''
+        while (at < text.length && text[at] !== '"') {
+          if (text[at] === '\\' && at + 1 < text.length) at++
+          value += text[at++]
+        }
+        at++
+      } else {
+        const end = text.indexOf(separator, at)
+        value = text.slice(at, end < 0 ? undefined : end).replace(/\\(.)/g, '$1').trim()
+        at = end < 0 ? text.length : end
+      }
+    }
+    if (name) yield [name, value]
+    const next = text.indexOf(separator, at)
+    if (next < 0) break
+    at = next + 1
+  }
+}
+
+export function quote(value) {
+  const escape = value.includes('"') || value.includes('\\') || value.includes(';') || value.includes(' ')
+  return escape ? '"' + value.replace(/["\\]/g, '\\$&') + '"' : value
+}
+
+// Method-based values can retain private state and work with forEach.
+// The header owner detaches the callback when its cached object is replaced.
+const observers = new WeakMap()
+export function observe(value, callback) {
+  if (callback) observers.set(value, callback)
+  else observers.delete(value)
+}
+export function changed(value) {
+  observers.get(value)?.()
+}
+"#
+}
+
+priv fn browser_header_validator_js() -> str {
+    r#"// Shared by the public header values and the streaming file responder.
+export const seconds = value => Math.floor((value instanceof Date ? value.getTime() : value) / 1000)
+const httpDate = /^(?:Sun|Mon|Tue|Wed|Thu|Fri|Sat), \d\d (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d\d:\d\d:\d\d GMT$/
+const opaque = tag => tag.startsWith('W/') ? tag.slice(2) : tag
+
+export function entityTag(value) {
+  if (value === '*' || /^(?:W\/)?".*"$/.test(value)) return value
+  return '"' + value + '"'
+}
+
+export function tagList(input) {
+  if (typeof input !== 'string') return (Array.isArray(input) ? input : input.tags).map(entityTag)
+  // Whitespace belongs to the separator only. Preserve empty members and
+  // the outer edges when parsing a field directly rather than via Headers.
+  const tags = input.split(',')
+  for (let i = 0; i < tags.length; i++) {
+    let value = tags[i]
+    if (i > 0) value = value.trimStart()
+    if (i + 1 < tags.length) value = value.trimEnd()
+    tags[i] = entityTag(value)
+  }
+  return tags
+}
+
+export function tagMatches(tags, value, weak) {
+  if (!weak && !tags.length || tags.includes('*')) return true
+  const tag = entityTag(value)
+  if (!weak) return !tag.startsWith('W/') && tags.includes(tag)
+  const key = opaque(tag)
+  return tags.some(candidate => opaque(candidate) === key)
+}
+
+export function matchesRange(value, resource) {
+  if (!value) return true
+  if (/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(value)) return value === resource.etag
+  if (!httpDate.test(value)) return false
+  const date = Date.parse(value)
+  return !Number.isNaN(date) && resource.lastModified != null &&
+    seconds(date) === seconds(resource.lastModified)
+}
+
+// Compare decimal strings before any conversion. Even offsets beyond
+// Number.MAX_SAFE_INTEGER can be reversed and invalidate a whole list.
+function decimal(value) {
+  return value.replace(/^0+/, '') || '0'
+}
+function offset(digits) {
+  if (!digits) return undefined
+  return digits.length > 16 ? Number.MAX_SAFE_INTEGER : Math.min(Number(digits), Number.MAX_SAFE_INTEGER)
+}
+
+// The file responder can count usable ranges without retaining the list.
+// The caller must discard earlier members if a later one is malformed.
+export function scanRanges(value, cursor, add) {
+  while (cursor <= value.length) {
+    const comma = value.indexOf(',', cursor)
+    const limit = comma < 0 ? value.length : comma
+    const pair = /^(\d*)-(\d*)$/.exec(value.slice(cursor, limit).trim())
+    if (!pair || !pair[1] && !pair[2]) return false
+    const first = pair[1] && decimal(pair[1])
+    const last = pair[2] && decimal(pair[2])
+    if (first && last && (first.length > last.length || first.length === last.length && first > last)) {
+      return false
+    }
+    add(offset(first), offset(last))
+    cursor = limit + 1
+  }
+  return true
+}
+
+// Resolve a validated request member into inclusive byte positions.
+export function resolveRange(start, end, size, add) {
+  if (start === undefined) {
+    if (end > 0) add(Math.max(0, size - end), size - 1)
+  } else if (start < size) {
+    add(start, end === undefined ? size - 1 : Math.min(size - 1, end))
+  }
+}
+
+export function validContentRange(start, end, size) {
+  if (start === null || end === null) return true
+  return !(start > end || typeof size === 'number' && end >= size)
+}
+
+export function formatContentRange(unit, start, end, size) {
+  if (!unit || size === undefined || !validContentRange(start, end, size)) return ''
+  const bounds = start === null || end === null ? '*' : start + '-' + end
+  return unit + ' ' + bounds + '/' + size
+}
+"#
+}
+
+priv fn browser_header_weighted_js() -> str {
+    r#"import { changed, parameters } from './header-params.js'
+
+function byWeight(a, b) {
+  return b[1] - a[1]
+}
+
+function* parseWeights(text) {
+  const fields = text.split(',')
+  for (let i = 0; i < fields.length; i++) {
+    // Whitespace beside a comma belongs to the separator even after an
+    // escape. At the outer ends it can still be part of a quoted quality.
+    let field = fields[i]
+    if (i > 0) field = field.trimStart()
+    if (i + 1 < fields.length) field = field.trimEnd()
+    let name, weight = 1
+    for (const [key, value] of parameters(field)) {
+      if (name === undefined) name = key
+      else if (key === 'q') {
+        weight = Number(value)
+        break
+      }
+    }
+    if (name !== undefined) yield [name, weight]
+  }
+}
+
+export class WeightedHeaderValue {
+  #entries = new Map()
+  #match
+
+  constructor(init, match) {
+    this.#match = match
+    if (init == null) return
+    if (typeof init === 'string') init = parseWeights(init)
+    if (typeof init[Symbol.iterator] === 'function') {
+      for (const item of init) {
+        if (Array.isArray(item)) this.#entries.set(item[0].toLowerCase(), item[1])
+        else this.#entries.set(item.toLowerCase(), 1)
+      }
+    } else {
+      for (const name of Object.getOwnPropertyNames(init)) {
+        this.#entries.set(name.toLowerCase(), init[name])
+      }
+    }
+    if (this.#entries.size > 1) this.#sort()
+  }
+
+  #sort() {
+    // Stable ties retain the last iteration order. Existing iterators keep
+    // traversing their original map when a later set changes that order.
+    this.#entries = new Map([...this.#entries].sort(byWeight))
+  }
+
+  get weights() { return [...this.#entries.values()] }
+  get size() { return this.#entries.size }
+  accepts(value) { return this.getWeight(value) > 0 }
+
+  getWeight(value) {
+    const name = value.toLowerCase()
+    const exact = this.#entries.get(name)
+    if (exact !== undefined) return exact
+    let score = -1, result = 0
+    for (const [range, weight] of this.#entries) {
+      const specificity = this.#match(range, name)
+      // The first match of a given specificity already has the highest weight.
+      if (specificity !== null && specificity > score) {
+        score = specificity
+        result = weight
+      }
+    }
+    return result
+  }
+
+  getPreferred(values) {
+    // Sort the offers separately so ties respect the caller's preference.
+    const [best] = values.map(value => [value, this.getWeight(value)]).sort(byWeight)
+    return best && best[1] > 0 ? best[0] : null
+  }
+
+  get(value) { return this.#entries.get(value.toLowerCase()) ?? null }
+
+  set(value, weight = 1) {
+    this.#entries.set(value.toLowerCase(), weight)
+    this.#sort()
+    changed(this)
+  }
+
+  delete(value) {
+    if (this.#entries.delete(value.toLowerCase())) changed(this)
+  }
+
+  has(value) { return this.#entries.has(value.toLowerCase()) }
+
+  clear() {
+    if (this.#entries.size) {
+      this.#entries.clear()
+      changed(this)
+    }
+  }
+
+  entries() { return this.#entries.entries() }
+  [Symbol.iterator]() { return this.entries() }
+
+  forEach(callback, thisArg) {
+    for (const [name, weight] of this) callback.call(thisArg, name, weight, this)
+  }
+
+  toString() {
+    return Array.from(this.#entries, ([name, weight]) => weight === 1 ? name : name + ';q=' + weight).join(',')
+  }
+}
+"#
+}

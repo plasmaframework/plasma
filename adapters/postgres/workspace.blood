@@ -4,5 +4,5 @@ Workspace {
         Grant { via: ["pg", "tls"], caps: [.Fs] }
         Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
     ]
-    toolchain: "0.0.24"
+    toolchain: "0.0.26"
 }

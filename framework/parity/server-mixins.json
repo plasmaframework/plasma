@@ -1,0 +1,191 @@
+[
+  {
+    "name": "defaults",
+    "html": "<button title=\"explicit\" disabled>Save</button>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "ordered patches",
+    "html": "<button title=\"start\" data-first=\"start\" data-second=\"start\">Order</button>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "nested descriptors",
+    "html": "<div data-default=\"nested\" data-name=\"deep\" data-type=\"div\">Nested</div>",
+    "trace": [
+      [
+        "patch",
+        "ssr-mixin",
+        "div",
+        "deep",
+        null,
+        null,
+        null
+      ]
+    ],
+    "errors": []
+  },
+  {
+    "name": "content isolation",
+    "html": "<section data-safe=\"yes\">Original</section>",
+    "trace": [],
+    "errors": [
+      "mixins must not return children or raw HTML props"
+    ]
+  },
+  {
+    "name": "wrong host",
+    "html": "<button data-name=\"after\" data-type=\"button\">Wrong</button>",
+    "trace": [
+      [
+        "patch",
+        "ssr-mixin",
+        "button",
+        "after",
+        null,
+        null,
+        null
+      ]
+    ],
+    "errors": [
+      "mixins must return an element with the same host type"
+    ]
+  },
+  {
+    "name": "browser only",
+    "html": "<button data-name=\"server\" data-type=\"button\">Browser</button>",
+    "trace": [
+      [
+        "patch",
+        "ssr-mixin",
+        "button",
+        "server",
+        null,
+        null,
+        null
+      ]
+    ],
+    "errors": []
+  },
+  {
+    "name": "error isolation",
+    "html": "<button data-name=\"survived\" data-type=\"button\">Errors</button>",
+    "trace": [
+      [
+        "patch",
+        "ssr-mixin",
+        "button",
+        "survived",
+        null,
+        null,
+        null
+      ]
+    ],
+    "errors": [
+      "setup failed",
+      "render failed"
+    ]
+  },
+  {
+    "name": "return filtering",
+    "html": "<button data-name=\"after\" data-type=\"button\">Returns</button>",
+    "trace": [
+      [
+        "patch",
+        "ssr-mixin",
+        "button",
+        "after",
+        null,
+        null,
+        null
+      ]
+    ],
+    "errors": [
+      "mixins must return a remix element"
+    ]
+  },
+  {
+    "name": "handle surface",
+    "html": "<button title=\"current\" data-id=\"ssr-mixin\" data-signal=\"false\" data-context=\"undefined\" data-src=\"\" data-update=\"handle.update() is not available during SSR.\" data-current=\"current\">Handle</button>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "shared server signal",
+    "html": "<button data-shared-signal=\"true\">Signal</button>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "mixin protocol",
+    "html": "<button data-protocol=\"yes\" data-name=\"protocol\" data-type=\"button\">Protocol</button>",
+    "trace": [
+      [
+        "patch",
+        "ssr-mixin",
+        "button",
+        "protocol",
+        null,
+        null,
+        null
+      ]
+    ],
+    "errors": []
+  },
+  {
+    "name": "anchor link",
+    "html": "<a href=\"/records\" data-rmx-target=\"edit\" data-rmx-src=\"/partial\" data-rmx-history=\"replace\" data-rmx-reset-scroll=\"false\" data-rmx-reset-focus=\"true\">Open</a>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "button link",
+    "html": "<button disabled role=\"link\" type=\"button\">Open</button>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "handle events",
+    "html": "<button data-events=\"true\">Events</button>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "css class and nonce",
+    "html": "<head><style data-rmx-style=\"rmxc-1t4ojskq6lad7\" nonce=\"n&amp;&quot;\">@layer rmx { .rmxc-1t4ojskq6lad7 {\n  color: red;\n  padding: 4px;\n} }</style></head><div class=\"base rmxc-1t4ojskq6lad7\">Styled</div>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "css ordering and deduplication",
+    "html": "<head><style data-rmx-style=\"rmxc-35l4c3e8hwfg\">@layer rmx { .rmxc-35l4c3e8hwfg {\n  color: red;\n} }</style><style data-rmx-style=\"rmxc-16efm9q1y353bj\">@layer rmx { .rmxc-16efm9q1y353bj {\n  background-color: blue;\n} }</style></head><div class=\"rmxc-35l4c3e8hwfg rmxc-35l4c3e8hwfg rmxc-16efm9q1y353bj\">Styles</div>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "nested css descriptors",
+    "html": "<head><style data-rmx-style=\"rmxc-35l4c3e8hwfg\">@layer rmx { .rmxc-35l4c3e8hwfg {\n  color: red;\n} }</style><style data-rmx-style=\"rmxc-1a9kxl815b6d99\">@layer rmx { @media (min-width: 1px) {\n  .rmxc-1a9kxl815b6d99 {\n    display: grid;\n  }\n} }</style></head><div class=\"rmxc-35l4c3e8hwfg rmxc-1a9kxl815b6d99\">Nested styles</div>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "empty css descriptor",
+    "html": "<div>Empty style</div>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "css text escaping",
+    "html": "<head><style data-rmx-style=\"rmxc-1rqzrrbzy4rx0\">@layer rmx { .rmxc-1rqzrrbzy4rx0 {\n  content: \"\\3C/style><b>kept</b>\";\n}\n@media (width < 600px) {\n  .rmxc-1rqzrrbzy4rx0 {\n    margin: 7px;\n  }\n} }</style></head><div class=\"rmxc-1rqzrrbzy4rx0\">Escaped style</div>",
+    "trace": [],
+    "errors": []
+  },
+  {
+    "name": "provider context",
+    "html": "<section><button data-tone=\"dark\">Context</button></section>",
+    "trace": [],
+    "errors": []
+  }
+]

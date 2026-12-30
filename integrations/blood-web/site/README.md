@@ -1,6 +1,6 @@
 # Export a public Folio example
 
-From the directory containing Plasma’s `workspace.blood` and `cli/`, use the optional Blood Web bridge with Blood 0.0.24 and `wasm-ld`. Choose an unused workspace path. The first command downloads the pinned Blood Web source and checks the archive. For an offline copy, replace `--download` with `--archive PATH`.
+From the directory containing Plasma’s `workspace.blood` and `cli/`, use the optional Blood Web bridge with Blood 0.0.26 and `wasm-ld`. Choose an unused workspace path. The first command downloads the pinned Blood Web source and checks the archive. For an offline copy, replace `--download` with `--archive PATH`.
 
 ```sh
 cd integrations/blood-web
@@ -35,7 +35,7 @@ To rebuild directly from an edited, prepared workspace, use a fresh output direc
 ```sh
 cd /tmp/plasma-static
 blood test site/pages_tests.blood --engine native
-blood build plasma_components.root -o target/components.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+blood build plasma_components -o target/components.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
 blood build plasma_site.main -o target/export-site
 ./target/export-site https://studio.example target/preview
 ```

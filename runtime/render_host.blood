@@ -1,0 +1,42 @@
+namespace plasma
+
+priv struct RenderContext {
+    name: str,
+    value: Option<std.json.Value>,
+}
+
+pub struct ServerHandle {
+    pub id: str,
+    pub src: str,
+    pub top_src: str,
+    pub nonce: Option<str>,
+    priv context: Vec<RenderContext> = [],
+    priv provided: Option<std.json.Value> = .None,
+}
+
+pub fn ServerHandle.provide_value(mut handle: ServerHandle, value: std.json.Value) {
+    handle.provided = .Some(value.clone())
+}
+
+pub fn ServerHandle.get(handle: ServerHandle, component: str) -> Option<std.json.Value> {
+    let i = handle.context.len()
+    while i != 0 {
+        i -= 1
+        let parent = handle.context[i]
+        if parent.name == component { return parent.value.clone() }
+    }
+    .None
+}
+
+pub fn ServerHandle.reload(_handle: ServerHandle) -> Result<(), str> { .Err("reload not implemented") }
+pub fn ServerHandle.replace(_handle: ServerHandle) -> Result<(), str> { .Err("replace not implemented") }
+
+pub fn Request.frame_sources(req: Request) -> (str, str) {
+    let site = req.renderer() ?? Renderer {}
+    let src = "${site.origin}${req.path}"
+    if !req.query_string.is_empty() { src.push("?${req.query_string}") }
+    let top = if req.header("X-Remix-Frame") == .Some("true") {
+        req.header("X-Remix-Top-Frame-Src") ?? src.clone()
+    } else { src.clone() }
+    (move src, move top)
+}

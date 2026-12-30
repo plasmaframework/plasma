@@ -1,0 +1,170 @@
+/// Combine application metadata by field semantics. The HTTP transport
+/// checks outgoing fields independently at Response.set_header time.
+namespace plasma
+
+priv fn list_header(name: str) -> bool {
+    match name {
+        "accept" | "accept-encoding" | "accept-language" | "cache-control" | "if-match" | "if-none-match" |
+        "accept-charset" | "accept-patch" | "accept-post" | "accept-ranges" |
+        "access-control-allow-headers" | "access-control-allow-methods" | "access-control-expose-headers" |
+        "access-control-request-headers" | "allow" | "connection" | "content-encoding" | "content-language" |
+        "link" | "permissions-policy" | "pragma" | "prefer" | "preference-applied" | "tracestate" | "via" |
+        "www-authenticate" | "x-forwarded-for" | "x-robots-tag" => true,
+        _ => false,
+    }
+}
+
+/// Append list fields, merge Cookie and Vary by their own rules and
+/// replace singletons. Supply None to remove all values of a field.
+pub fn RawHeaders.apply(mut headers: RawHeaders, name: str, value: Option<str>) -> bool {
+    if !single_token(name) { return false }
+    let .Some(text) = value else { headers.delete(name); return true }
+    let key = name.ascii_lower_str()
+    if key == "cookie" {
+        let incoming = Cookie.parse(text)
+        if incoming.size() == 0 { return true }
+        let current = Cookie.parse(headers.get(key) ?? "")
+        for pair in incoming.entries() { current.append(pair.name, pair.value) }
+        return headers.set(key, current.stringify())
+    }
+    if key == "vary" {
+        let incoming = Vary.parse(text)
+        if incoming.size() == 0 { return true }
+        let current = Vary.parse(headers.get(key) ?? "")
+        for item in incoming.header_names() { current.add(item) }
+        return headers.set(key, current.stringify())
+    }
+    if key == "set-cookie" || list_header(key) {
+        return text.is_empty() || headers.append(key, text)
+    }
+    headers.set(key, text)
+}
+
+pub fn RawHeaders.merge(mut headers: RawHeaders, other: RawHeaders) -> bool {
+    for key in other.keys() {
+        if key == "set-cookie" {
+            for value in other.set_cookies() {
+                if !headers.apply(key, .Some(value.clone())) { return false }
+            }
+        } else if !headers.apply(key, other.get(key)) { return false }
+    }
+    true
+}
+
+pub fn RawHeaders.set_tag(mut headers: RawHeaders, value: str) -> bool {
+    headers.set("ETag", quote_tag(value))
+}
+
+pub fn RawHeaders.set_list(mut headers: RawHeaders, name: str, items: [str]) -> bool {
+    if !list_header(name.ascii_lower_str()) { return false }
+    let text = ""
+    for i in 0..items.len {
+        if i > 0 { text.push(", ") }
+        text.push(items[i])
+    }
+    headers.set(name, text)
+}
+
+pub fn RawHeaders.set_number(mut headers: RawHeaders, name: str, value: f64) -> bool {
+    headers.set(name, field_decimal(value))
+}
+
+pub fn RawHeaders.number(headers: RawHeaders, name: str) -> Option<i64> {
+    let .Some(value) = headers.get(name) else { return .None }
+    cookie_age(value)
+}
+
+pub fn RawHeaders.set_date(mut headers: RawHeaders, name: str, value: std.time.Timestamp) -> bool {
+    headers.set(name, http.format_date(value))
+}
+
+pub fn RawHeaders.date(headers: RawHeaders, name: str) -> Option<std.time.Timestamp> {
+    let .Some(value) = headers.get(name) else { return .None }
+    cookie_date(value)
+}
+
+// Edit a private value and write through once. A failed validation leaves
+// this field unchanged. Escaping a reference into another edit is disallowed.
+priv fn RawHeaders.commit_field(mut headers: RawHeaders, name: str, text: str) -> bool {
+    if text.is_empty() { headers.delete(name); return true }
+    headers.set(name, text)
+}
+
+pub fn RawHeaders.edit_preferences(mut headers: RawHeaders, field: AcceptField,
+                                   edit: |mut WeightedHeader| -> ()) -> bool {
+    let name = field.name()
+    let value = WeightedHeader.parse(field, headers.get(name) ?? "")
+    edit(mut value)
+    headers.commit_field(name, value.stringify())
+}
+
+pub fn RawHeaders.edit_tags(mut headers: RawHeaders, weak: bool, edit: |mut EntityTags| -> ()) -> bool {
+    let name = if weak { "If-None-Match" } else { "If-Match" }
+    let field = if headers.get(name) is .Some(raw) { EntityTags.parse(raw) } else { EntityTags {} }
+    edit(mut field)
+    headers.commit_field(name, field.stringify())
+}
+
+pub fn RawHeaders.edit_response_cookies(mut headers: RawHeaders, edit: |mut Vec<SetCookie>| -> ()) -> bool {
+    let cookies: Vec<SetCookie> = []
+    for raw in headers.set_cookies() { cookies.push(SetCookie.parse(raw)) }
+    edit(mut cookies)
+    let lines: Vec<str> = []
+    for cookie in cookies {
+        let text = cookie.stringify()
+        if text.is_empty() { continue }
+        let .Some(line) = fetch_value(text) else { return false }
+        lines.push(move line)
+    }
+    if lines.is_empty() { headers.delete("Set-Cookie") }
+    else { headers.fields.insert("set-cookie", move lines) }
+    true
+}
+
+pub fn RawHeaders.edit_cache_control(mut headers: RawHeaders, edit: |mut CacheControl| -> ()) -> bool {
+    let value = CacheControl.parse(headers.get("Cache-Control") ?? "")
+    edit(mut value)
+    headers.commit_field("Cache-Control", value.stringify())
+}
+
+pub fn RawHeaders.edit_disposition(mut headers: RawHeaders, edit: |mut ContentDisposition| -> ()) -> bool {
+    let value = ContentDisposition.parse(headers.get("Content-Disposition") ?? "")
+    edit(mut value)
+    headers.commit_field("Content-Disposition", value.stringify())
+}
+
+pub fn RawHeaders.edit_content_range(mut headers: RawHeaders, edit: |mut ContentRange| -> ()) -> bool {
+    let value = ContentRange.parse(headers.get("Content-Range") ?? "")
+    edit(mut value)
+    headers.commit_field("Content-Range", value.stringify())
+}
+
+pub fn RawHeaders.edit_content_type(mut headers: RawHeaders, edit: |mut ContentType| -> ()) -> bool {
+    let value = ContentType.parse(headers.get("Content-Type") ?? "")
+    edit(mut value)
+    headers.commit_field("Content-Type", value.stringify())
+}
+
+pub fn RawHeaders.edit_cookie(mut headers: RawHeaders, edit: |mut Cookie| -> ()) -> bool {
+    let value = Cookie.parse(headers.get("Cookie") ?? "")
+    edit(mut value)
+    headers.commit_field("Cookie", value.stringify())
+}
+
+pub fn RawHeaders.edit_if_range(mut headers: RawHeaders, edit: |mut IfRange| -> ()) -> bool {
+    let value = IfRange { value: headers.get("If-Range") ?? "" }
+    edit(mut value)
+    headers.commit_field("If-Range", value.value)
+}
+
+pub fn RawHeaders.edit_range(mut headers: RawHeaders, edit: |mut RangeHeader| -> ()) -> bool {
+    let value = RangeHeader.parse(headers.get("Range") ?? "")
+    edit(mut value)
+    headers.commit_field("Range", value.stringify())
+}
+
+pub fn RawHeaders.edit_vary(mut headers: RawHeaders, edit: |mut Vary| -> ()) -> bool {
+    let value = Vary.parse(headers.get("Vary") ?? "")
+    edit(mut value)
+    headers.commit_field("Vary", value.stringify())
+}

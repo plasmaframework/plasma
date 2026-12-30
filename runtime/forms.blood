@@ -35,6 +35,7 @@ pub struct FormData {
     pub files: Vec<Upload> = [],
     pub order: Vec<FormPart> = [],
     priv parsed: bool = false,
+    priv uploads_handled: bool = false,
     priv issues: Vec<Param> = [],
 }
 
@@ -121,7 +122,7 @@ pub fn trimmed_text(raw: str, limit: u64) -> Option<str> {
     let count: u64 = 0
     let end: u64 = 0
     for c in raw.chars() {
-        let space = c == 0xfeff || (c != 0x85 && std.text.is_whitespace(std.text.Char(c)))
+        let space = field_space(c)
         if space && count == 0 { continue }
         text.push_char(std.text.Char(c))
         count += 1
@@ -215,7 +216,14 @@ fn parse_form(mut req: Request, max_fields: u64) -> Option<Response> {
 
 fn override_method(mut req: Request, field: str) {
     if req.form.get(field) is .Some(raw) {
-        let method = raw.ascii_upper_str()
+        // Form fields are Unicode. The wire method stays unchanged and
+        // only a supported method can replace the dispatch method.
+        // The longest supported word has seven letters. Blood uses
+        // simple case mappings. Of the multi-letter uppercase mappings,
+        // only the two ST ligatures can occur in a recognised method.
+        if raw.len() > 28 { return }
+        let method = if std.bytes.is_ascii(raw) { raw.ascii_upper_str() }
+            else { raw.replace("\u{fb05}", "ST").replace("\u{fb06}", "ST").upper() }
         if method != "ANY" && valid_method(method) { req.method = move method }
     }
 }
@@ -246,7 +254,7 @@ pub fn redirect(location: str, status: u16 = 302) -> Response {
     for c in location.chars() {
         if c <= 32 || c == 127 { return error(500, "Invalid redirect") }
     }
-    let res = Response { status, body: [], fields: http.HeaderBuf.new() }
+    let res = Response { status, body: [], fields: http.HeaderBuf.new(), no_body: true }
     if !res.set_header("Location", location) { return error(500, "Invalid redirect") }
     res
 }

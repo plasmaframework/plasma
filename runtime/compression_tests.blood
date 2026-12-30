@@ -1,0 +1,41 @@
+namespace plasma
+
+test "content coding leaves one selected representation" {
+    let req = Request.new("GET", "/")
+    let plain = std.text.repeat("Stars and planets 🌏\n", 200)
+    for coding in [Encoding.Brotli, .Deflate, .Gzip] {
+        req.set_header("Accept-Encoding", coding.name())
+        let res = text(plain)
+        assert res.set_header("ETag", "\"test\"")
+        let coded = res.compress(req).value()?
+        let once = coded.body.clone()
+        assert once.len() < plain.len()
+        let again = coded.compress(req).value()?
+        assert again.body == once
+        assert again.header("ETag") == .Some("W/\"test\"")
+        assert again.header("Content-Encoding") == .Some(coding.name())
+        assert again.header("Accept-Ranges") == .Some("none")
+        let decoded = match coding {
+            .Gzip => std.compress.gzip.decompress(once.view_of(), plain.len())?,
+            .Deflate => std.compress.deflate.inflate_zlib(once.view_of(), std.compress.deflate.Options {})?,
+            .Brotli => brotli.decompress(once.view_of(), plain.len())?,
+        }
+        assert std.text.from_utf8_lossy(decoded.view_of()) == plain
+    }
+}
+
+test "codec settings apply only after selection" {
+    let req = Request.new("GET", "/")
+    let settings = Compression { level: 10, brotli_quality: 12 }
+    for encoding in ["gzip", "deflate", "br"] {
+        req.set_header("Accept-Encoding", encoding)
+        assert text("test").compress(req, settings) is .Err(_)
+        assert redirect("/").compress(req, settings).value()?.header("Vary").is_none()
+        let res = text("image")
+        assert res.set_header("Cache-Control", "private, no-transform")
+        assert res.compress(req, settings).value()?.header("Vary").is_none()
+    }
+    req.set_header("Accept-Encoding", "identity")
+    let res = text("ok").compress(req, settings).value()?
+    assert res.status == 200 && res.body_text() == "ok" && res.header("Vary") == .Some("Accept-Encoding")
+}

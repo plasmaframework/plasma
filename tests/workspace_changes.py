@@ -247,6 +247,78 @@ def transfer(browser, origin, count):
               f'{after} remote rename.', flush=True)
 
 
+def suspended_reads(browser, origin):
+    # Hold real responses for the page and the cursor. A restored page
+    # must start new reads after the browser cancels these three.
+    submit(origin, batch(item('suspended')))
+    paths = ['/api/pages/suspended/backlinks', '/api/pages/suspended/comments', '/api/changes']
+    with browser.new_context(base_url=origin) as context:
+        tab = context.new_page()
+        tab.set_default_timeout(10000)
+        errors = []
+        tab.on('pageerror', lambda error: errors.append(str(error)))
+        tab.add_init_script("""{
+            const send = window.fetch
+            window.reads = []
+            let targets, gate
+            window.hold = paths => {
+                targets = new Set(paths)
+                gate = new Promise(done => { window.releaseReads = done })
+            }
+            window.fetch = async function(url, options) {
+                const path = new URL(url, location.href).pathname
+                const read = {path, url, signal: options?.signal}
+                window.reads.push(read)
+                const pause = targets.delete(path) && gate
+                const response = await send.apply(this, arguments)
+                if (pause) {
+                    if (!response.ok) throw Error('Expected a successful read of ' + path)
+                    read.held = true
+                    await pause
+                }
+                return response
+            }
+            hold(""" + json.dumps(paths) + """)
+        }""")
+
+        def suspend(current, revision, edit):
+            tab.wait_for_function("""paths => paths.every(path =>
+                reads.findLast(row => row.path===path)?.held)""", arg=paths)
+            expect(title).to_have_value(current)
+            trace = tab.evaluate("""paths => {
+                const signals=paths.map(path => reads.findLast(row => row.path===path).signal)
+                const before=signals.map(signal => signal.aborted)
+                dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}))
+                return [before, signals.map(signal => signal.reason?.name)]
+            }""", paths)
+            assert trace == [[False] * len(paths), ['AbortError'] * len(paths)], trace
+            previous = tab.evaluate("reads.findLast(row => row.path==='/api/changes').url")
+            save(origin, 'suspended', revision, page(edit))
+            with tab.expect_response(is_change) as restored:
+                tab.evaluate("dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))")
+            assert restored.value.status == 200 and restored.value.url == origin + previous
+            # A restored tab must be able to resume even if code that
+            # read the old response has not finished yet.
+            expect(title).to_have_value(edit)
+            tab.evaluate('releaseReads()')
+            tab.wait_for_function("""paths => paths.every(path => reads.some(
+                row => row.path===path && !row.signal.aborted))""", arg=paths)
+
+        tab.goto('/p/suspended')
+        title = tab.get_by_role('textbox', name='Page title')
+        suspend('suspended', 1, 'Edited while away')
+
+        # If the index arrived but the newer page did not, the next
+        # refresh must still use the previous cursor.
+        paths = ['/api/pages/suspended']
+        tab.evaluate('paths => hold(paths)', paths)
+        save(origin, 'suspended', 2, page('Earlier detail'))
+        suspend('Edited while away', 3, 'Latest detail')
+        expect(tab.locator('#save-state')).to_have_text('Saved')
+    assert not errors, errors
+    print(browser.browser_type.name, 'cancelled four suspended reads and resumed twice from the last cursor')
+
+
 def interruptions(browser, origin):
     # Commit between sending the index and establishing EventSource. The
     # first onopen must catch this without downloading the index again.
@@ -389,7 +461,7 @@ def interrupted_navigation(browser, app):
                 tab.goto(origin + '/p/home')
             expect(title).to_have_value('First workspace')
             tab.evaluate("window.dispatchEvent(new Event('pagehide'))")
-            tab.route('**/api/pages/notes', held.append, times=1)
+            tab.route('**/api/pages/notes', lambda route: held.append(route), times=1)
             with tab.expect_request(origin + '/api/pages/notes'):
                 tab.locator('.nav-row[data-id="notes"] a').click()
             assert len(held) == 1
@@ -432,6 +504,8 @@ def main():
                         transfer(browser, origin, args.pages)
                     with instance(app, empty=True) as origin:
                         interruptions(browser, origin)
+                    with instance(app, empty=True) as origin:
+                        suspended_reads(browser, origin)
                     interrupted_navigation(browser, app)
 
 

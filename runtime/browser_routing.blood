@@ -1,0 +1,2025 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_package_pattern_js() -> str {
+    r#"// Browser and Fetch hosts use the same token model as the native router.
+// Never interpolate user-provided patterns into a regular expression.
+export class ParseError extends Error {
+  constructor(type, source, index) {
+    const caret = ' '.repeat(index) + '^'
+    super(`${type}\n\n${source}\n${caret}`)
+    this.type = type
+    this.source = source
+    this.index = index
+    this.name = 'ParseError'
+  }
+}
+
+// A variable can only end on a boundary. Walk backwards once, carrying
+// invalid followers across both sides of each optional instead of expanding it.
+function validate({ tokens, optionals }, offsets, error) {
+  const next = [], star = []
+  let issue
+  for (let i = tokens.length - 1; i >= 0; i--) {
+    const { type, text } = tokens[i]
+    if (type === ':' && next[i + 1] != null) issue = ['invalid param delimiter', next[i + 1]]
+    if (type === '*' && star[i + 1] != null) issue = ['adjacent wildcards', star[i + 1]]
+    if (type === '(' || type === ')') {
+      const after = type === '(' ? optionals.get(i) + 1 : i + 1
+      next[i] = next[after] ?? next[i + 1]
+      star[i] = star[after] ?? star[i + 1]
+    } else if (type === '*') star[i] = offsets[i]
+    else if (type !== 'separator' && !text?.startsWith('.')) next[i] = offsets[i]
+  }
+  if (issue) error(...issue)
+  for (const [start, end] of optionals) {
+    const right = end + 1
+    if (optionals.get(right) !== end + right - start) continue
+    let ambiguous = false
+    for (let i = 1; start + i < end; i++) {
+      const a = tokens[start + i], b = tokens[right + i]
+      if (a.type !== b.type || a.text !== b.text) { ambiguous = false; break }
+      if (a.name !== b.name) ambiguous = true
+    }
+    if (ambiguous) error('ambiguous optional captures', offsets[right])
+  }
+}
+
+function part(source, type, start, end) {
+  const separator = type === 'hostname' ? '.' : '/'
+  const tokens = [], optionals = new Map(), stack = [], offsets = []
+  const error = (reason, index) => { throw new ParseError(reason, source, index) }
+  let empty
+  for (let i = start; i < end;) {
+    const index = i
+    let char = source[i++], token
+    if (char === separator) token = { type: 'separator' }
+    else if (char === '(') {
+      stack.push(tokens.length)
+      token = { type: char }
+    } else if (char === ')') {
+      const begin = stack.pop()
+      if (begin == null) error('unmatched )', index)
+      if (begin + 1 === tokens.length) empty ??= offsets[begin]
+      optionals.set(begin, tokens.length)
+      token = { type: char }
+    } else if (char === ':' || char === '*') {
+      const name = i
+      if (i < end && /[a-zA-Z_$]/.test(source[i])) {
+        while (i < end && /[\w$]/.test(source[i])) i++
+      }
+      if (i === name && char === ':') error('missing variable name', index)
+      token = { type: char, name: source.slice(name, i) || '*' }
+    } else {
+      if (char === '\\') {
+        if (i === end) error('dangling escape', index)
+        char = source[i++]
+      }
+      if (tokens.at(-1)?.type === 'text') {
+        tokens.at(-1).text += char
+        continue
+      }
+      token = { type: 'text', text: char }
+    }
+    tokens.push(token)
+    offsets.push(index)
+  }
+  if (stack.length) error('unmatched (', offsets[stack.at(-1)])
+  if (empty != null) error('empty optional', empty)
+  const result = { tokens, optionals, type }
+  validate(result, offsets, error)
+  return result
+}
+
+function serialise(part) {
+  const separator = part.type === 'hostname' ? '.' : '/'
+  let result = ''
+  for (const token of part.tokens) {
+    if (token.type === 'text') result += token.text.replace(/[:*()\\]/g, '\\$&')
+    else if (token.type === 'separator') result += separator
+    else if (token.type === '(' || token.type === ')') result += token.type
+    else if (token.type === ':' || token.type === '*') result += token.type + (token.name === '*' ? '' : token.name)
+    else throw new Error('Unreachable: ' + token)
+  }
+  return result
+}
+
+function serialiseSearch(search) {
+  if (search.size === 0) return ''
+  const fields = new URLSearchParams()
+  for (const [key, values] of search) {
+    if (!values.size) fields.append(key, '')
+    for (const value of values) fields.append(key, value)
+  }
+  return fields.toString()
+}
+
+function serialiseParts(parts) {
+  return { protocol: parts.protocol ?? '', hostname: parts.hostname ? serialise(parts.hostname) : '',
+    port: parts.port ?? '', pathname: serialise(parts.pathname), search: serialiseSearch(parts.search) }
+}
+
+function serialiseSource(parts) {
+  const { protocol, hostname, port, pathname, search } = serialiseParts(parts)
+  const origin = protocol || hostname || port ? protocol + '://' + hostname + (port && ':' + port) : ''
+  return origin + '/' + pathname + (search && '?' + search)
+}
+
+export class RoutePattern {
+  constructor(parts) { this._parts = parts }
+  static parse(source) { return parseSource(source) }
+  get source() { return serialiseSource(this._parts) }
+  toString() { return this.source }
+  toJSON() { return serialiseParts(this._parts) }
+}
+
+// Read captures from the token stream, including duplicates. Re-parsing a
+// joined source could lose literal separators or reject an empty optional.
+export function getRoutePatternCaptures(pattern) {
+  const parts = pattern._parts
+  const captures = []
+  function collect(part) {
+    let depth = 0
+    for (const { type, name } of part.tokens) {
+      if (type === '(') depth++
+      else if (type === ')') depth--
+      else if (type === ':' || type === '*') {
+        captures.push({ part: part.type, type, name, optional: depth > 0 })
+      }
+    }
+  }
+  if (parts.hostname) collect(parts.hostname)
+  collect(parts.pathname)
+  return captures
+}
+
+function requireValue(map, key, value) {
+  if (!map.has(key)) map.set(key, new Set())
+  if (value) map.get(key).add(value)
+}
+
+export function parsePattern(source) {
+  if (typeof source === 'string') return RoutePattern.parse(source)
+  if (source?._parts?.pathname?.tokens) return source
+  throw new TypeError('Expected a route pattern')
+}
+
+function parseSource(source) {
+  const query = source.indexOf('?')
+  const end = query < 0 ? source.length : query
+  let protocol = null, hostname = null, port = null, start = 0
+  const scheme = source.indexOf('://')
+  if (scheme >= 0 && scheme < end && source.indexOf('/') > scheme) {
+    const from = scheme + 3
+    const slash = source.indexOf('/', from)
+    start = slash < 0 ? end : Math.min(end, slash)
+    const colon = source.lastIndexOf(':', start - 1)
+    let stop = start
+    if (colon >= from && /^\d+$/.test(source.slice(colon + 1, start))) {
+      if (colon === from) throw new ParseError('missing hostname', source, from)
+      stop = colon
+      port = source.slice(colon + 1, start)
+    }
+    protocol = source.slice(0, scheme) || null
+    if (protocol && !['http', 'https', 'http(s)'].includes(protocol)) {
+      throw new ParseError('invalid protocol', source, 0)
+    }
+    if (from < stop && source.slice(from, stop) !== '*') hostname = part(source, 'hostname', from, stop)
+  }
+  const pathname = part(source, 'pathname', start + Number(source.charCodeAt(start) === 47), end)
+  const search = new Map()
+  if (query >= 0) for (const [key, value] of new URLSearchParams(source.slice(query + 1))) {
+    requireValue(search, key, value)
+  }
+  return new RoutePattern({ protocol, hostname, port, pathname, search })
+}
+
+// Compose tokens, not source strings. A stripped trailing separator can
+// leave a valid empty optional in a mount even though () cannot be authored.
+function joinPath(a, b) {
+  if (!a.tokens.length) return b
+  if (!b.tokens.length) return a
+  const content = t => t.type !== '(' && t.type !== ')'
+  const index = a.tokens.findLastIndex(content)
+  const tokens = a.tokens.slice()
+  if (tokens[index]?.type === 'separator') tokens.splice(index, 1)
+  if (b.tokens.find(content)?.type !== 'separator') tokens.push({ type: 'separator' })
+  for (const token of b.tokens) tokens.push(token)
+  const optionals = new Map(), stack = []
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i].type === '(') stack.push(i)
+    if (tokens[i].type === ')') optionals.set(stack.pop(), i)
+  }
+  return { type: 'pathname', tokens, optionals }
+}
+
+function joinSearch(a, b) {
+  if (!a.size) return b
+  if (!b.size) return a
+  const search = new Map()
+  for (const fields of [a, b]) for (const [key, values] of fields) {
+    if (!search.has(key)) search.set(key, new Set(values))
+    else for (const value of values) search.get(key).add(value)
+  }
+  return search
+}
+
+export function joinPatterns(parent, child) {
+  // Parse both source strings before accessing either representation.
+  // This preserves which diagnostic wins for malformed mixed arguments.
+  if (typeof parent === 'string') parent = RoutePattern.parse(parent)
+  if (typeof child === 'string') child = RoutePattern.parse(child)
+  const a = parent._parts, b = child._parts
+  return new RoutePattern({ protocol: b.protocol ?? a.protocol, hostname: b.hostname ?? a.hostname,
+    port: b.port ?? a.port, pathname: joinPath(a.pathname, b.pathname), search: joinSearch(a.search, b.search) })
+}
+
+// Decode A-labels for capture values and Unicode offsets. URL already
+// performed IDNA validation. RFC 3492 bias adaptation needs no Node globals.
+function decodeLabel(label) {
+  if (!label.startsWith('xn--')) return label
+  let cursor = label.lastIndexOf('-') + 1
+  const prefix = cursor > 4 ? label.slice(4, cursor - 1) : ''
+  const ranks = [], points = []
+  let point = 128, index = 0, bias = 72
+  while (cursor < label.length) {
+    const prev = index
+    for (let k = 36, weight = 1; ; k += 36) {
+      const c = label.charCodeAt(cursor++)
+      const digit = c >= 97 ? c - 97 : c - 22
+      if (!(digit >= 0 && digit < 36)) throw new URIError('Invalid hostname')
+      index += digit * weight
+      if (!Number.isSafeInteger(index)) throw new URIError('Invalid hostname')
+      const limit = Math.max(1, Math.min(26, k - bias))
+      if (digit < limit) break
+      weight *= 36 - limit
+    }
+    const size = prefix.length + ranks.length + 1
+    let delta = Math.floor((index - prev) / (prev === 0 ? 700 : 2))
+    delta += Math.floor(delta / size)
+    bias = 0
+    while (delta > 455) {
+      delta = Math.floor(delta / 35)
+      bias += 36
+    }
+    bias += Math.floor(36 * delta / (delta + 38))
+    point += Math.floor(index / size)
+    index %= size
+    if (point > 0x10ffff) throw new URIError('Invalid hostname')
+    ranks.push(index++)
+    points.push(String.fromCodePoint(point))
+  }
+  return assembleLabel(prefix, ranks, points)
+}
+
+// RFC 3492 produces an insertion rank for each decoded code point.
+// Assign the final slots in reverse with a Fenwick tree to avoid repeated
+// array shifts on adversarial labels. Each insertion costs O(log n).
+function assembleLabel(prefix, ranks, points) {
+  if (!points.length) return prefix
+  if (points.length === 1) return prefix.slice(0, ranks[0]) + points[0] + prefix.slice(ranks[0])
+  const size = prefix.length + points.length
+  const slots = new Uint32Array(size + 1), output = new Array(size)
+  for (let i = 1; i <= size; i++) slots[i] = i & -i
+  const top = 2 ** Math.floor(Math.log2(size))
+  for (let i = ranks.length - 1; i >= 0; i--) {
+    let position = 0, rank = ranks[i]
+    for (let bit = top; bit; bit >>>= 1) {
+      const next = position + bit
+      if (next <= size && slots[next] <= rank) {
+        rank -= slots[next]
+        position = next
+      }
+    }
+    output[position] = points[i]
+    for (let j = position + 1; j <= size; j += j & -j) slots[j]--
+  }
+  for (let i = 0, j = 0; i < size; i++) output[i] ??= prefix[j++]
+  return output.join('')
+}
+
+function hostname(url) {
+  const name = url.hostname
+  return name.includes('xn--') ? name.split('.').map(decodeLabel).join('.') : name
+}
+
+// A literal slash or dot delimits variables. A percent-escaped one is data,
+// including for capture offsets, which refer to the canonical encoded path.
+function normalise(value, fold, literal = false, host = false) {
+  if (!host && /^[\w!~*'./()-]*$/.test(value)) return fold ? value.toLowerCase() : value
+  return value.replace(/[^./]+/g, raw => {
+    let decoded = raw
+    try { decoded = decodeURIComponent(raw) } catch (error) { if (!literal) throw error }
+    if (host) return decoded.toLowerCase().replaceAll('.', '%2E')
+    if (fold) decoded = decoded.toLowerCase()
+    // URLs replace lone surrogates, whereas a pattern literal must retain
+    // them and never alias U+FFFD. Only encode the well-formed runs.
+    const encoded = literal && /[\ud800-\udfff]/u.test(decoded)
+      ? decoded.replace(/[^\ud800-\udfff]+/gu, encodeURIComponent)
+      : encodeURIComponent(decoded)
+    return encoded.replaceAll('.', '%2E')
+  })
+}
+
+function compile(part, fold) {
+  if (!part) return null
+  const host = part.type === 'hostname'
+  const ops = []
+  let simple = true
+  for (const [index, token] of part.tokens.entries()) {
+    if (token.type === 'text' || token.type === 'separator') {
+      const value = token.type === 'separator' ? (host ? '.' : '/')
+        : normalise(host ? token.text : token.text.replaceAll('/', '%2F'), fold, true, host)
+      if (typeof ops.at(-1) === 'string') ops[ops.length - 1] += value
+      else ops.push(value)
+    } else {
+      if (token.type === '(' || (token.type === '*' && index + 1 < part.tokens.length)) simple = false
+      ops.push(token)
+    }
+  }
+  return { ops, host, simple }
+}
+
+// Nested optional suffixes of complete segments have one possible endpoint
+// per depth. A shorter URL can stop there without trying every omitted tail.
+function segmentPath(ops) {
+  // Optional captures still occupy a full slot. A missing value means
+  // an empty segment, while the separators before and after it remain.
+  if (ops.some(op => op.type === '(')) {
+    const grouped = []
+    let count = 0
+    for (let i = 0; i < ops.length; i++) {
+      if (ops[i].type === '(' && ops[i + 1]?.type === ':' && ops[i + 2]?.type === ')') {
+        if (++count > 2) return null
+        grouped.push({ ...ops[i + 1], optional: true })
+        i += 2
+      } else grouped.push(ops[i])
+    }
+    ops = grouped
+  }
+  const steps = []
+  let part = '', terminal = false, closing = false
+  for (const [i, op] of ops.entries()) {
+    if (op.type === ')') { closing = true; continue }
+    if (closing) return null
+    if (op.type === '(') {
+      const next = ops[i + 1]
+      if (typeof next !== 'string' || !next.startsWith('/')) return null
+      terminal = true
+    } else if (typeof op === 'string') {
+      if (/%2[EF]/.test(op) || (part && !op.startsWith('/'))) return null
+      const pieces = op.split('/')
+      part ||= pieces[0]
+      for (let j = 1; j < pieces.length; j++) {
+        if (part.type === '*') return null
+        steps.push({ part, terminal })
+        part = pieces[j]
+        terminal = false
+      }
+    } else {
+      if (part) return null
+      part = op
+    }
+  }
+  steps.push({ part, terminal: true })
+  return steps
+}
+
+// A successful traversal already established these boundaries. Recover
+// capture names at the winning leaf, omitting empty optional slots.
+function segmentSpans(steps, input) {
+  let begin = 0
+  const spans = []
+  for (const { part } of steps) {
+    const slash = part.type === '*' ? -1 : input.indexOf('/', begin)
+    const end = slash === -1 ? input.length : slash
+    if (part.type && (!part.optional || begin !== end)) {
+      spans.push(meta(input, false, { ...part, begin, end }))
+    }
+    if (slash === -1) break
+    begin = end + 1
+  }
+  return spans
+}
+
+// Long branch programs use a state grid. The charge is for all potential
+// states, but only the current and following columns need to be retained.
+// Whole-segment optional suffixes stay on the ordinary path.
+function gridPlan(ops, host) {
+  const compiled = ops.map(op => typeof op === 'string' && !host ? decodeURIComponent(op) : op)
+  const min = [], max = [], after = [], stack = [], anchors = []
+  const size = ops.length
+  min[size] = max[size] = 0
+  for (let i = size - 1; i >= 0; i--) {
+    const op = compiled[i]
+    min[i] = min[i + 1]
+    max[i] = max[i + 1]
+    if (op.type === ')') stack.push(i + 1)
+    else if (op.type === '(') {
+      after[i] = stack.pop()
+      min[i] = min[after[i]]
+    } else if (typeof op === 'string') {
+      if (i && i + 1 < size && !stack.length) anchors.push(op)
+      min[i] += op.length
+      max[i] += op.length
+    } else {
+      if (op.type === ':') min[i]++
+      max[i] = Infinity
+    }
+  }
+  const prefix = typeof compiled[0] === 'string' ? compiled[0] : ''
+  const tail = typeof compiled.at(-1) === 'string' ? compiled.at(-1) : ''
+  const encoded = ops.some(op => typeof op === 'string' && /%2[EF]/.test(op))
+  return { compiled, min, max, after, prefix, tail, anchors: anchors.reverse(), encoded }
+}
+
+// Keep escaped separators distinct from structural ones, including when
+// the normalised input also contains a literal percent sign or astral text.
+function scalarUnits(text, host) {
+  // Host labels have already been decoded. Only an encoded dot is data.
+  if (host) return text.split(/(%2E)/).flatMap(s => s === '%2E' ? [s] : [...s])
+  const units = []
+  for (const chunk of text.split(/([./])/)) {
+    if (chunk === '.' || chunk === '/') units.push(chunk)
+    else for (const char of decodeURIComponent(chunk)) {
+      units.push(char === '.' ? '%2E' : char === '/' ? '%2F' : char)
+    }
+  }
+  return units
+}
+
+// For short branch programs retain only reachable states. End markers
+// are charged on every visit. The recursion depth is bounded by the same
+// 512-operation switch as the reference, never by the input length.
+function sparseMatch({ compiled, min, max, after }, text, host, charge, choose) {
+  const cache = new Map()
+  const len = text.length
+  function solve(i, pos) {
+    const left = len - pos
+    if (left < min[i] || left > max[i]) return
+    if (i === compiled.length) return null
+    const op = compiled[i]
+    if (op.type === ')') {
+      charge(1)
+      return solve(i + 1, pos)
+    }
+    const key = i * (len + 1) + pos
+    if (cache.has(key)) return cache.get(key)
+    charge(1)
+    let result
+    if (typeof op === 'string') {
+      if (text.startsWith(op, pos)) result = solve(i + 1, pos + op.length)
+    } else if (op.type === '(') {
+      const next = compiled[i + 1]
+      const literal = typeof next === 'string'
+      // Skip a leading constant when entering a group. A match with
+      // no captures already has the highest possible specificity.
+      let take
+      if (literal && text.startsWith(next, pos)) {
+        take = solve(after[i] === i + 3 ? after[i] : i + 2, pos + next.length)
+      }
+      if (take === null) result = null
+      else {
+        const skip = solve(after[i], pos)
+        result = !literal && skip === null ? null : choose(skip, literal ? take : solve(i + 1, pos), pos)
+      }
+    } else if (op.type === ':') {
+      let end = pos
+      while (end < len && text[end] !== '.' && (host || text[end] !== '/')) end++
+      charge(end - pos)
+      if (end > pos) {
+        const tail = solve(i + 1, end)
+        if (tail !== undefined) result = range(op, pos, end, tail)
+      }
+    } else if (i + 1 === compiled.length) result = range(op, pos, len, null)
+    else {
+      const literal = typeof compiled[i + 1] === 'string' ? compiled[i + 1] : ''
+      const last = len - min[i + 1]
+      let end = literal ? text.indexOf(literal, pos) : Math.max(pos, len - max[i + 1])
+      while (end >= 0 && end <= last) {
+        charge(1)
+        const tail = solve(i + (literal ? 2 : 1), end + literal.length)
+        if (tail !== undefined) {
+          const candidate = range(op, pos, end, tail)
+          result = choose(candidate, result, pos)
+          if (!host && literal) break
+        }
+        end = literal ? text.indexOf(literal, end + 1) : end + 1
+      }
+    }
+    cache.set(key, result)
+    return result
+  }
+  return solve(0, 0)
+}
+
+function gridMatch({ grid, host, ops }, input, charge) {
+  const { min, max, after, prefix, tail, anchors } = grid
+  const scalar = grid.encoded || !host && /%2[EF]/.test(input)
+  const compiled = scalar ? ops.map(op => typeof op === 'string' ? scalarUnits(op, host) : op) : grid.compiled
+  const text = scalar ? scalarUnits(input, host) : host ? input : decodeURIComponent(input)
+  const n = compiled.length, len = text.length
+  if (!scalar && (len < min[0] || len > max[0] || !text.startsWith(prefix) || !text.endsWith(tail))) {
+    charge(1)
+    return
+  }
+  if (!scalar && anchors.length) {
+    charge(len + anchors.length)
+    let pos = prefix.length
+    for (const anchor of anchors) {
+      const found = text.indexOf(anchor, pos)
+      if (found < 0 || found + anchor.length > len - tail.length) return
+      pos = found + anchor.length
+    }
+  }
+  const width = scalar ? compiled.reduce((sum, op) => sum + (op.length ?? 1), 0) : n
+  const labels = []
+  if (host) for (let end = len, i = len - 1; i >= -1; i--) {
+    if (i !== -1 && text[i] !== '.') continue
+    for (let j = i + 1; j < end; j++) labels.push(j)
+    end = i
+  }
+  function weights(node) {
+    charge(len)
+    const values = new Uint8Array(len)
+    for (; node; node = node.next) {
+      charge(1 + node.end - node.begin)
+      values.fill(node.type === '*' ? 2 : 1, node.begin, node.end)
+    }
+    return values
+  }
+  function choose(a, b, pos) {
+    if (a === undefined) return b
+    if (b === undefined) return a
+    if (host) {
+      const left = weights(a), right = weights(b)
+      for (const i of labels) {
+        charge(1)
+        if (left[i] !== right[i]) return left[i] < right[i] ? a : b
+      }
+    } else {
+      const diff = pathPriority(a, b, pos, charge)
+      if (diff) return diff > 0 ? a : b
+    }
+    return (a?.count ?? 0) <= (b?.count ?? 0) ? a : b
+  }
+  function fillGrid() {
+    charge((width + 1) * (len + 1))
+    // undefined = miss, null = success without captures. A literal of length
+    // k needs the continuation computed k columns ago, even past a bound.
+    const delayed = compiled.map(op => op.length ? new Array(op.length) : null)
+    let current = new Array(n + 1), next = current.slice(), stop, end
+    for (let pos = len; pos >= 0; pos--) {
+      current[n] = pos === len ? null : undefined
+      if (pos === len || text[pos] === '.' || text[pos] === '/') end = pos
+      for (let i = n - 1; i >= 0; i--) {
+        const op = compiled[i], remaining = len - pos
+        const possible = scalar || (min[i] <= remaining && remaining <= max[i])
+        if (delayed[i]) {
+          const slot = pos % op.length
+          const matches = possible && (scalar
+            ? op.every((unit, offset) => text[pos + offset] === unit) : text.startsWith(op, pos))
+          current[i] = matches ? delayed[i][slot] : undefined
+          delayed[i][slot] = current[i + 1]
+        } else if (!possible) current[i] = undefined
+        else if (op.type === ')') current[i] = current[i + 1]
+        else if (op.type === '(') current[i] = choose(current[after[i]], current[i + 1], pos)
+        else if (op.type === ':') {
+          charge(end - pos, scalar)
+          current[i] = end > pos && stop[i + 1] !== undefined ? range(op, pos, end, stop[i + 1]) : undefined
+        } else {
+          const longer = next[i] ? range(op, pos, next[i].end, next[i].next) : undefined
+          const empty = current[i + 1] !== undefined ? range(op, pos, pos, current[i + 1]) : undefined
+          current[i] = choose(longer, empty, pos)
+        }
+      }
+      if (pos === end) stop = current.slice()
+      const swap = next
+      next = current
+      current = swap
+    }
+    return next[0]
+  }
+  const head = scalar || n > 512 ? fillGrid() : sparseMatch(grid, text, host, charge, choose)
+  if (head === undefined) return
+  const offsets = []
+  if (text !== input) {
+    let start = 0
+    for (const char of text) {
+      offsets.push(start)
+      if (!scalar && char.length === 2) offsets.push(start)
+      start += host || char === '/' || char === '%2E' || char === '%2F' ? char.length : encodeURIComponent(char).length
+    }
+    offsets.push(start)
+  }
+  const spans = []
+  for (let node = head; node; node = node.next) {
+    const { type, name, begin, end } = node
+    spans.push(meta(input, host, { type, name, begin: offsets[begin] ?? begin, end: offsets[end] ?? end }))
+  }
+  return spans
+}
+
+function range(token, begin, end, next) {
+  return { type: token.type, name: token.name, begin, end, next, count: (next?.count ?? 0) + 1 }
+}
+
+function meta(input, host, { type, name, begin, end }) {
+  const raw = input.slice(begin, end)
+  return { type, name, value: host ? raw : decodeURIComponent(raw), begin, end }
+}
+
+// Resolve ordinary whole-segment routes and terminal wildcards in one pass.
+function scan({ ops, host }, input) {
+  const spans = []
+  let pos = 0
+  for (const op of ops) {
+    if (typeof op === 'string') {
+      if (!input.startsWith(op, pos)) return
+      pos += op.length
+    } else {
+      const begin = pos
+      if (op.type === '*') pos = input.length - (typeof ops.at(-1) === 'string' ? ops.at(-1).length : 0)
+      else {
+        while (pos < input.length && input[pos] !== '.' && input[pos] !== '/') pos++
+        if (begin === pos) return
+      }
+      spans.push(meta(input, host, { ...op, begin, end: pos }))
+    }
+  }
+  if (pos === input.length) return spans
+}
+
+// Skip common literal runs, charging only at capture boundaries.
+function pathPriority(a, b, pos, charge) {
+  while (a || b) {
+    charge(1)
+    while (a && (a.end <= pos || a.begin === a.end)) a = a.next
+    while (b && (b.end <= pos || b.begin === b.end)) b = b.next
+    if (!a || !b) return Number(!a) - Number(!b)
+    if (a.begin !== b.begin && Math.max(a.begin, b.begin) > pos) return a.begin - b.begin
+    if (a.type !== b.type) return a.type === ':' ? 1 : -1
+    pos = Math.min(a.end, b.end)
+  }
+  return 0
+}
+
+// Rank hostname labels right-to-left, but characters within a label
+// left-to-right. Empty captures cover no input.
+function hostPriority(text, a, b) {
+  const weight = (node, pos) => !node || node.begin > pos ? 2 : Number(node.type === ':')
+  let best = 0, inLabel = false
+  for (let i = 0; i < text.length && (a || b); i++) {
+    while (a && (a.end <= i || a.begin === a.end)) a = a.next
+    while (b && (b.end <= i || b.begin === b.end)) b = b.next
+    const diff = weight(a, i) - weight(b, i)
+    if (text[i] === '.') inLabel = false
+    else if (diff && !inLabel) { best = diff; inLabel = true }
+  }
+  return best
+}
+
+function searchRank(parts) {
+  let values = 0, flags = 0
+  for (const required of parts.search.values()) {
+    if (required.size) values += required.size
+    else flags++
+  }
+  return [values, flags]
+}
+
+function hostRanges(spans) {
+  let head
+  for (let i = spans.length - 1; i >= 0; i--) {
+    const span = spans[i]
+    head = range(span, span.begin, span.end, head)
+  }
+  return head
+}
+
+const fixed = protocol => protocol === 'https' || protocol === 'http'
+function compare(a, b, name) {
+  const left = a.pattern._parts, right = b.pattern._parts
+  const hostA = a.paramsMeta.hostname, hostB = b.paramsMeta.hostname
+  const origin = fixed(left.protocol) - fixed(right.protocol) ||
+    Number(left.port != null) - Number(right.port != null) ||
+    Number(!hostA.length) - Number(!hostB.length)
+  if (origin) return origin
+  if (hostA.length && (hostA.length !== 1 || hostB.length !== 1 ||
+    hostA[0].type !== hostB[0].type || hostA[0].begin !== hostB[0].begin || hostA[0].end !== hostB[0].end)) {
+    const diff = hostPriority(name, hostRanges(hostA), hostRanges(hostB))
+    if (diff) return diff
+  }
+  const x = a.paramsMeta.pathname, y = b.paramsMeta.pathname
+  for (let i = 0; i < Math.min(x.length, y.length); i++) {
+    const diff = x[i].begin - y[i].begin || Number(x[i].type === ':') - Number(y[i].type === ':') ||
+      y[i].end - x[i].end
+    if (diff) return diff
+  }
+  if (x.length !== y.length) return y.length - x.length
+  const [v, f] = searchRank(left), [w, g] = searchRank(right)
+  return v - w || f - g
+}
+
+export function compareSpecificity(a, b) {
+  if (a.url !== b.url && a.url.href !== b.url.href) {
+    throw new Error('Cannot compare matches for different URLs: ' + a.url.href + ' vs ' + b.url.href)
+  }
+  return Math.sign(compare(a, b, hostname(a.url))) || 0
+}
+
+export function equalSpecificity(a, b) {
+  return compareSpecificity(a, b) === 0
+}
+
+export class MatcherResourceError extends Error {
+  constructor(details) {
+    super(`${details.limit} exceeded: ${details.actual} > ${details.maximum}`)
+    this.details = details
+    this.name = 'MatcherResourceError'
+  }
+}
+
+function check(limit, maximum, actual) {
+  if (actual <= maximum) return
+  if (!Number.isSafeInteger(actual)) actual = Number.MAX_SAFE_INTEGER
+  throw new MatcherResourceError({ limit, maximum, actual })
+}
+
+function accepts(parts, url) {
+  if (fixed(parts.protocol) && parts.protocol + ':' !== url.protocol) return false
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80')
+  if (parts.port != null ? parts.port !== port : parts.hostname && url.port) return false
+  return true
+}
+
+// Query work depends on field count, not the byte length of one value.
+// Filter before running a candidate's partial-segment program.
+function acceptsSearch(constraints, url, charge) {
+  if (!url.search) return false
+  const params = url.searchParams
+  for (const [key, required] of constraints) {
+    charge(params.size + required.size + 1)
+    if (!required.size) {
+      if (!params.has(key)) return false
+    } else {
+      const found = new Set(params.getAll(key))
+      for (const value of required) if (!found.has(value)) return false
+    }
+  }
+  return true
+}
+
+// Literal fragments, whole captures and split segments need different
+// indexes. Splitting the compiled form keeps escaped dots and slashes as data.
+function splitSegments(ops, separator) {
+  const parts = ['']
+  // A segment before an optional run is complete only when both taking
+  // and skipping the run reach a slash or the end of the declaration.
+  const groups = []
+  let boundary = true
+  const first = ops.findIndex(op => op.type === '(')
+  for (let i = ops.length - 1; first >= 0 && i >= first; i--) {
+    const op = ops[i]
+    if (op.type === ')') groups.push(boundary)
+    else if (op.type === '(') boundary = groups.pop() && boundary
+    else boundary = typeof op === 'string' && op.startsWith('/')
+  }
+  for (const [i, op] of ops.entries()) {
+    if (i === first && boundary && separator === '/' && parts.at(-1) !== '') parts.push(null)
+    if (typeof op !== 'string') {
+      const last = parts.length - 1
+      parts[last] = parts[last] === '' && (op.type === ':' || op.type === '*') ? op : null
+      continue
+    }
+    const pieces = op.split(separator)
+    for (let i = 0; i < pieces.length; i++) {
+      if (i) parts.push('')
+      const value = pieces[i]
+      if (value) {
+        const last = parts.length - 1
+        parts[last] = parts[last] === '' && !/%2[EF]/.test(value) ? value : null
+      }
+    }
+  }
+  return parts
+}
+
+// Rank an exact path or a complete segment leaf only once, on registration.
+// Equal ranks preserve declaration order. This also orders protocol and port
+// constraints in shared buckets such as https://:org.test and ://:org.test.
+function leafRank(a, b) {
+  return b.origin - a.origin || b.values - a.values || b.flags - a.flags || a.order - b.order
+}
+
+function addLeaf(list, entry) {
+  let low = 0, high = list.length
+  while (low < high) {
+    const mid = Math.floor((low + high) / 2)
+    if (leafRank(list[mid], entry) <= 0) low = mid + 1
+    else high = mid
+  }
+  list.splice(low, 0, entry)
+}
+
+function descend(node, part) {
+  if (part.optional) return node.optional ??= {}
+  if (part.type === ':') return node.variable ??= {}
+  const children = node.children ??= new Map()
+  if (!children.has(part)) children.set(part, {})
+  return children.get(part)
+}
+
+function registerPath(table, entry) {
+  const { path, origin } = entry
+  table.origin ??= origin
+  if (table.origin !== origin) table.mixed = true
+  const first = path.ops[0] ?? ''
+  const literal = path.ops.length <= 1 && typeof first === 'string'
+  if (literal && !/%2[EF]/.test(first)) {
+    const exact = table.exact ??= new Map()
+    if (!exact.has(first)) exact.set(first, [])
+    addLeaf(exact.get(first), entry)
+    return
+  }
+  let node = table.root ??= {}
+  const steps = !literal && segmentPath(path.ops)
+  if (steps) {
+    entry.steps = steps
+    let literal = true
+    for (const { part, terminal } of steps) {
+      if (part.type === '*') {
+        addLeaf(node.rest ??= [], entry)
+        return
+      }
+      if (typeof part === 'string' && part.includes('%')) table.encodedStatic = true
+      if (part.optional) table.optional = true
+      if (part.type === ':' && (part.optional ? node.variable : node.optional)) table.overlap = true
+      node = descend(node, part)
+      if (part.type) literal = false
+      if (terminal && literal) {
+        table.literalStops = true
+        addLeaf(node.stops ??= [], entry)
+      } else if (terminal) addLeaf(node.end ??= [], entry)
+    }
+    return
+  }
+
+  table.complex = true
+  // A partial segment can still have a run of complete segments at
+  // either end. Share the longest leading run, otherwise index backwards.
+  if (!literal && !(path.simple && typeof first === 'string' && /%2[EF]/.test(first))) {
+    const parts = splitSegments(path.ops, '/')
+    const whole = part => part != null && part.type !== '*'
+    if (whole(parts[0])) {
+      for (const part of parts) {
+        if (!whole(part)) break
+        node = descend(node, part)
+      }
+    } else if (parts.length > 1 && whole(parts.at(-1))) {
+      node = table.suffix ??= {}
+      for (let i = parts.length - 1; i > 0 && whole(parts[i]); i--) node = descend(node, parts[i])
+    }
+  }
+  node.programs ??= []
+  node.programs.push(entry)
+}
+
+// A hostname bucket contains a normal path index, even when its protocol,
+// port, query and capture names vary. Host labels are visited right to left.
+function registerOrigin(index, entry) {
+  const { host } = entry
+  if (!host) return registerPath(index.plain, entry)
+  const labels = splitSegments(host.ops, '.')
+  if (labels.some((label, i) => label == null || i > 0 && label.type === '*')) {
+    host.program = true
+    index.programs ??= []
+    index.programs.push(entry)
+    return
+  }
+  if (labels.every(label => typeof label === 'string')) {
+    const name = labels.join('.')
+    const hosts = index.hosts ??= new Map()
+    if (!hosts.has(name)) hosts.set(name, {})
+    return registerPath(hosts.get(name), entry)
+  }
+  index.maxOrigin = Math.max(index.maxOrigin, entry.origin)
+  entry.labels = labels
+  let node = index.root ??= {}
+  for (let i = labels.length - 1; i >= 0; i--) {
+    if (labels[i].type === '*') return registerPath(node.rest ??= {}, entry)
+    node = descend(node, labels[i])
+  }
+  registerPath(node.end ??= {}, entry)
+}
+
+function labelSpans(labels, name) {
+  let end = name.length
+  const spans = []
+  for (let i = labels.length - 1; i >= 0; i--) {
+    const label = labels[i]
+    const begin = label.type === '*' || !end ? 0 : name.lastIndexOf('.', end - 1) + 1
+    if (label.type) spans.push(meta(name, true, { ...label, begin, end }))
+    end = begin - 1
+  }
+  return spans.reverse()
+}
+
+// Both hostname buckets and fixed pathname suffixes use reverse traversal.
+// A terminal host label selects a table without an extra node visit.
+function visitReverse(root, text, separator, visit, charge) {
+  const stack = [root, text.length]
+  while (stack.length) {
+    const end = stack.pop(), node = stack.pop()
+    if (end < 0 && separator === '.') {
+      if (node.end) visit(node.end)
+      continue
+    }
+    charge(1)
+    if (node.rest) visit(node.rest)
+    if (node.programs) visit(node.programs)
+    if (end < 0) continue
+    const cut = end ? text.lastIndexOf(separator, end - 1) : -1
+    const value = text.slice(cut + 1, end)
+    if (node.variable && value && !value.includes('.')) stack.push(node.variable, cut)
+    const child = node.children?.get(value)
+    if (child) stack.push(child, cut)
+  }
+}
+
+// Stack pairs avoid recursion for deep declarations. The task at -1 visits
+// the final segment. Use -2 for a delayed wildcard and -3 to skip a
+// less specific sibling group when a child has already won.
+function visitSegments(root, path, collect, charge, firstOnly, early, best) {
+  const stack = [root, 0]
+  while (stack.length) {
+    const begin = stack.pop(), node = stack.pop()
+    if (begin === -3) {
+      if (node.before !== best()) stack.length = node.resume
+      continue
+    }
+    if (begin === -2) {
+      collect(node)
+      continue
+    }
+    if (begin === -1) {
+      if (node.end) collect(node.end)
+      if (node.programs) collect(node.programs, true)
+      continue
+    }
+    charge(1)
+    if (node.programs) collect(node.programs, true)
+    const resume = stack.length
+    if (node.rest) {
+      if (firstOnly) {
+        stack.push(node.rest, -2)
+        if (early) stack.push({ before: best(), resume }, -3)
+      } else collect(node.rest)
+    }
+    if (!node.variable && !node.optional && !node.children) continue
+    const slash = path.indexOf('/', begin)
+    const value = path.slice(begin, slash === -1 ? path.length : slash)
+    const next = slash === -1 ? -1 : slash + 1
+    const child = node.children?.get(value)
+    if (value && !value.includes('.') && (node.optional || node.variable)) {
+      if (node.optional) stack.push(node.optional, next)
+      if (node.variable) stack.push(node.variable, next)
+      if (early && child) stack.push({ before: best(), resume }, -3)
+    }
+    if (!value && node.optional) stack.push(node.optional, next)
+    if (child) stack.push(child, next)
+  }
+}
+
+// Linear capture programs count decoded UTF-16 units and operations. An
+// impossible prefix, suffix or minimum length rejects before the full scan.
+function bounds(plan) {
+  const { ops, host } = plan
+  const literal = ops.length === 0 || ops.length === 1 && typeof ops[0] === 'string'
+  const linear = plan.simple || ops.at(-2)?.type === '*' && typeof ops.at(-1) === 'string' &&
+    ops.slice(0, -2).every(op => typeof op === 'string' || op.type === ':')
+  const encoded = ops.some(op => typeof op === 'string' && /%2[EF]/.test(op))
+  let minimum = 0
+  if (linear) for (const op of ops) {
+    if (typeof op === 'string') minimum += host ? op.length : decodeURIComponent(op).length
+    else if (op.type === ':') minimum++
+  }
+  return { literal, linear, encoded, minimum }
+}
+
+const encoder = new TextEncoder()
+const defaultLimits = { maxPatternSize: 65536, maxMatcherSize: 16777216, maxMatchWork: 1000000 }
+export function createMatcher(options = {}) {
+  const ignoreCase = options?.ignoreCase ?? false
+  const overrides = options?.limits
+  const limits = overrides === undefined ? defaultLimits : { ...defaultLimits, ...overrides }
+  if (limits !== defaultLimits) for (const [key, value] of Object.entries(limits)) {
+    if (!Number.isSafeInteger(value) || value < 0) throw new RangeError(key + ' must be a non-negative safe integer')
+  }
+  const { maxPatternSize, maxMatcherSize, maxMatchWork } = limits
+  let bytes = 0, order = 0
+  const index = { plain: {}, maxOrigin: 0 }
+  function checkSize(text) {
+    const size = encoder.encode(text).length
+    check('maxPatternSize', maxPatternSize, size)
+    check('maxMatcherSize', maxMatcherSize, bytes + size)
+    return size
+  }
+  function add(source, data) {
+    if (typeof source === 'string') checkSize(source)
+    const pattern = typeof source === 'string' ? RoutePattern.parse(source) : source
+    const parts = pattern._parts
+    const size = checkSize(serialiseSource(parts))
+    const host = compile(parts.hostname, false), path = compile(parts.pathname, ignoreCase)
+    const names = []
+    for (const op of [...(host?.ops ?? []), ...path.ops]) {
+      if (op.name && op.name !== '*') names.push(op.name)
+    }
+    const origin = 2 * fixed(parts.protocol) + Number(parts.port != null)
+    const [values, flags] = searchRank(parts)
+    registerOrigin(index, { pattern, data, host, path, names, order, origin, values, flags })
+    bytes += size
+    order++
+  }
+
+  function search(target, options, firstOnly) {
+    const url = typeof target === 'string' ? new URL(target, options?.baseURL) : target
+    const protocol = url.protocol
+    if (!order || (protocol !== 'https:' && protocol !== 'http:')) return []
+    let work = 0, path, name
+    const charge = (n, scan = false) => {
+      work += scan ? Math.min(n, maxMatchWork - work + 1) : n
+      check('maxMatchWork', maxMatchWork, work)
+    }
+    const raw = url.pathname.slice(1)
+    charge(raw.length)
+    try {
+      path = normalise(raw, ignoreCase)
+      if (raw.includes('%')) charge(raw.split('/').length)
+      name = hostname(url)
+    } catch (error) {
+      if (error instanceof URIError) return []
+      throw error
+    }
+    let chargedUnits = false, chargedLabels = false, decodedLength
+    function program(plan) {
+      const { ops, host } = plan
+      const input = host ? name : path
+      const { literal, linear, encoded, minimum } = plan.bounds ??= bounds(plan)
+      // Escaped separators need scalar units even in a linear pattern.
+      const scalar = encoded || !host && /%2[EF]/.test(path)
+      if (scalar && host && !chargedLabels) {
+        charge(name.length)
+        chargedLabels = true
+      } else if (scalar && !host && !chargedUnits) {
+        charge(raw.length)
+        chargedUnits = true
+      }
+      if (!linear || scalar) {
+        plan.grid ??= gridPlan(ops, host)
+        return gridMatch(plan, input, charge)
+      }
+      const length = host ? input.length : decodedLength ??= decodeURIComponent(path).length
+      if (literal) {
+        charge(length + 1)
+        return input === (ops[0] ?? '') ? [] : undefined
+      }
+      if (length < minimum || typeof ops[0] === 'string' && !input.startsWith(ops[0]) ||
+        typeof ops.at(-1) === 'string' && !input.endsWith(ops.at(-1))) {
+        charge(1)
+        return
+      }
+      charge(length + ops.length)
+      return scan(plan, input)
+    }
+
+    const matches = []
+    const rank = (a, b) => compare(b.hit, a.hit, name) || a.entry.order - b.entry.order
+    const wildcard = [{ type: '*', name: '*', value: name, begin: 0, end: name.length }]
+    function collect(entries, complex, stop) {
+      let found = false
+      for (const entry of entries) {
+        charge(1)
+        const { pattern, data, host, names, labels } = entry
+        const parts = pattern._parts
+        if (!accepts(parts, url) || parts.search.size && !acceptsSearch(parts.search, url, charge)) continue
+        const hostname = !host ? wildcard : host.program ? program(host) : labels ? labelSpans(labels, name) : []
+        if (!hostname) continue
+        const pathname = complex ? program(entry.path) : entry.steps ? segmentSpans(entry.steps, path) : []
+        if (!pathname) continue
+        const params = {}
+        for (const key of names) {
+          // Assigning __proto__ on an ordinary object must not invoke a setter.
+          if (key !== '__proto__') params[key] = undefined
+        }
+        for (const spans of [hostname, pathname]) for (const span of spans) {
+          if (span.name !== '*' && span.name !== '__proto__') params[span.name] = span.value
+        }
+        const candidate = { entry, hit: { url, pattern, data, params, paramsMeta: { hostname, pathname } } }
+        if (!firstOnly) matches.push(candidate)
+        else if (!matches.length || rank(candidate, matches[0]) < 0) matches[0] = candidate
+        found = true
+        if (stop) break
+      }
+      return found
+    }
+    function lookup(table, dynamic = false, fallback = false) {
+      const ordered = firstOnly && !table.complex && !table.mixed
+      let exact = table.exact?.get(path)
+      if (table.literalStops) {
+        let node = table.root
+        for (let i = 0; node;) {
+          const end = path.indexOf('/', i)
+          node = node.children?.get(path.slice(i, end < 0 ? path.length : end))
+          if (end < 0) break
+          i = end + 1
+        }
+        if (node?.stops) exact = exact ? [...exact, ...node.stops].sort(leafRank) : node.stops
+      }
+      if (exact) {
+        const found = collect(exact, false, firstOnly)
+        const direct = ordered && !(table.optional && /(^|\/)(\/|$)/.test(path))
+        if (direct && found && !matches[0].hit.paramsMeta.pathname.length) return
+        // A failed direct shortcut falls through to ordinary exact lookup.
+        if (!found && direct && fallback && !table.overlap && !table.encodedStatic &&
+          !raw.includes('%') && (!table.root || table.origin)) {
+          collect(exact, false, true)
+        }
+      }
+      if (!table.root) return
+      const leaf = (entries, complex) => collect(entries, complex, firstOnly && !complex && !dynamic)
+      visitSegments(table.root, path, leaf, charge, firstOnly, ordered && !dynamic, () => matches[0])
+      if (table.suffix) visitReverse(table.suffix, path, '/', entries => collect(entries, true), charge)
+    }
+
+    // All-match lookups start with origin-less paths. Best-only lookups
+    // defer them until a host misses or can still lose on origin rank.
+    if (!firstOnly) lookup(index.plain)
+    if (index.hosts || index.root || index.programs) {
+      charge(url.hostname.length)
+      const table = index.hosts?.get(name)
+      if (table) lookup(table)
+      if (index.root && (!firstOnly || !matches.length || index.maxOrigin > matches[0].entry.origin)) {
+        visitReverse(index.root, name, '.', table => lookup(table, true), charge)
+      }
+      if (index.programs) collect(index.programs, true)
+    }
+    if (firstOnly) {
+      const best = matches[0]
+      if (!best) {
+        // A fresh path-only search has its own canonical unit cache.
+        chargedUnits = false
+        lookup(index.plain, false, true)
+      } else {
+        const { origin } = best.entry
+        const spans = best.hit.paramsMeta.hostname
+        if (origin < 2 && (index.plain.origin >= 2 || index.plain.mixed) ||
+          !(origin & 1) && spans.length === 1 && spans[0].type === '*' && spans[0].value === name) {
+          lookup(index.plain)
+        }
+      }
+    } else matches.sort(rank)
+    return matches.map(item => item.hit)
+  }
+  return {
+    ignoreCase, add, checkSize,
+    matchAll: (url, options) => search(url, options, false),
+    match: (url, options) => search(url, options, true)[0] ?? null,
+  }
+}
+"#
+}
+
+priv fn browser_package_router_js() -> str {
+    r#"import {createMatcher,parsePattern,joinPatterns,equalSpecificity} from './package-pattern.js'
+
+// A route supplies contextual typing only. The host still owns dispatch,
+// middleware order and handler identity (including attached metadata).
+export function createAction(route, action) {
+  return action
+}
+
+export function createController(routes, controller) {
+  return controller
+}
+
+// Browser and Worker consumers can build their own Fetch contexts without
+// importing the server or sharing state between unrelated dispatches.
+export const RequestMethods=['GET','HEAD','POST','PUT','PATCH','DELETE','OPTIONS']
+const supported=new Set(RequestMethods)
+export function isRequestMethod(method){return supported.has(method)}
+export function createMiddleware(...stack){return stack}
+export function createContextKey(defaultValue){
+  return arguments.length?{defaultValue}:{}
+}
+
+let matchTarget
+export class RequestContext {
+  static {matchTarget=ctx=>ctx.#url??ctx.#original}
+  #original
+  #url
+  #headers
+  #router
+  #values
+  #aliases
+  #read
+  #contains
+  #write
+  constructor(request){
+    this.method=request.method.toUpperCase()
+    this.params={}
+    this.request=request
+    this.#original=request.url
+  }
+  get headers(){return this.#headers??=new Headers(this.request.headers)}
+  set headers(next){this.#headers=next}
+  get get(){
+    return this.#read??=key=>{
+      if(this.#values?.has(key))return this.#values.get(key)
+      return Object.hasOwn(key,'defaultValue')?key.defaultValue:undefined
+    }
+  }
+  get has(){return this.#contains??=key=>this.#values?.has(key)??false}
+  get set(){
+    return this.#write??=(key,value,options)=>{
+      if(options!=null)this.#alias(key,options.property)
+      this.#values??=new Map()
+      this.#values.set(key,value)
+    }
+  }
+  #alias(key,name){
+    if(typeof name!=='string')throw Error('Context property name must be a string.')
+    if(!name)throw Error('Cannot install an empty context property name.')
+    const aliases=this.#aliases??=new Map()
+    const existing=aliases.get(key)
+    if(existing===name)return
+    // Alias names are unique across the prototype chain. Check every
+    // constraint before writing either the value or its public getter.
+    if(existing||name in this){
+      const reason=existing?'this context key already uses '+JSON.stringify(existing):
+        [...aliases.values()].includes(name)?'another context key already uses it':
+        'it already exists on RequestContext'
+      throw Error('Cannot install context property '+JSON.stringify(name)+' because '+reason+'.')
+    }
+    Object.defineProperty(this,name,{get:()=>this.get(key)})
+    aliases.set(key,name)
+  }
+  get router(){
+    if(this.#router==null)throw Error('No router found in request context.')
+    return this.#router
+  }
+  set router(next){this.#router=next}
+  get url(){return this.#url??=new URL(this.#original)}
+  set url(next){this.#url=next}
+}
+
+function discard(response,reason){
+  if(response instanceof Response&&response.body&&!response.body.locked){
+    void response.body.cancel(reason).catch(()=>{})
+  }
+}
+function check(signal,response){
+  if(signal.aborted){
+    discard(response,signal.reason)
+    throw signal.reason
+  }
+  return response
+}
+
+// Wrapping a Promise subclass adds extra microtasks. On a direct return,
+// those turns would let a later request abort overtake a settled response.
+const asPromise=result=>result instanceof Promise?result:Promise.resolve(result)
+function settle(promise,signal,head=false){
+  return promise.then(response=>{
+    check(signal,response)
+    return head?headResponse(response):response
+  },error=>{throw signal.aborted?signal.reason:error})
+}
+
+// Snapshot the owner when middleware exits. A later abort cannot revoke
+// a response already returned or thrown to the caller. Producer cleanup
+// may throw synchronously as well as reject.
+function abandon(pending,reason,owner){
+  pending?.then(response=>{
+    if(response!==owner)discard(response,reason)
+  }).catch(()=>{})
+}
+
+// Start the chain synchronously. A middleware can either supply the response
+// itself or let its single downstream invocation supply it. If it fails, it
+// still owns the response it started and must release its body.
+function run(stack,ctx,handler){
+  const {signal}=ctx.request
+  function visit(index){
+    check(signal)
+    const fn=stack?.[index]
+    if(!fn){
+      const result=handler(ctx)
+      // The innermost handler passes through the middleware's own promise
+      // boundary, unlike a direct router or middleware return.
+      return result instanceof Response?check(signal,result):settle(Promise.resolve(result),signal)
+    }
+    let pending,started=false
+    function next(){
+      if(started)return Promise.reject(Error('next() called multiple times'))
+      // Claim the continuation before a synchronous handler can re-enter it.
+      started=true
+      try{pending=asPromise(visit(index+1))}
+      catch(error){pending=Promise.reject(signal.aborted?signal.reason:error)}
+      // Observe rejections even if the parent returns without awaiting next.
+      pending.then(undefined,()=>{})
+      return pending
+    }
+    function failed(error){
+      const reason=signal.aborted?signal.reason:error
+      abandon(pending,reason,signal.aborted?undefined:error)
+      throw reason
+    }
+    function finish(response){
+      if(response instanceof Response){
+        if(signal.aborted)abandon(pending,signal.reason,response)
+        return check(signal,response)
+      }
+      if(pending)return signal.aborted?settle(pending,signal):pending
+      check(signal)
+      throw Error('Middleware must return a Response or call next()')
+    }
+    let result
+    try{
+      result=fn(ctx,next)
+      if(result===pending&&pending)return signal.aborted?settle(pending,signal):pending
+      if(!(result instanceof Response)&&typeof result?.then==='function'){
+        return asPromise(result).then(finish,failed)
+      }
+    }catch(error){return failed(error)}
+    return finish(result)
+  }
+  try{return asPromise(visit(0))}
+  catch(error){return Promise.reject(signal.aborted?signal.reason:error)}
+}
+
+const record=value=>value!==null&&typeof value==='object'&&!Array.isArray(value)
+const isPattern=value=>record(value)&&Object.hasOwn(value,'_parts')&&Array.isArray(value._parts?.pathname?.tokens)
+// A controller can itself have actions called 'method' and 'pattern'.
+// Never promote an inherited method to an unrestricted shorthand route.
+function isRoute(value){
+  if(!record(value)||!Object.hasOwn(value,'pattern'))return false
+  if('method' in value&&!Object.hasOwn(value,'method'))return false
+  return (value.method===undefined||typeof value.method==='string')&&
+    (typeof value.pattern==='string'||isPattern(value.pattern))
+}
+const stackOf=list=>list?.length?[...list]:undefined
+
+// Keep prototype enumeration out of the normal registration path.
+function* inheritedKeys(map){
+  for(const key in map)yield key
+}
+
+function install(matcher,compatibility,prefix){
+  const pattern=target=>{
+    const leaf=parsePattern(isRoute(target)?target.pattern:target)
+    return prefix?joinPatterns(prefix,leaf):leaf
+  }
+  function register(method,target,action,outer){
+    const direct=typeof action==='function'
+    const candidate=direct?action:record(action)&&action.handler
+    if(typeof candidate!=='function'){
+      throw TypeError('Expected a request handler function or action object with a function `handler` property')
+    }
+    // The legacy API validates the getter, then reads it again before
+    // taking the middleware snapshot. Normally retain the validated value.
+    const handler=compatibility&&!direct?action.handler:candidate
+    const own=direct?undefined:stackOf(action.middleware)
+    const entry={pattern:pattern(target),handler,method,
+      middleware:outer&&own?outer.concat(own):outer??own}
+    matcher.add(entry.pattern,entry)
+  }
+  const builder={
+    route(method,target,action){register(method,target,action)},
+    map(target,controller){
+      const single=isRoute(target)
+      if(typeof target==='string'||single||isPattern(target)){
+        const method=single?target.method:undefined
+        register(method??'ANY',target,controller)
+        return
+      }
+      const actions=record(controller)&&controller.actions
+      if(!record(actions)){
+        throw TypeError('Expected a controller with an object `actions` property')
+      }
+      const outer=stackOf(controller.middleware)
+      // Legacy controllers read live getters at each step. Otherwise
+      // enumerate, check ownership and register from the same object.
+      const keys=compatibility?inheritedKeys:Object.keys
+      for(const key of keys(compatibility?controller.actions:actions)){
+        if(!(compatibility?key in target:Object.hasOwn(target,key)))throw TypeError('Unknown action `'+key+'` in controller')
+        if(!isRoute(target[key]))throw TypeError('Cannot map nested route map key `'+key+'` in controller actions; call router.map() for that route map separately')
+      }
+      for(const key of keys(target)){
+        // A getter on an earlier descriptor may have deleted an own key.
+        if(!compatibility&&!Object.hasOwn(target,key))continue
+        const route=target[key]
+        if(!isRoute(route))continue
+        if(!Object.hasOwn(compatibility?controller.actions:actions,key))throw TypeError('Missing action `'+key+'` in controller')
+        register(route.method??'ANY',route,(compatibility?controller.actions:actions)[key],outer)
+      }
+    },
+    mount(base,installer){installer(install(matcher,compatibility,pattern(base)))}
+  }
+  for(const method of supported){
+    builder[method.toLowerCase()]=(target,action)=>register(method,target,action)
+  }
+  return builder
+}
+
+function missing(ctx){
+  return new Response('Not Found: '+ctx.url.pathname,{status:404})
+}
+function methodError(method,allowed){
+  if(allowed.has('GET'))allowed.add('HEAD')
+  const allow=RequestMethods.filter(verb=>allowed.has(verb)).join(', ')
+  return new Response('Method Not Allowed: '+method,{status:405,headers:{Allow:allow}})
+}
+
+// Preserve the matcher's order within equal specificity. A GET candidate
+// for HEAD can only be displaced by an equally specific explicit match.
+function resolve(matches,method,compatibility){
+  let fallback,fallbackData,allowed
+  for(const hit of matches){
+    if(fallback&&!equalSpecificity(fallback,hit))break
+    // A custom candidate can expose data via a getter. Dispatch the
+    // same entry that passed the method check.
+    const data=hit.data,verb=data.method
+    if(verb===method||verb==='ANY')return {data,params:hit.params,headFallback:false}
+    if(method==='HEAD'&&verb==='GET'){
+      if(!fallback){fallback=hit;fallbackData=data}
+    }else (allowed??=new Set()).add(verb)
+  }
+  // The legacy matcher consults a delayed fallback a second time.
+  if(fallback)return {data:compatibility?fallback.data:fallbackData,params:fallback.params,headFallback:true}
+  return allowed&&methodError(method,allowed)
+}
+
+// Static HTTP paths can dispatch directly on the already-normalised
+// Request URL. Keep pattern matches authoritative whenever origin, query,
+// escaped path data or optional groups might affect the winner.
+function routeIndex(custom,compatibility){
+  if(custom)return {
+    add:(pattern,entry)=>custom.add(pattern,entry),
+    direct:()=>undefined,
+    lookup:ctx=>resolve(custom.matchAll(ctx.url),ctx.method,compatibility)
+  }
+  // Each verb has an independent lookup budget. Keep ANY registrations in
+  // insertion order when a new method appears. Only HEAD needs arbitration
+  // across verbs, and only in the presence of an explicit alternative.
+  const methods=new Map(),allRoutes=[],universal=[]
+  let paths=new Map(), combined
+  function index(registered){
+    const matcher=createMatcher()
+    for(const route of registered)matcher.add(route.pattern,route)
+    return matcher
+  }
+  function arbitrateHead(){return methods.has('HEAD')||universal.length!==0}
+  function lookup(ctx){
+    const {method,url}=ctx
+    if(method==='HEAD'&&arbitrateHead()){
+      combined??=index(allRoutes)
+      return resolve(combined.matchAll(url),method)
+    }
+    const verb=method==='HEAD'?'GET':method
+    const selected=methods.get(verb)??methods.get('ANY')
+    const hit=selected?.match(url)
+    if(hit)return hit
+    let allowed
+    for(const [other,matcher] of methods){
+      if(other!=='ANY'&&matcher!==selected&&matcher.match(url))(allowed??=new Set()).add(other)
+    }
+    return allowed&&methodError(method,allowed)
+  }
+  function add(pattern,entry){
+    const {method}=entry
+    const matcher=methods.get(method)??index(universal)
+    // Check all affected budgets before an ANY registration can become
+    // visible to only some verbs.
+    if(method==='ANY'&&methods.size){
+      const source=pattern.source
+      for(const other of methods.values())if(other!==matcher)other.checkSize(source)
+    }
+    matcher.add(pattern,entry)
+    methods.set(method,matcher)
+    if(method==='ANY'){
+      universal.push(entry)
+      for(const other of methods.values())if(other!==matcher)other.add(pattern,entry)
+    }
+    allRoutes.push(entry)
+    combined=undefined
+    if(!paths)return
+    const {protocol,hostname,port,pathname,search}=pattern.toJSON()
+    if(protocol||hostname||port||search||/[()\\%#?]/.test(pathname)||
+      (!compatibility&&pattern._parts.pathname.tokens.some(t=>t.type==='text'&&t.text.includes('/')))){
+      paths=null
+      return
+    }
+    if(/[:*]/.test(pathname)||pathname.startsWith('.')||pathname.includes('/.'))return
+    const key='/'+pathname
+    if(!paths.has(key))paths.set(key,new Map())
+    const entries=paths.get(key)
+    if(!entries.has('ANY')&&!entries.has(method))entries.set(method,entry)
+  }
+  function direct(ctx){
+    if(!paths?.size||(ctx.method==='HEAD'&&arbitrateHead()))return
+    const target=matchTarget(ctx)
+    let path
+    if(typeof target==='string'){
+      const start=target.startsWith('https://')?8:target.startsWith('http://')?7:-1
+      if(start===-1)return
+      const slash=target.indexOf('/',start)
+      const query=target.indexOf('?',start)
+      if(slash===-1||(query!==-1&&query<slash))return
+      path=query===-1?target.slice(slash):target.slice(slash,query)
+    }else{
+      if(target.protocol!=='https:'&&target.protocol!=='http:')return
+      path=target.pathname
+    }
+    const entries=paths.get(path)
+    return entries?.get(ctx.method==='HEAD'?'GET':ctx.method)??entries?.get('ANY')
+  }
+  return {add,direct,lookup}
+}
+
+function headResponse(response){
+  if(response.body===null)return response
+  discard(response)
+  return new Response(null,response)
+}
+
+export function createRouter(options){
+  const compatibility=options!=null&&Object.hasOwn(options,'compatibility')?options.compatibility:undefined
+  if(compatibility!==undefined&&compatibility!=='remix-3.5.0')throw TypeError('Unsupported router compatibility version')
+  const otherwise=options?.defaultHandler??missing
+  const matcher=routeIndex(options?.matcher,compatibility)
+  const middleware=stackOf(options?.middleware)
+  const router={
+    ...install(matcher,compatibility),
+    // A single required argument lets this method serve as a Fetch handler.
+    fetch(input,init=undefined){
+      let signal,ctx
+      try{
+        const request=input instanceof Request&&init==null?input:new Request(input,init)
+        signal=request.signal
+        check(signal)
+        ctx=new RequestContext(request)
+        ctx.router=router
+        let resolved=false,omitBody=false,actionStack=false
+        function dispatch(){
+          resolved=true
+          let route=matcher.direct(ctx)
+          if(route)omitBody=ctx.method==='HEAD'&&route.method==='GET'
+          else{
+            const hit=matcher.lookup(ctx)
+            if(!hit)return otherwise(ctx)
+            if(hit instanceof Response)return hit
+            route=hit.data
+            omitBody=hit.headFallback??(ctx.method==='HEAD'&&route.method==='GET')
+            ctx.params=middleware?{...ctx.params,...hit.params}:hit.params
+          }
+          if(route.middleware){
+            actionStack=true
+            return run(route.middleware,ctx,route.handler)
+          }
+          return route.handler(ctx)
+        }
+        // A middleware chain checks aborts as each stage settles. Attaching
+        // another check here would turn a later abort into a false failure.
+        const result=middleware?run(middleware,ctx,dispatch):dispatch()
+        if(middleware||actionStack){
+          if(!resolved)return result.then(r=>omitBody?headResponse(r):r)
+          return omitBody?result.then(headResponse):result
+        }
+        // Only direct dispatch in the migration mode follows a request
+        // replacement. Sample before awaiting, even for a Promise subclass.
+        if(compatibility)signal=ctx.request.signal
+        if(result instanceof Response){
+          check(signal,result)
+          return Promise.resolve(omitBody?headResponse(result):result)
+        }
+        return settle(asPromise(result),signal,omitBody)
+      }catch(error){
+        if(compatibility&&ctx&&!middleware)signal=ctx.request?.signal
+        return Promise.reject(signal?.aborted?signal.reason:error)
+      }
+    }
+  }
+  return router
+}
+"#
+}
+
+priv fn browser_package_routes_js() -> str {
+    r#"// JavaScript route definitions share the router's parsed patterns. A map
+// groups names only. URL prefixes come from explicit mounts.
+import {RequestMethods} from './package-router.js'
+import {RoutePattern} from './route-pattern.js'
+import {createHref} from './route-href.js'
+import {joinPatterns} from './route-join.js'
+
+export {RequestMethods}
+export const RequestBodyMethods = RequestMethods.slice(2)
+
+export class Route {
+  method
+  pattern
+
+  constructor(method, source) {
+    this.method = method
+    this.pattern = parse(source)
+  }
+
+  href(...args) {
+    return createHref(this.pattern, ...args)
+  }
+}
+
+function parse(source) {
+  return typeof source === 'string' ? RoutePattern.parse(source) : source
+}
+
+function own(object, name) {
+  if (object != null && Object.hasOwn(object, name)) return object[name]
+}
+
+function mount(base, value) {
+  if (typeof value === 'string' || value instanceof RoutePattern) {
+    return new Route('ANY', joinPatterns(base, value))
+  }
+  if (value instanceof Route) {
+    return new Route(value.method, joinPatterns(base, value.pattern))
+  }
+  if (value != null && typeof value === 'object' && Object.hasOwn(value, 'pattern')) {
+    // Accessor definitions are observable. Check the source kind before
+    // reading the value to mount, then resolve the method.
+    const pattern = typeof value.pattern === 'string'
+      ? RoutePattern.parse(own(value, 'pattern')) : own(value, 'pattern')
+    // Discarding a prototype method would turn a restricted route into ANY.
+    if ('method' in value && !Object.hasOwn(value, 'method')) {
+      throw new TypeError('Route methods must be own properties')
+    }
+    return new Route(value.method ?? 'ANY', joinPatterns(base, pattern))
+  }
+  return build(base, value)
+}
+
+function build(base, definitions) {
+  const map = {}
+  for (const name of Object.keys(definitions ?? {})) {
+    // An earlier getter may have removed a key. Do not fall through to a
+    // prototype definition or invoke a setter for a name like __proto__.
+    if (!Object.hasOwn(definitions, name)) continue
+    Object.defineProperty(map, name, {
+      value: mount(base, definitions[name]), writable: true, enumerable: true, configurable: true
+    })
+  }
+  return map
+}
+
+export function createRoutes(base, definitions) {
+  if (typeof base === 'string' || base instanceof RoutePattern) return build(parse(base), definitions)
+  return build(RoutePattern.parse('/'), base)
+}
+
+export function createGetRoute(source) { return new Route('GET', source) }
+export function createHeadRoute(source) { return new Route('HEAD', source) }
+export function createPostRoute(source) { return new Route('POST', source) }
+export function createPutRoute(source) { return new Route('PUT', source) }
+export function createPatchRoute(source) { return new Route('PATCH', source) }
+export function createDeleteRoute(source) { return new Route('DELETE', source) }
+export function createOptionsRoute(source) { return new Route('OPTIONS', source) }
+
+function actionName(options, action) {
+  return own(own(options, 'names'), action) ?? action
+}
+
+export function createFormRoutes(base, options) {
+  const method = own(options, 'formMethod') ?? 'POST'
+  const index = actionName(options, 'index')
+  const action = actionName(options, 'action')
+  return createRoutes(base, {
+    [index]: {method: 'GET', pattern: '/'},
+    [action]: {method, pattern: '/'}
+  })
+}
+
+// Keep the declaration order independent of the selection order. Only
+// member actions acquire the collection's parameter.
+const collection = [
+  ['index', 'GET', '/'],
+  ['new', 'GET', '/new'],
+  ['show', 'GET', '', true],
+  ['create', 'POST', '/'],
+  ['edit', 'GET', '/edit', true],
+  ['update', 'PUT', '', true],
+  ['destroy', 'DELETE', '', true]
+]
+const singleton = collection.slice(1)
+const collectionKeys = collection.map(([key]) => key)
+const singletonKeys = collectionKeys.slice(1)
+
+function actions(base, options, plural) {
+  if (own(options, 'only') && own(options, 'exclude')) {
+    throw new Error('Cannot specify both "only" and "exclude" options')
+  }
+  const entries = plural ? collection : singleton
+  let only = plural ? collectionKeys : singletonKeys
+  if (own(options, 'only')) only = own(options, 'only')
+  else if (own(options, 'exclude')) {
+    only = only.filter(key => !options.exclude.includes(key))
+  }
+  const param = plural ? own(options, 'param') ?? 'id' : null
+  const names = entries.map(([key]) => actionName(options, key))
+  const definitions = Object.create(null)
+  for (let i = 0; i < entries.length; i++) {
+    const [key, method, suffix, member] = entries[i]
+    if (!only.includes(key)) continue
+    const pattern = plural && member ? `/:${param}${suffix}` : suffix || '/'
+    definitions[names[i]] = {method, pattern}
+  }
+  return createRoutes(base, definitions)
+}
+
+export function createResourceRoutes(base, options) { return actions(base, options, false) }
+export function createResourcesRoutes(base, options) { return actions(base, options, true) }
+
+export {
+  createRoutes as route,
+  createGetRoute as get, createHeadRoute as head, createPostRoute as post,
+  createPutRoute as put, createPatchRoute as patch, createDeleteRoute as del,
+  createOptionsRoute as options, createFormRoutes as form,
+  createResourceRoutes as resource, createResourcesRoutes as resources
+}
+"#
+}
+
+priv fn browser_route_pattern_js() -> str {
+    r#"// Use the same class as the router so registered patterns keep their identity.
+export { RoutePattern, ParseError, getRoutePatternCaptures } from './package-pattern.js'
+"#
+}
+
+priv fn browser_route_match_js() -> str {
+    r#"import { createMatcher as createIndex } from './package-pattern.js'
+export { MatcherResourceError } from './package-pattern.js'
+
+// Keep the router's registration preflight private. The public multi-matcher
+// exposes methods on its prototype, while a single matcher is detachable.
+class TrieMatcher {
+  #trie
+  constructor(options) {
+    this.#trie = createIndex(options)
+    this.ignoreCase = this.#trie.ignoreCase
+  }
+  add(pattern, data) { this.#trie.add(pattern, data) }
+  match(url, options) { return this.#trie.match(url, options) }
+  matchAll(url, options) { return this.#trie.matchAll(url, options) }
+}
+
+export function createMultiMatcher(options) {
+  return new TrieMatcher(options)
+}
+
+export function createMatcher(pattern, options) {
+  const index = createIndex(options)
+  index.add(pattern, undefined)
+  return { match: index.match }
+}
+"#
+}
+
+priv fn browser_route_specificity_js() -> str {
+    r#"// Keep public ranking and router dispatch on the same comparator. In
+// descending order a tie intentionally returns negative zero.
+import {compareSpecificity} from './package-pattern.js'
+
+export function compare(a,b) { return compareSpecificity(a,b) }
+export function ascending(a,b) { return compareSpecificity(a,b) }
+export function descending(a,b) { return -compareSpecificity(a,b) }
+export function equal(a,b) { return compareSpecificity(a,b) === 0 }
+export function greaterThan(a,b) { return compareSpecificity(a,b) > 0 }
+export function lessThan(a,b) { return compareSpecificity(a,b) < 0 }
+"#
+}
+
+priv fn browser_route_join_js() -> str {
+    r#"export { joinPatterns } from './package-pattern.js'
+"#
+}
+
+priv fn browser_route_href_js() -> str {
+    r#"import {parsePattern} from './package-pattern.js'
+
+export class CreateHrefError extends Error {
+  constructor(details) {
+    super(CreateHrefError.message(details))
+    this.details = details
+    this.name = 'CreateHrefError'
+  }
+
+  static message(info) {
+    const quote = JSON.stringify
+    switch (info.type) {
+      case 'missing-hostname':
+        return 'pattern requires hostname\n\nPattern: ' + info.pattern
+      case 'nameless-wildcard':
+        return 'pattern contains nameless wildcard\n\nPattern: ' + info.pattern
+      case 'missing-params':
+        return 'missing param(s): ' + info.missingParams.map(key => "'" + key + "'").join(', ') +
+          '\n\nPattern: ' + info.pattern + '\nParams: ' + quote(info.params)
+      case 'invalid-hostname-variable':
+      case 'invalid-hostname-wildcard':
+        return 'invalid hostname ' + (info.type.endsWith('wildcard') ? 'wildcard' : 'variable') +
+          ' param: ' + quote(info.value) + ' contains ' + quote(info.char)
+      case 'invalid-pathname-variable':
+        return "invalid pathname variable param: '" + info.paramName + "' cannot " +
+          (info.value === '' ? 'be empty' : 'produce a dot segment') +
+          '\n\nPattern: ' + info.pattern + '\nValue: ' + quote(info.value)
+      case 'invalid-pathname-wildcard':
+        return 'invalid pathname wildcard param: ' + quote(info.value) +
+          ' contains dot segment ' + quote(info.segment)
+      default:
+        throw new Error('Unreachable: ' + info)
+    }
+  }
+}
+
+function hostValue(value, wildcard) {
+  const forbidden = wildcard ? /[\x00-\x1f\x7f@:/\\?#%]/ : /[\x00-\x1f\x7f@:/\\?#%.]/
+  const match = forbidden.exec(value)
+  if (match) {
+    const type = wildcard ? 'invalid-hostname-wildcard' : 'invalid-hostname-variable'
+    throw new CreateHrefError({type, value, char: match[0]})
+  }
+  return value
+}
+
+function pathWildcard(value) {
+  const segments = value.split('/')
+  for (let i = 0; i < segments.length; i++) {
+    const segment = segments[i]
+    if (segment === '.' || segment === '..') {
+      throw new CreateHrefError({type: 'invalid-pathname-wildcard', value, segment})
+    }
+    segments[i] = encodeURIComponent(segment)
+  }
+  return segments.join('/')
+}
+
+function invalidVariable(pattern, paramName, value) {
+  return new CreateHrefError({type: 'invalid-pathname-variable', pattern, paramName, value})
+}
+
+// Walk the token tape iteratively. A skipped optional rolls back the output
+// and the pending dot checks together, without reading its remaining params.
+function render(pattern, part, params, candidates) {
+  const host = part.type === 'hostname'
+  const separator = host ? '.' : '/'
+  const {tokens, optionals} = part
+  let text = '', stack, missing
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]
+    switch (token.type) {
+      case 'text': text += token.text; continue
+      case 'separator': text += separator; continue
+      case '(':
+        stack ??= []
+        stack.push({end: optionals.get(i), length: text.length, count: candidates?.length})
+        continue
+      case ')': stack.pop(); continue
+    }
+    const name = token.name
+    const input = params[name]
+    if (input == null) {
+      const group = stack?.pop()
+      if (group) {
+        text = text.slice(0, group.length)
+        if (candidates) candidates.length = group.count
+        i = group.end
+        if (group.length > (stack.at(-1)?.length ?? 0) && text.endsWith(separator) &&
+            tokens[i + 1]?.type === 'separator') i++
+      } else {
+        if (name === '*') throw new CreateHrefError({type:'nameless-wildcard', pattern})
+        missing ??= new Set()
+        missing.add(name)
+      }
+      continue
+    }
+    const value = String(input)
+    if (host) text += hostValue(value, token.type === '*')
+    else if (token.type === '*') text += pathWildcard(value)
+    else {
+      if (value === '') throw invalidVariable(pattern, name, value)
+      // Literal text adjoining a capture can complete an encoded dot.
+      if (/^[.2Ee]{1,6}$/.test(value)) candidates.push({at:text.length, name, value})
+      text += encodeURIComponent(value).replaceAll('.', '%2E')
+    }
+  }
+  if (missing) throw new CreateHrefError({type:'missing-params', pattern, missingParams:[...missing], params})
+  return text
+}
+
+function query(required, input) {
+  if (!required.size && input === undefined) return ''
+  const supplied = input instanceof URLSearchParams
+  const pairs = new URLSearchParams(supplied ? input : undefined)
+  if (!supplied && input !== undefined) {
+    for (const [key, values] of Object.entries(input)) {
+      if (Array.isArray(values)) {
+        for (const value of values) if (value != null) pairs.append(key, String(value))
+      } else if (values != null) pairs.append(key, String(values))
+    }
+  }
+  for (const [key, values] of required) {
+    if (!values.size) {
+      if (!pairs.has(key)) pairs.append(key, '')
+    } else {
+      const present = new Set(pairs.getAll(key))
+      for (const value of values) if (!present.has(value)) pairs.append(key, value)
+    }
+  }
+  return pairs.size ? '?' + pairs : ''
+}
+
+function relative(base, path) {
+  // The last component of each URL is its filename or an empty marker for
+  // a directory. Only compare the directory components for a common prefix.
+  const from = base.pathname.slice(1).split('/')
+  const to = path.slice(1).split('/')
+  from.pop()
+  const file = to.pop()
+  let shared = 0
+  while (shared < from.length && from[shared] === to[shared]) shared++
+  const segments = Array(from.length - shared).fill('..')
+  let prefix = segments.length * 3
+  for (let i = shared; i < to.length; i++) segments.push(to[i])
+  if (file) segments.push(file)
+  let result = segments.join('/')
+  if (!result) return ['./', 2]
+  if (!file) result += '/'
+  // Prevent the relative text being interpreted as a scheme or authority.
+  if (/^[\\/]|^[^/]*:/.test(result)) {
+    result = './' + result
+    prefix += 2
+  }
+  return [result, prefix]
+}
+
+// Keep the original offsets through URL whitespace stripping. Only reject
+// segments supplied by captures, never the '..' components added above.
+function checkDots(pattern, candidates, href, delta, prefix, protocol) {
+  let end = href.length
+  while (href.charCodeAt(end - 1) <= 32) end--
+  const path = href.slice(0, end).split(/[?#]/, 1)[0]
+  const special = /^(https?|wss?|file|ftp):$/.test(protocol)
+  let start = 0, next = 0
+  for (const part of path.split(special ? /[/\\]/ : '/')) {
+    const at = start
+    start += part.length + 1
+    if (!part || at < prefix) continue
+    while (next < candidates.length && candidates[next].at + delta < at) next++
+    if (next === candidates.length) break
+    const candidate = candidates[next]
+    if (candidate.at + delta >= start - 1) continue
+    const raw = at === 0 ? part.replace(/^[\x00-\x20]+/, '') : part
+    const decoded = raw.replace(/[\t\n\r]/g, '').replace(/%2e/gi, '.')
+    if (decoded === '.' || decoded === '..') throw invalidVariable(pattern, candidate.name, candidate.value)
+  }
+}
+
+export function createHref(source, params = null, options) {
+  const pattern = typeof source === 'string' ? parsePattern(source) : source
+  const parts = pattern._parts
+  params ??= {}
+  let origin = ''
+  if (parts.protocol !== null || parts.hostname !== null || parts.port !== null) {
+    if (!parts.hostname) throw new CreateHrefError({type:'missing-hostname', pattern})
+    origin = (parts.protocol === 'http' ? 'http://' : 'https://') + render(pattern, parts.hostname, params)
+    if (parts.port !== null) origin += ':' + parts.port
+  }
+  const candidates = []
+  const rendered = render(pattern, parts.pathname, params, candidates)
+  const suffix = query(parts.search, options?.searchParams)
+  let path = '/' + rendered.replace(/^\/+/, '')
+  let prefix = 0, protocol = 'https:'
+  const baseURL = options?.baseURL
+  if (baseURL !== undefined) {
+    const base = baseURL instanceof URL ? baseURL : new URL(baseURL)
+    if (!origin || new URL(origin).origin === base.origin) {
+      new URL('/', base) // Opaque URLs cannot serve as a resolution base.
+      origin = ''
+      protocol = base.protocol
+      ;[path, prefix] = relative(base, path)
+    }
+  }
+  if (candidates.length) checkDots(pattern, candidates, path + suffix, path.length - rendered.length, prefix, protocol)
+  return origin + path + suffix
+}
+"#
+}

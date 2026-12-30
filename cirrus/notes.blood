@@ -54,16 +54,21 @@ priv fn open_spare(slot: ReadSlot) -> Option<plasma.sqlite.Database> needs { std
     .Some(move db)
 }
 
-// Only the writer holding BEGIN IMMEDIATE can publish an odd epoch.
+// The overlap policy requires one uninterrupted local write transaction.
+// An independent reader only needs SQLite's committed statement snapshot.
+priv fn permits_read(reads: MixedReads, epoch: u64) -> bool {
+    reads.independent || (epoch % 2 != 0 && reads.epoch.load(.Acquire) == epoch)
+}
+
 // Take a new autocommit snapshot on every call. No row survives a call.
-// A busy reader, a failed read or a change of epoch uses the primary.
+// A busy reader or a failed read uses the primary under either policy.
 priv fn concurrent_note(reads: MixedReads, day: str, cancelled: || -> bool)
     -> Option<std.json.Value> needs { std.sys.Fs, std.sys.Clock } {
     if reads.spare.is_empty() { return .None }
     let epoch = reads.epoch.load(.Acquire)
-    if epoch % 2 == 0 || cancelled() { return .None }
+    if (!reads.independent && epoch % 2 == 0) || cancelled() { return .None }
     let result = std.sync.Mutex.try_with<Vec<plasma.sqlite.Database>, Option<std.json.Value>>(reads.spare[0].cached) { mut handles =>
-        if reads.epoch.load(.Acquire) != epoch || cancelled() { return .None }
+        if !permits_read(reads, epoch) || cancelled() { return .None }
         let db = match (try handles.pop_linear()) {
             .Ok(current) => move current,
             .Err(_) => {
@@ -71,7 +76,7 @@ priv fn concurrent_note(reads: MixedReads, day: str, cancelled: || -> bool)
                 move opened
             },
         }
-        if reads.epoch.load(.Acquire) != epoch || cancelled() {
+        if !permits_read(reads, epoch) || cancelled() {
             handles.push_linear(move db)
             return .None
         }
@@ -86,7 +91,7 @@ priv fn concurrent_note(reads: MixedReads, day: str, cancelled: || -> bool)
             },
         }
     }
-    if reads.epoch.load(.Acquire) != epoch { return .None }
+    if !permits_read(reads, epoch) { return .None }
     match move result { .Some(row) => move row, .None => .None }
 }
 
@@ -185,7 +190,7 @@ priv fn serve_group(mut archive: Archive, reads: MixedReads, batch: [Waiting], s
 fn save_group(mut archive: Archive, reads: MixedReads, batch: [Waiting], stopped: |plasma.Ticket| -> bool,
               pending: () -> Vec<Waiting>)
     -> Result<Vec<Saved>, str> needs { std.sys.Fs, std.sys.Clock } {
-    let mixed = !reads.spare.is_empty()
+    let mixed = !reads.independent && !reads.spare.is_empty()
     // The archive mutex serialises this transition. Keep it active through
     // the commit, then restore an even epoch on success and on every error.
     defer {

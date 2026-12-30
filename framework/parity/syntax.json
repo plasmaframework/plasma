@@ -1,0 +1,6309 @@
+[
+  {
+    "source": "",
+    "result": {
+      "source": "/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "/",
+    "result": {
+      "source": "/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "///",
+    "result": {
+      "source": "///",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "//",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "??view=page",
+    "result": {
+      "source": "/?view=page",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": "view=page"
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "/a#b",
+    "result": {
+      "source": "/a#b",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "a#b",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "/:a/:a",
+    "result": {
+      "source": "/:a/:a",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":a/:a",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "a",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "a",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:💡",
+    "result": {
+      "type": "missing variable name",
+      "index": 1,
+      "source": "/:💡"
+    },
+    "message": "missing variable name\n\n/:💡\n ^"
+  },
+  {
+    "source": "/💡/:a-é",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 6,
+      "source": "/💡/:a-é"
+    },
+    "message": "invalid param delimiter\n\n/💡/:a-é\n      ^"
+  },
+  {
+    "source": "/💡(x(y",
+    "result": {
+      "type": "unmatched (",
+      "index": 5,
+      "source": "/💡(x(y"
+    },
+    "message": "unmatched (\n\n/💡(x(y\n     ^"
+  },
+  {
+    "source": "/:id\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 4,
+      "source": "/:id\\"
+    },
+    "message": "dangling escape\n\n/:id\\\n    ^"
+  },
+  {
+    "source": "/a()b()",
+    "result": {
+      "type": "empty optional",
+      "index": 2,
+      "source": "/a()b()"
+    },
+    "message": "empty optional\n\n/a()b()\n  ^"
+  },
+  {
+    "source": "(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 0,
+      "source": "(()"
+    },
+    "message": "unmatched (\n\n(()\n^"
+  },
+  {
+    "source": "()(",
+    "result": {
+      "type": "unmatched (",
+      "index": 2,
+      "source": "()("
+    },
+    "message": "unmatched (\n\n()(\n  ^"
+  },
+  {
+    "source": "()):",
+    "result": {
+      "type": "unmatched )",
+      "index": 2,
+      "source": "()):"
+    },
+    "message": "unmatched )\n\n()):\n  ^"
+  },
+  {
+    "source": "((:x))",
+    "result": {
+      "source": "/((:x))",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "((:x))",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "(:id)(:other)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 6,
+      "source": "(:id)(:other)"
+    },
+    "message": "invalid param delimiter\n\n(:id)(:other)\n      ^"
+  },
+  {
+    "source": "(:x)()",
+    "result": {
+      "type": "empty optional",
+      "index": 4,
+      "source": "(:x)()"
+    },
+    "message": "empty optional\n\n(:x)()\n    ^"
+  },
+  {
+    "source": "https://:42/x",
+    "result": {
+      "type": "missing hostname",
+      "index": 8,
+      "source": "https://:42/x"
+    },
+    "message": "missing hostname\n\nhttps://:42/x\n        ^"
+  },
+  {
+    "source": "file://:443/a",
+    "result": {
+      "type": "missing hostname",
+      "index": 7,
+      "source": "file://:443/a"
+    },
+    "message": "missing hostname\n\nfile://:443/a\n       ^"
+  },
+  {
+    "source": "ftp://example.test/a",
+    "result": {
+      "type": "invalid protocol",
+      "index": 0,
+      "source": "ftp://example.test/a"
+    },
+    "message": "invalid protocol\n\nftp://example.test/a\n^"
+  },
+  {
+    "source": "http://:port:8080/:item",
+    "result": {
+      "source": "http://:port:8080/:item",
+      "parts": {
+        "protocol": "http",
+        "hostname": ":port",
+        "port": "8080",
+        "pathname": ":item",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "port",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "item",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "http(s)://:sub.:zone.test:00443(/file)",
+    "result": {
+      "type": "missing variable name",
+      "index": 25,
+      "source": "http(s)://:sub.:zone.test:00443(/file)"
+    },
+    "message": "missing variable name\n\nhttp(s)://:sub.:zone.test:00443(/file)\n                         ^"
+  },
+  {
+    "source": "://*",
+    "result": {
+      "source": "/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "://*/",
+    "result": {
+      "source": "/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "://*:80",
+    "result": {
+      "source": "://:80/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "80",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "https:///hello",
+    "result": {
+      "source": "https:///hello",
+      "parts": {
+        "protocol": "https",
+        "hostname": "",
+        "port": "",
+        "pathname": "hello",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "http://foo bar/test",
+    "result": {
+      "source": "http://foo bar/test",
+      "parts": {
+        "protocol": "http",
+        "hostname": "foo bar",
+        "port": "",
+        "pathname": "test",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "https://a@b#c/test",
+    "result": {
+      "source": "https://a@b#c/test",
+      "parts": {
+        "protocol": "https",
+        "hostname": "a@b#c",
+        "port": "",
+        "pathname": "test",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "/https://site.test",
+    "result": {
+      "type": "missing variable name",
+      "index": 6,
+      "source": "/https://site.test"
+    },
+    "message": "missing variable name\n\n/https://site.test\n      ^"
+  },
+  {
+    "source": "/:id?key&key=3&key=4&key=3",
+    "result": {
+      "source": "/:id?key=3&key=4",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id",
+        "search": "key=3&key=4"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/docs?x=%FF&k=+&y=a+b&x&empty=&%61=b&z=1=2",
+    "result": {
+      "source": "/docs?x=%EF%BF%BD&k=+&y=a+b&empty=&a=b&z=1%3D2",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "docs",
+        "search": "x=%EF%BF%BD&k=+&y=a+b&empty=&a=b&z=1%3D2"
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "/literal\\?key=1",
+    "result": {
+      "type": "dangling escape",
+      "index": 8,
+      "source": "/literal\\?key=1"
+    },
+    "message": "dangling escape\n\n/literal\\?key=1\n        ^"
+  },
+  {
+    "source": "/:a?url=https://site.test",
+    "result": {
+      "source": "/:a?url=https%3A%2F%2Fsite.test",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":a",
+        "search": "url=https%3A%2F%2Fsite.test"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "a",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(a/:x)(a/:y)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 8,
+      "source": "/(a/:x)(a/:y)"
+    },
+    "message": "invalid param delimiter\n\n/(a/:x)(a/:y)\n        ^"
+  },
+  {
+    "source": "/(a/:x)(a/:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 8,
+      "source": "/(a/:x)(a/:x)"
+    },
+    "message": "invalid param delimiter\n\n/(a/:x)(a/:x)\n        ^"
+  },
+  {
+    "source": "/(a/:x)(b/:y)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 8,
+      "source": "/(a/:x)(b/:y)"
+    },
+    "message": "invalid param delimiter\n\n/(a/:x)(b/:y)\n        ^"
+  },
+  {
+    "source": "(/:x(/:y))(/:x(/:z))",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 10,
+      "source": "(/:x(/:y))(/:x(/:z))"
+    },
+    "message": "ambiguous optional captures\n\n(/:x(/:y))(/:x(/:z))\n          ^"
+  },
+  {
+    "source": "/:a(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 8,
+      "source": "/:a(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/:a(/:b)(/:c)\n        ^"
+  },
+  {
+    "source": "/*a(.*b)(.*c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 8,
+      "source": "/*a(.*b)(.*c)"
+    },
+    "message": "ambiguous optional captures\n\n/*a(.*b)(.*c)\n        ^"
+  },
+  {
+    "source": "/:a(/:b)(/*c)",
+    "result": {
+      "source": "/:a(/:b)(/*c)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":a(/:b)(/*c)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "a",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "c",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*one)(*two)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 8,
+      "source": "/(*one)(*two)"
+    },
+    "message": "adjacent wildcards\n\n/(*one)(*two)\n        ^"
+  },
+  {
+    "source": "/(*one)(/*two)",
+    "result": {
+      "source": "/(*one)(/*two)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*one)(/*two)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "one",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "two",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(a.:x)(a.:y)/z",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 15,
+      "source": "https://(a.:x)(a.:y)/z"
+    },
+    "message": "invalid param delimiter\n\nhttps://(a.:x)(a.:y)/z\n               ^"
+  },
+  {
+    "source": "/((:x)(.json))",
+    "result": {
+      "source": "/((:x)(.json))",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "((:x)(.json))",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id(/(*a))(*b)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 12,
+      "source": "/:id(/(*a))(*b)"
+    },
+    "message": "adjacent wildcards\n\n/:id(/(*a))(*b)\n            ^"
+  },
+  {
+    "source": "https://😀.(:x)(:y)/",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 16,
+      "source": "https://😀.(:x)(:y)/"
+    },
+    "message": "invalid param delimiter\n\nhttps://😀.(:x)(:y)/\n                ^"
+  },
+  {
+    "source": "/a\\:b/\\(\\*\\)/x\\\\y",
+    "result": {
+      "source": "/a\\:b/\\(\\*\\)/x\\\\y",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "a\\:b/\\(\\*\\)/x\\\\y",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "/$one/:$x/$name/:a$2",
+    "result": {
+      "source": "/$one/:$x/$name/:a$2",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "$one/:$x/$name/:a$2",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "$x",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "a$2",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/a\\//b",
+    "result": {
+      "source": "/a//b",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "a//b",
+        "search": ""
+      },
+      "captures": []
+    }
+  },
+  {
+    "source": "/*1",
+    "result": {
+      "source": "/*1",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*1",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "*",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:1",
+    "result": {
+      "type": "missing variable name",
+      "index": 1,
+      "source": "/:1"
+    },
+    "message": "missing variable name\n\n/:1\n ^"
+  },
+  {
+    "source": "/:$name1",
+    "result": {
+      "source": "/:$name1",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":$name1",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "$name1",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/files/*path.:ext?type&tag=a&tag=b",
+    "result": {
+      "source": "/files/*path.:ext?type=&tag=a&tag=b",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "files/*path.:ext",
+        "search": "type=&tag=a&tag=b"
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/files/(:x\\/)a",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 10,
+      "source": "/files/(:x\\/)a"
+    },
+    "message": "invalid param delimiter\n\n/files/(:x\\/)a\n          ^"
+  },
+  {
+    "source": "/files/(:x\\.)a",
+    "result": {
+      "source": "/files/(:x.)a",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "files/(:x.)a",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "http://:x.(:y.)test/path",
+    "result": {
+      "source": "http://:x.(:y.)test/path",
+      "parts": {
+        "protocol": "http",
+        "hostname": ":x.(:y.)test",
+        "port": "",
+        "pathname": "path",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "y",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id(.:type)(/a)/(:key)",
+    "result": {
+      "source": "/:id(.:type)(/a)/(:key)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id(.:type)(/a)/(:key)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "type",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "key",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*sub.site.test:8080/a(/:b)/*tail?x&x=1",
+    "result": {
+      "source": "https://*sub.site.test:8080/a(/:b)/*tail?x=1",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*sub.site.test",
+        "port": "8080",
+        "pathname": "a(/:b)/*tail",
+        "search": "x=1"
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "sub",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "tail",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id-end",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 4,
+      "source": "/:id-end"
+    },
+    "message": "invalid param delimiter\n\n/:id-end\n    ^"
+  },
+  {
+    "source": "/:id.",
+    "result": {
+      "source": "/:id.",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id:second",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 4,
+      "source": "/:id:second"
+    },
+    "message": "invalid param delimiter\n\n/:id:second\n    ^"
+  },
+  {
+    "source": "/:id*other",
+    "result": {
+      "source": "/:id*other",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id*other",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "other",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id/next",
+    "result": {
+      "source": "/:id/next",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id\\/",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 4,
+      "source": "/:id\\/"
+    },
+    "message": "invalid param delimiter\n\n/:id\\/\n    ^"
+  },
+  {
+    "source": "/:id\\.",
+    "result": {
+      "source": "/:id.",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id\\:",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 4,
+      "source": "/:id\\:"
+    },
+    "message": "invalid param delimiter\n\n/:id\\:\n    ^"
+  },
+  {
+    "source": "/:id(.:ext)",
+    "result": {
+      "source": "/:id(.:ext)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id(/:x)",
+    "result": {
+      "source": "/:id(/:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id(:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 5,
+      "source": "/:id(:x)"
+    },
+    "message": "invalid param delimiter\n\n/:id(:x)\n     ^"
+  },
+  {
+    "source": "/:id(*a)",
+    "result": {
+      "source": "/:id(*a)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": ":id(*a)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "a",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/:id(.x)(:b)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 9,
+      "source": "/:id(.x)(:b)"
+    },
+    "message": "invalid param delimiter\n\n/:id(.x)(:b)\n         ^"
+  },
+  {
+    "source": "/:id(-bad):x",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 10,
+      "source": "/:id(-bad):x"
+    },
+    "message": "invalid param delimiter\n\n/:id(-bad):x\n          ^"
+  },
+  {
+    "source": "/:id(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 4,
+      "source": "/:id(()"
+    },
+    "message": "unmatched (\n\n/:id(()\n    ^"
+  },
+  {
+    "source": "/:id)",
+    "result": {
+      "type": "unmatched )",
+      "index": 4,
+      "source": "/:id)"
+    },
+    "message": "unmatched )\n\n/:id)\n    ^"
+  },
+  {
+    "source": "/:id(",
+    "result": {
+      "type": "unmatched (",
+      "index": 4,
+      "source": "/:id("
+    },
+    "message": "unmatched (\n\n/:id(\n    ^"
+  },
+  {
+    "source": "/:id():",
+    "result": {
+      "type": "missing variable name",
+      "index": 6,
+      "source": "/:id():"
+    },
+    "message": "missing variable name\n\n/:id():\n      ^"
+  },
+  {
+    "source": "/:id(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 9,
+      "source": "/:id(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/:id(/:b)(/:c)\n         ^"
+  },
+  {
+    "source": "/:id(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 9,
+      "source": "/:id(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\n/:id(*x)(*y)\n         ^"
+  },
+  {
+    "source": "/*path-end",
+    "result": {
+      "source": "/*path-end",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path-end",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path.",
+    "result": {
+      "source": "/*path.",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path:second",
+    "result": {
+      "source": "/*path:second",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path:second",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "second",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path*other",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 6,
+      "source": "/*path*other"
+    },
+    "message": "adjacent wildcards\n\n/*path*other\n      ^"
+  },
+  {
+    "source": "/*path/next",
+    "result": {
+      "source": "/*path/next",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path\\/",
+    "result": {
+      "source": "/*path/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path\\.",
+    "result": {
+      "source": "/*path.",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path\\:",
+    "result": {
+      "source": "/*path\\:",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path\\:",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path(.:ext)",
+    "result": {
+      "source": "/*path(.:ext)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path(/:x)",
+    "result": {
+      "source": "/*path(/:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path(:x)",
+    "result": {
+      "source": "/*path(:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path(:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path(*a)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 7,
+      "source": "/*path(*a)"
+    },
+    "message": "adjacent wildcards\n\n/*path(*a)\n       ^"
+  },
+  {
+    "source": "/*path(.x)(:b)",
+    "result": {
+      "source": "/*path(.x)(:b)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path(.x)(:b)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path(-bad):x",
+    "result": {
+      "source": "/*path(-bad):x",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "*path(-bad):x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/*path(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 6,
+      "source": "/*path(()"
+    },
+    "message": "unmatched (\n\n/*path(()\n      ^"
+  },
+  {
+    "source": "/*path)",
+    "result": {
+      "type": "unmatched )",
+      "index": 6,
+      "source": "/*path)"
+    },
+    "message": "unmatched )\n\n/*path)\n      ^"
+  },
+  {
+    "source": "/*path(",
+    "result": {
+      "type": "unmatched (",
+      "index": 6,
+      "source": "/*path("
+    },
+    "message": "unmatched (\n\n/*path(\n      ^"
+  },
+  {
+    "source": "/*path\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 6,
+      "source": "/*path\\"
+    },
+    "message": "dangling escape\n\n/*path\\\n      ^"
+  },
+  {
+    "source": "/*path():",
+    "result": {
+      "type": "missing variable name",
+      "index": 8,
+      "source": "/*path():"
+    },
+    "message": "missing variable name\n\n/*path():\n        ^"
+  },
+  {
+    "source": "/*path(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 11,
+      "source": "/*path(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/*path(/:b)(/:c)\n           ^"
+  },
+  {
+    "source": "/*path(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 11,
+      "source": "/*path(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\n/*path(*x)(*y)\n           ^"
+  },
+  {
+    "source": "/(:id)-end",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 6,
+      "source": "/(:id)-end"
+    },
+    "message": "invalid param delimiter\n\n/(:id)-end\n      ^"
+  },
+  {
+    "source": "/(:id).",
+    "result": {
+      "source": "/(:id).",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:id).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(:id):second",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 6,
+      "source": "/(:id):second"
+    },
+    "message": "invalid param delimiter\n\n/(:id):second\n      ^"
+  },
+  {
+    "source": "/(:id)*other",
+    "result": {
+      "source": "/(:id)*other",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:id)*other",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "other",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(:id)/next",
+    "result": {
+      "source": "/(:id)/next",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:id)/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(:id)\\/",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 6,
+      "source": "/(:id)\\/"
+    },
+    "message": "invalid param delimiter\n\n/(:id)\\/\n      ^"
+  },
+  {
+    "source": "/(:id)\\.",
+    "result": {
+      "source": "/(:id).",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:id).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(:id)\\:",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 6,
+      "source": "/(:id)\\:"
+    },
+    "message": "invalid param delimiter\n\n/(:id)\\:\n      ^"
+  },
+  {
+    "source": "/(:id)(.:ext)",
+    "result": {
+      "source": "/(:id)(.:ext)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:id)(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(:id)(/:x)",
+    "result": {
+      "source": "/(:id)(/:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:id)(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(:id)(:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 7,
+      "source": "/(:id)(:x)"
+    },
+    "message": "invalid param delimiter\n\n/(:id)(:x)\n       ^"
+  },
+  {
+    "source": "/(:id)(*a)",
+    "result": {
+      "source": "/(:id)(*a)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(:id)(*a)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "a",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(:id)(.x)(:b)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 11,
+      "source": "/(:id)(.x)(:b)"
+    },
+    "message": "invalid param delimiter\n\n/(:id)(.x)(:b)\n           ^"
+  },
+  {
+    "source": "/(:id)(-bad):x",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 12,
+      "source": "/(:id)(-bad):x"
+    },
+    "message": "invalid param delimiter\n\n/(:id)(-bad):x\n            ^"
+  },
+  {
+    "source": "/(:id)(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 6,
+      "source": "/(:id)(()"
+    },
+    "message": "unmatched (\n\n/(:id)(()\n      ^"
+  },
+  {
+    "source": "/(:id))",
+    "result": {
+      "type": "unmatched )",
+      "index": 6,
+      "source": "/(:id))"
+    },
+    "message": "unmatched )\n\n/(:id))\n      ^"
+  },
+  {
+    "source": "/(:id)(",
+    "result": {
+      "type": "unmatched (",
+      "index": 6,
+      "source": "/(:id)("
+    },
+    "message": "unmatched (\n\n/(:id)(\n      ^"
+  },
+  {
+    "source": "/(:id)\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 6,
+      "source": "/(:id)\\"
+    },
+    "message": "dangling escape\n\n/(:id)\\\n      ^"
+  },
+  {
+    "source": "/(:id)():",
+    "result": {
+      "type": "missing variable name",
+      "index": 8,
+      "source": "/(:id)():"
+    },
+    "message": "missing variable name\n\n/(:id)():\n        ^"
+  },
+  {
+    "source": "/(:id)(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 11,
+      "source": "/(:id)(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/(:id)(/:b)(/:c)\n           ^"
+  },
+  {
+    "source": "/(:id)(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 11,
+      "source": "/(:id)(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\n/(:id)(*x)(*y)\n           ^"
+  },
+  {
+    "source": "/(*path)-end",
+    "result": {
+      "source": "/(*path)-end",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)-end",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path).",
+    "result": {
+      "source": "/(*path).",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path):second",
+    "result": {
+      "source": "/(*path):second",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path):second",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "second",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)*other",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 8,
+      "source": "/(*path)*other"
+    },
+    "message": "adjacent wildcards\n\n/(*path)*other\n        ^"
+  },
+  {
+    "source": "/(*path)/next",
+    "result": {
+      "source": "/(*path)/next",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)\\/",
+    "result": {
+      "source": "/(*path)/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)\\.",
+    "result": {
+      "source": "/(*path).",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)\\:",
+    "result": {
+      "source": "/(*path)\\:",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)\\:",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)(.:ext)",
+    "result": {
+      "source": "/(*path)(.:ext)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)(/:x)",
+    "result": {
+      "source": "/(*path)(/:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)(:x)",
+    "result": {
+      "source": "/(*path)(:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)(:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)(*a)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 9,
+      "source": "/(*path)(*a)"
+    },
+    "message": "adjacent wildcards\n\n/(*path)(*a)\n         ^"
+  },
+  {
+    "source": "/(*path)(.x)(:b)",
+    "result": {
+      "source": "/(*path)(.x)(:b)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)(.x)(:b)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)(-bad):x",
+    "result": {
+      "source": "/(*path)(-bad):x",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "(*path)(-bad):x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/(*path)(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 8,
+      "source": "/(*path)(()"
+    },
+    "message": "unmatched (\n\n/(*path)(()\n        ^"
+  },
+  {
+    "source": "/(*path))",
+    "result": {
+      "type": "unmatched )",
+      "index": 8,
+      "source": "/(*path))"
+    },
+    "message": "unmatched )\n\n/(*path))\n        ^"
+  },
+  {
+    "source": "/(*path)(",
+    "result": {
+      "type": "unmatched (",
+      "index": 8,
+      "source": "/(*path)("
+    },
+    "message": "unmatched (\n\n/(*path)(\n        ^"
+  },
+  {
+    "source": "/(*path)\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 8,
+      "source": "/(*path)\\"
+    },
+    "message": "dangling escape\n\n/(*path)\\\n        ^"
+  },
+  {
+    "source": "/(*path)():",
+    "result": {
+      "type": "missing variable name",
+      "index": 10,
+      "source": "/(*path)():"
+    },
+    "message": "missing variable name\n\n/(*path)():\n          ^"
+  },
+  {
+    "source": "/(*path)(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 13,
+      "source": "/(*path)(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/(*path)(/:b)(/:c)\n             ^"
+  },
+  {
+    "source": "/(*path)(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 13,
+      "source": "/(*path)(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\n/(*path)(*x)(*y)\n             ^"
+  },
+  {
+    "source": "/💡/:id-end",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 7,
+      "source": "/💡/:id-end"
+    },
+    "message": "invalid param delimiter\n\n/💡/:id-end\n       ^"
+  },
+  {
+    "source": "/💡/:id.",
+    "result": {
+      "source": "/💡/:id.",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/:id.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/:id:second",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 7,
+      "source": "/💡/:id:second"
+    },
+    "message": "invalid param delimiter\n\n/💡/:id:second\n       ^"
+  },
+  {
+    "source": "/💡/:id*other",
+    "result": {
+      "source": "/💡/:id*other",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/:id*other",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "other",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/:id/next",
+    "result": {
+      "source": "/💡/:id/next",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/:id/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/:id\\/",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 7,
+      "source": "/💡/:id\\/"
+    },
+    "message": "invalid param delimiter\n\n/💡/:id\\/\n       ^"
+  },
+  {
+    "source": "/💡/:id\\.",
+    "result": {
+      "source": "/💡/:id.",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/:id.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/:id\\:",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 7,
+      "source": "/💡/:id\\:"
+    },
+    "message": "invalid param delimiter\n\n/💡/:id\\:\n       ^"
+  },
+  {
+    "source": "/💡/:id(.:ext)",
+    "result": {
+      "source": "/💡/:id(.:ext)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/:id(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/:id(/:x)",
+    "result": {
+      "source": "/💡/:id(/:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/:id(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/:id(:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 8,
+      "source": "/💡/:id(:x)"
+    },
+    "message": "invalid param delimiter\n\n/💡/:id(:x)\n        ^"
+  },
+  {
+    "source": "/💡/:id(*a)",
+    "result": {
+      "source": "/💡/:id(*a)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/:id(*a)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "a",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/:id(.x)(:b)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 12,
+      "source": "/💡/:id(.x)(:b)"
+    },
+    "message": "invalid param delimiter\n\n/💡/:id(.x)(:b)\n            ^"
+  },
+  {
+    "source": "/💡/:id(-bad):x",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 13,
+      "source": "/💡/:id(-bad):x"
+    },
+    "message": "invalid param delimiter\n\n/💡/:id(-bad):x\n             ^"
+  },
+  {
+    "source": "/💡/:id(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 7,
+      "source": "/💡/:id(()"
+    },
+    "message": "unmatched (\n\n/💡/:id(()\n       ^"
+  },
+  {
+    "source": "/💡/:id)",
+    "result": {
+      "type": "unmatched )",
+      "index": 7,
+      "source": "/💡/:id)"
+    },
+    "message": "unmatched )\n\n/💡/:id)\n       ^"
+  },
+  {
+    "source": "/💡/:id(",
+    "result": {
+      "type": "unmatched (",
+      "index": 7,
+      "source": "/💡/:id("
+    },
+    "message": "unmatched (\n\n/💡/:id(\n       ^"
+  },
+  {
+    "source": "/💡/:id\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 7,
+      "source": "/💡/:id\\"
+    },
+    "message": "dangling escape\n\n/💡/:id\\\n       ^"
+  },
+  {
+    "source": "/💡/:id():",
+    "result": {
+      "type": "missing variable name",
+      "index": 9,
+      "source": "/💡/:id():"
+    },
+    "message": "missing variable name\n\n/💡/:id():\n         ^"
+  },
+  {
+    "source": "/💡/:id(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 12,
+      "source": "/💡/:id(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/💡/:id(/:b)(/:c)\n            ^"
+  },
+  {
+    "source": "/💡/:id(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 12,
+      "source": "/💡/:id(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\n/💡/:id(*x)(*y)\n            ^"
+  },
+  {
+    "source": "/💡/*path-end",
+    "result": {
+      "source": "/💡/*path-end",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path-end",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path.",
+    "result": {
+      "source": "/💡/*path.",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path:second",
+    "result": {
+      "source": "/💡/*path:second",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path:second",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "second",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path*other",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 9,
+      "source": "/💡/*path*other"
+    },
+    "message": "adjacent wildcards\n\n/💡/*path*other\n         ^"
+  },
+  {
+    "source": "/💡/*path/next",
+    "result": {
+      "source": "/💡/*path/next",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path\\/",
+    "result": {
+      "source": "/💡/*path/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path\\.",
+    "result": {
+      "source": "/💡/*path.",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path\\:",
+    "result": {
+      "source": "/💡/*path\\:",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path\\:",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path(.:ext)",
+    "result": {
+      "source": "/💡/*path(.:ext)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path(/:x)",
+    "result": {
+      "source": "/💡/*path(/:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path(:x)",
+    "result": {
+      "source": "/💡/*path(:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path(:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path(*a)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 10,
+      "source": "/💡/*path(*a)"
+    },
+    "message": "adjacent wildcards\n\n/💡/*path(*a)\n          ^"
+  },
+  {
+    "source": "/💡/*path(.x)(:b)",
+    "result": {
+      "source": "/💡/*path(.x)(:b)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path(.x)(:b)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path(-bad):x",
+    "result": {
+      "source": "/💡/*path(-bad):x",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/*path(-bad):x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/*path(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 9,
+      "source": "/💡/*path(()"
+    },
+    "message": "unmatched (\n\n/💡/*path(()\n         ^"
+  },
+  {
+    "source": "/💡/*path)",
+    "result": {
+      "type": "unmatched )",
+      "index": 9,
+      "source": "/💡/*path)"
+    },
+    "message": "unmatched )\n\n/💡/*path)\n         ^"
+  },
+  {
+    "source": "/💡/*path(",
+    "result": {
+      "type": "unmatched (",
+      "index": 9,
+      "source": "/💡/*path("
+    },
+    "message": "unmatched (\n\n/💡/*path(\n         ^"
+  },
+  {
+    "source": "/💡/*path\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 9,
+      "source": "/💡/*path\\"
+    },
+    "message": "dangling escape\n\n/💡/*path\\\n         ^"
+  },
+  {
+    "source": "/💡/*path():",
+    "result": {
+      "type": "missing variable name",
+      "index": 11,
+      "source": "/💡/*path():"
+    },
+    "message": "missing variable name\n\n/💡/*path():\n           ^"
+  },
+  {
+    "source": "/💡/*path(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 14,
+      "source": "/💡/*path(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/💡/*path(/:b)(/:c)\n              ^"
+  },
+  {
+    "source": "/💡/*path(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 14,
+      "source": "/💡/*path(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\n/💡/*path(*x)(*y)\n              ^"
+  },
+  {
+    "source": "/💡/(:id)-end",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 9,
+      "source": "/💡/(:id)-end"
+    },
+    "message": "invalid param delimiter\n\n/💡/(:id)-end\n         ^"
+  },
+  {
+    "source": "/💡/(:id).",
+    "result": {
+      "source": "/💡/(:id).",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(:id).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(:id):second",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 9,
+      "source": "/💡/(:id):second"
+    },
+    "message": "invalid param delimiter\n\n/💡/(:id):second\n         ^"
+  },
+  {
+    "source": "/💡/(:id)*other",
+    "result": {
+      "source": "/💡/(:id)*other",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(:id)*other",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "other",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(:id)/next",
+    "result": {
+      "source": "/💡/(:id)/next",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(:id)/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(:id)\\/",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 9,
+      "source": "/💡/(:id)\\/"
+    },
+    "message": "invalid param delimiter\n\n/💡/(:id)\\/\n         ^"
+  },
+  {
+    "source": "/💡/(:id)\\.",
+    "result": {
+      "source": "/💡/(:id).",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(:id).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(:id)\\:",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 9,
+      "source": "/💡/(:id)\\:"
+    },
+    "message": "invalid param delimiter\n\n/💡/(:id)\\:\n         ^"
+  },
+  {
+    "source": "/💡/(:id)(.:ext)",
+    "result": {
+      "source": "/💡/(:id)(.:ext)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(:id)(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(:id)(/:x)",
+    "result": {
+      "source": "/💡/(:id)(/:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(:id)(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(:id)(:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 10,
+      "source": "/💡/(:id)(:x)"
+    },
+    "message": "invalid param delimiter\n\n/💡/(:id)(:x)\n          ^"
+  },
+  {
+    "source": "/💡/(:id)(*a)",
+    "result": {
+      "source": "/💡/(:id)(*a)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(:id)(*a)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "a",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(:id)(.x)(:b)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 14,
+      "source": "/💡/(:id)(.x)(:b)"
+    },
+    "message": "invalid param delimiter\n\n/💡/(:id)(.x)(:b)\n              ^"
+  },
+  {
+    "source": "/💡/(:id)(-bad):x",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 15,
+      "source": "/💡/(:id)(-bad):x"
+    },
+    "message": "invalid param delimiter\n\n/💡/(:id)(-bad):x\n               ^"
+  },
+  {
+    "source": "/💡/(:id)(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 9,
+      "source": "/💡/(:id)(()"
+    },
+    "message": "unmatched (\n\n/💡/(:id)(()\n         ^"
+  },
+  {
+    "source": "/💡/(:id))",
+    "result": {
+      "type": "unmatched )",
+      "index": 9,
+      "source": "/💡/(:id))"
+    },
+    "message": "unmatched )\n\n/💡/(:id))\n         ^"
+  },
+  {
+    "source": "/💡/(:id)(",
+    "result": {
+      "type": "unmatched (",
+      "index": 9,
+      "source": "/💡/(:id)("
+    },
+    "message": "unmatched (\n\n/💡/(:id)(\n         ^"
+  },
+  {
+    "source": "/💡/(:id)\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 9,
+      "source": "/💡/(:id)\\"
+    },
+    "message": "dangling escape\n\n/💡/(:id)\\\n         ^"
+  },
+  {
+    "source": "/💡/(:id)():",
+    "result": {
+      "type": "missing variable name",
+      "index": 11,
+      "source": "/💡/(:id)():"
+    },
+    "message": "missing variable name\n\n/💡/(:id)():\n           ^"
+  },
+  {
+    "source": "/💡/(:id)(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 14,
+      "source": "/💡/(:id)(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/💡/(:id)(/:b)(/:c)\n              ^"
+  },
+  {
+    "source": "/💡/(:id)(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 14,
+      "source": "/💡/(:id)(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\n/💡/(:id)(*x)(*y)\n              ^"
+  },
+  {
+    "source": "/💡/(*path)-end",
+    "result": {
+      "source": "/💡/(*path)-end",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)-end",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path).",
+    "result": {
+      "source": "/💡/(*path).",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path):second",
+    "result": {
+      "source": "/💡/(*path):second",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path):second",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "second",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)*other",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 11,
+      "source": "/💡/(*path)*other"
+    },
+    "message": "adjacent wildcards\n\n/💡/(*path)*other\n           ^"
+  },
+  {
+    "source": "/💡/(*path)/next",
+    "result": {
+      "source": "/💡/(*path)/next",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)\\/",
+    "result": {
+      "source": "/💡/(*path)/",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)\\.",
+    "result": {
+      "source": "/💡/(*path).",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)\\:",
+    "result": {
+      "source": "/💡/(*path)\\:",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)\\:",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)(.:ext)",
+    "result": {
+      "source": "/💡/(*path)(.:ext)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)(/:x)",
+    "result": {
+      "source": "/💡/(*path)(/:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)(:x)",
+    "result": {
+      "source": "/💡/(*path)(:x)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)(:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)(*a)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 12,
+      "source": "/💡/(*path)(*a)"
+    },
+    "message": "adjacent wildcards\n\n/💡/(*path)(*a)\n            ^"
+  },
+  {
+    "source": "/💡/(*path)(.x)(:b)",
+    "result": {
+      "source": "/💡/(*path)(.x)(:b)",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)(.x)(:b)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)(-bad):x",
+    "result": {
+      "source": "/💡/(*path)(-bad):x",
+      "parts": {
+        "protocol": "",
+        "hostname": "",
+        "port": "",
+        "pathname": "💡/(*path)(-bad):x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "/💡/(*path)(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 11,
+      "source": "/💡/(*path)(()"
+    },
+    "message": "unmatched (\n\n/💡/(*path)(()\n           ^"
+  },
+  {
+    "source": "/💡/(*path))",
+    "result": {
+      "type": "unmatched )",
+      "index": 11,
+      "source": "/💡/(*path))"
+    },
+    "message": "unmatched )\n\n/💡/(*path))\n           ^"
+  },
+  {
+    "source": "/💡/(*path)(",
+    "result": {
+      "type": "unmatched (",
+      "index": 11,
+      "source": "/💡/(*path)("
+    },
+    "message": "unmatched (\n\n/💡/(*path)(\n           ^"
+  },
+  {
+    "source": "/💡/(*path)\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 11,
+      "source": "/💡/(*path)\\"
+    },
+    "message": "dangling escape\n\n/💡/(*path)\\\n           ^"
+  },
+  {
+    "source": "/💡/(*path)():",
+    "result": {
+      "type": "missing variable name",
+      "index": 13,
+      "source": "/💡/(*path)():"
+    },
+    "message": "missing variable name\n\n/💡/(*path)():\n             ^"
+  },
+  {
+    "source": "/💡/(*path)(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 16,
+      "source": "/💡/(*path)(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\n/💡/(*path)(/:b)(/:c)\n                ^"
+  },
+  {
+    "source": "/💡/(*path)(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 16,
+      "source": "/💡/(*path)(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\n/💡/(*path)(*x)(*y)\n                ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id-end",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 33,
+      "source": "https://:tenant.site.test:443/:id-end"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/:id-end\n                                 ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id.",
+    "result": {
+      "source": "https://:tenant.site.test:443/:id.",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": ":id.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id:second",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 33,
+      "source": "https://:tenant.site.test:443/:id:second"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/:id:second\n                                 ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id*other",
+    "result": {
+      "source": "https://:tenant.site.test:443/:id*other",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": ":id*other",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "other",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id/next",
+    "result": {
+      "source": "https://:tenant.site.test:443/:id/next",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": ":id/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id\\/",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 33,
+      "source": "https://:tenant.site.test:443/:id\\/"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/:id\\/\n                                 ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id\\.",
+    "result": {
+      "source": "https://:tenant.site.test:443/:id.",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": ":id.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id\\:",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 33,
+      "source": "https://:tenant.site.test:443/:id\\:"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/:id\\:\n                                 ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(.:ext)",
+    "result": {
+      "source": "https://:tenant.site.test:443/:id(.:ext)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": ":id(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(/:x)",
+    "result": {
+      "source": "https://:tenant.site.test:443/:id(/:x)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": ":id(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 34,
+      "source": "https://:tenant.site.test:443/:id(:x)"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/:id(:x)\n                                  ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(*a)",
+    "result": {
+      "source": "https://:tenant.site.test:443/:id(*a)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": ":id(*a)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "a",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(.x)(:b)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 38,
+      "source": "https://:tenant.site.test:443/:id(.x)(:b)"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/:id(.x)(:b)\n                                      ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(-bad):x",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 39,
+      "source": "https://:tenant.site.test:443/:id(-bad):x"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/:id(-bad):x\n                                       ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 33,
+      "source": "https://:tenant.site.test:443/:id(()"
+    },
+    "message": "unmatched (\n\nhttps://:tenant.site.test:443/:id(()\n                                 ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id)",
+    "result": {
+      "type": "unmatched )",
+      "index": 33,
+      "source": "https://:tenant.site.test:443/:id)"
+    },
+    "message": "unmatched )\n\nhttps://:tenant.site.test:443/:id)\n                                 ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(",
+    "result": {
+      "type": "unmatched (",
+      "index": 33,
+      "source": "https://:tenant.site.test:443/:id("
+    },
+    "message": "unmatched (\n\nhttps://:tenant.site.test:443/:id(\n                                 ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 33,
+      "source": "https://:tenant.site.test:443/:id\\"
+    },
+    "message": "dangling escape\n\nhttps://:tenant.site.test:443/:id\\\n                                 ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id():",
+    "result": {
+      "type": "missing variable name",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/:id():"
+    },
+    "message": "missing variable name\n\nhttps://:tenant.site.test:443/:id():\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 38,
+      "source": "https://:tenant.site.test:443/:id(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\nhttps://:tenant.site.test:443/:id(/:b)(/:c)\n                                      ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/:id(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 38,
+      "source": "https://:tenant.site.test:443/:id(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\nhttps://:tenant.site.test:443/:id(*x)(*y)\n                                      ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path-end",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path-end",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path-end",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path.",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path.",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path:second",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path:second",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path:second",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "second",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path*other",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/*path*other"
+    },
+    "message": "adjacent wildcards\n\nhttps://:tenant.site.test:443/*path*other\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path/next",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path/next",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path\\/",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path/",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path\\.",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path.",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path.",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path\\:",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path\\:",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path\\:",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(.:ext)",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path(.:ext)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(/:x)",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path(/:x)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(:x)",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path(:x)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path(:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(*a)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 36,
+      "source": "https://:tenant.site.test:443/*path(*a)"
+    },
+    "message": "adjacent wildcards\n\nhttps://:tenant.site.test:443/*path(*a)\n                                    ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(.x)(:b)",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path(.x)(:b)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path(.x)(:b)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(-bad):x",
+    "result": {
+      "source": "https://:tenant.site.test:443/*path(-bad):x",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "*path(-bad):x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/*path(()"
+    },
+    "message": "unmatched (\n\nhttps://:tenant.site.test:443/*path(()\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path)",
+    "result": {
+      "type": "unmatched )",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/*path)"
+    },
+    "message": "unmatched )\n\nhttps://:tenant.site.test:443/*path)\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(",
+    "result": {
+      "type": "unmatched (",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/*path("
+    },
+    "message": "unmatched (\n\nhttps://:tenant.site.test:443/*path(\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/*path\\"
+    },
+    "message": "dangling escape\n\nhttps://:tenant.site.test:443/*path\\\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path():",
+    "result": {
+      "type": "missing variable name",
+      "index": 37,
+      "source": "https://:tenant.site.test:443/*path():"
+    },
+    "message": "missing variable name\n\nhttps://:tenant.site.test:443/*path():\n                                     ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 40,
+      "source": "https://:tenant.site.test:443/*path(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\nhttps://:tenant.site.test:443/*path(/:b)(/:c)\n                                        ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/*path(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 40,
+      "source": "https://:tenant.site.test:443/*path(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\nhttps://:tenant.site.test:443/*path(*x)(*y)\n                                        ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)-end",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/(:id)-end"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/(:id)-end\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id).",
+    "result": {
+      "source": "https://:tenant.site.test:443/(:id).",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(:id).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id):second",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/(:id):second"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/(:id):second\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)*other",
+    "result": {
+      "source": "https://:tenant.site.test:443/(:id)*other",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(:id)*other",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "other",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)/next",
+    "result": {
+      "source": "https://:tenant.site.test:443/(:id)/next",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(:id)/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)\\/",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/(:id)\\/"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/(:id)\\/\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)\\.",
+    "result": {
+      "source": "https://:tenant.site.test:443/(:id).",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(:id).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)\\:",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/(:id)\\:"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/(:id)\\:\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(.:ext)",
+    "result": {
+      "source": "https://:tenant.site.test:443/(:id)(.:ext)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(:id)(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(/:x)",
+    "result": {
+      "source": "https://:tenant.site.test:443/(:id)(/:x)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(:id)(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 36,
+      "source": "https://:tenant.site.test:443/(:id)(:x)"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/(:id)(:x)\n                                    ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(*a)",
+    "result": {
+      "source": "https://:tenant.site.test:443/(:id)(*a)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(:id)(*a)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "a",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(.x)(:b)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 40,
+      "source": "https://:tenant.site.test:443/(:id)(.x)(:b)"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/(:id)(.x)(:b)\n                                        ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(-bad):x",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 41,
+      "source": "https://:tenant.site.test:443/(:id)(-bad):x"
+    },
+    "message": "invalid param delimiter\n\nhttps://:tenant.site.test:443/(:id)(-bad):x\n                                         ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/(:id)(()"
+    },
+    "message": "unmatched (\n\nhttps://:tenant.site.test:443/(:id)(()\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id))",
+    "result": {
+      "type": "unmatched )",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/(:id))"
+    },
+    "message": "unmatched )\n\nhttps://:tenant.site.test:443/(:id))\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(",
+    "result": {
+      "type": "unmatched (",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/(:id)("
+    },
+    "message": "unmatched (\n\nhttps://:tenant.site.test:443/(:id)(\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 35,
+      "source": "https://:tenant.site.test:443/(:id)\\"
+    },
+    "message": "dangling escape\n\nhttps://:tenant.site.test:443/(:id)\\\n                                   ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)():",
+    "result": {
+      "type": "missing variable name",
+      "index": 37,
+      "source": "https://:tenant.site.test:443/(:id)():"
+    },
+    "message": "missing variable name\n\nhttps://:tenant.site.test:443/(:id)():\n                                     ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 40,
+      "source": "https://:tenant.site.test:443/(:id)(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\nhttps://:tenant.site.test:443/(:id)(/:b)(/:c)\n                                        ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(:id)(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 40,
+      "source": "https://:tenant.site.test:443/(:id)(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\nhttps://:tenant.site.test:443/(:id)(*x)(*y)\n                                        ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)-end",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)-end",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)-end",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path).",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path).",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path):second",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path):second",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path):second",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "second",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)*other",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 37,
+      "source": "https://:tenant.site.test:443/(*path)*other"
+    },
+    "message": "adjacent wildcards\n\nhttps://:tenant.site.test:443/(*path)*other\n                                     ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)/next",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)/next",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)/next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)\\/",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)/",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)\\.",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path).",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path).",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)\\:",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)\\:",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)\\:",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(.:ext)",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)(.:ext)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)(.:ext)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(/:x)",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)(/:x)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)(/:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(:x)",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)(:x)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)(:x)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(*a)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 38,
+      "source": "https://:tenant.site.test:443/(*path)(*a)"
+    },
+    "message": "adjacent wildcards\n\nhttps://:tenant.site.test:443/(*path)(*a)\n                                      ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(.x)(:b)",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)(.x)(:b)",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)(.x)(:b)",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(-bad):x",
+    "result": {
+      "source": "https://:tenant.site.test:443/(*path)(-bad):x",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":tenant.site.test",
+        "port": "443",
+        "pathname": "(*path)(-bad):x",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "tenant",
+          "optional": false
+        },
+        {
+          "part": "pathname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "pathname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 37,
+      "source": "https://:tenant.site.test:443/(*path)(()"
+    },
+    "message": "unmatched (\n\nhttps://:tenant.site.test:443/(*path)(()\n                                     ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path))",
+    "result": {
+      "type": "unmatched )",
+      "index": 37,
+      "source": "https://:tenant.site.test:443/(*path))"
+    },
+    "message": "unmatched )\n\nhttps://:tenant.site.test:443/(*path))\n                                     ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(",
+    "result": {
+      "type": "unmatched (",
+      "index": 37,
+      "source": "https://:tenant.site.test:443/(*path)("
+    },
+    "message": "unmatched (\n\nhttps://:tenant.site.test:443/(*path)(\n                                     ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 37,
+      "source": "https://:tenant.site.test:443/(*path)\\"
+    },
+    "message": "dangling escape\n\nhttps://:tenant.site.test:443/(*path)\\\n                                     ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)():",
+    "result": {
+      "type": "missing variable name",
+      "index": 39,
+      "source": "https://:tenant.site.test:443/(*path)():"
+    },
+    "message": "missing variable name\n\nhttps://:tenant.site.test:443/(*path)():\n                                       ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(/:b)(/:c)",
+    "result": {
+      "type": "ambiguous optional captures",
+      "index": 42,
+      "source": "https://:tenant.site.test:443/(*path)(/:b)(/:c)"
+    },
+    "message": "ambiguous optional captures\n\nhttps://:tenant.site.test:443/(*path)(/:b)(/:c)\n                                          ^"
+  },
+  {
+    "source": "https://:tenant.site.test:443/(*path)(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 42,
+      "source": "https://:tenant.site.test:443/(*path)(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\nhttps://:tenant.site.test:443/(*path)(*x)(*y)\n                                          ^"
+  },
+  {
+    "source": "https://:id-end",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 11,
+      "source": "https://:id-end"
+    },
+    "message": "invalid param delimiter\n\nhttps://:id-end\n           ^"
+  },
+  {
+    "source": "https://:id.",
+    "result": {
+      "source": "https://:id./",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":id.",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:id:second",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 11,
+      "source": "https://:id:second"
+    },
+    "message": "invalid param delimiter\n\nhttps://:id:second\n           ^"
+  },
+  {
+    "source": "https://:id*other",
+    "result": {
+      "source": "https://:id*other/",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":id*other",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "other",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:id/next",
+    "result": {
+      "source": "https://:id/next",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":id",
+        "port": "",
+        "pathname": "next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:id\\/",
+    "result": {
+      "type": "dangling escape",
+      "index": 11,
+      "source": "https://:id\\/"
+    },
+    "message": "dangling escape\n\nhttps://:id\\/\n           ^"
+  },
+  {
+    "source": "https://:id\\.",
+    "result": {
+      "source": "https://:id./",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":id.",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:id\\:",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 11,
+      "source": "https://:id\\:"
+    },
+    "message": "invalid param delimiter\n\nhttps://:id\\:\n           ^"
+  },
+  {
+    "source": "https://:id(.:ext)",
+    "result": {
+      "source": "https://:id(.:ext)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":id(.:ext)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:id(/:x)",
+    "result": {
+      "type": "unmatched (",
+      "index": 11,
+      "source": "https://:id(/:x)"
+    },
+    "message": "unmatched (\n\nhttps://:id(/:x)\n           ^"
+  },
+  {
+    "source": "https://:id(:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 12,
+      "source": "https://:id(:x)"
+    },
+    "message": "invalid param delimiter\n\nhttps://:id(:x)\n            ^"
+  },
+  {
+    "source": "https://:id(*a)",
+    "result": {
+      "source": "https://:id(*a)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": ":id(*a)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "a",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://:id(.x)(:b)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 16,
+      "source": "https://:id(.x)(:b)"
+    },
+    "message": "invalid param delimiter\n\nhttps://:id(.x)(:b)\n                ^"
+  },
+  {
+    "source": "https://:id(-bad):x",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 17,
+      "source": "https://:id(-bad):x"
+    },
+    "message": "invalid param delimiter\n\nhttps://:id(-bad):x\n                 ^"
+  },
+  {
+    "source": "https://:id(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 11,
+      "source": "https://:id(()"
+    },
+    "message": "unmatched (\n\nhttps://:id(()\n           ^"
+  },
+  {
+    "source": "https://:id)",
+    "result": {
+      "type": "unmatched )",
+      "index": 11,
+      "source": "https://:id)"
+    },
+    "message": "unmatched )\n\nhttps://:id)\n           ^"
+  },
+  {
+    "source": "https://:id(",
+    "result": {
+      "type": "unmatched (",
+      "index": 11,
+      "source": "https://:id("
+    },
+    "message": "unmatched (\n\nhttps://:id(\n           ^"
+  },
+  {
+    "source": "https://:id\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 11,
+      "source": "https://:id\\"
+    },
+    "message": "dangling escape\n\nhttps://:id\\\n           ^"
+  },
+  {
+    "source": "https://:id():",
+    "result": {
+      "type": "missing variable name",
+      "index": 13,
+      "source": "https://:id():"
+    },
+    "message": "missing variable name\n\nhttps://:id():\n             ^"
+  },
+  {
+    "source": "https://:id(/:b)(/:c)",
+    "result": {
+      "type": "unmatched (",
+      "index": 11,
+      "source": "https://:id(/:b)(/:c)"
+    },
+    "message": "unmatched (\n\nhttps://:id(/:b)(/:c)\n           ^"
+  },
+  {
+    "source": "https://:id(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 16,
+      "source": "https://:id(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\nhttps://:id(*x)(*y)\n                ^"
+  },
+  {
+    "source": "https://*path-end",
+    "result": {
+      "source": "https://*path-end/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path-end",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path.",
+    "result": {
+      "source": "https://*path./",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path.",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path:second",
+    "result": {
+      "source": "https://*path:second/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path:second",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "second",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path*other",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 13,
+      "source": "https://*path*other"
+    },
+    "message": "adjacent wildcards\n\nhttps://*path*other\n             ^"
+  },
+  {
+    "source": "https://*path/next",
+    "result": {
+      "source": "https://*path/next",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path",
+        "port": "",
+        "pathname": "next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path\\/",
+    "result": {
+      "type": "dangling escape",
+      "index": 13,
+      "source": "https://*path\\/"
+    },
+    "message": "dangling escape\n\nhttps://*path\\/\n             ^"
+  },
+  {
+    "source": "https://*path\\.",
+    "result": {
+      "source": "https://*path./",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path.",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path\\:",
+    "result": {
+      "source": "https://*path\\:/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path\\:",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path(.:ext)",
+    "result": {
+      "source": "https://*path(.:ext)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path(.:ext)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path(/:x)",
+    "result": {
+      "type": "unmatched (",
+      "index": 13,
+      "source": "https://*path(/:x)"
+    },
+    "message": "unmatched (\n\nhttps://*path(/:x)\n             ^"
+  },
+  {
+    "source": "https://*path(:x)",
+    "result": {
+      "source": "https://*path(:x)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path(:x)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path(*a)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 14,
+      "source": "https://*path(*a)"
+    },
+    "message": "adjacent wildcards\n\nhttps://*path(*a)\n              ^"
+  },
+  {
+    "source": "https://*path(.x)(:b)",
+    "result": {
+      "source": "https://*path(.x)(:b)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path(.x)(:b)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path(-bad):x",
+    "result": {
+      "source": "https://*path(-bad):x/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "*path(-bad):x",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": false
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://*path(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 13,
+      "source": "https://*path(()"
+    },
+    "message": "unmatched (\n\nhttps://*path(()\n             ^"
+  },
+  {
+    "source": "https://*path)",
+    "result": {
+      "type": "unmatched )",
+      "index": 13,
+      "source": "https://*path)"
+    },
+    "message": "unmatched )\n\nhttps://*path)\n             ^"
+  },
+  {
+    "source": "https://*path(",
+    "result": {
+      "type": "unmatched (",
+      "index": 13,
+      "source": "https://*path("
+    },
+    "message": "unmatched (\n\nhttps://*path(\n             ^"
+  },
+  {
+    "source": "https://*path\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 13,
+      "source": "https://*path\\"
+    },
+    "message": "dangling escape\n\nhttps://*path\\\n             ^"
+  },
+  {
+    "source": "https://*path():",
+    "result": {
+      "type": "missing variable name",
+      "index": 15,
+      "source": "https://*path():"
+    },
+    "message": "missing variable name\n\nhttps://*path():\n               ^"
+  },
+  {
+    "source": "https://*path(/:b)(/:c)",
+    "result": {
+      "type": "unmatched (",
+      "index": 13,
+      "source": "https://*path(/:b)(/:c)"
+    },
+    "message": "unmatched (\n\nhttps://*path(/:b)(/:c)\n             ^"
+  },
+  {
+    "source": "https://*path(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 18,
+      "source": "https://*path(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\nhttps://*path(*x)(*y)\n                  ^"
+  },
+  {
+    "source": "https://(:id)-end",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 13,
+      "source": "https://(:id)-end"
+    },
+    "message": "invalid param delimiter\n\nhttps://(:id)-end\n             ^"
+  },
+  {
+    "source": "https://(:id).",
+    "result": {
+      "source": "https://(:id)./",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(:id).",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(:id):second",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 13,
+      "source": "https://(:id):second"
+    },
+    "message": "invalid param delimiter\n\nhttps://(:id):second\n             ^"
+  },
+  {
+    "source": "https://(:id)*other",
+    "result": {
+      "source": "https://(:id)*other/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(:id)*other",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "other",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(:id)/next",
+    "result": {
+      "source": "https://(:id)/next",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(:id)",
+        "port": "",
+        "pathname": "next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(:id)\\/",
+    "result": {
+      "type": "dangling escape",
+      "index": 13,
+      "source": "https://(:id)\\/"
+    },
+    "message": "dangling escape\n\nhttps://(:id)\\/\n             ^"
+  },
+  {
+    "source": "https://(:id)\\.",
+    "result": {
+      "source": "https://(:id)./",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(:id).",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(:id)\\:",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 13,
+      "source": "https://(:id)\\:"
+    },
+    "message": "invalid param delimiter\n\nhttps://(:id)\\:\n             ^"
+  },
+  {
+    "source": "https://(:id)(.:ext)",
+    "result": {
+      "source": "https://(:id)(.:ext)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(:id)(.:ext)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(:id)(/:x)",
+    "result": {
+      "type": "unmatched (",
+      "index": 13,
+      "source": "https://(:id)(/:x)"
+    },
+    "message": "unmatched (\n\nhttps://(:id)(/:x)\n             ^"
+  },
+  {
+    "source": "https://(:id)(:x)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 14,
+      "source": "https://(:id)(:x)"
+    },
+    "message": "invalid param delimiter\n\nhttps://(:id)(:x)\n              ^"
+  },
+  {
+    "source": "https://(:id)(*a)",
+    "result": {
+      "source": "https://(:id)(*a)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(:id)(*a)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "id",
+          "optional": true
+        },
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "a",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(:id)(.x)(:b)",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 18,
+      "source": "https://(:id)(.x)(:b)"
+    },
+    "message": "invalid param delimiter\n\nhttps://(:id)(.x)(:b)\n                  ^"
+  },
+  {
+    "source": "https://(:id)(-bad):x",
+    "result": {
+      "type": "invalid param delimiter",
+      "index": 19,
+      "source": "https://(:id)(-bad):x"
+    },
+    "message": "invalid param delimiter\n\nhttps://(:id)(-bad):x\n                   ^"
+  },
+  {
+    "source": "https://(:id)(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 13,
+      "source": "https://(:id)(()"
+    },
+    "message": "unmatched (\n\nhttps://(:id)(()\n             ^"
+  },
+  {
+    "source": "https://(:id))",
+    "result": {
+      "type": "unmatched )",
+      "index": 13,
+      "source": "https://(:id))"
+    },
+    "message": "unmatched )\n\nhttps://(:id))\n             ^"
+  },
+  {
+    "source": "https://(:id)(",
+    "result": {
+      "type": "unmatched (",
+      "index": 13,
+      "source": "https://(:id)("
+    },
+    "message": "unmatched (\n\nhttps://(:id)(\n             ^"
+  },
+  {
+    "source": "https://(:id)\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 13,
+      "source": "https://(:id)\\"
+    },
+    "message": "dangling escape\n\nhttps://(:id)\\\n             ^"
+  },
+  {
+    "source": "https://(:id)():",
+    "result": {
+      "type": "missing variable name",
+      "index": 15,
+      "source": "https://(:id)():"
+    },
+    "message": "missing variable name\n\nhttps://(:id)():\n               ^"
+  },
+  {
+    "source": "https://(:id)(/:b)(/:c)",
+    "result": {
+      "type": "unmatched (",
+      "index": 13,
+      "source": "https://(:id)(/:b)(/:c)"
+    },
+    "message": "unmatched (\n\nhttps://(:id)(/:b)(/:c)\n             ^"
+  },
+  {
+    "source": "https://(:id)(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 18,
+      "source": "https://(:id)(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\nhttps://(:id)(*x)(*y)\n                  ^"
+  },
+  {
+    "source": "https://(*path)-end",
+    "result": {
+      "source": "https://(*path)-end/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path)-end",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path).",
+    "result": {
+      "source": "https://(*path)./",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path).",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path):second",
+    "result": {
+      "source": "https://(*path):second/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path):second",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "second",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path)*other",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 15,
+      "source": "https://(*path)*other"
+    },
+    "message": "adjacent wildcards\n\nhttps://(*path)*other\n               ^"
+  },
+  {
+    "source": "https://(*path)/next",
+    "result": {
+      "source": "https://(*path)/next",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path)",
+        "port": "",
+        "pathname": "next",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path)\\/",
+    "result": {
+      "type": "dangling escape",
+      "index": 15,
+      "source": "https://(*path)\\/"
+    },
+    "message": "dangling escape\n\nhttps://(*path)\\/\n               ^"
+  },
+  {
+    "source": "https://(*path)\\.",
+    "result": {
+      "source": "https://(*path)./",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path).",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path)\\:",
+    "result": {
+      "source": "https://(*path)\\:/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path)\\:",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path)(.:ext)",
+    "result": {
+      "source": "https://(*path)(.:ext)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path)(.:ext)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "ext",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path)(/:x)",
+    "result": {
+      "type": "unmatched (",
+      "index": 15,
+      "source": "https://(*path)(/:x)"
+    },
+    "message": "unmatched (\n\nhttps://(*path)(/:x)\n               ^"
+  },
+  {
+    "source": "https://(*path)(:x)",
+    "result": {
+      "source": "https://(*path)(:x)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path)(:x)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "x",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path)(*a)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 16,
+      "source": "https://(*path)(*a)"
+    },
+    "message": "adjacent wildcards\n\nhttps://(*path)(*a)\n                ^"
+  },
+  {
+    "source": "https://(*path)(.x)(:b)",
+    "result": {
+      "source": "https://(*path)(.x)(:b)/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path)(.x)(:b)",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "b",
+          "optional": true
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path)(-bad):x",
+    "result": {
+      "source": "https://(*path)(-bad):x/",
+      "parts": {
+        "protocol": "https",
+        "hostname": "(*path)(-bad):x",
+        "port": "",
+        "pathname": "",
+        "search": ""
+      },
+      "captures": [
+        {
+          "part": "hostname",
+          "type": "*",
+          "name": "path",
+          "optional": true
+        },
+        {
+          "part": "hostname",
+          "type": ":",
+          "name": "x",
+          "optional": false
+        }
+      ]
+    }
+  },
+  {
+    "source": "https://(*path)(()",
+    "result": {
+      "type": "unmatched (",
+      "index": 15,
+      "source": "https://(*path)(()"
+    },
+    "message": "unmatched (\n\nhttps://(*path)(()\n               ^"
+  },
+  {
+    "source": "https://(*path))",
+    "result": {
+      "type": "unmatched )",
+      "index": 15,
+      "source": "https://(*path))"
+    },
+    "message": "unmatched )\n\nhttps://(*path))\n               ^"
+  },
+  {
+    "source": "https://(*path)(",
+    "result": {
+      "type": "unmatched (",
+      "index": 15,
+      "source": "https://(*path)("
+    },
+    "message": "unmatched (\n\nhttps://(*path)(\n               ^"
+  },
+  {
+    "source": "https://(*path)\\",
+    "result": {
+      "type": "dangling escape",
+      "index": 15,
+      "source": "https://(*path)\\"
+    },
+    "message": "dangling escape\n\nhttps://(*path)\\\n               ^"
+  },
+  {
+    "source": "https://(*path)():",
+    "result": {
+      "type": "missing variable name",
+      "index": 17,
+      "source": "https://(*path)():"
+    },
+    "message": "missing variable name\n\nhttps://(*path)():\n                 ^"
+  },
+  {
+    "source": "https://(*path)(/:b)(/:c)",
+    "result": {
+      "type": "unmatched (",
+      "index": 15,
+      "source": "https://(*path)(/:b)(/:c)"
+    },
+    "message": "unmatched (\n\nhttps://(*path)(/:b)(/:c)\n               ^"
+  },
+  {
+    "source": "https://(*path)(*x)(*y)",
+    "result": {
+      "type": "adjacent wildcards",
+      "index": 20,
+      "source": "https://(*path)(*x)(*y)"
+    },
+    "message": "adjacent wildcards\n\nhttps://(*path)(*x)(*y)\n                    ^"
+  }
+]

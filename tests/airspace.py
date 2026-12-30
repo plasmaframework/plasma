@@ -79,7 +79,7 @@ def guide_code(app):
 
 def metadata(app, n):
     assert json.loads((app / 'plasma.json').read_text()) == dict(entry='airspace.main', binary='airspace', lesson=n)
-    assert (app / 'PLASMA_VERSION').read_text().strip() == '0.1.0-alpha.4'
+    assert (app / 'PLASMA_VERSION').read_text().strip() == '0.1.0-alpha.5'
     assert (app / 'client').exists() == (n>=3) and (app / 'sqlite').exists() == (n>=3)
     for name, lesson in [('data/airports.json',2),('public/feed.js',3),('data/tracks-11.gz',4),('public/exposure.js',4),
                          ('public/parts.js',4),

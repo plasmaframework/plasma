@@ -178,10 +178,11 @@ priv fn exercise_revisions(signal: std.sync.Atomic<u64>) fails { http.WorkerLimi
 
 // A direct worker must never acquire a stream for one of these responses.
 priv layer RevisionOnlyStreams: Streams {
-    fn open(_meta: http.RequestMeta, move _plan: StreamPlan, move _shell: Vec<u8>) -> bool { assert false; false }
+    fn open(_meta: http.RequestMeta, move _plan: StreamPlan, move _shell: Vec<u8>, move _encoder: Option<ContentEncoder>) -> bool { assert false; false }
     fn pull(_meta: http.RequestMeta, mut _out: std.bytes.Bytes) -> http.PullStep { assert false; .Abort }
     fn close(_meta: http.RequestMeta) { assert false }
     fn run() { assert false }
+    fn encode() { assert false }
     fn stop() { assert false }
 }
 

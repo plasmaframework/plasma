@@ -1,6 +1,6 @@
 # Optional Blood Web integration
 
-Plasma can use [Blood Web at 328759da](https://github.com/anomalyco/blood-web/tree/328759dad33720f41270fd8295c7d2e09df8872e) for native HTML, interactive islands and static sites. [Walk through the tutorial](https://plasmaweb.dev/blood-web/) or [filter the public sample](https://plasmaweb.dev/tide/folio/). The normal Plasma workspace, package locks, CLI, starters and hosted Studio have no dependency on this add-on. Use the Plasma v0.1.0-alpha.4 CLI with the matching source checkout for the enhanced Folio example.
+Plasma can use [Blood Web at 328759da](https://github.com/anomalyco/blood-web/tree/328759dad33720f41270fd8295c7d2e09df8872e) for native HTML, interactive islands and static sites. [Walk through the tutorial](https://plasmaweb.dev/blood-web/) or [filter the public sample](https://plasmaweb.dev/tide/folio/). The normal Plasma workspace, package locks, CLI, starters and hosted Studio have no dependency on this add-on. Build the Plasma CLI from the same checkout as the bridge for the enhanced Folio example.
 
 | Task | Implementation |
 | --- | --- |
@@ -14,7 +14,7 @@ This is a developer preview. Use disposable data. The native server, static expo
 
 ## Prepare a workspace
 
-Start in the directory containing Plasma’s `cli/` and `workspace.blood`. Put Blood 0.0.24, a native toolchain, LLVM’s `wasm-ld`, Python 3.10+ and Git on PATH. On macOS, Homebrew's `lld` provides the WebAssembly linker. Choose new directories outside the source tree.
+Start in the directory containing Plasma’s `cli/` and `workspace.blood`. Put Blood 0.0.26, a native toolchain, LLVM’s `wasm-ld`, Python 3.10+ and Git on PATH. On macOS, Homebrew's `lld` provides the WebAssembly linker. Choose new directories outside the source tree.
 
 ```sh
 plasma="$PWD/bin/plasma"
@@ -84,4 +84,4 @@ python3 tests/folio.py "$app"
 node tests/worker.mjs "$work"
 ```
 
-Use `python3 tests/bridge.py /path/to/blood-web.tar.gz` to replay setup and failure cases. With a second, compiled, unmodified Folio starter, run `python3 tests/measure.py /path/to/stock "$app"` for a Chromium sample. It measures a switch from Board to four laid-out rows, asset body bytes and the JavaScript heap after garbage collection. The narrower Status view has two columns. The editable table has five. Use these figures for the example only.
+Use `python3 tests/bridge.py /path/to/blood-web.tar.gz` to replay setup and failure cases, apply the extension to a new Folio project and check it with frozen dependencies. Build the CLI first and fetch its pinned packages as above. Pass `--plasma /path/to/plasma` to check another copy of the CLI. With a second, compiled, unmodified Folio starter, run `python3 tests/measure.py /path/to/stock "$app"` for a Chromium sample. It measures a switch from Board to four laid-out rows, asset body bytes and the JavaScript heap after garbage collection. The narrower Status view has two columns. The editable table has five. Use these figures for the example only.

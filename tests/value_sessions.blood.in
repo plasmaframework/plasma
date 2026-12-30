@@ -1,0 +1,150 @@
+namespace app
+
+@derive(std.Json)
+struct Operation { kind: str, key: str, item: std.json.Value }
+
+@derive(std.Json)
+struct Cache {
+    port: u16, prefix: Option<str>, ttl: Option<f64>, limit: u64, timeout: u64, split: bool,
+}
+
+@derive(std.Json)
+struct Row {
+    cache: Option<Cache>,
+    store: str, root: str, first: Option<str>, initial: Option<std.json.Value>,
+    keep: bool, operations: Vec<Operation>,
+}
+
+@derive(std.Json)
+struct State {
+    id: str, deleted: Option<str>, dead: bool, dirty: bool, size: u64, data: std.json.Value,
+    has: bool, found: bool, value: Option<std.json.Value>, saved: Option<str>, error: Option<str>,
+}
+
+@derive(std.Json)
+struct ResultRow { states: Vec<State>, warnings: u64 }
+
+fn snapshot(s: plasma.ValueSession, key: str, saved: Option<str>, error: Option<str>) -> State {
+    State {
+        id: s.id(), deleted: s.delete_id(), dead: s.destroyed(), dirty: s.dirty(), size: s.size(), data: s.data(),
+        has: s.has(key), found: s.get(key).is_some(), value: s.get(key), saved: saved.clone(), error: error.clone(),
+    }
+}
+
+fn exercise(row: Row) -> Result<Vec<State>, str> needs { plasma.ValueStorage, std.sys.Random } {
+    let wire = row.first.clone()
+    let s = match row.initial {
+        .Some(data) => plasma.ValueSession.restore(wire ?? "trusted", data)?,
+        .None => plasma.ValueStorage.read(wire)?,
+    }
+    let states: Vec<State> = [snapshot(s, "notice", .None, .None)]
+    let original = wire.clone()
+    for op in row.operations {
+        let saved: Option<str> = .None
+        let outcome: Result<(), str> = match op.kind {
+            "set" => s.set(op.key, op.item),
+            "unset" => s.unset(op.key),
+            "flash" => s.flash(op.key, op.item),
+            "keep" => s.regenerate_id(),
+            "rotate" => s.regenerate_id(true),
+            "destroy" => { s.destroy(); .Ok(()) },
+            "save" => {
+                saved = plasma.ValueStorage.save(s)?
+                if saved.is_some() { wire = saved.clone() }
+                .Ok(())
+            },
+            "read" => { s = plasma.ValueStorage.read(wire)?; .Ok(()) },
+            "original" => { s = plasma.ValueStorage.read(original)?; .Ok(()) },
+            "new" => { s = plasma.ValueSession.new(plasma.create_session_id()?); .Ok(()) },
+            _ => .Ok(()),
+        }
+        let error: Option<str> = match outcome { .Ok(_) => .None, .Err(msg) => .Some(move msg) }
+        states.push(snapshot(s, op.key, saved, error))
+    }
+    .Ok(move states)
+}
+
+fn run(row: Row) -> Result<ResultRow, str> needs { std.sys.Random, std.sys.Fs, std.sys.Clock, std.sys.Stdio, plasma.ValueStorage, plasma.LogOutput } {
+    let options = plasma.ValueStorageOptions { unknown: if row.keep { .PreserveVerified } else { .Fresh } }
+    if row.store == "cookie" {
+        provide { std.sys.Stdio.Capture, plasma.LogOutput.Console, plasma.ValueStorage.VerifiedCookie(4096) } {
+            let states = exercise(row)?
+            let warnings = std.sys.Stdio.Capture.stdout_text() ?? ""
+            let count: u64 = 0
+            for line in warnings.split_views("\n") { if !line.is_empty() { count += 1 } }
+            return .Ok(ResultRow { states: move states, warnings: count })
+        }
+    }
+    if row.store == "files" || row.store == "shared-files" {
+        let mode: plasma.StorageMode = if row.store == "shared-files" { .Preserve } else { .Private }
+        let store = plasma.SessionDirectory.open(row.root, options, mode)?
+        provide { plasma.ValueStorage.Files(store) } {
+            return .Ok(ResultRow { states: exercise(row)?, warnings: 0 })
+        }
+    }
+    provide { plasma.ValueStorage.Memory(options, 20) } {
+        .Ok(ResultRow { states: exercise(row)?, warnings: 0 })
+    }
+}
+
+layer RedisFallback: plasma.RedisSessionClient needs { plasma.RedisSessionClient } {
+    fn expiry() -> plasma.RedisExpiry { .Expire }
+    fn get(key: str, limit: u64) -> Result<Option<str>, str> {
+        plasma.RedisSessionClient.get(key, limit)
+    }
+    fn set(key: str, value: str, ttl: Option<u64>) -> Result<(), str> {
+        assert ttl.is_none()
+        plasma.RedisSessionClient.set(key, value, ttl)
+    }
+    fn expire(key: str, ttl: u64) -> Result<(), str> { plasma.RedisSessionClient.expire(key, ttl) }
+    fn delete(key: str) -> Result<(), str> { plasma.RedisSessionClient.delete(key) }
+}
+
+fn redis_case(row: Row, cache: Cache, options: plasma.ValueStorageOptions)
+    -> Result<ResultRow, str> needs { plasma.RedisSessionClient, plasma.ValueStorage, std.sys.Random } {
+    let config = plasma.RedisSessions.new(cache.prefix ?? "session:", cache.ttl, options)?
+    provide { plasma.ValueStorage.Redis(config) } {
+        .Ok(ResultRow { states: exercise(row)?, warnings: 0 })
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, plasma.LogOutput.Console, plasma.ValueStorage.Memory(plasma.ValueStorageOptions {}, 10) } {
+        let args = std.os.args()
+        let inputs = std.json.decode<Vec<Row>>(args[0]) catch { _ => return 3 }
+        let results: Vec<ResultRow> = []
+        for row in inputs {
+            if row.cache is .Some(cache) {
+                let options = plasma.ValueStorageOptions {
+                    unknown: if row.keep { .PreserveVerified } else { .Fresh }, max_bytes: cache.limit,
+                }
+                let server = "127.0.0.1:${cache.port}"
+                if row.store == "memcache" {
+                    let .Ok(addr) = plasma.SessionCacheEndpoint.memcache(server, cache.timeout) else { return 5 }
+                    let ttl = cache.ttl ?? 0.0
+                    if ttl != std.f64.floor(ttl) { return 5 }
+                    let .Ok(config) = plasma.MemcacheSessions.new(addr, cache.prefix ?? "remix:session:",
+                        ttl.to_i64(), options) else { return 5 }
+                    provide { plasma.ValueStorage.Memcache(config) } {
+                        let .Ok(states) = exercise(row) else { return 5 }
+                        results.push(ResultRow { states: move states, warnings: 0 })
+                    }
+                } else {
+                    let .Ok(addr) = plasma.SessionCacheEndpoint.redis(server, cache.timeout) else { return 5 }
+                    provide { plasma.RedisSessionClient.Tcp(addr) } {
+                        let result = if cache.split {
+                            provide { RedisFallback } { redis_case(row, cache, options) }
+                        } else { redis_case(row, cache, options) }
+                        let .Ok(output) = result else { return 5 }
+                        results.push(move output)
+                    }
+                }
+                continue
+            }
+            let .Ok(output) = run(row) else { return 5 }
+            results.push(move output)
+        }
+        std.sys.Stdio.write_out(std.json.encode(results)) catch { _ => return 4 }
+        0
+    }
+}

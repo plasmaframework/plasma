@@ -1,0 +1,891 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_reconcile_js() -> str {
+    r#"// Server ranges move as units. DOM state belongs to a matched element or
+// boundary, even when its position in the response changes.
+function popover(node){
+  try{return node.matches(':popover-open')}catch{return false}
+}
+function fields(node,incoming){
+  if(!node.hasAttributes()&&!incoming.hasAttributes())return
+  const keep=incoming.getAttribute('data-rmx-preserve-attrs')?.split(/[\t\n\f\r ]+/)
+  function preserve(name){
+    if(keep?.includes(name))return true
+    if(name==='open'&&(node instanceof HTMLDetailsElement||node instanceof HTMLDialogElement))
+      return node.open!==incoming.open
+    if(name==='popover')return popover(node)!==popover(incoming)
+    if(name==='selected'&&node instanceof HTMLOptionElement)return node.selected!==incoming.selected
+    if(!(node instanceof HTMLInputElement))return false
+    if(name==='checked')return node.checked!==incoming.checked
+    return name==='value'&&node.value!==incoming.value&&
+      !['button','submit','reset','hidden','checkbox','image','radio'].includes(node.type)
+  }
+  for(const attr of [...node.attributes]){
+    if(!incoming.hasAttributeNS(attr.namespaceURI,attr.localName)&&!preserve(attr.name))
+      node.removeAttributeNS(attr.namespaceURI,attr.localName)
+  }
+  for(const attr of incoming.attributes){
+    const nonce=attr.name==='nonce'&&'nonce' in node
+    const old=nonce?node.nonce:node.getAttributeNS(attr.namespaceURI,attr.localName)
+    const value=nonce?incoming.nonce:attr.value
+    if(old!==value&&!preserve(attr.name))node.setAttributeNS(attr.namespaceURI,attr.name,value)
+  }
+}
+function identity(node){
+  if(node instanceof HTMLLinkElement)return 'LINK:'+node.rel.trim().toLowerCase()+':'+node.getAttribute('href')
+  if(node instanceof HTMLMetaElement){
+    const type=node.getAttribute('name')??node.getAttribute('property')??node.getAttribute('http-equiv')??
+      (node.hasAttribute('charset')?'charset':'')
+    return 'META:'+type.toLowerCase()
+  }
+  return node.nodeName
+}
+const persistent='meta[name="rmx-nonce"],script[data-rmx-import-map][type="importmap"],link[data-rmx-module-preload],link[rel="prefetch"]'
+function groups(parent,left,right,ranges,rangeKey,head=false){
+  const result=[]
+  for(let node=left?left.nextSibling:parent.firstChild;node&&node!==right;){
+    const record=ranges.get(node)
+    const last=record?.pair[1]??node
+    if(!head||!node.matches?.(persistent)){
+      const attr=node.getAttribute?.('data-rmx-key')
+      const key=record?rangeKey(record):attr==null?undefined:'element:'+attr
+      const type=record||key!==undefined?undefined:identity(node)
+      result.push({node,last,record,key,type,index:result.length})
+    }
+    node=last.nextSibling
+  }
+  return result
+}
+function cut(item){
+  if(item.node===item.last)return item.node.parentNode.removeChild(item.node)
+  const range=document.createRange()
+  range.setStartBefore(item.node)
+  range.setEndAfter(item.last)
+  return range.extractContents()
+}
+function currentFocus(root){
+  let target=root?.activeElement
+  while(target?.shadowRoot?.activeElement)target=target.shadowRoot.activeElement
+  return target
+}
+
+// Moving an existing subtree must not reset the user's selection or scroll
+// position. Work in its own document or shadow tree, including iframe roots.
+export function placeBefore(parent,node,anchor){
+  if(node.parentNode!==parent||node.nodeType!==1)
+    return parent.insertBefore(node,anchor)
+  const root=parent.getRootNode()
+  const active=currentFocus(root)
+  const preserve=active&&active!==node.ownerDocument?.body&&node.contains(active)
+  let selection,scroll
+  if(preserve){
+    if(typeof active.setSelectionRange==='function'&&active.selectionStart!=null)
+      selection=[active.selectionStart,active.selectionEnd,active.selectionDirection]
+    scroll=[]
+    for(let el=active;el;el=el.parentElement)scroll.push([el,el.scrollLeft,el.scrollTop])
+  }
+  if(typeof parent.moveBefore==='function'&&parent.nodeType!==9)parent.moveBefore(node,anchor)
+  else parent.insertBefore(node,anchor)
+  if(!preserve||!active.isConnected||currentFocus(root)===active)return
+  // Event handlers may have changed the field type while focus was lost.
+  if(selection&&active.selectionStart!=null)active.setSelectionRange(...selection)
+  active.focus?.({preventScroll:true})
+  for(const [el,x,y] of scroll){
+    el.scrollLeft=x
+    el.scrollTop=y
+  }
+}
+
+function move(item,parent,anchor){
+  if(item.last.nextSibling===anchor)return
+  const nodes=[]
+  for(let node=item.node;node;node=node.nextSibling){
+    nodes.push(node)
+    if(node===item.last)break
+  }
+  for(const node of nodes){
+    if(node.parentNode!==parent)continue
+    placeBefore(parent,node,anchor)
+  }
+}
+// Keep a longest increasing subsequence in place. Only a genuine reorder
+// needs the extra pass, so a list with insertions alone never moves a match.
+export function markStable(items){
+  const tails=[]
+  for(const item of items){
+    if(!item.old)continue
+    let lo=0,hi=tails.length
+    while(lo<hi){
+      const mid=(lo+hi)>>>1
+      if(tails[mid].old.index<item.old.index)lo=mid+1
+      else hi=mid
+    }
+    item.previous=tails[lo-1]
+    tails[lo]=item
+  }
+  for(let item=tails.at(-1);item;item=item.previous)item.stable=true
+}
+// A rotation can be a single move even when every position changes.
+// Use the same stable subsequence as the server renderer. If the region
+// includes unmanaged nodes, let the owner place its children around them.
+export function reorderHosts(parent,nodes,start,first,end,recovered){
+  const order=new Map()
+  let anchor=first
+  for(let i=start;i<nodes.length&&anchor&&anchor!==end;i++){
+    order.set(anchor,{index:i})
+    anchor=anchor.nextSibling
+  }
+  const items=[]
+  for(let i=start;i<nodes.length;i++){
+    const node=nodes[i],old=order.get(node)
+    if(!old||recovered.has(node))return false
+    items.push({node,old})
+  }
+  markStable(items)
+  for(let i=items.length-1;i>=0;i--){
+    const {node,stable}=items[i]
+    if(!stable&&node.nextSibling!==anchor)placeBefore(parent,node,anchor)
+    anchor=node
+  }
+  return true
+}
+export function reconcileDocument(doc,parsed){
+  fields(doc.documentElement,parsed.documentElement)
+  fields(doc.head,parsed.head)
+  fields(doc.body,parsed.body)
+  const empty=new Map()
+  reconcile(doc.head,null,null,parsed.head,empty,empty)
+}
+export function reconcile(parent,left,right,source,live,incoming,retain,rangeKey){
+  const head=parent===document.head
+  const old=groups(parent,left,right,live,rangeKey,head)
+  if(head)right=old.length?old.at(-1).last.nextSibling:parent.firstChild
+  const fresh=groups(source,null,null,incoming,rangeKey)
+  // Duplicate element keys select the last owner. Repeated frame and
+  // hydration identities represent distinct occurrences in document order.
+  let keyed
+  for(let i=old.length-1;i>=0;i--){
+    const item=old[i]
+    if(item.key===undefined)continue
+    keyed??=new Map()
+    if(item.record)item.next=keyed.get(item.key)
+    else if(keyed.has(item.key))continue
+    keyed.set(item.key,item)
+  }
+  function match(item,candidate){
+    if(!candidate||candidate.node.namespaceURI!==item.node.namespaceURI||
+      candidate.node.nodeName!==item.node.nodeName)return
+    candidate.used=true
+    item.old=candidate
+  }
+  if(keyed)for(const item of fresh){
+    if(item.key===undefined)continue
+    const candidate=keyed.get(item.key)
+    match(item,candidate)
+    if(item.old)keyed.set(item.key,candidate.next)
+  }
+  let cursor=0
+  for(const item of fresh)if(!item.old){
+    while(old[cursor]?.used)cursor++
+    const candidate=old[cursor++]
+    if(item.type!==undefined&&item.type===candidate?.type)match(item,candidate)
+  }
+  if(head){
+    const resources=new Map()
+    for(let i=old.length-1;i>=0;i--){
+      const item=old[i]
+      if(item.used||item.type===undefined)continue
+      item.next=resources.get(item.type)
+      resources.set(item.type,item)
+    }
+    for(const item of fresh)if(!item.old&&resources.has(item.type)){
+      const candidate=resources.get(item.type)
+      match(item,candidate)
+      if(item.old)resources.set(item.type,candidate.next)
+    }
+  }
+  let last=-1,reordered=false
+  for(const item of fresh){
+    const before=item.old
+    if(!before)continue
+    if(before.record){
+      if(!retain(before.record,item.record)){
+        before.used=false
+        item.old=undefined
+        continue
+      }
+      before.node.data=item.node.data
+    }else if(before.node.nodeType===1){
+      const node=before.node,next=item.node
+      if(next.hasAttribute('data-rmx-preserve-dom'))node.toggleAttribute('data-rmx-preserve-dom',true)
+      else{
+        fields(node,next)
+        if((node.firstChild||next.firstChild)&&!(node instanceof HTMLTextAreaElement&&node.value!==next.value)){
+          reconcile(node,null,null,next,live,incoming,retain,rangeKey)
+        }
+      }
+    }else if(before.node.data!==item.node.data)before.node.data=item.node.data
+    if(before.index<last)reordered=true
+    last=before.index
+  }
+  for(const item of old)if(!item.used&&item.node.parentNode===parent)cut(item)
+  if(reordered)markStable(fresh)
+  for(let i=fresh.length-1;i>=0;i--){
+    const item=fresh[i]
+    if(right?.parentNode!==parent)right=null
+    if(!item.old)parent.insertBefore(cut(item),right)
+    else if(reordered&&!item.stable)move(item.old,parent,right)
+    right=item.old?.node??item.node
+  }
+}
+"#
+}
+
+priv fn browser_typed_target_js() -> str {
+    r#"// Components and standalone widgets can arrive in separate bundles, in
+// either order. Share only the constructor within this realm, never a target,
+// listener or request. A foreign or locked global must not prevent loading.
+function sharedTarget() {
+  const key = Symbol.for('plasma.TypedEventTarget.v1')
+  const entry = Object.getOwnPropertyDescriptor(globalThis, key)
+  if (entry) {
+    const ctor = entry.value
+    if (typeof ctor === 'function' && ctor.prototype && Object.getPrototypeOf(ctor) === EventTarget &&
+        Object.getPrototypeOf(ctor.prototype) === EventTarget.prototype) return ctor
+  }
+  class TypedEventTarget extends EventTarget {}
+  if (!entry && Object.isExtensible(globalThis)) {
+    Object.defineProperty(globalThis, key, {value: TypedEventTarget, configurable: true})
+  }
+  return TypedEventTarget
+}
+export const TypedEventTarget = sharedTarget()
+"#
+}
+
+priv fn browser_mixins_js() -> str {
+    r#"import {jsx} from './jsx-runtime.js'
+import {navigate} from './navigation.js'
+import {compileStyle,isMixin,cssType,css} from './styles.js'
+
+// Separately bundled UI packages need the host's component and mixin
+// identities for portals, styles, listeners and refs.
+export function Portal(){return ()=>null}
+const renderer=Symbol.for('plasma.component')
+export function attachRenderer(handle){
+  Object.defineProperty(handle,renderer,capabilities)
+}
+
+export const toMixin=Symbol.for('remix.toMixin')
+const ssrSignal=new AbortController().signal
+export function createMixin(setup,options={}){
+  // A client-only use must not mark another factory sharing the same setup.
+  const type=options.ssr===false||'__rmxMixinSsr' in setup||!Object.isExtensible(setup)
+    ?Object.assign(function mixinSetup(handle,tag){return setup(handle,tag)},{__rmxMixinSsr:options.ssr!==false})
+    :setup
+  return (...args)=>({type,args})
+}
+
+const hostElements=new Map()
+function hostElement(tag){
+  let element=hostElements.get(tag)
+  if(!element){
+    element=()=>props=>jsx(tag,props,null)
+    element.__rmxMixinElementType=tag
+    hostElements.set(tag,element)
+  }
+  return element
+}
+
+export function attrsType(handle){
+  return (defaults,props)=>{
+    let next=props
+    for(const key in defaults){
+      if(props[key]!==undefined)continue
+      if(next===props)next={...props}
+      next[key]=defaults[key]
+    }
+    if(next===props)return handle.element
+    const {key,...rest}=next
+    return jsx(handle.element,rest,key)
+  }
+}
+export const attrs=defaults=>({type:attrsType,args:[defaults]})
+
+const reentered=new DOMException('','EventReentry')
+export const detached=new DOMException('','AbortError')
+
+export function eventBinding(dom,[name,fn,capture]) {
+  const binding={name,capture:!!capture,fn}
+  const handler=event=>{
+    binding.active?.abort(reentered)
+    binding.active=new AbortController()
+    binding.fn(event,binding.active.signal)
+  }
+  const attach=()=>dom.addEventListener(binding.name,handler,binding.capture)
+  const remove=()=>dom.removeEventListener(binding.name,handler,binding.capture)
+  const abort=()=>{
+    binding.active?.abort(detached)
+    binding.active=undefined
+  }
+  binding.update=([name,fn,capture],direct=false)=>{
+    binding.fn=fn
+    if(binding.name===name&&binding.capture===!!capture)return
+    remove()
+    // A composed mixin owns its controller until a new dispatch or removal.
+    // A direct listener belongs to the registration being replaced.
+    if(direct)abort()
+    binding.name=name
+    binding.capture=!!capture
+    attach()
+  }
+  binding.dispose=()=>{remove();abort()}
+  attach()
+  return binding
+}
+
+export function onType(handle){
+  let dom,binding,args
+  handle.addEventListener('insert',event=>{
+    dom=event.node
+    binding=eventBinding(dom,args)
+  })
+  handle.addEventListener('remove',()=>{
+    binding?.dispose()
+    dom=binding=undefined
+  })
+  return (name,fn,capture=false)=>{
+    args=[name,fn,capture]
+    binding?.update(args)
+    return handle.element
+  }
+}
+onType.__rmxMixinSsr=false
+export const on=(name,fn,capture)=>({type:onType,args:[name,fn,capture]})
+
+export function refType(handle){
+  let callback,controller
+  handle.addEventListener('insert',event=>{
+    controller=new AbortController()
+    callback(event.node,controller.signal)
+  })
+  handle.addEventListener('remove',()=>controller?.abort(detached))
+  return fn=>{callback=fn;return handle.element}
+}
+refType.__rmxMixinSsr=false
+export const ref=(...args)=>({type:refType,args})
+
+const capabilities={value:Object.freeze({Portal,css,on,ref})}
+
+function requiresHost(mix){
+  return isMixin(mix)&&mix.type!==attrsType&&mix.type!==cssType&&mix.type!==onType
+}
+let nextId=0
+const content=new Set(['mix','innerHTML','children','srcDoc','srcdoc','outerHTML'])
+function attributes(props){
+  return Object.fromEntries(Object.entries(props).filter(([key])=>!content.has(key)))
+}
+const escapeAttribute=value=>String(value).replaceAll('&','&amp;').replaceAll('<','&lt;')
+  .replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'","&#39;")
+export function renderServerStyles(styles,nonce){
+  const attr=nonce===undefined?'':` nonce="${escapeAttribute(nonce)}"`
+  return Array.from(styles,({selector,css})=>{
+    const body=css.trim().replace(/<\/style/gi,'\\3C/style')
+    return body?`<style data-rmx-style="${escapeAttribute(selector)}"${attr}>@layer rmx { ${body} }</style>`:''
+  }).join('')
+}
+function fire(slot,name,details={}){
+  slot.handle.dispatchEvent(Object.assign(new Event(name),details))
+}
+function release(slot){
+  fire(slot,'remove')
+  slot.controller.abort()
+}
+// Each removal owns its callbacks and cancellation signal. Reclaiming
+// a host cancels only this attempt, never the live mixin handles.
+export function beforeRemoval(item){
+  const host=item.behavior
+  if(!host||host.leaving)return
+  host.leaving=true
+  const work=[]
+  const persistNode=fn=>work.push(fn)
+  for(const slot of host.slots.values())fire(slot,'beforeRemove',{persistNode})
+  if(!work.length)return
+  const controller=host.exit=new AbortController()
+  return Promise.allSettled(work.map(fn=>Promise.resolve().then(()=>fn(controller.signal))))
+}
+export function reclaim(item){
+  const host=item.behavior
+  host.exit.abort()
+  host.exit=null
+  host.leaving=false
+  host.reclaimed=true
+}
+export function unbind(item,mounted=true){
+  const host=item.behavior
+  if(host&&mounted){
+    beforeRemoval(item)
+    host.exit?.abort()
+    for(const slot of host.slots.values())fire(slot,'remove')
+  }
+  for(const binding of item.bindings??[])binding.dispose()
+  if(!host)return
+  // Remove listeners and refs observe the still-live handle during teardown.
+  for(const slot of host.slots.values())slot.controller.abort()
+  host.life.abort()
+  host.slots.clear()
+}
+function createHost(item,{scheduler,refresh}){
+  const host={slots:new Map(),life:new AbortController(),id:'m'+(++nextId),bound:false}
+  host.update=()=>{
+    if(!host.bound||item.dead||host.leaving)return Promise.resolve(host.life.signal)
+    // Each host owns one scheduler job. Clear the pending request before
+    // calling user code so a failed render can be retried by an error handler.
+    return host.pending??=new Promise(resolve=>{
+      scheduler.enqueueWork([()=>{
+        host.pending=undefined
+        if(!item.dead&&!host.leaving){
+          refresh(item,host.ancestor)
+          for(const slot of host.slots.values())fire(slot,'commit',{node:item.dom})
+        }
+        resolve(host.life.signal)
+      }])
+    })
+  }
+  return host
+}
+function mount(item,descriptor,{lookup,frame,scheduler},host){
+  const controller=new AbortController()
+  const handle=Object.assign(new EventTarget(),{
+    context:{get:type=>typeof type==='function'?lookup(host.ancestor,type):undefined},
+    frame,id:host.id,signal:controller.signal,
+    element:hostElement(item.type),update:host.update,
+    queueTask(fn){
+      // A task belongs to this host, not a single descriptor or render.
+      // Enqueue immediately so insert callbacks and later event handlers
+      // need no additional update to deliver their work.
+      scheduler.enqueueTasks([()=>{
+        if(!host.bound||host.leaving||item.dead)throw Error('Framework invariant')
+        fn(item.dom,host.life.signal)
+      }])
+    }
+  })
+  try{
+    attachRenderer(handle)
+    const runner=descriptor.type(handle,item.type)
+    return {handle,controller,setup:descriptor.type,render:typeof runner==='function'?runner:()=>runner}
+  }catch(e){controller.abort();throw e}
+}
+
+// Compose in descriptor order. Nested descriptors follow the whole outer
+// chain. An update requested by a mixin patches only its host attributes.
+export function compose(item,props,context,after){
+  const list=Array.from(props.mix??[])
+  // Direct listeners can be bound without a host. Within a composition
+  // every on() and ref() owns a position, including descriptors produced
+  // by other mixins. Moving one can change the order of event delivery.
+  const composed=list.some(requiresHost)
+  if(!item.behavior&&!composed)return props
+  const host=item.behavior??=createHost(item,context)
+  host.ancestor=context.ancestor
+  const local=item.refresh
+  item.refresh=false
+  let values=attributes(props)
+  const passthrough=[],active=new Map(),added=[]
+  const update=slot=>fire(slot,'beforeUpdate',{node:item.dom})
+  if(local)for(const slot of host.slots.values())update(slot)
+  for(let index=0;index<list.length;index++){
+    if(index>=1024)throw Error('Mixin expansion exceeded 1024 descriptors')
+    const mix=list[index]
+    if(mix.type===attrsType){
+      for(const [key,v] of Object.entries(attributes(mix.args[0])))if(values[key]===undefined)values={...values,[key]:v}
+    }else if(composed&&mix.type!==cssType&&isMixin(mix)){
+      let slot=host.slots.get(index)
+      const fresh=slot?.setup!==mix.type
+      if(fresh){
+        const replaced=slot
+        slot=mount(item,mix,context,host)
+        // Successful setup establishes identity even when rendering throws.
+        // A failed setup leaves the previous slot and its signal intact.
+        host.slots.set(index,slot)
+        if(replaced)context.scheduler.enqueueCommitPhase([()=>release(replaced)])
+      }
+      active.set(index,slot)
+      const result=slot.render(...mix.args,values)
+      if(fresh){
+        if(host.bound&&!host.reclaimed){
+          // A later descriptor can throw. This one has already rendered
+          // successfully on a live host and still receives its insertion.
+          context.scheduler.enqueueCommitPhase([()=>{
+            if(!item.dead&&!slot.controller.signal.aborted)
+              fire(slot,'insert',{node:item.dom,parent:item.dom.parentNode,key:item.key})
+          }])
+        }else added.push(slot)
+      }
+      if(!result||result===item.type||result===slot.handle.element)continue
+      if(result[Symbol.for('remix.element')]){
+        if(result.type!==item.type&&result.type!==slot.handle.element)continue
+        values={...values,...attributes(result.props)}
+        if(result.props.mix)list.push(...result.props.mix)
+      }else list.push(...(jsx(item.type,{mix:result}).props.mix??[]))
+    }else passthrough.push(mix)
+  }
+  const previous=host.slots
+  host.slots=active
+  const reclaimed=host.reclaimed
+  host.reclaimed=false
+  if(!local&&!reclaimed&&item.values)for(const slot of active.values())update(slot)
+  after.push(()=>{
+    for(const [index,slot] of previous)if(active.get(index)!==slot)release(slot)
+    if(!item.dead){
+      host.bound=true
+      for(const slot of reclaimed?active.values():added){
+        fire(slot,reclaimed?'reclaimed':'insert',{node:item.dom,parent:item.dom.parentNode,key:item.key})
+      }
+      if(context.mounted&&!local)for(const slot of active.values())fire(slot,'commit',{node:item.dom})
+    }
+  })
+  return {...props,...values,mix:passthrough}
+}
+
+// Execute custom and default-attribute mixins while server rendering. The
+// host subtree stays owned by its caller: mixins may patch attributes and
+// append more descriptors, but children and raw HTML props never escape the
+// original host props.
+export function composeServer(type,props,context={}){
+  const list=Array.from(props.mix??[])
+  let values=attributes(props)
+  const errors=[]
+  const styleCache=context.styleCache??new Map()
+  const report=error=>{
+    errors.push(error)
+    if(context.onError)context.onError(error)
+    else if(globalThis.console?.error)console.error(error)
+  }
+  const append=value=>{
+    try{
+      const nested=jsx(type,{mix:value}).props.mix
+      if(nested&&nested.every(isMixin))list.push(...nested)
+      else if(value)report(new Error('mixins must return a remix element'))
+    }catch(error){report(error)}
+  }
+  for(let index=0;index<list.length&&index<1024;index++){
+    const mix=list[index]
+    if(mix?.type===attrsType){
+      for(const [key,value] of Object.entries(attributes(mix.args[0])))
+        if(values[key]===undefined)values={...values,[key]:value}
+      continue
+    }
+    if(mix?.type===cssType){
+      try{
+        const rule=compileStyle(mix.args[0],styleCache)
+        if(rule.selector){
+          values={...values,className:values.className?`${values.className} ${rule.selector}`:rule.selector}
+        }
+      }catch(error){report(error)}
+      continue
+    }
+    if(!isMixin(mix)||mix.type.__rmxMixinSsr===false)continue
+    let runner
+    const element=handle=>()=>jsx(type,handle.props,null)
+    element.__rmxMixinElementType=type
+    const handle={
+      id:'ssr-mixin',
+      context:{get:provider=>typeof provider==='function'?context.get?.(provider):undefined},
+      frame:context.createFrame?.()??context.frame??{src:context.src??''},
+      element,
+      signal:context.signal??ssrSignal,
+      update(){throw new Error('handle.update() is not available during SSR.')},
+      queueTask(){},
+      on(){},
+      addEventListener(){},
+      removeEventListener(){},
+      dispatchEvent(){return true},
+    }
+    attachRenderer(handle)
+    try{runner=mix.type(handle,type)}catch(error){report(error);continue}
+    if(typeof runner!=='function')continue
+    let result
+    try{result=runner(...mix.args,values)}catch(error){report(error);continue}
+    if(!result||result===type||result===element)continue
+    if(result?.[Symbol.for('remix.element')]===true){
+      if(result.type!==type&&result.type!==element){report(new Error('mixins must return an element with the same host type'));continue}
+      if(['children','innerHTML','srcDoc','srcdoc','outerHTML'].some(key=>key in result.props))
+        report(new Error('mixins must not return children or raw HTML props'))
+      values={...values,...attributes(result.props)}
+      if(result.props.mix)append(result.props.mix)
+    }else append(result)
+  }
+  if(context.styleCache&&context.collectOnly)return {props:{...props,...values},errors}
+  // The standalone helper also accepts a caller-owned array and selector set.
+  const styles=context.styles??[]
+  const selectors=context.styleSelectors??new Set(styles.map(style=>style.selector))
+  for(const rule of styleCache.values()){
+    if(selectors.has(rule.selector))continue
+    selectors.add(rule.selector)
+    styles.push(rule)
+  }
+  const styleTags=context.collectOnly?'':renderServerStyles(styles,context.nonce)
+  return {props:{...props,...values},errors,styles,head:styleTags?`<head>${styleTags}</head>`:''}
+}
+
+// Constructing the factory does not attach listeners or navigate. A bundle
+// that never imports link can leave the navigation adapter out.
+export const link=/* @__PURE__ */createMixin((handle,tag)=>{
+  let suppress=false
+  return (href,...rest)=>{
+    const current=rest.pop()
+    const options=rest[0]??{}
+    if(tag==='a'||tag==='area'){
+      const props={href}
+      for(const key of ['target','src','history','resetScroll','resetFocus']){
+        if(options[key]!=null)props['data-rmx-'+key.replace(/[A-Z]/g,c=>'-'+c.toLowerCase())]=String(options[key])
+      }
+      return jsx(handle.element,props)
+    }
+    const next={role:current.role??'link'}
+    if(handle.id!=='ssr-mixin'&&current.disabled===true&&current['aria-disabled']==null)next['aria-disabled']='true'
+    if(tag==='button')next.type=current.type??'button'
+    else if([current.tabIndex,current.tabindex,current.contenteditable,current.contentEditable].every(x=>x==null))next.tabIndex=0
+    const disabled=e=>e.currentTarget.disabled===true||e.currentTarget.getAttribute('aria-disabled')==='true'
+    function activate(e){
+      const skip=e.type==='click'&&suppress&&!e.detail
+      suppress=false
+      if(skip||disabled(e)){e.preventDefault();return}
+      if(e.button!==(e.type==='auxclick'?1:0))return
+      e.preventDefault()
+      if(e.button||e.metaKey||e.ctrlKey)globalThis.open(href,'_blank')
+      else void navigate(href,options)
+    }
+    next.mix=[on('click',activate),on('auxclick',activate),on('keydown',e=>{
+      if(e.key==='Enter'&&!e.repeat){
+        e.preventDefault()
+        if(disabled(e))return
+        suppress=tag==='button'
+        void navigate(href,options)
+      }else if(e.key===' '&&tag==='button'){suppress=true;e.preventDefault()}
+    }),on('keyup',e=>{if(tag==='button'&&e.key===' ')e.preventDefault()})]
+    return jsx(handle.element,next)
+  }
+})
+"#
+}
+
+priv fn browser_styles_js() -> str {
+    r#"import {jsx} from './jsx-runtime.js'
+// CSS is application code. Do not interpolate untrusted data.
+const numbers=new Set('animation animationiterationcount aspectratio basepalette bookmarklevel borderimage borderimageoutset borderimageslice borderimagewidth maskborder maskborderoutset maskborderslice maskborderwidth maskboximage maskboximageoutset maskboximageslice maskboximagewidth boxflex boxflexgroup boxordinalgroup columns columncount columnspan flex flexgrow flexlinecount flexnegative flexorder flexpositive flexshrink floatdefer fontsizeadjust fontweight forcebrokenimageicon gridarea gridcolumn gridcolumnend gridcolumnspan gridcolumnstart gridrow gridrowend gridrowspan gridrowstart hyphenatelimitchars hyphenatelimitlines initialletter lineclamp lineheight mathdepth maxlines fillopacity floodopacity stopopacity strokeopacity opacity order orphans readingorder scale shapeimagethreshold tabsize voicebalance widows zindex zoom strokedasharray strokedashoffset strokemiterlimit strokewidth'.split(' '))
+const record=x=>x!==null&&typeof x==='object'&&!Array.isArray(x)
+export function property(name){
+  if(name.startsWith('--'))return name
+  return name.replace(/[A-Z]/g,c=>'-'+c.toLowerCase()).replace(/^(ms|moz|webkit|o)-/,'-$1-')
+}
+const stringFlags=new Set('accent accentunder autoReverse contenteditable displaystyle draggable externalResourcesRequired fence focusable largeop movablelimits preserveAlpha separator spellcheck stretchy symmetric value'.split(' '))
+const htmlAliases=new Map([['htmlFor','for'],['acceptCharset','accept-charset'],['httpEquiv','http-equiv']])
+export function htmlName(key){
+  return key.startsWith('data-')||key.startsWith('aria-')?key:htmlAliases.get(key)??key.toLowerCase()
+}
+function svgName(key){
+  if(/^xlink:?href$/i.test(key))return 'href'
+  if(!/[A-Z]/.test(key))return key
+  if(/^(xml(Lang|Base|Space)|xmlnsXlink|xlink(Title|Actuate|Arcrole|Role|Show|Type))$/.test(key))
+    return key.replace(/[A-Z]/,c=>':'+c.toLowerCase())
+  // Presentation aliases use hyphens. Geometry such as markerHeight and
+  // textLength keeps SVG's original spelling.
+  if(/^(stroke|fill|font|color|horiz|vert|overline|strikethrough|underline|unicode|v)[A-Z]/.test(key)||
+     /^glyph[NO]/.test(key)||/^(markerStart|markerMid|markerEnd|clipPath|whiteSpace)$/.test(key)||
+     /(Baseline|Color|Opacity|Rendering|Spacing|Origin|Shift|Form|Rule|Background|Order|Events|Intent|Anchor|Decoration|Em|Effect|writingMode|capHeight|xHeight)$/.test(key)){
+    return key.replace(/([a-z0-9])([A-Z])/g,'$1-$2').toLowerCase()
+  }
+  return key
+}
+export {stringFlags,htmlAliases,svgName}
+
+export function omitStyle(value){
+  return value==null||typeof value==='boolean'||typeof value==='number'&&!Number.isFinite(value)
+}
+// Callers applying multiple values for one key normalise the name once.
+export function styleValue(name,value,inline=false){
+  if(omitStyle(value))return
+  if(inline&&Array.isArray(value))return value.join(', ')
+  if(typeof value==='number'&&value!==0&&!name.startsWith('--')&&
+     !numbers.has(name.replace(/^-(ms|webkit|o|moz)-/,'').replaceAll('-','')))return value+'px'
+  return String(value)
+}
+export function declaration(key,value,inline=false){
+  return styleValue(property(key),value,inline)
+}
+export function inlineStyle(value){
+  if(typeof value!=='object')return String(value)
+  const values=[]
+  for(const [key,raw] of Object.entries(value)){
+    const name=property(key),text=styleValue(name,raw,true)
+    if(text!==undefined)values.push(`${name}: ${text}`)
+  }
+  return values.length?values.join('; ')+';':''
+}
+
+function block(label,body){
+  const lines=body?body.split('\n').map(s=>s?'  '+s:s).join('\n')+'\n':''
+  return label+' {\n'+lines+'}'
+}
+function render(style,selector,mode='root'){
+  const before=[],after=[],children=[],props=[]
+  for(const [key,value] of Object.entries(style)){
+    if(!record(value)){
+      const name=property(key),text=styleValue(name,value)
+      if(text!==undefined)props.push(name+': '+text+';')
+    }else if(mode==='step')continue
+    else if(mode==='definition'){
+      if(key.startsWith('@'))children.push(block(key,render(value,selector,mode)))
+    }else if(mode==='root'&&key.startsWith('@')){
+      const token=key.match(/^@[\w-]*/)[0].toLowerCase()
+      if(['@layer','@media','@supports','@scope','@starting-style','@container'].includes(token)){
+        after.push(block(key,render(value,selector)||block(selector,'')))
+      }else if(/^@(-(moz|webkit|o)-)?keyframes$/.test(token)){
+        const steps=Object.entries(value).filter(([,v])=>record(v)).map(([k,v])=>block(k,render(v,selector,'step')))
+        before.push(block(key,steps.join('\n')))
+      }else before.push(block(key,render(value,selector,'definition')))
+    }else{
+      const nested=render(value,selector,'nested')
+      if(nested)children.push(block(key,nested))
+    }
+  }
+  const body=props.concat(children).join('\n')
+  if(mode!=='root')return body
+  if(body)before.push(block(selector,body))
+  return before.concat(after).join('\n')
+}
+const cache=new Map()
+export function compileStyle(style,rules){
+  const key=JSON.stringify(style)
+  if(key==='{}')return {selector:'',css:''}
+  if(rules?.has(key))return rules.get(key)
+  let rule=cache.get(key)
+  if(rule)cache.delete(key)
+  else{
+    const hash=seed=>{
+      for(let i=0;i<key.length;i++)seed=Math.imul(seed^key.charCodeAt(i),16777619)
+      return (seed>>>0).toString(36)
+    }
+    const selector='rmxc-'+hash(2166136261)+hash(3421674724)
+    rule=Object.freeze({selector,css:render(style,'.'+selector)})
+  }
+  if(key.length<=4096){
+    cache.set(key,rule)
+    if(cache.size>2000)cache.delete(cache.keys().next().value)
+  }
+  rules?.set(key,rule)
+  return rule
+}
+export function isMixin(value){
+  return !!value&&typeof value==='object'&&value[Symbol.for('remix.element')]!==true&&
+    typeof value.type==='function'&&Array.isArray(value.args)
+}
+
+// The normal renderer recognises this type and keeps the rule in its own
+// binding list. A composed mixin can also delegate to the setup directly.
+export function cssType(handle){
+  let active,manager,generation
+  function release(){
+    if(active&&generation===(manager?.getGeneration?.()??0))manager?.remove(active)
+    active=undefined
+  }
+  handle.addEventListener('remove',release)
+  return (style,props)=>{
+    const runtime=handle.frame?.$runtime
+    const {selector,css}=compileStyle(style,runtime?.styleCache)
+    const sheet=runtime?.styleManager
+    const revision=sheet?.getGeneration?.()??0
+    if(selector!==active||manager!==sheet||generation!==revision){
+      release()
+      manager=sheet
+      generation=revision
+      if(selector)manager?.insert(selector,css)
+      active=selector
+    }
+    if(!selector)return handle.element
+    const className=props?.className?props.className+' '+selector:selector
+    return jsx(handle.element,{...props,className})
+  }
+}
+export const css=(...args)=>({type:cssType,args})
+
+// Use CSSRule references so removal never invalidates another owner's indices.
+export function createStyleManager(doc=document){
+  const live=new Map()
+  let sheet,layer,generation=0
+  const create=()=>new doc.defaultView.CSSStyleSheet()
+  function ensure(){
+    if(!sheet){
+      sheet=create()
+      doc.adoptedStyleSheets.push(sheet)
+    }
+    return sheet
+  }
+  function add(key,rules,pinned=false,top=false){
+    const parent=ensure()
+    const dest=top?parent:(layer??=parent.cssRules[parent.insertRule('@layer rmx {}',parent.cssRules.length)])
+    const start=dest.cssRules.length
+    try{
+      for(const rule of rules)dest.insertRule(rule.cssText,dest.cssRules.length)
+      live.set(key,{dest,rules:new Set([...dest.cssRules].slice(start)),refs:pinned?Infinity:1})
+    }catch(error){
+      while(dest.cssRules.length>start)dest.deleteRule(start)
+      throw error
+    }
+  }
+  function insert(key,text){
+    const owner=live.get(key)
+    if(owner){owner.refs++;return}
+    const parser=create()
+    parser.replaceSync(text)
+    add(key,parser.cssRules)
+  }
+  function remove(key){
+    const owner=live.get(key)
+    if(!owner||--owner.refs>0)return
+    const {dest,rules}=owner
+    for(let i=dest.cssRules.length-1;i>=0;i--)if(rules.has(dest.cssRules[i]))dest.deleteRule(i)
+    live.delete(key)
+  }
+  function adoptServerStyles(source){
+    const tags=new Set(),adopted=new Set(),selector='style[data-rmx-style]'
+    for(const node of source.querySelectorAll?[source]:source){
+      if(node.matches?.(selector))tags.add(node)
+      for(const tag of node.querySelectorAll?.(selector)??[])tags.add(tag)
+    }
+    const ordered=[...tags].sort((a,b)=>a.compareDocumentPosition(b)&4?-1:1)
+    for(const tag of ordered){
+      const key=tag.getAttribute('data-rmx-style').trim()
+      if(!key||!tag.isConnected||tag.ownerDocument!==doc||!tag.sheet)continue
+      const existing=live.get(key)
+      if(existing)existing.refs=Infinity
+      else if(!tag.textContent.trim()){tag.remove();continue}
+      else try{
+        const rules=tag.sheet.cssRules
+        if(rules.length===1&&rules[0].name==='rmx'&&rules[0].cssRules)add(key,rules[0].cssRules,true)
+        else add(key,[{cssText:tag.textContent.trim()}],true,true)
+      }catch{continue}
+      adopted.add(key)
+      tag.remove()
+    }
+    return adopted
+  }
+  function dispose(){
+    if(sheet)doc.adoptedStyleSheets=doc.adoptedStyleSheets.filter(s=>s!==sheet)
+    sheet=layer=undefined
+    live.clear()
+    generation++
+  }
+  return {insert,remove,adoptServerStyles,dispose,reset(){sheet?.replaceSync('');dispose()},
+    selectors:()=>live.keys(),getGeneration:()=>generation,has:key=>live.has(key)}
+}
+const managers=new WeakMap()
+export function documentStyles(doc){
+  if(!managers.has(doc))managers.set(doc,createStyleManager(doc))
+  return managers.get(doc)
+}
+"#
+}

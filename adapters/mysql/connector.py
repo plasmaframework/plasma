@@ -34,9 +34,13 @@ def environment(library):
     env = os.environ.copy()
     key = 'DYLD_LIBRARY_PATH' if sys.platform == 'darwin' else 'LD_LIBRARY_PATH'
     env[key] = os.pathsep.join([str(library.parent), *filter(None, env.get(key, '').split(os.pathsep))])
-    plugins = library.parent / 'mariadb/plugin'
-    if plugins.is_dir():
-        env.setdefault('MARIADB_PLUGIN_DIR', str(plugins))
+    # Debian and Ubuntu put the bundled authentication plugins below
+    # libmariadb3. A private extraction may be outside the compiled prefix.
+    for folder in ('mariadb/plugin', 'libmariadb3/plugin'):
+        plugins = library.parent / folder
+        if plugins.is_dir():
+            env.setdefault('MARIADB_PLUGIN_DIR', str(plugins))
+            break
     return env
 
 
@@ -64,6 +68,12 @@ def main(args):
             names = subprocess.check_output(['otool', '-D', staged], text=True).splitlines()
             if len(names) >= 2 and names[1].startswith('@'):
                 subprocess.run(['install_name_tool', '-id', library.resolve(), staged], check=True)
+        elif sys.platform == 'linux' and os.environ.get('PLASMA_MYSQL_PRIVATE_CONNECTOR') == '1':
+            # Blood's isolated native tests drop LD_LIBRARY_PATH. Link to
+            # the selected private installation, never to this short-lived stage.
+            if not shutil.which('patchelf'):
+                raise SystemExit('Private Linux connector builds need patchelf on PATH')
+            subprocess.run(['patchelf', '--set-soname', library.resolve(), staged], check=True)
         for source in header.rglob('*.h'):
             target = stage / 'include' / source.relative_to(header)
             target.parent.mkdir(parents=True, exist_ok=True)

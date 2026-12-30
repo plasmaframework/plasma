@@ -1,0 +1,45 @@
+namespace plasma
+
+test "queued documents preserve the first observation and bound pending bytes and chunks" {
+    let source = HtmlStream.new(16, 2)
+    assert source.read() is .Waiting
+    assert source.enqueue("ab").is_err()
+    assert source.buffered() == 0 && source.queued() == 0
+    source.enqueue("a").value()?
+    source.enqueue("").value()?
+    assert source.enqueue("").is_err()
+    assert source.buffered() == 16 && source.queued() == 2
+    let .Data(first) = source.read() else { assert false; return }
+    assert first == std.bytes.of_str("<!DOCTYPE html>a")
+    source.enqueue("b").value()?
+    assert source.buffered() == 1
+    assert source.fail_with("gone")
+    assert source.queued() == 0 && source.buffered() == 0
+    assert !source.fail_with("ignored") && source.close().is_err()
+    assert source.read() is .Failed("gone")
+    assert source.cancel("late") == .Err("gone")
+    assert source.response() is .Err("gone")
+}
+
+test "queued documents hand off a complete representation only before the first read" {
+    assert HtmlStream.new().response() is .Err(_)
+    let stream = HtmlStream.new()
+    stream.enqueue("<!DOCTYPE html>title").value()?
+    stream.enqueue(" 🌧").value()?
+    stream.close().value()?
+    assert stream.enqueue("later").is_err() && !stream.fail_with("ignored")
+    let drain = stream.clone()
+    assert drain.read() is .Data(_)
+    assert drain.response().is_err()
+    let fields = RawHeaders.parse("Set-Cookie: one=1\r\nSet-Cookie: two=2")
+    let res = stream.response(201, fields).value()?
+    assert res.body_text() == "<!DOCTYPE html>title 🌧" && res.headers("Set-Cookie").len() == 2
+    let empty = HtmlStream.new()
+    empty.close().value()?
+    assert empty.response().value()?.body_text() == DOCTYPE
+    let small = HtmlStream.new(14, 1)
+    assert small.close().is_err()
+    small.cancel("early").value()?
+    small.cancel("later").value()?
+    assert small.cancelled() == .Some("early") && small.read() is .End
+}

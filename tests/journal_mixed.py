@@ -16,6 +16,11 @@ from weather import client
 
 
 def check(binary):
+    for policy in ('1', 'independent'):
+        race(binary, policy)
+
+
+def race(binary, policy):
     day = '2024-02-29'
     endpoint = '/api/notes?day=' + day
     readers = 15
@@ -35,7 +40,7 @@ def check(binary):
                 END;
             """)
         with (
-            patch.dict(os.environ, WEATHER_MIXED_READS='1'),
+            patch.dict(os.environ, WEATHER_MIXED_READS=policy),
             serve(ROOT, binary, database=path, check_exit=True) as origin,
             ThreadPoolExecutor(readers + 1) as pool,
         ):
@@ -78,7 +83,7 @@ def check(binary):
             assert db.execute('PRAGMA foreign_key_check').fetchall() == []
         with serve(ROOT, binary, database=path, check_exit=True) as restarted:
             assert client(restarted)(endpoint) == current
-        print(f'{readers * rounds} interleaved reads, {rounds} writes including 4 trigger failures, '
+        print(f'{policy} · {readers * rounds} interleaved reads, {rounds} writes including 4 trigger failures, '
               'an external commit, checkpoint and restart passed.')
 
 

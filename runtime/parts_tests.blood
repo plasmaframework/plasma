@@ -1,0 +1,42 @@
+namespace plasma
+
+test "multipart reader delivers a file before the closing boundary and retains a partial marker" {
+    let parser = MultipartReader.from_type("Multipart/Mixed; BOUNDARY=\"xyz\"").value()?
+    let buf = std.bytes.Bytes.new()
+    buf.push_str("--xyz\r\nContent-Disposition: attachment; filename=\"x\"\r\n\r\nabc\r\n--x")
+    assert parser.read(mut buf).value()? is .Header(head) && head.is_file() && head.filename == .Some("x")
+    assert parser.read(mut buf).value()? is .Data(data) && data.to_str()? == "abc"
+    assert parser.read(mut buf).value()? is .More && buf.len() == 5
+    buf.push_str("yz--")
+    assert parser.read(mut buf).value()? is .EndPart
+    assert parser.read(mut buf, true).value()? is .Finished
+    assert parser.read(mut buf, true) is .Err(.Finished)
+}
+
+test "multipart reader enforces split header and body caps and retains errors" {
+    let parser = MultipartReader.new("z", UploadLimits { max_header_size: 3, max_total_size: 2 }).value()?
+    let pending = std.bytes.Bytes.new()
+    pending.push_str("--z\r\nX:a\r\n\r")
+    assert parser.read(mut pending).value()? is .More
+    pending.push_str("\n123")
+    assert parser.read(mut pending).value()? is .Header(_)
+    assert parser.read(mut pending).value()? is .More
+    pending.push_str("\r\n--z--")
+    assert parser.read(mut pending) is .Err(.TotalSize(2))
+    assert parser.read(mut pending, true) is .Err(.TotalSize(2))
+    assert parse_parts("--z\r\nX:ab\r\n\r\n1\r\n--z--", "z", UploadLimits { max_header_size: 3 }) is .Err(.HeaderSize(3))
+    assert parse_parts("--z\r\nX:a\r\n\r\n1\r\n--z--", "z", UploadLimits { max_parts: 0 }) is .Err(.Count(0))
+    assert MultipartReader.new("a\n") is .Err(.InvalidBoundary)
+    assert PartHeaders.parse([0xff]) is .Err(.InvalidText)
+}
+
+test "multipart reader coalesces repeated headers without confusing them with text fields" {
+    let parts = parse_parts("--z\r\nX-A: b\r\nx-a: c\r\n\r\n\u{feff}first\r\n--z--", "z").value()?
+    assert parts.len() == 1 && parts[0].headers.fields.get_cloned("x-a") == .Some("b, c")
+    assert parts[0].text() is .Ok("first") && !parts[0].headers.is_file()
+    let bytes = std.bytes.of_str("\r\n--z\r\nContent-Type: application/octet-stream\r\n\r\n")
+    bytes.push(255)
+    bytes.push_bytes("\r\n--z--")
+    let file = parse_parts(bytes.view_of(), "z").value()?
+    assert file[0].headers.is_file() && file[0].text() is .Err(.InvalidText)
+}

@@ -1,0 +1,113 @@
+namespace app
+
+@derive(std.Json)
+struct Input { tree: std.json.Value, write: bool }
+
+@derive(std.Json)
+struct Answer {
+    rows: Vec<i64>, count: i64, exists: bool, related: Vec<Vec<i64>> = [], changed: Vec<i64> = [],
+}
+
+fn operand(column: str, field: std.json.Value) -> plasma.sqlite.Value {
+    if column == "details" { return plasma.sqlite.Value.json(field) }
+    if column == "modified" && field.as_i64() is .Some(ms) {
+        return plasma.sqlite.Value.timestamp(std.time.Timestamp { ns: ms * 1_000_000 })
+    }
+    if field.as_bool() is .Some(b) { return plasma.sqlite.Value.boolean(b) }
+    if field.as_str() is .Some(s) { return .Text(move s) }
+    if field.as_i64() is .Some(n) { return .Int(n) }
+    if field.as_f64() is .Some(f) { return .Real(f) }
+    if field is .List { items } {
+        let bytes: Vec<u8> = []
+        for i in 0..items.len() { bytes.push((items[i].as_u64() ?? 0).to_u8()) }
+        return .Blob(move bytes)
+    }
+    .Null
+}
+
+fn condition(node: std.json.Value) -> Result<plasma.sqlite.Condition, str> {
+    let .List { items } = node else { return .Err("Expected a list") }
+    let .Some(op) = items[0].as_str() else { return .Err("Expected operator") }
+    if op == "and" || op == "or" {
+        let group: Vec<plasma.sqlite.Condition> = []
+        for i in 1..items.len() { group.push(condition(items[i])?) }
+        if op == "and" { return .Ok(.And(move group)) }
+        return .Ok(.Or(move group))
+    }
+    let name = items[1].as_str() ?? ""
+    if op == "columns" {
+        let compare: plasma.sqlite.Comparison = match items[2].as_str() ?? "" {
+            "eq" => .Eq, "ne" => .Ne, "lt" => .Lt, "lte" => .Lte, "gt" => .Gt, "gte" => .Gte,
+            _ => return .Err("Unknown operator"),
+        }
+        return .Ok(.Columns(move name, compare, items[3].as_str() ?? ""))
+    }
+    let args: Vec<plasma.sqlite.Value> = []
+    for i in 2..items.len() { args.push(operand(name, items[i])) }
+    if op == "object" { return .Ok(plasma.sqlite.Condition.equalities([(name.clone(), args[0].clone())])) }
+    let term: plasma.sqlite.Predicate = match op {
+        "isNull" => .IsNull, "notNull" => .NotNull,
+        "eq" => .Eq(args[0].clone()), "ne" => .Ne(args[0].clone()),
+        "gt" => .Gt(args[0].clone()), "gte" => .Gte(args[0].clone()),
+        "lt" => .Lt(args[0].clone()), "lte" => .Lte(args[0].clone()),
+        "like" => .Like(args[0].as_str() ?? ""), "ilike" => .ILike(args[0].as_str() ?? ""),
+        "between" => .Between(args[0].clone(), args[1].clone()),
+        "inList" => .InList(move args), "notInList" => .NotInList(move args),
+        _ => return .Err("Unknown operator"),
+    }
+    .Ok(.Test(move name, move term))
+}
+
+fn ids(rows: [plasma.sqlite.Row]) -> Result<Vec<i64>, str> {
+    let values: Vec<i64> = []
+    for row in rows {
+        let .Int(id) = row.values[0] else { return .Err("Expected integer") }
+        values.push(id)
+    }
+    .Ok(move values)
+}
+
+fn execute(mut db: plasma.sqlite.Database, cards: plasma.sqlite.TableInfo, boxes: plasma.sqlite.TableInfo,
+           parents: [plasma.sqlite.Row], input: Input) -> Result<Answer, str> needs { std.sys.Fs, std.sys.Clock } {
+    let page = plasma.sqlite.FindMany {
+        condition: .Some(condition(input.tree)?), select: .Columns(["id"]), order_by: [("id", .Asc)],
+    }
+    let answer = Answer {
+        rows: ids(db.find_many(cards, page)?)?,
+        count: db.count(cards, [], [], page.condition)?,
+        exists: db.exists(cards, [], [], page.condition)?,
+    }
+    let link = plasma.sqlite.Relation {
+        kind: .HasMany, foreign_key: "owner", target_key: "id", page: page.clone(),
+    }
+    for group in db.related(boxes, parents, cards, link)? { answer.related.push(ids(group)?) }
+    if input.write {
+        let scope = plasma.sqlite.WriteScope { condition: page.condition.clone() }
+        let count = db.update_many(cards, [("selected", .Int(1))], scope)?
+        answer.changed = ids(db.query("SELECT id FROM cards WHERE selected = 1 ORDER BY id", [])?)?
+        assert count == answer.changed.len().to_i64()
+        let _ = db.execute("UPDATE cards SET selected = 0 WHERE selected = 1", [])?
+    }
+    .Ok(move answer)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        if !(std.sys.Fs.exists(".logical-test") ?? false) { return 1 }
+        let rows = std.json.decode<Vec<Input>>(std.os.args()[0]) catch { _ => return 2 }
+        let .Ok(db) = plasma.sqlite.Database.open("fixture.sqlite") else { return 3 }
+        defer plasma.sqlite.Database.close(move db)
+        let .Ok(.Some(cards)) = db.inspect_table("cards") else { return 4 }
+        let .Ok(.Some(boxes)) = db.inspect_table("boxes") else { return 5 }
+        let .Ok(parents) = db.query("SELECT id FROM boxes ORDER BY id", []) else { return 6 }
+        let out: Vec<Option<Answer>> = []
+        for row in rows {
+            match execute(mut db, cards, boxes, parents, row) {
+                .Ok(answer) => out.push(.Some(move answer)),
+                .Err(_) => out.push(.None),
+            }
+        }
+        std.sys.Stdio.write_out(std.json.encode(out)) catch { _ => return 7 }
+        0
+    }
+}

@@ -61,7 +61,13 @@ fn bundle() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process,
     let dir = std.r#test.TempDir.with_prefix("plasma-build") catch { e => return .Err("$e") }
     defer std.r#test.TempDir.close_quiet(move dir)
     let root = dir.path()
-    let source = packed_source(root)?
+    // Mirror the CLI's root package so the compiled program owns its host
+    // capabilities even when the site imports its build helpers.
+    let cli = "$root/cli"
+    std.sys.Fs.make_dir_all(cli) catch { e => return .Err("$e") }
+    let manifest = std.sys.Fs.read("package.blood") catch { e => return .Err("$e") }
+    std.sys.Fs.write("$root/package.blood", manifest) catch { e => return .Err("$e") }
+    let source = packed_source(cli)?
     std.sys.Fs.make_dir_all("bin") catch { e => return .Err("$e") }
     let out = std.sys.Fs.resolve("bin") catch { e => return .Err("$e") }
     let files = std.sys.Fs.list("cli") catch { e => return .Err("$e") }
@@ -70,10 +76,10 @@ fn bundle() -> Result<u8, str> needs { std.sys.Env, std.sys.Fs, std.sys.Process,
         if file.kind != .File || !name.ends_with(".blood") || name.ends_with("_tests.blood") ||
             name == "stock.blood" || name == "bundle.blood" { continue }
         let contents = std.sys.Fs.read("cli/$name") catch { e => return .Err("$e") }
-        std.sys.Fs.write("$root/$name", contents) catch { e => return .Err("$e") }
+        std.sys.Fs.write("$cli/$name", contents) catch { e => return .Err("$e") }
     }
     // The temporary CLI package is outside the checkout's pinned workspace.
     std.sys.write_text("$root/workspace.blood", "Workspace { members: [\".\"], toolchain: \"$BLOOD_VERSION\" }\n") catch { e => return .Err("$e") }
-    std.sys.write_text("$root/stock.blood", source) catch { e => return .Err("$e") }
+    std.sys.write_text("$cli/stock.blood", source) catch { e => return .Err("$e") }
     .Ok(compiler(["build", "plasmac.main", "--release", "-o", "$out/plasma"], root))
 }

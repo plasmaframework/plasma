@@ -94,11 +94,18 @@ def compare(request, cases):
         # Documented framework policies are checked explicitly. Keep cache
         # metadata on a 304 and harden every error with no-store and nosniff.
         if case['input'].get('If-Range') == '@date':
-            # Remix accepts an equal timestamp. Blood requires a strong
-            # validator, so the same request must receive all original bytes.
+            # The versioned route guarantees distinct seconds. The ordinary
+            # filesystem route cannot make that guarantee.
             full = next(r for r in cases if r['path'] == path and r['method'] == 'GET' and not r['input'])
             assert case['status'] == 206 and case['range'] == 'bytes 2-4/1536'
             assert base64.b64decode(case['body']) == base64.b64decode(full['body'])[2:5]
+            version = request(method, '/version.jpg', headers)
+            version['media'] = version['media'].lower().replace(' ', '')
+            assert version == expected, (version, expected)
+            for stale in ('Tue, 31 Dec 2024 23:59:59 GMT', 'Wed, 01 Jan 2025 00:00:01 GMT',
+                          'Mon, 01 Jan 2025 00:00:00 GMT', 'Tue, 31 Dec 2024 24:00:00 GMT', tag, ''):
+                received = request(method, '/version.jpg', {**headers, 'If-Range': stale})
+                assert received['status'] == 200 and received['body'] == full['body']
             expected.update(status=200, range='', body=full['body'])
         if case['status'] == 304:
             assert not case['cache'] and not case['vary']
@@ -241,7 +248,7 @@ def check(root):
     fixtures(app)
     source = ROOT / 'tests/files.blood.in'
     snippets = re.findall(r'```blood\n(.*?)\n```', (ROOT / 'FILES.md').read_text(), re.S)
-    assert len(snippets) == 2
+    assert len(snippets) == 4
     for snippet in snippets:
         assert ' '.join(snippet.split()) in ' '.join(source.read_text().split())
     oracle = json.loads(subprocess.check_output(['node', ORACLE, app / 'media', '--media'], timeout=30))

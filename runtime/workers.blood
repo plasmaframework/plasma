@@ -140,6 +140,13 @@ priv fn run_request(router: Router, streaming: bool, events: bool, meta: http.Re
 priv fn stream_policy(move res: Response, streaming: bool, events: bool) -> Response {
     if res.plan is .Some(.Events { .. }) {
         if res.status != 200 {
+            // An outer hook can turn a negotiated event stream into an
+            // ordinary refusal. Its replacement body is unencoded.
+            if res.encoder.is_some() {
+                let _ = res.fields.remove("Content-Encoding")
+                let _ = res.fields.remove("Accept-Ranges")
+                res.encoder = .None
+            }
             res.plan = .None
             return move res
         }
@@ -262,6 +269,24 @@ pub fn serve_live_pipeline(router: Router, name: str, host: str, port: u16, work
 
 priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Workers, events: EventOptions, direct: bool = false)
     -> Result<(), str> needs { Pipeline, WorkerApp, Events, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => return .Err("Cannot watch signals ($e)") }
+    defer { let _ = try signals.close() }
+    run_watched(router, name, host, port, workers, events, direct, signals)
+}
+
+/// When another task publishes events independently, open the watcher
+/// before forking that task. The caller owns it until all tasks have joined.
+pub fn serve_live_watched(router: Router, name: str, host: str, port: u16, signals: std.sys.SignalWatcher,
+                          workers: Workers = Workers {})
+    -> Result<(), str> needs { Pipeline, WorkerApp, Events, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
+    let events = Events.options()
+    events.validate()?
+    run_watched(router, name, host, port, workers, events, false, signals)
+}
+
+priv fn run_watched(router: Router, name: str, host: str, port: u16, workers: Workers, events: EventOptions,
+                    direct: bool, signals: std.sys.SignalWatcher)
+    -> Result<(), str> needs { Pipeline, WorkerApp, Events, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Stdio, std.sys.Fs, std.sys.Signals, std.tasks.Tasks } {
     router.validate()?
     workers.validate()?
     let limit = http.WorkerPool.max_workers()
@@ -290,8 +315,6 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
     }
     let pool = http.WorkerPool.new(settings) catch { e => return .Err("Worker limit exceeded ($e)") }
     defer pool.release()
-    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => return .Err("Cannot watch signals ($e)") }
-    defer { let _ = try signals.close() }
     let (server, handle) = http.BoundServer.bind(move config) catch { e => return .Err("Cannot bind $host ($e)") }
     defer handle.release()
     if !Events.attach(handle) {
@@ -307,16 +330,23 @@ priv fn run_workers(router: Router, name: str, host: str, port: u16, workers: Wo
     }}
     let streams = if workers.producers > 0 { workers.max_in_flight } else { 0u64 }
     let table = std.sync.Mutex.new<StreamTable>(StreamTable {})
+    let codes = std.sync.Channel.new<CodingWork>(workers.max_in_flight)
     let jobs = std.sync.Channel.new<StreamJob>(std.num.max<u64>(1, streams * MAX_FRAMES))
     provide {
         InFlight(Vec.zeroed_atomic_u64(CONNECTIONS)), http.SseHub.None,
-        StreamQueue(streams, events, move table, move jobs, handle.share()), Work(prepared, streams > 0, events.subscribers > 0),
+        StreamQueue(streams, events, move table, move jobs, move codes, handle.share()), Work(prepared, streams > 0, events.subscribers > 0),
     } {
         scope {
             let task = fork { pool.run() }
             let producers: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-            for _ in 0..workers.producers {
-                let producer = fork { Streams.run() }
+            // Start the encoder first, then the requested body producers.
+            // Blood 0.0.26 reports a moved slot in Airspace if two separate
+            // fork sites capture the Streams handler.
+            let tasks = if streams > 0 || events.subscribers > 0 { workers.producers + 1 } else { 0u64 }
+            for index in 0..tasks {
+                let producer = fork {
+                    if index == 0 { Streams.encode() } else { Streams.run() }
+                }
                 producers.push_linear(move producer)
             }
             let result: Result<(), str> = provide { Accept(prepared, direct), http.Ticker.None, http.PipeLane.None } {

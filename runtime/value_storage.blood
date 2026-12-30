@@ -1,0 +1,190 @@
+/// These adapters accept verified payloads. Keep application values out of
+/// the authentication store and verify a cookie before calling read.
+namespace plasma
+
+pub shareable service ValueStorage {
+    fn read(verified: Option<str>) -> Result<ValueSession, str>
+    fn save(session: ValueSession) -> Result<Option<str>, str>
+}
+
+@derive(Copy, Eq)
+pub enum UnknownSessionId { Fresh, PreserveVerified }
+
+@derive(Copy)
+pub struct ValueStorageOptions {
+    pub unknown: UnknownSessionId = .Fresh,
+    pub max_bytes: u64 = 1_048_576,
+}
+
+priv fn fresh_values(id: str, mode: UnknownSessionId) -> Result<ValueSession, str> needs { std.sys.Random } {
+    if mode == .PreserveVerified && !id.is_empty() { return .Ok(ValueSession.new(id)) }
+    ValueSession.create()
+}
+
+fn decode_values(id: str, encoded: [u8], mode: UnknownSessionId)
+    -> Result<ValueSession, str> needs { std.sys.Random } {
+    if (try std.json.Value.parse_bytes(encoded)) is .Ok(value) {
+        if ValueSession.restore(id, value) is .Ok(session) { return .Ok(move session) }
+    }
+    fresh_values(id, mode)
+}
+
+priv fn encode_values(session: ValueSession, limit: u64) -> Result<Option<str>, str> {
+    if session.destroyed() || !session.dirty() { return .Ok(.None) }
+    let encoded = session.data().encode()
+    if encoded.len() > limit { return .Err("Session value limit exceeded") }
+    .Ok(.Some(move encoded))
+}
+
+priv fn memory_values() -> std.sync.Mutex<Map<str, str>> {
+    std.sync.Mutex.new<Map<str, str>>(Map.new())
+}
+
+priv fn memory_save(mut store: Map<str, str>, session: ValueSession, encoded: Option<str>,
+    capacity: u64) -> Result<Option<str>, str> {
+    if encoded.is_some() && !store.contains(session.current) && store.len() >= capacity {
+        let replacing = match session.deleted { .Some(old) => store.contains(old), .None => false }
+        if !replacing { return .Err("Session store is full") }
+    }
+    if session.deleted is .Some(old) { let _ = store.remove(old) }
+    if session.dead {
+        let _ = store.remove(session.current)
+        return .Ok(.Some(""))
+    }
+    if encoded is .Some(value) {
+        let _ = store.put(session.id(), value.clone())
+        return .Ok(.Some(session.id()))
+    }
+    .Ok(.None)
+}
+
+pub layer ValueStorage.Memory(options: ValueStorageOptions, capacity: u64): ValueStorage needs { std.sys.Random } {
+    let state: std.sync.Mutex<Map<str, str>> = memory_values()
+
+    fn read(verified: Option<str>) -> Result<ValueSession, str> {
+        let id = verified ?? ""
+        if !id.is_empty() {
+            let encoded = std.sync.Mutex.with<Map<str, str>, Option<str>>(state) { mut store => store.lookup(id) }
+            if encoded is .Some(text) { return decode_values(id, text, options.unknown) }
+        }
+        fresh_values(id, options.unknown)
+    }
+
+    fn save(session: ValueSession) -> Result<Option<str>, str> {
+        let encoded = encode_values(session, options.max_bytes)?
+        std.sync.Mutex.with<Map<str, str>, Result<Option<str>, str>>(state) { mut store =>
+            memory_save(mut store, session, encoded, capacity)
+        }
+    }
+}
+
+/// Client-held state is readable by the client. This is a payload codec.
+/// Only supply data from a verified cookie. Sign the returned value before use.
+pub layer ValueStorage.VerifiedCookie(max_bytes: u64): ValueStorage needs { std.sys.Random, LogOutput } {
+    fn read(verified: Option<str>) -> Result<ValueSession, str> {
+        let encoded = verified ?? ""
+        if !encoded.is_empty() && encoded.len() <= max_bytes {
+            if (try std.json.Value.parse(encoded)) is .Ok(record) {
+                if record.get_view("i") is .Some(identifier) && record.get_view("d") is .Some(data) {
+                    if identifier.as_str() is .Some(id) && ValueSession.restore(id, data) is .Ok(session) {
+                        return .Ok(move session)
+                    }
+                }
+            }
+        }
+        ValueSession.create()
+    }
+
+    fn save(session: ValueSession) -> Result<Option<str>, str> {
+        if session.dead { return .Ok(.Some("")) }
+        if session.deleted.is_some() {
+            LogOutput.write("A regenerated client-held session cannot revoke an earlier cookie")?
+        }
+        if !session.changed { return .Ok(.None) }
+        let record = std.json.object()
+        record.push("i", .Str(session.id()))
+        record.push("d", session.data())
+        let data = std.json.ObjectBuilder.finish(move record).encode()
+        if data.len() > max_bytes { return .Err("Session cookie payload limit exceeded") }
+        .Ok(.Some(move data))
+    }
+}
+
+/// An application-owned private directory. Only the digest of an identifier
+/// reaches the filesystem. A sibling file is never used for in-place writes.
+pub struct SessionDirectory {
+    priv root: str,
+    priv options: ValueStorageOptions,
+    priv mode: StorageMode,
+}
+
+pub fn SessionDirectory.open(path: str, options: ValueStorageOptions = ValueStorageOptions {},
+                             mode: StorageMode = .Private)
+    -> Result<SessionDirectory, str> needs { std.sys.Fs } {
+    if ensure_private_dir(path).is_err() { return .Err("Invalid session directory") }
+    .Ok(SessionDirectory { root: path.clone(), options, mode })
+}
+
+priv fn SessionDirectory.path(directory: SessionDirectory, id: str, create: bool)
+    -> Result<Option<str>, str> needs { std.sys.Fs } {
+    let digest = std.enc.hex_str_in(std.crypto.sha256(id), .Lower)
+    let folder = std.path.join(directory.root, digest[0..2].clone())
+    if create {
+        if ensure_private_dir(folder).is_err() { return .Err("Invalid session bucket") }
+    } else {
+        let stat = std.sys.Fs.stat(folder) catch { e => {
+            if e.kind is .NotFound { return .Ok(.None) }
+            return .Err("Cannot read session directory")
+        }}
+        if stat.kind != .Dir { return .Err("Invalid session bucket") }
+    }
+    let path = std.path.join(folder, digest[2..].clone())
+    let exists = stored_mode(path)?
+    if exists.is_none() && !create { return .Ok(.None) }
+    .Ok(.Some(move path))
+}
+
+priv fn SessionDirectory.load(directory: SessionDirectory, id: str)
+    -> Result<ValueSession, str> needs { std.sys.Fs, std.sys.Random } {
+    let mode = directory.options.unknown
+    if id.is_empty() { return fresh_values(id, mode) }
+    let .Some(path) = directory.path(id, false)? else { return fresh_values(id, mode) }
+    let data = std.sys.Fs.read_regular_bounded_nofollow(path, directory.options.max_bytes) catch { e => {
+        if e.kind is .NotFound { return fresh_values(id, mode) }
+        return .Err("Cannot read session file")
+    }}
+    decode_values(id, data.view_of(), mode)
+}
+
+priv fn SessionDirectory.delete(directory: SessionDirectory, id: str) -> Result<(), str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(path) = directory.path(id, false)? else { return .Ok(()) }
+    remove_record(path)
+}
+
+priv fn SessionDirectory.store(directory: SessionDirectory, session: ValueSession)
+    -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Clock } {
+    let encoded = encode_values(session, directory.options.max_bytes)?
+    if session.deleted is .Some(old) { directory.delete(old)? }
+    if session.dead { directory.delete(session.current)?; return .Ok(.Some("")) }
+    if encoded is .Some(value) {
+        let .Some(path) = directory.path(session.current, true)? else { return .Err("Missing session path") }
+        let bits = replacement_mode(path, directory.mode)?
+        let blob = LazyBlob.from_text(value)
+        let .Ok(staging) = stage_content(path, bits, path, blob, || -> bool { false })
+            else { return .Err("Cannot stage session file") }
+        publish_record(staging, path)?
+        return .Ok(.Some(session.id()))
+    }
+    .Ok(.None)
+}
+
+pub layer ValueStorage.Files(directory: SessionDirectory): ValueStorage needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let gate: std.sync.Mutex<bool> = std.sync.Mutex.new<bool>(false)
+    fn read(verified: Option<str>) -> Result<ValueSession, str> {
+        let id = verified ?? ""
+        std.sync.Mutex.with<bool, Result<ValueSession, str>>(gate) { mut _guard => directory.load(id) }
+    }
+    fn save(session: ValueSession) -> Result<Option<str>, str> {
+        std.sync.Mutex.with<bool, Result<Option<str>, str>>(gate) { mut _guard => directory.store(session) }
+    }
+}

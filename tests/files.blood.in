@@ -2,17 +2,22 @@ namespace app
 
 fn routes(snapshot: bool = false) -> plasma.Router {
     let router = plasma.Router.new()
+    let versioned = plasma.FileOptions { cache_control: "private, max-age=120", strong_last_modified: true }
     if snapshot {
+        router.preload("/version.jpg", "media/photo.jpg", "image/jpeg", versioned)
         let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
         router.preload("/photo.jpg", "media/photo.jpg", "image/jpeg", policy)
         router.preload("/large.css", "media/large.css", "text/css; charset=utf-8", policy)
     } else {
+        router.asset("/version.jpg", "media/photo.jpg", "image/jpeg", versioned)
         let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
         router.asset("/photo.jpg", "media/photo.jpg", "image/jpeg", policy)
         router.asset("/large.css", "media/large.css", "text/css; charset=utf-8", policy)
     }
+    let types = plasma.MimeTypes.new()
+    let media = types.detect_content_type("small.css") ?? "application/octet-stream"
     for (path, mime) in [
-        ("empty.png", "image/png"), ("small.css", "text/css; charset=utf-8"),
+        ("empty.png", "image/png"), ("small.css", move media),
         ("data.gz", "application/gzip"), ("link", "text/plain"), ("huge", "image/jpeg"),
     ] {
         let policy = plasma.FileOptions { cache_control: "private, max-age=120" }
@@ -30,7 +35,7 @@ fn routes(snapshot: bool = false) -> plasma.Router {
         else { router.asset("/$name", "media/large.css", media, options) }
     }
     router.add("GET", "/", "home")
-    router.add("GET", "/api", "api")
+    router.add("GET", "/api", "catalogue")
     router.add("GET", "/hold", "hold")
     router.add("GET", "/archive", "archive")
     router
@@ -67,6 +72,8 @@ fn restricted(mut req: plasma.Request) -> Option<plasma.Response> {
 layer Policy: plasma.Pipeline {
     fn middleware() -> plasma.Chain {
         let chain = plasma.Chain.new()
+        let options = plasma.Compression { known_length: true }
+        chain.add(.CompressPublic(plasma.CompressionPolicy { options }), "catalogue")
         chain.add(.Before(restricted))
         chain
     }

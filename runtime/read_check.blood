@@ -34,7 +34,7 @@ priv fn checked_path(router: Router, path: str, revisions: bool) -> Option<Check
 
 priv fn checked_paths(router: Router, direct: bool, revisions: bool = false) -> Map<str, CheckedPath> needs { WorkerApp } {
     let targets: Map<str, CheckedPath> = Map.new()
-    if direct && router.dev.is_empty() && router.index.other == 0 &&
+    if direct && router.scheme.is_empty() && router.dev.is_empty() && router.index.other == 0 &&
         router.index.first.is_empty() && router.index.second.is_empty() {
         for path in router.index.fixed.keys_view() {
             if checked_path(router, path, revisions) is .Some(info) {

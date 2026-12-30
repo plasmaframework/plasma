@@ -1,0 +1,85 @@
+namespace app
+
+@derive(std.Json)
+struct Input { kind: str, raw: str, offers: Vec<str>, init: bool, stamp: i64 }
+
+@derive(std.Json)
+struct DateResult { text: str, accepted: Vec<bool> = [] }
+
+@derive(std.Json)
+struct Observation {
+    text: str, names: Vec<str>, weights: Vec<str> = [], size: u64,
+    accepted: Vec<bool> = [], present: Vec<bool> = [],
+    exact: Vec<Option<str>> = [], derived: Vec<str> = [],
+    selected: Vec<Option<str>> = [], changes: Vec<str> = [],
+}
+
+fn observe(row: Input) -> str {
+    if row.kind == "date" {
+        let h = plasma.IfRange { value: row.raw.clone() }
+        let r = DateResult { text: h.value.clone() }
+        for stamp in [row.stamp, row.stamp - 1, row.stamp + 999, row.stamp + 1000] {
+            r.accepted.push(h.matches_millis(.None, .Some(stamp)))
+        }
+        return std.json.encode(r)
+    }
+    let kind: plasma.AcceptField = match row.kind {
+        "media" => .Media, "language" => .Language, _ => .Encoding,
+    }
+    let first = row.offers[0].clone()
+    let second = row.offers[1].clone()
+    let h = if row.init {
+        plasma.WeightedHeader.from_items(kind, [
+            plasma.Weight { name: first.clone(), weight: 0.25 },
+            plasma.Weight { name: second.clone(), weight: 0.5 },
+            plasma.Weight { name: row.raw.clone() },
+            plasma.Weight { name: first.lower(), weight: 0.75 },
+        ])
+    } else { plasma.WeightedHeader.parse(kind, row.raw) }
+    let r = Observation { text: h.stringify(), names: h.names(), size: h.size() }
+    let seen = 0u64
+    let weights = h.weights()
+    h.for_each { name, n, header =>
+        assert name == r.names[seen] && header.entries()[seen].name == name
+        assert plasma.field_decimal(n) == plasma.field_decimal(weights[seen])
+        r.weights.push(plasma.field_decimal(n))
+        seen += 1
+    }
+    assert seen == h.size()
+    for offer in row.offers {
+        r.accepted.push(h.accepts(offer))
+        r.present.push(h.has(offer))
+        if h.get(offer) is .Some(n) { r.exact.push(.Some(plasma.field_decimal(n))) }
+        else { r.exact.push(.None) }
+        r.derived.push(plasma.field_decimal(h.get_weight(offer)))
+    }
+    r.selected.push(h.preferred(row.offers.view_of()))
+    r.selected.push(h.preferred([]))
+    for i in 0..7 {
+        match i {
+            0 => h.set(first),
+            1 => h.set(second, 1.0),
+            2 => h.set(first.ascii_upper_str(), 0.375),
+            3 => h.delete(second.ascii_upper_str()),
+            4 => h.delete("never-seen"),
+            5 => h.set("*", 0.0),
+            _ => h.clear(),
+        }
+        r.changes.push(h.stringify())
+        r.selected.push(h.preferred(row.offers.view_of()))
+    }
+    std.json.encode(r)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let results: Vec<str> = []
+        for row in rows { results.push(observe(row)) }
+        let values = std.text.join(results, ",")
+        std.sys.Stdio.write_out("[$values]") catch { _ => return 4 }
+        0
+    }
+}

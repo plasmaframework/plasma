@@ -1,0 +1,146 @@
+/// Explicit content coding for public representations. Private routes
+/// and the existing public JSON and file helpers keep their own policies.
+namespace plasma
+
+@derive(Copy, Eq)
+pub enum Encoding { Brotli, Gzip, Deflate }
+
+pub fn Encoding.name(coding: Encoding) -> str {
+    match coding { .Brotli => "br", .Gzip => "gzip", .Deflate => "deflate" }
+}
+
+pub struct Compression {
+    pub encodings: Vec<Encoding> = [.Brotli, .Gzip, .Deflate],
+    pub threshold: u64 = 1024,
+    /// Treat the buffered body size as a declared Content-Length.
+    /// Without a declared size the threshold has no effect.
+    pub known_length: bool = false,
+    pub brotli_quality: u8 = 4,
+    pub level: u8 = 6,
+    pub window_bits: u8 = 15,
+    pub memory_level: u8 = 8,
+    pub brotli_window: u8 = 22,
+    pub strategy: DeflateStrategy = .Default,
+    pub flush: Flush = .Automatic,
+    pub dictionary: Vec<u8> = [],
+}
+
+pub struct CompressionPolicy {
+    pub options: Compression = Compression {},
+    pub filter: Option<fn(str) -> bool> = .None,
+    pub configure: Option<fn(mut Compression, Response) -> ()> = .None,
+}
+
+priv fn negotiate(req: Request, supported: [Encoding]) -> Result<Option<Encoding>, str> {
+    let raw = std.text.join(req.headers("Accept-Encoding"), ", ")
+    let accepted = WeightedHeader.parse(.Encoding, raw)
+    if accepted.size() == 0 { return .Ok(.None) }
+    let choices: Vec<str> = []
+    for coding in supported { choices.push(coding.name()) }
+    if accepted.preferred(choices.view_of()) is .Some(name) {
+        for coding in supported {
+            if coding.name() == name { return .Ok(.Some(coding)) }
+        }
+    }
+    if accepted.accepts("identity") { return .Ok(.None) }
+    choices.push("identity")
+    let list = std.text.join(choices, "', '")
+    .Err("Only '$list' encodings are supported")
+}
+
+priv fn encode_response(body: [u8], encoding: Encoding, options: Compression) -> Result<Vec<u8>, str> {
+    if encoding is .Brotli && options.brotli_quality <= 6 {
+        let settings = brotli.EncodeOptions { quality: options.brotli_quality, window_log: options.brotli_window }
+        let data = brotli.compress_with(body, settings) catch { _ => return .Err("Invalid Brotli options") }
+        return .Ok(move data)
+    }
+    if encoding is .Brotli || options.window_bits != 15 || options.memory_level != 8 || options.strategy != .Default ||
+        (encoding == .Deflate && !options.dictionary.is_empty()) || options.flush != .Automatic {
+        let encoder = ContentEncoder.new(encoding, options)?
+        let output: Vec<u8> = []
+        encoder.write(body, mut output)?
+        encoder.finish(mut output)?
+        return .Ok(move output)
+    }
+    if options.level > 9 { return .Err("Invalid compression level") }
+    if encoding is .Gzip { return .Ok(std.compress.gzip.compress_level(body, options.level)) }
+    .Ok(std.compress.deflate.deflate_zlib_level(body, options.level))
+}
+
+priv fn coding_eligible(req: Request, res: Response, options: Compression) -> bool {
+    // Development needs the original document to insert the live reload script.
+    // A metadata-only HEAD cannot provide a correct compressed size.
+    if res.plan is .Some(.Events { .. }) && res.status != 200 { return false }
+    if req.file_dev || res.head_size.is_some() || options.encodings.is_empty() ||
+        res.status == 206 || res.header("Content-Encoding").is_some() { return false }
+    if req.method != "HEAD" && ((res.no_body && res.body.is_empty()) || res.status == 204 || res.status == 205 || res.status == 304) {
+        return false
+    }
+    if options.known_length && !res.is_streaming() && res.body.len() < options.threshold {
+        return false
+    }
+    if std.text.join(res.headers("Accept-Ranges"), ", ") == "bytes" { return false }
+    !CacheControl.parse(std.text.join(res.headers("Cache-Control"), ", ")).no_transform
+}
+
+priv fn compression_fields(mut res: Response, encoding: Encoding) -> bool {
+    if !res.set_header("Content-Encoding", encoding.name()) || !res.set_header("Accept-Ranges", "none") {
+        return false
+    }
+    let tag = std.text.join(res.headers("ETag"), ", ")
+    if !tag.is_empty() && !tag.starts_with("W/") && !res.set_header("ETag", "W/$tag") { return false }
+    true
+}
+
+/// Call only on responses suitable for public compression. Transport
+/// length is computed from the selected representation.
+pub fn Response.compress(move res: Response, req: Request, options: Compression = Compression {})
+    -> Result<Response, str> {
+    if !coding_eligible(req, res, options) { return .Ok(move res) }
+    let vary = Vary.parse(std.text.join(res.headers("Vary"), ", "))
+    vary.add("Accept-Encoding")
+    if !res.set_header("Vary", vary.stringify()) { return .Err("Invalid Vary") }
+    let encoding = match negotiate(req, options.encodings.view_of()) {
+        .Err(message) => {
+            let denied = bytes(std.bytes.of_str(message), "text/plain;charset=UTF-8", 406)
+            let _ = denied.set_header("Vary", vary.stringify())
+            return .Ok(move denied)
+        },
+        .Ok(.None) => return .Ok(move res),
+        .Ok(.Some(coding)) => coding,
+    }
+    if !compression_fields(mut res, encoding) { return .Err("Invalid compression metadata") }
+    if res.is_streaming() {
+        if req.method == "HEAD" { res.body.clear() }
+        let encoder = ContentEncoder.new(encoding, options, res.header("Content-Type") ?? "")?
+        res.encoder = .Some(move encoder)
+    } else if req.method == "HEAD" {
+        if !res.no_body || !res.body.is_empty() {
+            let data = encode_response(res.body.view_of(), encoding, options)?
+            res.head_size = .Some(data.len())
+        }
+        res.body.clear()
+    } else {
+        let data = encode_response(res.body.view_of(), encoding, options)?
+        res.body = move data
+    }
+    .Ok(move res)
+}
+
+priv fn compress_public(policy: CompressionPolicy, req: Request, move res: Response) -> Response {
+    let .Some(value) = res.header("Content-Type") else { return move res }
+    let end = value.find(";") ?? value.len()
+    let media = field_trim(value[0..end])
+    if media.is_empty() { return move res }
+    let allowed = match policy.filter {
+        .Some(accept) => accept(media),
+        .None => compressible(media),
+    }
+    if !allowed { return move res }
+    let options = policy.options.clone()
+    if policy.configure is .Some(configure) { configure(mut options, res) }
+    match res.compress(req, options) {
+        .Ok(output) => move output,
+        .Err(_) => error(500, "Unable to encode this response"),
+    }
+}

@@ -1,0 +1,102 @@
+namespace app
+
+// A local operator writes this database. Servers only read it. No local
+// grants or credentials are copied into it. The empty ID names the group.
+struct Revocations { path: str = "", group: str, remote: Option<Endpoint> = .None, limited: bool = false }
+
+priv const REGISTER: str = "CREATE TABLE folio_revocations(account TEXT PRIMARY KEY NOT NULL,stamp TEXT NOT NULL,paused INTEGER NOT NULL CHECK(paused IN (0,1)))"
+
+priv fn register_path(path: str, initialise: bool = false) -> Result<str, str> needs { std.sys.Fs } {
+    let resolved = access_path(path)?
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow) ?? { return .Err("Expected a private revocation database.") }
+    defer std.sys.Fs.close_quiet(move fd)
+    let info = std.sys.Fs.stat_fd(fd) ?? { return .Err("Cannot inspect the revocation database.") }
+    if info.kind != .File || info.nlink != 1 || (info.mode & 0o077) != 0 || initialise != (info.len == 0) {
+        return .Err("Use an owner-only file, empty only during initialisation.")
+    }
+    .Ok(move resolved)
+}
+
+priv fn group_id(mut db: plasma.sqlite.Database) -> Result<str, str> needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(schema) = db.one("SELECT sql FROM sqlite_schema WHERE name='folio_revocations'", [])? else {
+        return .Err("Missing revocation register.")
+    }
+    if schema.values[0].as_str() != .Some(REGISTER) { return .Err("Invalid revocation register.") }
+    let .Some(row) = db.one("SELECT stamp FROM folio_revocations WHERE account='' AND paused=0", [])? else {
+        return .Err("Missing group identity.")
+    }
+    let id = row.values[0].as_str() ?? ""
+    if id.len() != 64 || !std.enc.is_lower_hex(id) { return .Err("Invalid group identity.") }
+    .Ok(move id)
+}
+
+fn join_group(path: str, db_path: str) -> Result<Revocations, str> needs { std.sys.Fs, std.sys.Clock } {
+    let resolved = register_path(path)?
+    if private_file(path, db_path)? != resolved { return .Err("Revocation database moved.") }
+    let db = plasma.sqlite.Database.open_read_only(resolved)?
+    defer plasma.sqlite.Database.close(move db)
+    .Ok(Revocations { path: resolved.clone(), group: group_id(mut db)? })
+}
+
+// The group-wide stamp remains in session scope even for idle workspaces.
+// Reinstatement always rotates it. A local grant is still required.
+fn effective_permission(access: PrivateAccess, member: Account, grants: Membership)
+    -> Result<Option<Permission>, str> needs { std.sys.Fs, std.sys.Clock, std.sys.Random, Delivery } {
+    let .Some(permit) = permission(access, member, grants.limits) else { return .Ok(.None) }
+    let .Some(registry) = access.registry else { return .Ok(.Some(move permit)) }
+    if registry.remote is .Some(endpoint) {
+        let decision = remote_check(endpoint, access.workspace, member.id)?
+        if decision.group != registry.group || decision.limited != registry.limited { return .Err("Revocation group changed.") }
+        if decision.role.is_empty() { return .Ok(.None) }
+        permit.role = lower_role(permit.role, decision.role)
+        permit.scope.push(":remote:${decision.role}:${decision.stamp}")
+        return .Ok(.Some(move permit))
+    }
+    let .Some(stamp) = local_stamp(registry, member.id)? else { return .Ok(.None) }
+    permit.scope.push(":")
+    permit.scope.push(stamp)
+    .Ok(.Some(move permit))
+}
+
+priv fn local_stamp(registry: Revocations, account: str) -> Result<Option<str>, str> needs { std.sys.Fs, std.sys.Clock } {
+    if register_path(registry.path)? != registry.path { return .Err("Revocation database moved.") }
+    let db = plasma.sqlite.Database.open_read_only(registry.path)?
+    defer plasma.sqlite.Database.close(move db)
+    if group_id(mut db)? != registry.group { return .Err("Revocation group changed.") }
+    let stamp = registry.group.clone()
+    if db.one("SELECT stamp,paused FROM folio_revocations WHERE account=?", [.Text(account.clone())])? is .Some(row) {
+        if row.values[1].as_i64() != .Some(0) { return .Ok(.None) }
+        stamp = row.values[0].as_str() ?? ""
+        if stamp.len() != 64 || !std.enc.is_lower_hex(stamp) { return .Err("Invalid revocation record.") }
+    }
+    .Ok(.Some(move stamp))
+}
+
+fn manage_group(args: Vec<str>) -> Result<(), str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    let initialise = args[1] == "init-shared"
+    if (initialise && args.len() != 2) || (!initialise && (args.len() != 3 || !page_key(args[2]))) {
+        return .Err("Expected init-shared or a shared action and one account ID.")
+    }
+    let path = register_path(std.sys.Env.var("FOLIO_REVOCATIONS_DB") ?? "", initialise)?
+    let db = plasma.sqlite.Database.open(path)?
+    defer plasma.sqlite.Database.close(move db)
+    let stamp = plasma.session_token()?
+    db.transaction_immediate() { mut tx =>
+        if initialise {
+            let _ = tx.execute(REGISTER, [])?
+            let _ = tx.execute("INSERT INTO folio_revocations VALUES('',?,0)", [.Text(stamp.clone())])?
+            return .Ok(())
+        }
+        let _ = group_id(mut tx)?
+        let sql = match args[1] {
+            "revoke-shared" => "INSERT INTO folio_revocations VALUES(?,?,0) ON CONFLICT(account) DO UPDATE SET stamp=excluded.stamp",
+            "suspend-shared" => "INSERT INTO folio_revocations VALUES(?,?,1) ON CONFLICT(account) DO UPDATE SET stamp=excluded.stamp,paused=1",
+            "resume-shared" => "UPDATE folio_revocations SET paused=0,stamp=?2 WHERE account=?1 AND paused=1",
+            _ => return .Err("Unknown shared access action."),
+        }
+        if tx.execute(sql, [.Text(args[2].clone()), .Text(stamp.clone())])? != 1 {
+            return .Err("No suspended account to resume.")
+        }
+        .Ok(())
+    }
+}

@@ -1,0 +1,236 @@
+/// Permissive metadata readers. Request validation, upload limits and
+/// session policy are separate from parsing fields for inspection.
+namespace plasma
+
+struct FieldParam { name: str, value: Option<str> = .None }
+
+priv fn skip_space(text: str, start: u64) -> u64 {
+    let at = start
+    while at < text.len() {
+        let scalar = std.text.decode_char(text, at)
+        if !field_space(scalar.c) { break }
+        at += scalar.len
+    }
+    at
+}
+
+fn field_line_break(c: u32) -> bool {
+    c == 10 || c == 13 || c == 0x2028 || c == 0x2029
+}
+
+priv fn plain_value(text: str) -> str {
+    let result = ""
+    let escape = false
+    for c in text.chars() {
+        if escape {
+            if field_line_break(c) { result.push("\\") }
+            escape = false
+        } else if c == '\\' {
+            escape = true
+            continue
+        }
+        result.push_char(c)
+    }
+    if escape { result.push("\\") }
+    field_trim(result)
+}
+
+// Cookie first splits at every semicolon and needs a closing quote.
+// Other fields allow a delimiter inside quotes and consume a partial value.
+priv fn quoted_value(raw: str, start: u64, cookie: bool) -> (Option<str>, u64) {
+    let value = ""
+    let at = start + 1
+    let escape = false
+    while at < raw.len() {
+        let scalar = std.text.decode_char(raw, at)
+        let c = scalar.c
+        at += scalar.len
+        if escape {
+            if cookie && field_line_break(c) { return (.None, start) }
+            escape = false
+        } else if c == '\\' {
+            escape = true
+            continue
+        } else if c == '"' {
+            if cookie { return (.Some(field_trim(value)), at) }
+            return (.Some(move value), at)
+        }
+        value.push_char(c)
+    }
+    if cookie { return (.None, start) }
+    if escape { value.push("\\") }
+    (.Some(move value), at)
+}
+
+fn field_params(raw: str, delimiter: u8, cookie: bool = false) -> Vec<FieldParam> {
+    let bytes: [u8] = raw
+    let list: Vec<FieldParam> = []
+    let at = 0u64
+    while at < bytes.len {
+        let start = skip_space(raw, at)
+        at = start
+        while at < bytes.len && bytes[at] != delimiter && bytes[at] != '=' {
+            let scalar = std.text.decode_char(raw, at)
+            if field_space(scalar.c) { break }
+            at += scalar.len
+        }
+        if at > start {
+            let field = FieldParam { name: raw[start..at].clone() }
+            at = skip_space(raw, at)
+            if at < bytes.len && bytes[at] == '=' {
+                at = skip_space(raw, at + 1)
+                if at < bytes.len && bytes[at] == '"' {
+                    let (value, end) = quoted_value(raw, at, cookie)
+                    field.value = move value
+                    at = end
+                }
+                if field.value.is_none() {
+                    let first = at
+                    while at < bytes.len && bytes[at] != delimiter { at += 1 }
+                    field.value = .Some(plain_value(raw[first..at]))
+                }
+            }
+            list.push(move field)
+        }
+        while at < bytes.len && bytes[at] != delimiter { at += 1 }
+        if at < bytes.len { at += 1 }
+    }
+    list
+}
+
+fn quote_field(value: str) -> str {
+    if !value.contains(";") && !value.contains(" ") && !value.contains("\\") && !value.contains("\"") {
+        return value.clone()
+    }
+    let quoted = value.replace("\\", "\\\\").replace("\"", "\\\"")
+    "\"$quoted\""
+}
+
+priv fn append_parameter(mut result: str, name: str, value: Option<str>) {
+    if value is .Some(text) && !text.is_empty() { result.push("; $name=${quote_field(text)}") }
+}
+
+pub struct ContentType {
+    pub media_type: Option<str> = .None,
+    pub charset: Option<str> = .None,
+    pub boundary: Option<str> = .None,
+}
+
+pub fn ContentType.parse(raw: str) -> ContentType {
+    let field = ContentType {}
+    for item in field_params(field_trim(raw), ';') {
+        if field.media_type.is_none() { field.media_type = .Some(item.name.clone()) }
+        else if field.charset.is_none() && item.name.eq_ignore_ascii_case("charset") {
+            field.charset = item.value.clone()
+        } else if field.boundary.is_none() && item.name.eq_ignore_ascii_case("boundary") {
+            field.boundary = item.value.clone()
+        }
+    }
+    field
+}
+
+pub fn ContentType.stringify(field: ContentType) -> str {
+    let text = field.media_type.clone() ?? ""
+    if text.is_empty() { return "" }
+    append_parameter(mut text, "charset", field.charset)
+    append_parameter(mut text, "boundary", field.boundary)
+    text
+}
+
+pub struct ContentDisposition {
+    pub kind: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub filename: Option<str> = .None,
+    pub extended: Option<str> = .None,
+}
+
+pub fn ContentDisposition.parse(raw: str) -> ContentDisposition {
+    let field = ContentDisposition {}
+    for item in field_params(raw, ';') {
+        if field.kind.is_none() { field.kind = .Some(item.name.clone()) }
+        else if item.name == "name" { field.name = item.value.clone() }
+        else if item.name == "filename" { field.filename = item.value.clone() }
+        else if item.name == "filename*" { field.extended = item.value.clone() }
+    }
+    field
+}
+
+pub fn ContentDisposition.stringify(field: ContentDisposition) -> str {
+    let text = field.kind.clone() ?? ""
+    if text.is_empty() { return "" }
+    append_parameter(mut text, "name", field.name)
+    append_parameter(mut text, "filename", field.filename)
+    append_parameter(mut text, "filename*", field.extended)
+    text
+}
+
+// Percent escapes represent octets. A malformed triplet stays literal.
+// Preserve the decoded characters themselves for an unsupported charset.
+priv fn percent_characters(data: str) -> str {
+    let bytes: [u8] = data
+    let at = 0u64
+    let decoded = ""
+    while at < bytes.len {
+        if bytes[at] == '%' && at + 2 < bytes.len &&
+           std.enc.hex_nibble(bytes[at + 1]) is .Some(h) && std.enc.hex_nibble(bytes[at + 2]) is .Some(l) {
+            decoded.push_char(std.text.Char(h.to_u32() * 16 + l.to_u32()))
+            at += 3
+        } else {
+            let scalar = std.text.decode_char(data, at)
+            decoded.push_char(scalar.c)
+            at += scalar.len
+        }
+    }
+    decoded
+}
+
+priv fn extended_name(text: str) -> str {
+    let first = text.find("'") ?? { return "" }
+    let label = text[0..first].clone().ascii_lower_str()
+    if label.is_empty() { return "" }
+    for c in label.chars() {
+        if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-' || c == '_') { return "" }
+    }
+    let rest = text[first + 1..]
+    let second = rest.find("'") ?? { return "" }
+    let data = rest[second + 1..]
+    for c in data.chars() { if field_line_break(c) { return "" } }
+    let raw = percent_characters(data)
+    let bytes: Vec<u8> = []
+    for unit in std.utf16.utf8_to_utf16(raw) { bytes.push(unit.to_u8()) }
+    match label {
+        "utf-8" | "utf8" | "unicode-1-1-utf-8" | "unicode11utf8" | "unicode20utf8" | "x-unicode20utf8" => {
+            let value = std.text.from_utf8_lossy(bytes.view_of())
+            if value.starts_with("\u{feff}") { return value[3..].clone() }
+            value
+        },
+        "iso-8859-1" | "iso8859-1" | "iso88591" | "iso_8859-1" | "latin1" | "l1" | "us-ascii" |
+        "ascii" | "cp1252" | "cp819" | "csisolatin1" | "ibm819" | "windows-1252" |
+        "x-cp1252" => std.text.from_windows_1252(bytes.view_of()),
+        "utf-16" | "utf-16le" | "utf-16be" | "unicode" | "unicodefeff" | "unicodefffe" |
+        "ucs-2" | "csunicode" => {
+            let big = label == "utf-16be" || label == "unicodefffe"
+            let words: Vec<u16> = []
+            let at = 0u64
+            while at + 1 < bytes.len() {
+                let a = bytes[at].to_u16()
+                let b = bytes[at + 1].to_u16()
+                let unit = if big { a * 256 + b } else { b * 256 + a }
+                if at != 0 || unit != 0xfeff { words.push(unit) }
+                at += 2
+            }
+            if at < bytes.len() { words.push(0xfffd) }
+            std.utf16.utf16_to_utf8_lossy(words.view_of())
+        },
+        _ => raw.clone(),
+    }
+}
+
+/// A display value only. Never treat a caller-supplied filename as a path.
+pub fn ContentDisposition.preferred_filename(field: ContentDisposition) -> Option<str> {
+    if field.extended is .Some(text) {
+        let decoded = extended_name(text)
+        if !decoded.is_empty() { return .Some(move decoded) }
+    }
+    field.filename.clone()
+}

@@ -174,6 +174,13 @@ END;
         let saved = expect_archive(save_group(mut archive, reads, batch, |_job: plasma.Ticket| -> bool { false }, { => [] }))?
         assert saved.len() == 4 && saved[0] is .Changed && saved[3] is .Changed
         assert saved[1] is .Conflict && saved[2] is .Conflict
+        // A stale insert and a trigger-ignored update can also lead a
+        // transaction. Neither may publish its provisional audit row.
+        for rejected in [queued(FIRST, 0, .Some("stale")), queued(FIRST, 1, .Some("skip"))] {
+            let single = expect_archive(save_group(mut archive, reads, [rejected.clone()],
+                |_job: plasma.Ticket| -> bool { false }, { => [] }))?
+            assert single.len() == 1 && single[0] is .Conflict
+        }
         assert !archive.db.is_in_transaction()
         let events = expect_archive(archive.db.query("SELECT body FROM events ORDER BY rowid", []))?
         assert events.len() == 2
@@ -197,7 +204,11 @@ test "a stopped group never takes new work or waits for a competing writer" {
         let _ = expect_archive(archive.db.query("PRAGMA busy_timeout=0", []))?
         let writer = expect_archive(plasma.sqlite.Database.open("/test.sqlite"))?
         defer plasma.sqlite.Database.close(move writer)
-        let checked: Result<(), str> = writer.transaction_immediate() { mut _tx =>
+        let independent = MixedReads.for_archive("/test.sqlite", file_id("/test.sqlite"), true)
+        defer independent.close()
+        let before = expect_archive(archive.read(FIRST))?
+        let checked: Result<(), str> = writer.transaction_immediate() { mut tx =>
+            let _ = tx.execute("UPDATE weather SET rain=42 WHERE day=?", [.Text(FIRST)])?
             let cancelled = serve_group(mut archive, reads, batch, |_ticket: plasma.Ticket| -> bool { true }) {
                 let _ = calls.fetch_add(1, .Relaxed)
                 []
@@ -210,9 +221,15 @@ test "a stopped group never takes new work or waits for a competing writer" {
             assert reads.epoch.load(.Acquire) == 0
             assert concurrent_note(reads, FIRST, || -> bool { false }).is_none()
             assert cached_readers(reads) == 0
+            assert concurrent_note(independent, FIRST, || -> bool { true }).is_none()
+            assert cached_readers(independent) == 0
+            assert concurrent_note(independent, FIRST, || -> bool { false }) == .Some(before.clone())
+            assert cached_readers(independent) == 1
             .Ok(())
         }
         expect_archive(checked)?
+        let after = expect_archive(archive.read(FIRST))?
+        assert after != before && concurrent_note(independent, FIRST, || -> bool { false }) == .Some(after.clone())
         assert calls.load(.Relaxed) == 0
         // The first check admits the group. One caller disconnects before
         // the writer is acquired, the other must still get its result.
@@ -320,6 +337,8 @@ test "mixed journal reads refuse a replacement file before a delayed open" {
         assert id.is_some()
         let reads = MixedReads.for_archive("/test.sqlite", id)
         defer reads.close()
+        let independent = MixedReads.for_archive("/test.sqlite", id, true)
+        defer independent.close()
         let bytes = std.sys.Fs.read("/test.sqlite")?
         std.sys.Fs.rename("/test.sqlite", "/held.sqlite")?
         std.sys.Fs.write("/test.sqlite", bytes)?
@@ -327,6 +346,8 @@ test "mixed journal reads refuse a replacement file before a delayed open" {
         let rejected = MixedReads.for_archive("/test.sqlite", id)
         defer rejected.close()
         assert rejected.spare.is_empty()
+        assert concurrent_note(independent, FIRST, || -> bool { false }).is_none()
+        assert cached_readers(independent) == 0
         // Simulate the already opened writer during the move. A byte-for-
         // byte clone under the old pathname cannot become its spare.
         reads.epoch.store(1, .Release)

@@ -1,0 +1,337 @@
+/// A request-independent collection of URL patterns. A failed registration
+/// leaves earlier entries and their byte budget intact.
+namespace plasma
+
+@derive(Copy)
+pub struct MatcherLimits {
+    pub max_pattern_size: u64 = 65_536,
+    pub max_matcher_size: u64 = 16_777_216,
+    pub max_match_work: u64 = 1_000_000,
+}
+
+pub struct MatcherError {
+    pub kind: str,
+    pub maximum: u64 = 0,
+    pub actual: u64 = 0,
+    pub issue: Option<PatternError> = .None,
+}
+
+pub fn MatcherError.message(error: MatcherError) -> str {
+    if error.issue is .Some(issue) { return issue.message() }
+    if error.kind == "invalid-url" { return "Invalid URL" }
+    "${error.kind} exceeded: ${error.actual} > ${error.maximum}"
+}
+
+@derive(Copy)
+priv struct UrlBudget { maximum: u64, used: u64 = 0 }
+
+priv fn pay_url_work(mut budget: UrlBudget, amount: u64) -> Result<(), MatcherError> {
+    if amount > budget.maximum - budget.used {
+        return .Err(MatcherError { kind: "maxMatchWork", maximum: budget.maximum, actual: budget.used + amount })
+    }
+    budget.used += amount
+    .Ok(())
+}
+
+priv struct UrlEntry {
+    pattern: UrlPattern,
+    source: str,
+    data: str,
+    previous: u64,
+    segments: bool,
+}
+
+pub struct UrlMatcher {
+    priv fold: bool,
+    priv limits: MatcherLimits,
+    priv size: u64 = 0,
+    priv entries: Vec<UrlEntry> = [],
+    priv origins: bool = false,
+    priv fixed: Map<str, u64> = Map.new(),
+    priv other: u64 = 0,
+}
+
+pub fn UrlMatcher.new(ignore_case: bool = false, limits: MatcherLimits = MatcherLimits {}) -> UrlMatcher {
+    UrlMatcher { fold: ignore_case, limits }
+}
+
+pub fn UrlMatcher.ignore_case(matcher: UrlMatcher) -> bool { matcher.fold }
+pub fn UrlMatcher.len(matcher: UrlMatcher) -> u64 { matcher.entries.len() }
+
+priv fn can_add_url(matcher: UrlMatcher, size: u64) -> Result<(), MatcherError> {
+    if size > matcher.limits.max_pattern_size {
+        return .Err(MatcherError { kind: "maxPatternSize", maximum: matcher.limits.max_pattern_size, actual: size })
+    }
+    let total = matcher.size + size
+    if total > matcher.limits.max_matcher_size {
+        return .Err(MatcherError { kind: "maxMatcherSize", maximum: matcher.limits.max_matcher_size, actual: total })
+    }
+    .Ok(())
+}
+
+pub fn UrlMatcher.register(mut matcher: UrlMatcher, move pattern: UrlPattern, data: str = "") -> Result<(), MatcherError> {
+    let source = pattern.source()
+    can_add_url(matcher, source.len())?
+    compile_url_part(mut pattern.path.tokens, false, matcher.fold)
+    compile_url_part(mut pattern.hostname, true, true)
+    matcher.size += source.len()
+    if !pattern.hostname.is_empty() || !pattern.protocol.is_empty() || !pattern.port.is_empty() {
+        matcher.origins = true
+    }
+    let key = ""
+    let exact = for token in pattern.path.tokens {
+        if token.op == .Slash { key.push("/") }
+        else if token.op == .Text { key.push(token.text) }
+        else { break false }
+    } else { true }
+    let id = matcher.entries.len() + 1
+    let previous = if exact {
+        link_route(mut matcher.fixed, key, id)
+    } else {
+        let previous = matcher.other
+        matcher.other = id
+        previous
+    }
+    let segments = !exact && segment_program(pattern.path.tokens)
+    matcher.entries.push(UrlEntry { pattern: move pattern, source, data: data.clone(), previous, segments })
+    .Ok(())
+}
+
+pub fn UrlMatcher.add(mut matcher: UrlMatcher, source: str, data: str = "") -> Result<(), MatcherError> {
+    can_add_url(matcher, source.len())?
+    match UrlPattern.parse(source) {
+        .Ok(pattern) => matcher.register(move pattern, data),
+        .Err(issue) => .Err(MatcherError { kind: "pattern", issue: .Some(move issue) }),
+    }
+}
+
+@derive(std.Json)
+pub struct UrlSpan {
+    pub name: str,
+    pub kind: str,
+    pub value: str,
+    pub begin: u64,
+    pub end: u64,
+}
+
+pub struct UrlMatch {
+    pub url: str,
+    pub pattern: str,
+    pub data: str,
+    /// Stable registration index, including otherwise identical entries.
+    pub index: u64,
+    pub hostname: Vec<UrlSpan> = [],
+    pub pathname: Vec<UrlSpan> = [],
+    priv protocol: bool,
+    priv port: bool,
+    priv host_rank: str,
+    priv pairs: u64,
+    priv flags: u64,
+}
+
+pub fn UrlMatch.param(hit: UrlMatch, name: str) -> Option<str> {
+    if name == "*" { return .None }
+    let i = hit.pathname.len()
+    while i > 0 {
+        i -= 1
+        if hit.pathname[i].name == name { return .Some(hit.pathname[i].value.clone()) }
+    }
+    i = hit.hostname.len()
+    while i > 0 {
+        i -= 1
+        if hit.hostname[i].name == name { return .Some(hit.hostname[i].value.clone()) }
+    }
+    .None
+}
+
+// Positive means more specific. Only ordering results for one lookup use
+// the registration index. The public comparator preserves genuine ties.
+priv fn url_priority(a: UrlMatch, b: UrlMatch) -> i32 {
+    if a.protocol != b.protocol { return if a.protocol { 1 } else { -1 } }
+    if a.port != b.port { return if a.port { 1 } else { -1 } }
+    if a.hostname.is_empty() != b.hostname.is_empty() { return if a.hostname.is_empty() { 1 } else { -1 } }
+    if a.host_rank != b.host_rank { return if a.host_rank < b.host_rank { 1 } else { -1 } }
+    for i in 0..std.num.min<u64>(a.pathname.len(), b.pathname.len()) {
+        let x = a.pathname[i]
+        let y = b.pathname[i]
+        if x.begin != y.begin { return if x.begin > y.begin { 1 } else { -1 } }
+        if x.kind != y.kind { return if x.kind == ":" { 1 } else { -1 } }
+        if x.end != y.end { return if x.end < y.end { 1 } else { -1 } }
+    }
+    if a.pathname.len() != b.pathname.len() { return if a.pathname.len() < b.pathname.len() { 1 } else { -1 } }
+    if a.pairs != b.pairs { return if a.pairs > b.pairs { 1 } else { -1 } }
+    if a.flags != b.flags { return if a.flags > b.flags { 1 } else { -1 } }
+    0
+}
+
+pub fn UrlMatch.compare(a: UrlMatch, b: UrlMatch) -> Result<i32, str> {
+    if a.url != b.url { return .Err("Cannot compare matches for different URLs: ${a.url} vs ${b.url}") }
+    .Ok(url_priority(a, b))
+}
+
+priv fn sorted_urls(a: UrlMatch, b: UrlMatch) -> std.Ordering {
+    let rank = url_priority(a, b)
+    if rank == 0 { a.index.cmp(b.index) } else if rank > 0 { .Less } else { .Greater }
+}
+
+priv fn url_spans(tokens: [RouteToken], input: str, matches: PathSpans, host: bool) -> Vec<UrlSpan> {
+    let result: Vec<UrlSpan> = []
+    let at = 0u64
+    let units = 0u64
+    for i in 0..matches.size {
+        let span = span_at(matches, i)
+        let text = input[span.start..span.end].clone()
+        let value = ""
+        let begin = span.start
+        let end = span.end
+        if host {
+            units += std.utf16.utf8_to_utf16(input[at..span.start]).len()
+            begin = units
+            units += std.utf16.utf8_to_utf16(text).len()
+            at = span.end
+            end = units
+            value = move text
+        } else {
+            if (try std.url.decode_segment(text, mut value)) is .Err(_) { return [] }
+        }
+        result.push(UrlSpan {
+            kind: if span.rest { "*" } else { ":" }, name: tokens[span.token].text.clone(), value, begin, end,
+        })
+    }
+    result
+}
+
+priv fn url_authority_matches(pattern: UrlPattern, scheme: str, port: str) -> bool {
+    if !pattern.protocol.is_empty() && pattern.protocol != "http(s)" && pattern.protocol != scheme { return false }
+    if pattern.port.is_empty() { return pattern.hostname.is_empty() || port.is_empty() }
+    let standard = if scheme == "https" { "443" } else { "80" }
+    if pattern.port == standard { return port.is_empty() }
+    pattern.port == port
+}
+
+priv fn url_candidates(matcher: UrlMatcher, url: std.url.Url, first: bool) -> Result<Vec<UrlMatch>, MatcherError> {
+    if matcher.entries.is_empty() || (url.scheme != "http" && url.scheme != "https") { return .Ok([]) }
+    let budget = UrlBudget { maximum: matcher.limits.max_match_work }
+    let start = if url.path.starts_with("/") { 1u64 } else { 0u64 }
+    let raw = url.path[start..].clone()
+    pay_url_work(mut budget, raw.len())?
+    let .Some(path) = canonical_part(raw, matcher.fold, false) else { return .Ok([]) }
+    if raw.contains("%") {
+        let segments = 0u64
+        for _ in raw.split_views("/") { segments += 1 }
+        pay_url_work(mut budget, segments)?
+    }
+    if matcher.origins { pay_url_work(mut budget, url.host.len())? }
+    let host = std.url.domain_to_unicode(url.host) ?? url.host.clone()
+    let port = ""
+    if url.port is .Some(number) {
+        if number != (if url.scheme == "https" { 443u16 } else { 80u16 }) { port = "$number" }
+    }
+    let query = url.query ?? ""
+    let search = UrlSearch {}
+    let hits: Vec<UrlMatch> = []
+    let fixed = true
+    let id = matcher.fixed.lookup(path) ?? 0
+    let href = url.href()
+    loop {
+        if id == 0 {
+            if !fixed || matcher.other == 0 { break }
+            fixed = false
+            id = matcher.other
+        }
+        let index = id - 1
+        let entry = matcher.entries[index]
+        id = entry.previous
+        let pattern = entry.pattern
+        let captures = PathSpans {}
+        if fixed { pay_url_work(mut budget, 1)? }
+        else if entry.segments {
+            let .Some(selected) = match_url_segments(pattern.path.tokens, path, mut budget)? else { continue }
+            captures = move selected
+        } else {
+            let .Some(selected) = match_url_part(pattern.path.tokens, path, false, mut budget)? else { continue }
+            captures = move selected
+        }
+        if !url_authority_matches(pattern, url.scheme, port) { continue }
+        let labels = PathSpans {}
+        if !pattern.hostname.is_empty() {
+            let .Some(selected) = match_url_part(pattern.hostname, host, true, mut budget)? else { continue }
+            labels = move selected
+        } else {
+            span_push(mut labels, PathSpan { token: 0, start: 0, end: host.len(), rest: true })
+        }
+        if !pattern.path.search.is_empty() && !check_url_query(pattern.path, query, mut search, mut budget)? { continue }
+        // Results own their text in Blood. Bound repeated allocation for
+        // large inputs matched by many registrations, including wildcards.
+        if !hits.is_empty() && href.len() > 1024 { pay_url_work(mut budget, href.len() / 16)? }
+        let names: Vec<UrlSpan> = if pattern.hostname.is_empty() {
+            [UrlSpan { name: "*", kind: "*", value: host.clone(), begin: 0, end: std.utf16.utf8_to_utf16(host).len() }]
+        } else { url_spans(pattern.hostname, host, labels, true) }
+        let result = UrlMatch {
+            url: href.clone(), index, pattern: entry.source.clone(), data: entry.data.clone(),
+            hostname: move names, pathname: url_spans(pattern.path.tokens, path, captures, false),
+            protocol: pattern.protocol == "http" || pattern.protocol == "https", port: !pattern.port.is_empty(),
+            host_rank: span_rank(host, labels, true), pairs: pattern.path.pairs, flags: pattern.path.flags,
+        }
+        if !first || hits.is_empty() { hits.push(move result) }
+        else if sorted_urls(result, hits[0]) == .Less { hits[0] = move result }
+    }
+    if !first { hits.sort_by(sorted_urls) }
+    .Ok(move hits)
+}
+
+priv fn input_url(input: str, base_url: str) -> Result<std.url.Url, MatcherError> {
+    if base_url.is_empty() {
+        if (try std.url.parse(input)) is .Ok(value) { return .Ok(move value) }
+    } else if (try std.url.resolve(base_url, input)) is .Ok(value) { return .Ok(move value) }
+    .Err(MatcherError { kind: "invalid-url" })
+}
+
+pub fn UrlMatcher.match_all(matcher: UrlMatcher, input: str, base_url: str = "")
+    -> Result<Vec<UrlMatch>, MatcherError> {
+    url_candidates(matcher, input_url(input, base_url)?, false)
+}
+
+pub fn UrlMatcher.match_url(matcher: UrlMatcher, input: str, base_url: str = "")
+    -> Result<Option<UrlMatch>, MatcherError> {
+    let hits = url_candidates(matcher, input_url(input, base_url)?, true)?
+    if (try hits.pop()) is .Ok(hit) { .Ok(.Some(move hit)) } else { .Ok(.None) }
+}
+
+pub fn UrlPattern.match_url(pattern: UrlPattern, input: str, base_url: str = "", ignore_case: bool = false)
+    -> Result<Option<UrlMatch>, MatcherError> {
+    let copy = pattern.join(UrlPattern {})
+    let matcher = UrlMatcher.new(ignore_case)
+    matcher.register(move copy)?
+    matcher.match_url(input, base_url)
+}
+
+priv struct UrlSearch {
+    parsed: bool = false,
+    count: u64 = 0,
+    names: Set<str> = Set.new(),
+    pairs: Set<str> = Set.new(),
+}
+
+priv fn check_url_query(program: RoutePattern, raw: str, mut search: UrlSearch, mut budget: UrlBudget)
+    -> Result<bool, MatcherError> {
+    if raw.is_empty() { return .Ok(false) }
+    if !search.parsed {
+        for field in raw.split_views("&") {
+            if field.is_empty() { continue }
+            let item = decode_field(field)
+            search.count += 1
+            search.pairs.insert("${item.name.len()}-${item.name}${item.value}")
+            search.names.insert(move item.name)
+        }
+        search.parsed = true
+    }
+    for item in program.search {
+        pay_url_work(mut budget, search.count + item.values.len() + 1)?
+        if !search.names.contains(item.key) { return .Ok(false) }
+        for value in item.values {
+            if !search.pairs.contains("${item.key.len()}-${item.key}$value") { return .Ok(false) }
+        }
+    }
+    .Ok(true)
+}

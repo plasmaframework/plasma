@@ -1,6 +1,6 @@
 # PostgreSQL in Blood
 
-[The optional PostgreSQL workspace](adapters/postgres/workspace.blood) uses Blood 0.0.24 and its `pg` package. The [separate lockfile](adapters/postgres/package.lock) pins `pg`, `tls` and `tls.io`. The adapter adds `pg` only to workspaces that use it. A normal Plasma starter already uses the two TLS packages through HTTP.
+[The optional PostgreSQL workspace](adapters/postgres/workspace.blood) uses Blood 0.0.26 and its `pg` package. The [separate lockfile](adapters/postgres/package.lock) pins `pg`, `tls` and `tls.io`. The adapter adds `pg` only to workspaces that use it. A normal Plasma starter already uses the two TLS packages through HTTP.
 
 **Use a disposable development database.** Plasma is a developer alpha. Blood's cryptography and TLS, including the cryptography used by SCRAM, are pre-alpha and unaudited. Do not use this adapter in production.
 
@@ -100,6 +100,24 @@ fn add_page(mut db: plasma.postgres.Database, title: str)
 
 Use `Key.Scalar(.Int(id))` for a single-column key and `Key.Named([("room", .Text("blue")), ("part no", .Int(4))])` for a composite key. Every key field must appear exactly once and be non-null. Missing rows give `.Ok(.None)` from `find`, an error from `update_by_key` and `.Ok(false)` from `delete_by_key`. Check ownership and authorisation separately.
 
+## Reuse connections
+
+Open a [pool](adapters/postgres/postgres/pool.blood) once and share it with the workers in its scope. Each callback borrows one exclusive connection. A transaction and its savepoints stay on it. Close the pool after joining the workers.
+
+```blood
+let pool = plasma.postgres.Pool.new(url, plasma.postgres.PoolOptions { capacity: 4, wait_ms: 250 })?
+defer plasma.postgres.Pool.close(move pool)
+let rows = pool.with_connection() { mut db =>
+    db.all("SELECT title FROM pages ORDER BY id LIMIT 10", [])
+}?
+```
+
+Pass a `str` and set `PoolOptions.connection` for per-connection limits. The default is four lazy connections. Choose 1 to 128. `available()` counts spare capacity, including unopened connections. The default wait of zero refuses a full pool immediately. A positive wait of at most 120,000 ms bounds admission only. Use the borrowed connection for nested work. Asking the same full pool for another connection can time out.
+
+The pool checks an idle connection before handing it out and replaces it on failure. PostgreSQL clears client statement names and runs `DISCARD ALL`. A failed reset discards that connection. The pool returns the original callback outcome, including any error. It never retries application work. If a connection fails after submitting a write, check the stored result before retrying.
+
+The [live comparison](tests/database_pools.py) checks certificate trust on a DNS name routed to a private loopback server, two simultaneous borrowers, admission limits, handoff, temporary table cleanup, loss before and during a callback, transaction rollback and sharing the migration journal with Remix. It leaves system trust unchanged.
+
 ## Migrations
 
 Supply the full history of `Migration { id, name, up, down }` entries to `db.migration_status(entries)` or `db.migrate(entries, options)`. Use fixed-width digit IDs such as `001` and `002`. Status reports pending, applied, drifted and missing entries. The checksum is SHA-256 over the exact up script. `MigrationOptions` supports `direction`, `step`, `to`, `dry_run` and `journal_table`. Choose either a step count or a target. Down includes the target. A dry run leaves a missing journal absent.
@@ -110,10 +128,10 @@ Each nonempty script is one PostgreSQL command. Split multi-command migrations i
 
 The defaults are 1,024 result rows, 8 MiB of result names and cell bytes, 32 cached statements, a 15 s statement timeout and a 5 s lock timeout. [Options](adapters/postgres/postgres/database.blood) sets these limits. The driver buffers a complete reply before Plasma checks the result budget. Bound large reads in SQL. For raw writes with `RETURNING`, use a transaction callback to roll back on decoding or limit errors.
 
-A statement accepts up to 64 KiB of SQL and 1,024 parameters with a 4 MiB binding budget. Results accept 256 columns. Table inspection accepts 128 columns, transaction nesting 32 scopes and migration histories 256 entries. This package has no connection pool, relation loader or general query builder.
+A statement accepts up to 64 KiB of SQL and 1,024 parameters with a 4 MiB binding budget. Results accept 256 columns. Table inspection accepts 128 columns, transaction nesting 32 scopes and migration histories 256 entries. Use bound SQL for relations and custom queries.
 
 From the checkout root, run `python3 tests/postgres.py` with Blood's dependencies cached, the [development lockfile](framework/parity/package-lock.json) installed and Docker image `postgres:18.7-alpine` available locally. The [harness](tests/postgres.py) creates and removes a private loopback fixture. It builds the notebook and a [separate probe](tests/postgres.blood.in) and compares 74 operations with the [pinned Remix 3.5.0 reference](framework/parity/blood-postgres.mjs). It verifies saved rows and journals independently with `psql`.
 
-The comparison checks the exact signed 64-bit maximum as text from Node and an integer from Blood. It checks diagnostic wording by error category, validates independent timestamps, and accounts for absent JavaScript fields represented as null in Blood. Additional adapter checks cover lock contention, failed unlock, a lost connection during rollback, stale metadata, rejected keys and bounded results. The disposable test uses loopback SCRAM. Remote TLS, pooled workloads and other PostgreSQL versions are outside this replay.
+The comparison checks the exact signed 64-bit maximum as text from Node and an integer from Blood. It checks diagnostic wording by error category, validates independent timestamps, and accounts for absent JavaScript fields represented as null in Blood. Additional adapter checks cover lock contention, failed unlock, a lost connection during rollback, stale metadata, rejected keys and bounded results. The disposable test uses loopback SCRAM. See the [separate verified TLS and pool comparison](#reuse-connections). Other PostgreSQL versions remain outside this replay.
 
-A Linux arm64 replay of `de0c22f0` passed all four adapter tests, the notebook, all 74 paired operations and the [generated HTTP app](tests/postgres_app.py). Blood 0.0.24 and Node 24.24.0 ran on Debian 12 with an isolated PostgreSQL 18.7 service. Independent `psql` reads confirmed rollback, reuse of the same connection and release of the migration locks.
+A Linux arm64 replay during alpha.4 development passed all four adapter tests, the notebook, all 74 paired operations and the [generated HTTP app](tests/postgres_app.py). Blood 0.0.24 and Node 24.24.0 ran on Debian 12 with an isolated PostgreSQL 18.7 service. Independent `psql` reads confirmed rollback, reuse of the same connection and release of the migration locks.

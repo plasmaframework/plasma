@@ -30,7 +30,7 @@ priv fn s3_scalar(stack: [Tag]) -> bool {
     }
 }
 
-priv fn s3_field(mut result: S3Reply, tag: str, raw: str) -> Result<(), Error> {
+priv fn s3_field(mut result: S3Reply, tag: str, raw: str, mode: StorageMode) -> Result<(), Error> {
     if raw.is_empty() || raw.len() > 8192 { return .Err(.InvalidReply) }
     match tag {
         "UploadId" if result.upload_id.is_none() => result.upload_id = .Some(raw.clone()),
@@ -56,7 +56,11 @@ priv fn s3_field(mut result: S3Reply, tag: str, raw: str) -> Result<(), Error> {
             if !result.objects[i].key.is_empty() { return .Err(.InvalidReply) }
             // MinIO uses '+' for spaces and %2B for a literal plus.
             let key = ""
-            std.enc.push_percent_decode_form(mut key, raw) catch { _ => return .Err(.InvalidReply) }
+            if mode == .Remix35 {
+                std.enc.push_percent_decode(mut key, raw) catch { _ => return .Err(.InvalidReply) }
+            } else {
+                std.enc.push_percent_decode_form(mut key, raw) catch { _ => return .Err(.InvalidReply) }
+            }
             if s3_key(key).is_err() { return .Err(.InvalidReply) }
             result.objects[i].key = move key
         },
@@ -65,7 +69,7 @@ priv fn s3_field(mut result: S3Reply, tag: str, raw: str) -> Result<(), Error> {
     .Ok(())
 }
 
-fn s3_reply(bytes: [u8], root: str) -> Result<S3Reply, Error> {
+fn s3_reply(bytes: [u8], root: str, mode: StorageMode = .Native) -> Result<S3Reply, Error> {
     let scan = xml.Scanner.with_options(xml.Options {
         max_token_bytes: 65536, max_buffer_bytes: 4_194_304, max_attributes: 32,
     })
@@ -110,7 +114,7 @@ fn s3_reply(bytes: [u8], root: str) -> Result<S3Reply, Error> {
                     return .Err(.InvalidReply)
                 }
                 if scalar {
-                    s3_field(mut result, name, text)?
+                    s3_field(mut result, name, text, mode)?
                     text = ""
                 }
             },

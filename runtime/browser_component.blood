@@ -1,0 +1,1471 @@
+/// Native ES modules for the optional Plasma browser runtime.
+namespace plasma
+
+priv fn browser_component_js() -> str {
+    r#"import {compose,unbind,beforeRemoval,reclaim,detached,eventBinding,onType,refType,attrsType,Portal,attachRenderer} from './mixins.js'
+export {createMixin,link,toMixin,on,ref,attrs} from './mixins.js'
+import {css,cssType,compileStyle,documentStyles,styleValue,property,omitStyle,isMixin} from './styles.js'
+export {css}
+// Native DOM roots for Plasma's JSX modules. A range owns only the nodes
+// between its markers. The first commit adopts compatible server nodes.
+import { jsx, Fragment } from './jsx-runtime.js'
+import {frameContext} from './client.js'
+import {markStable,placeBefore,reorderHosts} from './reconcile.js'
+export { Fragment }
+import {TypedEventTarget} from './typed-target.js'
+export {TypedEventTarget}
+const destinations=new WeakMap()
+// Plain HTTP development hosts may have getRandomValues but no randomUUID.
+function identifier(prefix){
+  const hex=crypto.randomUUID?.().slice(0,8)??crypto.getRandomValues(new Uint32Array(1))[0].toString(16).padStart(8,'0')
+  return prefix+hex
+}
+export {Portal}
+
+function clearPortal(item){
+  if(!item.portal)return
+  const {start,end,container}=item.portal
+  destinations.delete(start)
+  if(start.parentNode===container&&end.parentNode===container&&
+     start.compareDocumentPosition(end)&Node.DOCUMENT_POSITION_FOLLOWING){
+    while(start.nextSibling!==end)start.nextSibling.remove()
+  }
+  start.remove()
+  end.remove()
+  item.portal=null
+  restoreSelection(container)
+}
+export function Frame(){return ()=>null}
+const brand = Symbol.for('remix.element')
+// Only the exact value returned by unsafeHTML carries the caller's decision
+// to insert markup. A spread, a clone or a derived object loses that trust.
+const raw = new WeakMap()
+export const readUnsafeHTML = value => raw.get(value)
+const text = Symbol('text')
+const removed=AbortSignal.abort()
+const htmlNS = 'http://www.w3.org/1999/xhtml'
+const svgNS = 'http://www.w3.org/2000/svg'
+const mathNS = 'http://www.w3.org/1998/Math/MathML'
+
+export function clientEntry(id, setup) {
+  if (!id) throw Error('clientEntry() requires an entry ID')
+  setup.$entry = true
+  setup.$entryId = id
+  return setup
+}
+export function unsafeHTML(value){
+  const token=Object.freeze({})
+  raw.set(token,String(value))
+  return token
+}
+const primitive=value=>typeof value==='string'||typeof value==='number'||typeof value==='bigint'
+const element=node=>typeof node==='object'&&node!==null&&node[brand]===true&&
+  (typeof node.type==='string'||typeof node.type==='function')&&node.props!==null&&typeof node.props==='object'
+const valid=node=>node==null||typeof node==='boolean'||primitive(node)||element(node)||Array.isArray(node)&&node.every(valid)
+function invalid(message){throw Error('Framework invariant: '+message)}
+export function createElement(type, props, ...children) {
+  const values={...props}
+  if(typeof type==='function'&&'__rmxMixinElementType' in type){
+    if(children.length)console.error(Error('mixin elements must not receive children'))
+  }else{
+    if(!children.every(valid))invalid('Invalid child node')
+    values.children=children.flat(Infinity)
+  }
+  if (values.key == null) return jsx(type, values)
+  const {key,...rest}=values
+  return jsx(type,rest,key)
+}
+
+const blank={type:Symbol('empty')}
+function child(value){
+  // A missing slot in a conditional array still separates its siblings.
+  if(value==null||typeof value==='boolean')return blank
+  if(element(value))return value
+  if(primitive(value))return {type:text,props:String(value)}
+  invalid('Invalid host children')
+}
+
+// Reject invalid public input before scheduling a commit that could
+// dispose the current tree. Component output is checked during render,
+// so setup and application errors still go through the root error event.
+function validateRoot(node,host=false){
+  if(Array.isArray(node)){
+    for(const child of node)validateRoot(child,host)
+  }else if(!valid(node))invalid(host?'Invalid host children':'Unexpected RemixNode')
+  else if(node&&typeof node==='object')validateElement(node.type,node.props,true)
+}
+function checkPortal(el){
+  if(el?.nodeType!==1||el.namespaceURI!==htmlNS)invalid('Portal container must be an HTMLElement')
+}
+function validateElement(type,props,deep=false){
+  if(type===Frame){
+    if(typeof props.src!=='string'||!props.src)invalid('<Frame /> requires a src prop')
+    return
+  }
+  if(typeof type!=='string'&&type!==Portal&&type!==Fragment)return
+  if(props.outerHTML!==undefined)invalid('Invalid outerHTML prop: outerHTML is not supported on host elements')
+  for(const key in props){
+    if((key==='innerHTML'||/^srcdoc$/i.test(key))&&props[key]!==undefined)trustedHTML(key,props[key])
+  }
+  const mix=props.mix
+  if(Array.isArray(mix)){
+    for(const descriptor of mix)if(!isMixin(descriptor))invalid('Invalid mix prop')
+  }else if(mix!==undefined&&!isMixin(mix))invalid('Invalid mix prop')
+  if(type===Portal||type!==Fragment&&props.innerHTML!==undefined){
+    if(!valid(props.children))invalid('Invalid host children')
+    if(type===Portal&&deep&&props.container!==undefined)checkPortal(props.container)
+  }else if(deep&&props.children!==undefined)validateRoot(props.children,true)
+}
+function flatten(value){
+  if(value===undefined)return []
+  if(!Array.isArray(value))return [child(value)]
+  const list=value.some(Array.isArray)?value.flat(Infinity):value
+  // A run of primitive children hydrates the single text node parsed from HTML.
+  if(list.length>1&&list.every(primitive))return [{type:text,props:list.join('')}]
+  return Array.from(list,child)
+}
+function frameNodes([start,end],out=[]){
+  out.push(start)
+  if(start.parentNode&&start.parentNode===end.parentNode){
+    for(let n=start.nextSibling;n&&n!==end;n=n.nextSibling)out.push(n)
+  }
+  out.push(end)
+  return out
+}
+function hosts(items,out=[]) {
+  for (const item of items) {
+    // A failed replacement may be placing an inner prefix before the
+    // outer list has dropped the old, already retired host.
+    if(item.portal||item.dead)continue
+    if(item.pair)frameNodes(item.pair,out)
+    else if (item.dom) out.push(item.dom)
+    else hosts(item.children,out)
+  }
+  return out
+}
+
+function disposeFrom(bindings,index){
+  for(;index<bindings.length;index++)bindings[index].dispose()
+}
+
+function updateMixins(item,props,after,manager) {
+  const input=props.mix
+  const mix=input?[input].flat(Infinity).filter(Boolean):[]
+  const direct=!item.behavior?.slots.size&&mix.every(m=>m.type===cssType||m.type===onType)
+  // A direct listener and a composed mixin have separate lifetimes.
+  const prev=item.bindings??[]
+  const old=item.direct===direct?prev:[]
+  // Adding or moving a CSS descriptor cannot reorder the direct handlers.
+  const split=direct&&old.length&&mix.some((m,i)=>old[i]&&!!old[i].update!==(m.type===onType))
+  const events=split?old.filter(b=>b.update):null
+  const styles=split?old.filter(b=>!b.update):null
+  let eventIndex=0,styleIndex=0
+  item.direct=direct
+  const bindings=[]
+  let values=props
+  for(const m of mix) {
+    if (m.type===attrsType) {
+      for(const [key,value] of Object.entries(m.args[0]))if(values[key]===undefined)values={...values,[key]:value}
+      continue
+    }
+    let binding=split?(m.type===onType?events[eventIndex++]:styles[styleIndex++]):old[bindings.length]
+    if(m.type===cssType){
+      const {selector,css:text}=compileStyle(m.args[0])
+      const generation=manager.getGeneration?.()??0
+      if(binding?.selector!==selector||binding.generation!==generation){
+        binding?.dispose()
+        if(selector)manager.insert(selector,text)
+        binding={selector,generation,dispose(){
+          if(selector&&generation===(manager.getGeneration?.()??0))manager.remove(selector)
+        }}
+      }
+      if(selector)values={...values,className:[values.className,selector].filter(Boolean).join(' ')}
+    }else if(m.type===onType) {
+      if(binding?.update)binding.update(m.args,direct)
+      else {
+        binding?.dispose()
+        binding=eventBinding(item.dom,m.args)
+      }
+    } else if (m.type===refType){
+      if(!binding?.reference){
+        binding?.dispose()
+        const ctrl=new AbortController()
+        binding={reference:true,dispose:()=>ctrl.abort(detached)}
+        after.push(()=>{
+          if(ctrl.signal.aborted)return
+          try{m.args[0](item.dom,ctrl.signal)}catch(error){globalThis.reportError(error)}
+        })
+      }
+    } else throw TypeError('Unsupported mixin')
+    bindings.push(binding)
+  }
+  if(split){
+    disposeFrom(events,eventIndex)
+    disposeFrom(styles,styleIndex)
+  }else disposeFrom(old,bindings.length)
+  if(old!==prev)disposeFrom(prev,0)
+  item.bindings=bindings
+  if('className' in values||'class' in values){
+    const {className,class:literal,...rest}=values
+    const merged=[literal,className].filter(v=>typeof v==='string'&&v).join(' ')
+    // Apply the combined class before reflected host attributes so compiled
+    // JSX and client refreshes expose the same DOM attribute order.
+    return {class:merged||undefined,...rest}
+  }
+  return values
+}
+
+import {stringFlags,htmlName,svgName,inlineStyle} from './styles.js'
+const mediaFields=new Set(['currentTime','volume','playbackRate','defaultPlaybackRate','srcObject'])
+const attributeOnly=new Set(['width','height','href','list','form','tabIndex','download','rowSpan',
+  'colSpan','role','id','popover','translate','style','outerText','srcdoc','srcDoc'])
+
+// Deliver custom inputs without triggering getters, replacing methods or
+// writing to inherited DOM fields. A callback installed in a writable
+// instance field by the last update is still owned by this renderer.
+function customField(dom,name,old){
+  if(name in Object.prototype||attributeOnly.has(name))return false
+  const base=dom.ownerDocument.defaultView?.HTMLElement?.prototype??HTMLElement.prototype
+  for(let obj=dom;obj&&obj!==base;obj=Object.getPrototypeOf(obj)){
+    const field=Object.getOwnPropertyDescriptor(obj,name)
+    if(field)return field.set||obj===dom&&field.writable&&
+      (typeof field.value!=='function'||field.value===old)
+  }
+  return false
+}
+
+const cssName=name=>name==='cssFloat'?'float':property(name)
+function patchStyle(dom,value,old,adopted){
+  const before=old&&typeof old==='object'?old:null
+  if(!before&&dom.hasAttribute('style')){
+    if(adopted&&dom.getAttribute('style')===inlineStyle(value))return
+    dom.removeAttribute('style')
+  }
+  // Remove obsolete declarations before applying any longhands.
+  if(before)for(const key of Object.keys(before)){
+    if(omitStyle(value[key])&&!omitStyle(before[key]))dom.style.removeProperty(cssName(key))
+  }
+  for(const key of Object.keys(value)){
+    const prev=before?.[key]
+    if(prev===value[key])continue
+    const name=cssName(key),next=styleValue(name,value[key],true)
+    // Do not overwrite a live change when only the units changed.
+    if(next!=null&&next!==styleValue(name,prev,true))dom.style.setProperty(name,next)
+  }
+}
+
+function trustedHTML(name,value){
+  const html=readUnsafeHTML(value)
+  if(html===undefined)invalid('Invalid '+name+' prop: expected a value created with unsafeHTML()')
+  return html
+}
+function patchAttribute(dom,name,value,old,adopted) {
+  if(['children','key','mix','innerHTML','animate'].includes(name)||/^on/i.test(name))return
+  if(name==='outerHTML'&&value!==undefined)invalid('Invalid outerHTML prop: outerHTML is not supported on host elements')
+  if(/^srcdoc$/i.test(name)&&value!==undefined)value=trustedHTML(name,value)
+  if(!name||name==='__proto__'||/[\0\t\n\r\f "'/>=]/.test(name))return
+  const tag=dom.localName,nsURI=dom.namespaceURI
+  const html=nsURI===htmlNS,svg=nsURI===svgNS
+  const key=svg?svgName(name):htmlName(name)
+  const custom=html&&tag.includes('-')
+  if(key==='style'&&value&&typeof value==='object'&&!Array.isArray(value)){
+    patchStyle(dom,value,old,adopted)
+    return
+  }
+  const url=svg?key.toLowerCase():key
+  const link=['href','src','action','formaction','xlink:href'].includes(url)||url==='data'&&tag==='object'
+  if(typeof value==='function'&&(link||!custom))value=null
+  if(link&&value!=null){
+    value=String(value)
+    if(/^javascript:/i.test(value.replace(/^[\x00-\x20]+/,'').replace(/[\t\r\n]/g,'')))
+      value="javascript:throw new Error('Remix has blocked a javascript: URL as a security precaution.')"
+  }
+  const boolean=typeof value==='boolean'&&!stringFlags.has(key)&&
+    (!/^(aria-|data-)/.test(key)||key==='data-rmx-document'||key==='data-rmx-preserve-dom')
+  const ns=svg&&key.startsWith('xml:')?'http://www.w3.org/XML/1998/namespace':
+    svg&&key.startsWith('xlink:')?'http://www.w3.org/1999/xlink':null
+  const media=tag==='audio'||tag==='video'
+  const text=name==='innerText'||name==='textContent'
+  const valueField=name==='value'||name==='defaultValue'
+  const control=valueField||['checked','defaultChecked','selected','selectedIndex'].includes(name)
+  // Live values and custom setters are not established by the HTML parser.
+  if(adopted&&!custom&&!text&&value!=null&&typeof value!=='function'){
+    const live=media?name==='muted'||mediaFields.has(name):
+      (control||name==='indeterminate'||name==='multiple')&&
+      ['input','textarea','option','output','select'].includes(tag)
+    if(!live){
+      const current=ns?dom.getAttributeNS(ns,key.split(':')[1]):dom.getAttribute(key)
+      if(boolean?(current!==null)===value:current===String(value))return
+    }
+  }
+  // Only an explicit custom field or setter may receive a callback.
+  const field=html&&name in dom
+  if(field){
+    const aria=/^aria[A-Z]/.test(name)
+    if(value!=null){
+      const write=custom?customField(dom,name,old):
+        media&&mediaFields.has(name)||aria||text&&tag!=='script'&&tag!=='style'
+      if(write)try{dom[name]=value;return}catch{}
+    }else if(aria){
+      dom.removeAttribute('aria-'+name.slice(4).toLowerCase())
+      return
+    }
+  }
+  if(typeof value==='function')value=null
+  // Select values are applied after its options have been reconciled.
+  if(tag==='select'&&valueField){
+    if(name==='value'&&old!=null&&value==null)dom.value=''
+    return
+  }
+  if(html&&key==='style'&&typeof value==='boolean'){
+    dom.style.cssText=String(value)
+    return
+  }
+  if(field){
+    if(control&&(!custom||value==null)){
+      const next=valueField?String(value??''):name==='selectedIndex'?Number(value??-1):value===''||!!value
+      if(custom){
+        if(customField(dom,name,old))try{dom[name]=next}catch{}
+      }else if(dom[name]!==next)dom[name]=next
+      if(value==null)dom.removeAttribute(key)
+      return
+    }
+    // Preserve reflected HTML booleans and hidden="until-found".
+    if(value!=null&&name!=='translate'&&!stringFlags.has(key)&&(!custom||name in HTMLElement.prototype)){
+      try{
+        if(name==='hidden'||typeof dom[name]==='boolean'){
+          dom[name]=value===''?true:value
+          return
+        }
+      }catch{}
+    }
+  }
+  if(value==null || (boolean && !value)){
+    if(ns)dom.removeAttributeNS(ns,key.split(':')[1])
+    else dom.removeAttribute(key)
+  }else if(ns)dom.setAttributeNS(ns,key,String(value))
+  else dom.setAttribute(key,boolean?'':String(value))
+}
+
+// The DOM can already contain user input when a delayed client entry loads.
+// Compare against the browser's normalised default (not the raw attribute).
+function earlyEdit(el){
+  if(el.localName!=='input'&&el.localName!=='textarea')return
+  if(el.type==='checkbox'||el.type==='radio')return el.checked!==el.defaultChecked?'checked':undefined
+  // A file selection belongs to the browser. Detect it without assigning
+  // the reflected value to a clone or clearing the live FileList.
+  if(el.type==='file')return el.files.length?'value':undefined
+  if(el.value===el.defaultValue)return
+  const pristine=el.cloneNode()
+  pristine.value=el.defaultValue
+  if(pristine.value!==el.value)return 'value'
+}
+function replayEdit(el){
+  if(!el.isConnected||(el.type==='radio'&&!el.checked))return
+  el.dispatchEvent(new Event('input',{bubbles:true}))
+  const commitsOnInput=['checkbox','radio','range','color','file'].includes(el.type)
+  if(commitsOnInput||el.ownerDocument.activeElement!==el)el.dispatchEvent(new Event('change',{bubbles:true}))
+}
+
+function setDefaultOptions(el,value,scalar=!el.multiple){
+  const values=value==null?new Set():new Set([value].flat().map(String))
+  let found=false,first
+  for(const opt of el.options){
+    if(!first&&!opt.disabled)first=opt
+    const selected=values.has(opt.value)&&(!found||!scalar)
+    opt.defaultSelected=selected
+    opt.selected=selected
+    found||=selected
+  }
+  if(!found&&!el.multiple&&first)first.selected=true
+}
+
+// A controlled select can receive options from a different root or portal.
+// Keep only its committed value and skip ancestor walks when none are live.
+const selections=new WeakMap()
+let selectCount=0
+function applySelection(el,value){
+  if(el.multiple&&Array.isArray(value)){
+    const chosen=new Set(value.map(String))
+    for(const opt of el.options)opt.selected=chosen.has(opt.value)
+  }else el.value=String(value??'')
+}
+function restoreSelection(parent){
+  if(!selectCount||parent?.nodeType!==1)return
+  const field=Element.prototype.closest.call(parent,'select')
+  const value=selections.get(field)
+  if(value!==undefined)applySelection(field,value)
+}
+function releaseControl(item){
+  const control=item.control
+  if(!control)return
+  control.revision++
+  item.dom.removeEventListener('input',control)
+  item.dom.removeEventListener('change',control)
+  item.control=null
+  if(selections.delete(item.dom))selectCount--
+}
+
+// Browser edits belong to the last committed render. Reading the original
+// props here could run an expired getter or restore an uncommitted value.
+function restoreControl(event){
+  const el=event.currentTarget
+  const select=el.localName==='select'
+  if(this.value===undefined&&this.checked===undefined)return
+  if(event.type==='input'&&(select||this.checked!==undefined))return
+  const revision=++this.revision
+  queueMicrotask(()=>{
+    if(revision!==this.revision)return
+    const {value,checked}=this
+    if(value!==undefined&&el.value!==value){
+      if(select)applySelection(el,value)
+      else el.value=value??''
+    }
+    if(checked!==undefined&&el.checked!==checked)el.checked=checked===''||!!checked
+  })
+}
+
+function syncFields(item,fresh){
+  const el=item.dom,props=item.values
+  const select=el.localName==='select'
+  if(fresh&&select){
+    const value=props.value??props.defaultValue
+    if(value!=null)setDefaultOptions(el,value,!el.multiple||props.value!=null&&!Array.isArray(value))
+  }
+  // Skip ordinary hosts without inspecting their DOM descriptors. A getter
+  // can change between checking a prop, binding a field and committing it.
+  let control=item.control
+  if(!control&&props.value===undefined&&props.checked===undefined)return
+  const custom=el.localName.includes('-')
+  const hasValue=el.localName!=='progress'&&'value' in el&&(!custom||customField(el,'value'))
+  const hasChecked='checked' in el&&(!custom||customField(el,'checked'))
+  if(!control&&!(hasValue&&props.value!==undefined||hasChecked&&props.checked!==undefined))return
+  const value=hasValue?props.value:undefined
+  const checked=hasChecked?props.checked:undefined
+  if(!control){
+    control=item.control={handleEvent:restoreControl,revision:0}
+    el.addEventListener('input',control)
+    el.addEventListener('change',control)
+  }
+  control.revision++
+  control.value=value
+  control.checked=checked
+  // Equal select values can represent different options. Reapply controlled
+  // selection after reconciliation even if the first value still matches.
+  if(select){
+    if(value===undefined){
+      if(selections.delete(el))selectCount--
+    }else{
+      applySelection(el,value)
+      if(!selections.has(el))selectCount++
+      selections.set(el,value)
+    }
+  }
+}
+
+// Sync into the record the component currently exposes, even if it
+// replaced the initial props object. Keep inherited component defaults.
+function syncComponentProps(props,next){
+  for(const key in props)if(!Object.hasOwn(next,key))delete props[key]
+  for(const key in next){
+    if(key==='__proto__'){
+      Object.defineProperty(props,key,{value:next[key],writable:true,enumerable:true,configurable:true})
+    }else props[key]=next[key]
+  }
+}
+
+function postTasks(scheduler,tasks,signal){
+  if(tasks.length)scheduler.enqueueTasks(tasks.map(task=>()=>task(signal)))
+}
+
+function remove(item,teardown,providers,detachingParent){
+  if(item.dead)return
+  item.dead=true
+  releaseControl(item)
+  if(item.behavior||item.bindings?.length){
+    if(teardown){
+      beforeRemoval(item)
+      const release=()=>unbind(item)
+      release.cleanup=true
+      teardown.push(release)
+    }else unbind(item)
+  }
+  // Descendant beforeRemove listeners still see their live provider.
+  // The provider is gone by the time queued remove listeners run.
+  // Retire every binding, but remove only the outermost host from the DOM.
+  // A fragment forwards its parent, while portals own a separate destination.
+  const parent=item.portal?undefined:item.dom??detachingParent
+  for(const child of item.children)remove(child,teardown,undefined,parent)
+  item.life?.abort()
+  item.cycle?.abort()
+  if(item.setupUpdates){
+    for(const resolve of item.setupUpdates)resolve(removed)
+    item.setupUpdates=null
+  }
+  if(item.scheduler){
+    // Mounted components may still have work queued for a future update.
+    // Run it in the ordinary task phase with a cancelled signal.
+    postTasks(item.scheduler,item.tasks,removed)
+    item.tasks=null
+    item.scheduler=undefined
+  }
+  if(item.context!==undefined){
+    if(providers)providers.push(item)
+    else item.context=undefined
+  }
+  if(item.pair){
+    item.childFrame?.dispose()
+    if(item.pair[0].parentNode!==detachingParent){
+      for(const node of frameNodes(item.pair))node.remove()
+    }
+  }
+  clearPortal(item)
+  if(item.dom&&item.dom.parentNode!==detachingParent)item.dom.remove()
+}
+
+export function createScheduler(doc=document,target=new EventTarget()){
+  const scheduler=new EventTarget()
+  const work=[],commit=[],tasks=[]
+  let scheduled=new Map(),pending=false,active=false,cascade
+  function request(){
+    if(!pending&&!active){pending=true;queueMicrotask(dequeue)}
+  }
+  function phase(type,parents){
+    scheduler.dispatchEvent(Object.assign(new Event(type),{parents}))
+  }
+  function report(error){
+    console.error(error)
+    target.dispatchEvent(new ErrorEvent('error',{error}))
+  }
+  // Include tasks appended to the current phase while it is draining. A
+  // failure belongs to one job and cannot discard work behind it.
+  function drain(queue){
+    for(let i=0;i<queue.length;i++){
+      const task=queue[i]
+      try{task()}catch(error){report(error)}
+    }
+    queue.length=0
+  }
+  function track(item){
+    if(!cascade){
+      cascade={total:0,nodes:new WeakMap(),names:new Map()}
+      setTimeout(()=>{cascade=undefined},0)
+    }
+    const {nodes,names}=cascade
+    const name=item.type.name||'Anonymous'
+    const count=(nodes.get(item)??0)+1
+    nodes.set(item,count)
+    names.set(name,(names.get(name)??0)+1)
+    const summary=()=>Array.from(names,([key,n])=>key+' x'+n).join(', ')
+    if(++cascade.total===50)console.warn('50 cascading component updates detected in one event loop turn. Consider reducing hydration regions. Components: '+summary())
+    if(count<=50)return true
+    report(Error('handle.update() infinite loop detected in '+name+' after '+count+' cascading updates. Components: '+summary()))
+    return false
+  }
+  function dequeue(){
+    if(active)return
+    pending=false
+    active=true
+    try{
+      while(scheduled.size||work.length||commit.length||tasks.length){
+        const batch=scheduled
+        scheduled=new Map()
+        const parents=batch.size?[...new Set(batch.values())]:[]
+        phase('beforeUpdate',parents)
+        let failed=false
+        try{
+          components:for(const item of batch.keys()){
+            if(item.dead)continue
+            // An updating ancestor already walks the entire child subtree.
+            for(let p=item.parent;p;p=p.parent)if(batch.has(p))continue components
+            if(!track(item)){failed=true;return}
+            try{item.redraw(item)}catch(error){failed=true;report(error)}
+          }
+        }finally{
+          if(failed)for(const item of batch.keys())if(!scheduled.has(item))item.pending=null
+        }
+        drain(work)
+        drain(commit)
+        phase('commit',parents)
+        drain(tasks)
+      }
+    }finally{active=false}
+  }
+  return Object.assign(scheduler,{
+    enqueue(item,parent){scheduled.set(item,parent);request()},
+    enqueueWork(list){work.push(...list);request()},
+    enqueueCommitPhase(list){commit.push(...list);request()},
+    enqueueTasks(list){tasks.push(...list);request()},
+    dequeue
+  })
+}
+
+// The versioned client allocates IDs on first read across roots. Expose
+// the two writable fields directly and keep the renderer's callbacks bound
+// when a component passes a method to an event listener.
+let componentNumber=0
+class CompatibleHandle{
+  #id
+  #api
+  constructor(id,frame,props,api){
+    this.frame=frame
+    this.props=props
+    this.#id=id
+    this.#api=api
+  }
+  get id(){return this.#id??='c'+(++componentNumber)}
+  get frames(){return this.#api.frames}
+  get context(){return this.#api.context}
+  get signal(){return this.#api.signal}
+  get update(){return this.#api.update}
+  get queueTask(){return this.#api.queueTask}
+}
+
+const activeRoots=new Set()
+let stale=null
+export function setComponentStalenessCheck(check){stale=check}
+export function reconcileRoots(){
+  for(const root of activeRoots)root.reconcile()
+}
+
+function rootFor(parent,start,end,opts){
+  const compatibility=Object.hasOwn(opts,'compatibility')?opts.compatibility:undefined
+  if(compatibility!==undefined&&compatibility!=='remix-3.5.0')throw TypeError('Unsupported renderer compatibility version')
+  const root=new TypedEventTarget()
+  // The pinned renderer inserts new siblings before committing their
+  // parent. On a failed update those nodes are outside its next diff.
+  const uncommitted=compatibility?new WeakSet():undefined
+  const doc=parent.ownerDocument
+  const manager=opts.styleManager??documentStyles(doc)
+  const existing=!start&&(parent.firstElementChild||parent.innerHTML.trim())
+  const styleRoot=existing&&!opts.styleManager?parent:undefined
+  if(existing)manager.adoptServerStyles?.(parent)
+  const scheduler=opts.scheduler??createScheduler(doc,root)
+  const context=frameContext(opts,parent,scheduler,root,styleRoot,compatibility)
+  const forward=event=>root.dispatchEvent(new ErrorEvent('error',{error:event.error}))
+  parent.addEventListener('error',forward)
+  // DOM outside the adopted subtree remains owned by its original author.
+  let unclaimed
+  const frames=context.frames
+  let items=[],disposed=false,tree,requested,queued=false,initial=true
+  const exits=new Map()
+  const recoveredHosts=new WeakSet()
+  const boundaries=new WeakMap()
+  const closingPortals=new WeakSet()
+  function closePortal(portal,children){
+    for(const child of children)retire(child,portal)
+    closingPortals.add(portal)
+    finishPortal(portal)
+  }
+  function retire(item,owner){
+    if(uncommitted?.has(item)){
+      // Retire the whole subtree, even a child whose module resolved
+      // after the failure. Its uncommitted host stays in the container.
+      uncommitted.delete(item)
+      return remove(item,after,undefined,containerFor(owner))
+    }
+    // Components and portals do not own a host node. Propagate the
+    // physical boundary to their children so a new render can reclaim them.
+    if(!item.dom&&!item.pair){
+      const portal=item.portal
+      const children=item.children
+      item.children=[]
+      item.portal=null
+      if(portal)closePortal(portal,children)
+      else for(const child of children)retire(child,owner)
+      remove(item)
+      return
+    }
+    const done=beforeRemoval(item)
+    if(!done)return remove(item,after)
+    const token={owner,item}
+    exits.set(item.dom,token)
+    done.then(()=>{
+      if(exits.get(item.dom)!==token)return
+      exits.delete(item.dom)
+      remove(item)
+      if(closingPortals.has(owner))finishPortal(owner)
+    })
+  }
+  function finishPortal(portal){
+    for(const exit of exits.values())if(exit.owner===portal)return
+    clearPortal({portal})
+  }
+  function recover(node,owner,preservePosition){
+    for(const [dom,exit] of exits){
+      const item=exit.item
+      if(exit.owner!==owner||item.type!==node.type||item.key!==node.key)continue
+      exits.delete(dom)
+      reclaim(item)
+      if(preservePosition)recoveredHosts.add(dom)
+      return item
+    }
+  }
+  let after,partial
+  // Removals and insertions commit in encounter order. If a render fails,
+  // discard its unfinished insertions but still release retired bindings.
+  function discard(from=0){
+    scheduler.enqueueCommitPhase(after.splice(from).filter(job=>job.cleanup))
+  }
+  // A first render may stop after attaching a prefix of siblings. They
+  // have no committed parent to clean them up on retry or disposal.
+  function keepPartial(children,owner){
+    if(owner===root)place(parent,start,end,children)
+    else if(owner.nodeType===1)place(owner,null,null,children)
+    partial??={items:new Set(),providers:[]}
+    for(const child of children)partial.items.add(child)
+    return partial
+  }
+  function releasePartial(){
+    if(!partial)return
+    const {items,providers}=partial
+    partial=undefined
+    const pending=[]
+    for(const item of items)remove(item,pending)
+    for(const item of providers)item.context=undefined
+    for(const release of pending)release()
+  }
+  function lookup(ancestor,type){
+    if(typeof type!=='function')return
+    for(let p=ancestor;p;p=p.parent)if(p.type===type)return p.context
+    return opts.getContext?.(type)
+  }
+  function containerFor(owner){
+    return owner===root?parent:owner.nodeType?owner:owner.container
+  }
+  function refresh(item,ancestor){
+    if(disposed||item.dead)return
+    item.refresh=true
+    changes(()=>{
+      patch(item,item.vnode,ancestor,item.dom.namespaceURI,null,false)
+      restoreSelection(item.dom.parentNode)
+    })
+  }
+  function setup(item,vnode,ancestor,props){
+    item.redraw=redraw
+    item.tasks=[]
+    item.parent=ancestor
+    const id=item.owner===root&&!ancestor&&items.length===0&&!Array.isArray(tree)&&tree?.type===vnode.type
+      ? opts.hydrationId : undefined
+    const frame=opts.frame??frames.top
+    const api={
+      get signal(){
+        // A Remix handle allocates its first signal even after disposal.
+        // A signal read while mounted is always aborted on removal.
+        if(item.dead&&!item.life&&compatibility===undefined)return removed
+        return (item.life??=new AbortController()).signal
+      },
+      frames,
+      context:{
+        set(value){item.context=value},
+        get:type=>item.dead&&!item.scheduler?undefined:lookup(item.parent,type)
+      },
+      update(){
+        if(item.dead)return Promise.resolve(removed)
+        if(item.rendering)throw Error('Cannot call handle.update() while '+(item.type.name||'Anonymous')+' is running its render function. Call it from an event handler or handle.queueTask() instead.')
+        if(!item.render){
+          console.warn('Ignored handle.update() while '+(item.type.name||'Anonymous')+' is running its setup function. The initial render includes setup changes.')
+          return new Promise(resolve=>{
+            // Retain its place between other setup tasks on success, but
+            // settle even when the initial render never commits.
+            if(!item.setupUpdates)item.setupUpdates=[]
+            item.setupUpdates.push(resolve)
+            item.tasks.push(cycle=>{
+              item.setupUpdates=null
+              resolve(cycle)
+            })
+          })
+        }
+        if(!item.scheduler)throw Error(`Cannot call handle.update() before ${item.type.name||'Anonymous'}'s initial render commits. Call it from an event handler or handle.queueTask() instead.`)
+        if(item.pending)return item.pending
+        return item.pending=new Promise(resolve=>{
+          item.tasks.push(resolve)
+          scheduler.enqueue(item,containerFor(item.owner))
+        })
+      },
+      queueTask(task){if(!item.dead)item.tasks.push(task)}
+    }
+    const handle=compatibility?new CompatibleHandle(id,frame,props,api):
+      Object.assign(api,{id:id||identifier('p'),props,frame})
+    attachRenderer(handle)
+    item.handle=handle
+    item.render=vnode.type(handle)
+    if(typeof item.render!=='function')throw Error((item.type.name||'Anonymous')+' must return a render function, received '+typeof item.render)
+  }
+
+  function nextCandidate(cursor,index,keepEntry=false){
+    while(index<cursor.nodes.length){
+      const node=cursor.nodes[index]
+      if(node.nodeType===8){
+        const marker=node.data.trim()
+        if(marker.startsWith('rmx:f:')||(keepEntry&&marker.startsWith('rmx:h:')))break
+      }else if(node.localName!=='style'||!node.hasAttribute('data-rmx-style'))break
+      index++
+    }
+    return index
+  }
+
+  // Composite nodes share the hydration cursor of their nearest host.
+  function patch(item,node,ancestor,ns,cursor,force,owner,preserveRecovered){
+    const {type,props}=node
+    const fresh=item.vnode===undefined
+    item.key=node.key
+    item.owner=owner??item.owner
+    item.vnode=node
+    if(type===blank.type)return item
+    if(fresh||force)validateElement(type,props)
+    if(fresh&&cursor)cursor.index=nextCandidate(cursor,cursor.index,typeof type==='function'||type===blank.type)
+    if(fresh&&cursor&&context.adopt&&(type===Frame||type.$entry)){
+      const candidate=cursor.nodes[cursor.index]
+      if(candidate?.nodeType===8){
+        const child=context.adopt(candidate,type,props,
+          provider=>lookup(ancestor,provider))
+        if(child){
+          const end=cursor.nodes.indexOf(child.pair[1],cursor.index+1)
+          if(end!==-1){
+            item.pair=child.pair
+            item.childFrame=child
+            cursor.index=end+1
+            if(type===Frame){
+              item.src=props.src
+              item.name=props.name
+              return item
+            }
+          }
+        }
+      }
+    }
+    if(item.childFrame?.render){
+      if(fresh||force)item.childFrame.render(node)
+      return item
+    }
+    if(type===Fragment){
+      if(force||fresh)item.children=reconcileChildren(item,props.children,ancestor,ns,cursor,true,item.owner,preserveRecovered)
+      else for(const child of item.children)patch(child,child.vnode,ancestor,ns,null,false)
+      return item
+    }
+    if(type===Portal){
+      const {container=doc.body}=props
+      checkPortal(container)
+      if(container.ownerDocument!==doc)
+        invalid('Portal container must belong to the same document')
+      if(item.portal&&(item.portal.container!==container||item.portal.start.parentNode!==container||item.portal.end.parentNode!==container)){
+        if(hosts(item.children).some(n=>n.contains(container)))
+          invalid('Portal container must not be inside its own children')
+        closePortal(item.portal,item.children)
+        item.children=[]
+        item.portal=null
+      }
+      const initial=!item.portal
+      if(initial){
+        const start=doc.createComment('rmx:portal'),end=doc.createComment('/rmx:portal')
+        container.append(start,end)
+        item.portal={start,end,container}
+        boundaries.set(item.portal,item)
+        destinations.set(start,end)
+      }
+      const {start,end}=item.portal
+      try{
+        item.children=reconcileChildren(item,props.children,ancestor,htmlNS,null,force||initial,item.portal)
+        place(container,start,end,item.children)
+        restoreSelection(container)
+      }catch(error){
+        if(initial){
+          // Unlike a root prefix, a failed portal loses its entire range.
+          // Complete pending insertions before releasing their mixin slots.
+          const children=item.children
+          if(children.length){
+            const prefix=keepPartial(children,item.portal)
+            function leave(child){
+              beforeRemoval(child)
+              for(const nested of child.children)leave(nested)
+              child.life?.abort()
+            }
+            for(const child of children)leave(child)
+            scheduler.enqueueCommitPhase([()=>{
+              for(const child of children){
+                remove(child)
+                prefix.items.delete(child)
+              }
+              if(partial===prefix&&!prefix.items.size)releasePartial()
+            }])
+            item.children=[]
+          }
+          clearPortal(item)
+        }
+        throw error
+      }
+      return item
+    }
+    if(type===Frame){
+      if(!context.mount)throw Error('Cannot render <Frame /> without frame runtime. Use run() or pass frameInit to createRoot/createRangeRoot.')
+      if(fresh)item.pair=[doc.createComment(' rmx:f:'+identifier('f')+' '),doc.createComment(' /rmx:f ')]
+      const {src,name}=props
+      const reset=fresh||item.name!==name||(item.src!==src&&!item.childFrame?.resolved())
+      if(reset||item.src!==src||context.reloading?.()||item.loading!==props.loading||
+        (props.loading==='lazy'&&!item.childFrame?.resolved()))after.push(()=>{
+        if(item.dead)return
+        if(reset){
+          item.childFrame?.dispose()
+          item.childFrame=context.mount(item.pair,props,provider=>lookup(ancestor,provider))
+        }else item.childFrame.update(props)
+      })
+      item.name=name
+      item.src=src
+      item.loading=props.loading
+      return item
+    }
+    if(typeof type==='function'){
+      if(!fresh&&!force&&!item.dirty){
+        for(const child of item.children)patch(child,child.vnode,item,ns,null,false)
+        return item
+      }
+      item.dirty=false
+      item.pending=null
+      try{
+        // Cleanup must see the props of its own render, even if resolving
+        // the next props throws before the component can render again.
+        item.cycle?.abort()
+        item.cycle=undefined
+        const current=fresh?{}:item.handle.props
+        syncComponentProps(current,props)
+        if(fresh){
+          item.namespace=ns
+          setup(item,node,ancestor,current)
+        }
+        item.rendering=true
+        let output
+        try{output=item.render()}finally{item.rendering=false}
+        // Descendants can schedule their parent again. Only tasks already
+        // present at the end of this render belong to the current cycle.
+        const count=item.tasks.length
+        // A task declaring a signal parameter (including an update
+        // resolver) gives this entire batch a live render lifetime.
+        for(let i=0;i<count;i++)if(item.tasks[i].length>=1){
+          item.cycle=new AbortController()
+          break
+        }
+        item.children=reconcileOutput(item.children,output,item,ns,cursor,item.owner,fresh||preserveRecovered)
+        item.scheduler=scheduler
+        // Commit completed siblings independently of a later render error.
+        if(count)postTasks(scheduler,item.tasks.splice(0,count),item.cycle?.signal??removed)
+      }catch(error){
+        // An uncommitted handle is unreachable on retry or disposal.
+        // A mounted component retains its lifetime across failed updates.
+        if(fresh){
+          // A successful prefix still reads its providers during insert,
+          // queued tasks and beforeRemove. Stop subscriptions immediately.
+          // An uncommitted component in Remix has no unmount event.
+          // Keep that observable lifetime only on the versioned path.
+          if(compatibility)item.life=undefined
+          remove(item,undefined,partial?.providers)
+          item.tasks=null
+        }
+        throw error
+      }
+      return item
+    }
+    const namespace=type==='svg'?svgNS:type==='math'?mathNS:ns
+    let adopted=false
+    if(!item.dom){
+      let candidate=cursor?.nodes[cursor.index]
+      const matches=node=>node?.localName===type&&node.namespaceURI===namespace
+      if(type!==text&&candidate?.nodeType===1&&!matches(candidate)){
+        // One inserted sibling (for example a browser extension) must not
+        // cost the next matching element its identity or early user input.
+        const next=nextCandidate(cursor,cursor.index+1)
+        cursor.index=matches(cursor.nodes[next])?next:cursor.nodes.length
+        candidate=cursor.nodes[cursor.index]
+      }
+      if(type===text?candidate?.nodeType===3:matches(candidate)){
+        item.dom=candidate
+        adopted=true
+        cursor.index++
+        if(type===text&&candidate.length!==props.length){
+          if(candidate.data.startsWith(props)){
+            cursor.nodes.splice(cursor.index,0,candidate.splitText(props.length))
+          }else if(props.startsWith(candidate.data)){
+            // The browser may have split one logical text run across
+            // several nodes. Consume only matching neighbours within the
+            // current range. Leave any unmatched suffix for the next child.
+            let offset=candidate.length
+            while(offset<props.length){
+              const next=cursor.nodes[cursor.index]
+              if(next?.nodeType!==3||next!==candidate.nextSibling)break
+              if(!props.startsWith(next.data,offset)){
+                if(next.data.startsWith(props.slice(offset)))next.deleteData(0,props.length-offset)
+                break
+              }
+              offset+=next.length
+              next.remove()
+              cursor.index++
+            }
+          }
+        }
+      }else{
+        item.dom=type===text?doc.createTextNode(props):doc.createElementNS(namespace,type)
+        if(type===text&&candidate?.parentNode)candidate.before(item.dom)
+      }
+    }
+    const el=item.dom
+    if(type===text){
+      if(el.data!==props)el.data=props
+      return item
+    }
+    if(fresh)boundaries.set(el,item)
+    const edited=adopted?earlyEdit(el):undefined
+    const innerNS=type==='foreignObject'?htmlNS:namespace
+    let resetSelection=false
+    if(force||fresh||item.refresh){
+      const local=item.refresh&&!force&&!fresh
+      const mixed=compose(item,props,{mounted:!fresh,frame:opts.frame??frames.top,scheduler,
+        refresh,ancestor,lookup},after)
+      const next=updateMixins(item,mixed,after,manager)
+      const prev=item.values||{}
+      const multiple=type==='select'&&namespace===htmlNS?el.multiple:undefined
+      // Remove before setting. Separate props can refer to the same
+      // attribute (e.g. htmlFor and for, or xlinkHref and href).
+      if(prev!==next){
+        for(const name of Object.keys(prev)){
+          const value=next[name]
+          if(value!=null)continue
+          const old=prev[name]
+          if(old!=null)patchAttribute(el,name,value,old,false)
+        }
+        for(const name of Object.keys(next)){
+          const value=next[name]
+          if(name===edited||(adopted&&type==='option'&&name==='selected'))continue
+          if(value==null&&name!=='outerHTML'&&!/^srcdoc$/i.test(name))continue
+          const old=prev[name]
+          if(old!==value)patchAttribute(el,name,value,old,adopted)
+        }
+      }
+      resetSelection=!fresh&&multiple!==undefined&&multiple!==el.multiple&&next.value==null
+      item.values=next
+      if(fresh&&!adopted&&type==='option'&&namespace===htmlNS)el.defaultSelected=next.selected===''||!!next.selected
+      if(local){
+        if(resetSelection)setDefaultOptions(el,next.defaultValue)
+        syncFields(item,false)
+        return item
+      }
+      if(next.innerHTML!==undefined){
+        const html=trustedHTML('innerHTML',next.innerHTML)
+        for(const child of item.children)remove(child,after)
+        item.children=[]
+        if(el.innerHTML!==html)el.innerHTML=html
+        return item
+      }
+      const existing=fresh?{nodes:region(el,null,null),index:0}:null
+      item.children=reconcileChildren(item,next.children,ancestor,innerNS,existing,true,el)
+      if(adopted&&existing.nodes.length)reconcileExtras(el,null,null,item.children)
+      if(prev.innerHTML!=null)reconcileExtras(el,null,null,item.children,true)
+    }else{
+      for(const child of item.children)patch(child,child.vnode,ancestor,innerNS,null,false)
+    }
+    place(el,null,null,item.children)
+    // Reset an uncontrolled select against its new options after a mode change.
+    if(resetSelection)setDefaultOptions(el,item.values.defaultValue)
+    if(force||fresh)syncFields(item,fresh&&!adopted)
+    if(edited)scheduler.enqueueTasks([()=>replayEdit(el)])
+    return item
+  }
+  // Keyed siblings may move past other keyed siblings. Match the remaining
+  // children in order, without consuming a different type on a failed search.
+  function sameKey(before,after){
+    return after?.key!=null&&before?.key===after.key&&before.type===after.type
+  }
+  function matchChildren(parent,nodes,owner){
+    const prev=parent.children
+    if(!nodes.some(node=>node.key!=null))return prev
+    let prefix=0
+    const delta=nodes.length-prev.length
+    while(sameKey(prev[prefix],nodes[prefix]))prefix++
+    if(!delta&&prefix===nodes.length)return prev
+    // A single insertion or deletion keeps both outside ranges in place,
+    // even if a repeated key occurs across the cut. In a mixed edit the
+    // last old occurrence is eligible, including keys in the common prefix.
+    let right=prev.length
+    while(delta&&right>prefix&&right+delta>prefix&&sameKey(prev[right-1],nodes[right+delta-1]))right--
+    let simple=right===prefix||right+delta===prefix
+    if(simple&&delta>0&&exits.size){
+      for(const exit of exits.values())if(exit.owner===owner){simple=false;break}
+    }
+    // Unchanged runs and simple fragment edits skip diagnostics. Keep
+    // numeric, string and bigint keys distinct until formatting the warning.
+    if(nodes.length>1&&(!simple||parent.type!==Fragment)){
+      const seen=new Set()
+      let duplicates
+      for(const {key} of nodes)if(key!=null){
+        if(seen.has(key))(duplicates??=new Set()).add(key)
+        else seen.add(key)
+      }
+      if(duplicates)console.warn('Duplicate keys detected in siblings: "'+Array.from(duplicates,String).join('", "')+'". Keys should be unique.')
+    }
+    if(simple){
+      if(right===prev.length&&delta>0)return prev
+      const matched=prev.slice(0,prefix)
+      for(let i=right;i<prev.length;i++)matched[i+delta]=prev[i]
+      return matched
+    }
+    const keyed=new Map(),last=new Map()
+    for(let i=0;i<prev.length;i++){
+      const item=prev[i]
+      if(item.key==null)last.set(item.type,i)
+      else keyed.set(item.key,item)
+    }
+    const matches=[]
+    let cursor=0
+    for(let i=0;i<nodes.length;i++){
+      const {type,key}=nodes[i]
+      if(key!=null){
+        const item=keyed.get(key)
+        if(item?.type===type){matches[i]=item;keyed.delete(key)}
+      }else if(last.get(type)>=cursor){
+        while(cursor<prev.length){
+          const item=prev[cursor++]
+          if(item.key==null&&item.type===type){matches[i]=item;break}
+        }
+      }
+    }
+    return matches
+  }
+  // A root or component returns one value. Its key is not a sibling key.
+  // An array occupies that same slot as a fragment, with keyed children.
+  function reconcileOutput(prev,value,ancestor,ns,cursor,owner=root,preserveRecovered=false){
+    if(!valid(value))invalid('Unexpected RemixNode')
+    const node=Array.isArray(value)?jsx(Fragment,{children:value}):child(value)
+    return reconcile(prev,prev,[node],ancestor,ns,cursor,true,owner,preserveRecovered)
+  }
+  function reconcileChildren(item,value,ancestor,ns,cursor,force,owner,preserveRecovered=false){
+    const nodes=flatten(value)
+    return reconcile(item.children,matchChildren(item,nodes,owner),nodes,ancestor,ns,cursor,force,owner,preserveRecovered)
+  }
+  // A failed keyed edit has already removed discarded hosts and committed
+  // the successful prefix. Keep surviving hosts in their physical order.
+  // Place only new prefix entries before the next stable sibling and keep
+  // ownership so the next render can reuse or dispose them exactly once.
+  function recoverOrder(prev,matches,next,owner,retained){
+    const survivors=prev.filter(item=>!item.dead&&(!retained||retained.has(item)))
+    const container=containerFor(owner)
+    const right=owner===root?end:owner.nodeType?null:owner.end
+    const order=new Map(survivors.map((item,index)=>[item,{index,anchor:hosts([item])[0]}]))
+    const plan=Array.from(matches,item=>{
+      const old=order.get(item)
+      return {old:old?.anchor?.parentNode===container?old:undefined}
+    })
+    markStable(plan)
+    let pending=[]
+    for(let i=0;i<Math.max(next.length,plan.length);i++){
+      if(plan[i]?.stable&&pending.length){
+        plan[i].old.prefix=pending
+        pending=[]
+      }else if(next[i]&&next[i]!==matches[i])pending.push(next[i])
+    }
+    function insert(items,anchor){
+      for(const item of items){
+        for(const node of hosts([item]))if(node.parentNode!==container)placeBefore(container,node,anchor)
+        prev.push(item)
+      }
+    }
+    prev.length=0
+    for(const [item,{prefix,anchor}] of order){
+      if(prefix)insert(prefix,anchor)
+      prev.push(item)
+    }
+    insert(pending,right)
+  }
+  function reconcile(prev,matches,nodes,ancestor,ns,cursor,force,owner,preserveRecovered){
+    const next=[],firstCommit=after.length
+    // Keyed edits retire discarded siblings up front. Positional edits
+    // visit each slot in order, leaving later slots live if a render fails.
+    const retained=matches!==prev&&new Set(matches)
+    if(retained){
+      for(const item of prev)if(!retained.has(item))retire(item,owner)
+    }
+    for(let i=0;i<nodes.length;i++){
+      const node=nodes[i]
+      let item=matches[i]
+      if(item&&(item.type!==node.type||force&&typeof item.type==='function'&&stale?.(item.type)===true)){
+        retire(item,owner)
+        item=undefined
+      }
+      const revived=!item&&node.key!=null&&exits.size&&recover(node,owner,preserveRecovered)
+      const checkpoint=after.length
+      const current=item||revived||{type:node.type,children:[]}
+      try{
+        next.push(patch(current,node,ancestor,ns,cursor,force,owner,preserveRecovered))
+      }catch(error){
+        if(!item&&!revived){
+          // A new host can fail in its own mixins or while mounting children.
+          if(current.dom)unbind(current,false)
+          // A new fragment in an existing tree has no adoption cursor.
+          if(node.type===Fragment&&current.children.length)keepPartial(current.children,owner)
+        }
+        // Reclaim already cancelled removal. Retain the host even if its
+        // own mixin failed so a retry or disposal can still reach it.
+        if(revived)next.push(revived)
+        // Successful siblings must stay reachable for a later retry or disposal.
+        discard(checkpoint)
+        if(next.length)scheduler.enqueueCommitPhase(after.splice(firstCommit))
+        if(uncommitted&&!cursor&&prev.length&&owner.nodeType===1){
+          for(let index=0;index<next.length;index++){
+            if(next[index]!==matches[index])uncommitted.add(next[index])
+          }
+        }
+        if(cursor){
+          if(next.length)keepPartial(next,owner)
+        }else if(retained||revived){
+          recoverOrder(prev,matches,next,owner,retained)
+        }else{
+          // A failed replacement vacates its slot. Keep the index of every
+          // untouched sibling so a retry can reuse its node and handle.
+          if(!item&&prev[i])prev[i]={...blank,vnode:blank,children:[]}
+          prev.splice(0,i,...next)
+          if(next.length)placeBoundary(owner)
+        }
+        throw error
+      }
+    }
+    if(!retained)for(let i=nodes.length;i<prev.length;i++)retire(prev[i],owner)
+    if(uncommitted)for(const item of next)uncommitted.delete(item)
+    return next
+  }
+  function region(container,left,right){
+    const nodes=[]
+    for(let n=left?left.nextSibling:container.firstChild;n&&n!==right;n=n.nextSibling){
+      const bound=destinations.get(n)
+      if(bound&&bound.parentNode===container&&(n.compareDocumentPosition(bound)&4))n=bound
+      else nodes.push(n)
+    }
+    return nodes
+  }
+  function reconcileExtras(container,left,right,children,replace=opts.replaceContent){
+    const keep=new Set(hosts(children))
+    for(const n of region(container,left,right))if(!keep.has(n)){
+      if(replace)n.remove()
+      else (unclaimed??=new WeakSet()).add(n)
+    }
+  }
+  function place(container,left,right,children){
+    let before=left?left.nextSibling:container.firstChild
+    const nodes=hosts(children)
+    let triedReorder=false
+    for(let i=0;i<nodes.length;i++){
+      const n=nodes[i]
+      while(before&&before!==right&&(exits.has(before)||unclaimed?.has(before)||recoveredHosts.has(before)&&before!==n))before=before.nextSibling
+      if(recoveredHosts.has(n)&&n!==before&&n.parentNode===container){
+        before=n.nextSibling
+        recoveredHosts.delete(n)
+        continue
+      }
+      if(n!==before){
+        if(!triedReorder&&n.parentNode===container){
+          triedReorder=true
+          if(reorderHosts(container,nodes,i,before,right,recoveredHosts))return
+        }
+        placeBefore(container,n,before??right)
+      }
+      recoveredHosts.delete(n)
+      before=n.nextSibling
+    }
+  }
+  function changes(apply,source){
+    after=[]
+    try{
+      apply()
+      if(after.length)scheduler.enqueueCommitPhase(after)
+    }catch(error){
+      if(source&&partial)partial.source=source
+      discard()
+      throw error
+    }finally{after=undefined}
+  }
+  // A component may switch between no hosts, a single node or a range.
+  // Place only siblings sharing its physical boundary.
+  function placeBoundary(owner){
+    if(owner===root)place(parent,start,end,items)
+    else{
+      const boundary=boundaries.get(owner)
+      if(boundary.portal)place(owner.container,owner.start,owner.end,boundary.children)
+      else place(owner,null,null,boundary.children)
+    }
+    restoreSelection(containerFor(owner))
+  }
+  function redraw(item){
+    if(disposed||item.dead)return
+    if(partial?.source===item)releasePartial()
+    changes(()=>{
+      patch(item,item.vnode,item.parent,item.namespace,null,true,item.owner)
+      placeBoundary(item.owner)
+    },item)
+  }
+  function commit(){
+    queued=false
+    if(disposed)return
+    releasePartial()
+    const cursor=initial?{nodes:region(parent,start,end),index:0}:null
+    changes(()=>{
+      items=reconcileOutput(items,tree,null,parent.namespaceURI||htmlNS,cursor)
+      if(cursor?.nodes.length)reconcileExtras(parent,start,end,items)
+      initial=false
+      placeBoundary(root)
+    })
+  }
+  activeRoots.add(root)
+  return Object.assign(root,{
+    render(node){
+      if(disposed)return
+      // Reconciliation retries the latest request. A rejected request
+      // must never replace input already scheduled for a valid commit.
+      requested=node
+      validateRoot(node)
+      tree=node
+      if(!queued){
+        queued=true
+        scheduler.enqueueWork([commit])
+      }
+      scheduler.dequeue()
+    },
+    reconcile(){if(requested!==undefined)root.render(requested)},
+    flush(){scheduler.dequeue()},
+    dispose(){
+      if(disposed)return
+      disposed=true
+      requested=tree=undefined
+      activeRoots.delete(root)
+      parent.removeEventListener('error',forward)
+      // During the first setup or render the committed list is still empty.
+      // Check the outcome after that work, including a failed sibling prefix.
+      if(items.length||after||partial){
+        scheduler.enqueueWork([()=>changes(()=>{
+          if(partial)scheduler.enqueueTasks([releasePartial])
+          for(const item of items)retire(item,root)
+          items=[]
+          restoreSelection(parent)
+        })])
+        scheduler.dequeue()
+      }
+      if(!opts.frame)context.dispose?.()
+    }
+  })
+}
+export function createRoot(container,options={}){
+  return rootFor(container,null,null,options)
+}
+export function createRangeRoot([start,end],options={}){
+  if(!end.parentNode)invalid('Expected parent node')
+  if(start.parentNode!==end.parentNode)invalid('Boundaries must share parent')
+  if(!(start.compareDocumentPosition(end)&Node.DOCUMENT_POSITION_FOLLOWING))throw Error('Invalid component range')
+  const data=start.nodeType===8?start.data.trim():''
+  if(options.hydrationId===undefined&&data.startsWith('rmx:h:'))options={...options,hydrationId:data.slice(6)}
+  return rootFor(start.parentNode,start,end,options)
+}
+
+export {run,defaultResolveFrame,spaResponse} from './client.js'
+export {navigate,updateUrl} from './navigation.js'
+export {prefetch,defaultPrefetch} from './prefetch.js'
+"#
+}
+
+priv fn browser_component_test_js() -> str {
+    r#"// Test roots use the production renderer and the document's native selectors.
+import {createRoot} from './component.js'
+
+export function render(node,{container:provided,...options}={}){
+  let container=provided??document.body.appendChild(document.createElement('div'))
+  let root
+  try{
+    root=createRoot(container,options)
+    root.render(node)
+    root.flush()
+  }catch(error){
+    try{root?.dispose()}finally{if(provided==null)container.remove()}
+    throw error
+  }
+  function mounted(){
+    if(!container)throw Error('Test container has already been cleaned up')
+    return container
+  }
+  function active(){
+    if(!root)throw Error('Test root has already been cleaned up')
+    return root
+  }
+  return {
+    get container(){return mounted()},
+    get root(){return active()},
+    $:selector=>mounted().querySelector(selector),
+    $$:selector=>mounted().querySelectorAll(selector),
+    async act(fn){await fn();active().flush()},
+    cleanup(){
+      root?.dispose()
+      container?.remove()
+      root=container=undefined
+    }
+  }
+}
+"#
+}
+
+priv fn browser_refresh_js() -> str {
+    r#"export {reconcileRoots,setComponentStalenessCheck} from './component.js'
+"#
+}
+
+priv fn browser_jsx_dev_runtime_js() -> str {
+    r#"// Keep component and fragment identity across both compiler modes.
+export { Fragment, jsx, jsxs, jsxDEV } from './jsx-runtime.js'
+"#
+}
+
+priv fn browser_jsx_runtime_js() -> str {
+    r#"// Web-standard element records shared by production and development JSX.
+// Keep symbol identity across independent bundles and shallow copies.
+const element = Symbol.for('remix.element')
+const protocol = Symbol.for('remix.toMixin')
+const empty = Object.freeze({})
+
+function expands(item) {
+  if (item === null || typeof item !== 'object' || typeof item[protocol] !== 'function') return false
+  return !(item[element] === true && ['string', 'function'].includes(typeof item.type) &&
+    item.props !== null && typeof item.props === 'object')
+}
+
+function collect(item, depth, result) {
+  if (!item) return
+  if (Array.isArray(item)) {
+    for (const value of item) collect(value, depth, result)
+  } else if (expands(item)) {
+    if (depth >= 32) throw Error('Framework invariant: Mixin protocol exceeded maximum depth')
+    collect(item[protocol](), depth + 1, result)
+  } else {
+    result.push(item)
+  }
+}
+
+function properties(props) {
+  if (!props) return empty
+  if (props.mix === undefined && !('mix' in props)) return props
+  const value = props.mix
+  if (Array.isArray(value) && value.length) {
+    let flat = true
+    for (const child of value) {
+      if (!child || Array.isArray(child) || expands(child)) { flat = false; break }
+    }
+    if (flat) return props
+  }
+  const { mix: ignored, ...clean } = props
+  const values = []
+  collect(value, 0, values)
+  if (values.length) clean.mix = values
+  return clean
+}
+
+export function jsx(type, props, key) {
+  return { $rmx: true, key, props: properties(props), type, [element]: true }
+}
+export { jsx as jsxs, jsx as jsxDEV }
+// Fragment children belong to the renderer. A direct component invocation
+// produces no extra host node.
+export function Fragment(handle) { return () => null }
+"#
+}

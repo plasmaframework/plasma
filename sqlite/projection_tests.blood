@@ -55,3 +55,31 @@ test "projection refuses invalid, repeated or excessive output names" {
         assert !db.is_in_transaction()
     }
 }
+
+test "projection query mode keeps property order, alias precedence and scalar null semantics" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let db = expect(Database.open(":memory:"))?
+        defer Database.close(move db)
+        let _ = expect(db.execute("CREATE TABLE note(id TEXT PRIMARY KEY, title TEXT)", []))?
+        let _ = expect(db.execute("INSERT INTO note VALUES('a','B'),('b','A'),(NULL,'C')", []))?
+        let table = expect(db.inspect_table("note"))?.get()?
+        let page = FindMany {
+            select: .Aliases([("id", "title"), ("10", "ID"), ("2", "note.id"), ("", "id"), ("", "title")]),
+            order_by: [("id", .Asc)],
+        }
+        let rows = expect(db.find_many(table, page, .Remix35))?
+        assert rows.len() == 3 && rows[0].columns.len() == 4
+        assert rows[0].columns[0] == "2" && rows[0].columns[1] == "10"
+        assert rows[0].values[0].as_str() == .Some("b")
+        assert rows[0].get("").get()?.as_str() == .Some("A")
+        let key = expect(table.projected_lookup(.Columns(["title", "title"]), .Remix35))?
+        let match_null = expect(db.find(key, .Scalar(.Null)))?.get()?
+        assert match_null.values.len() == 1 && match_null.values[0].as_str() == .Some("C")
+        assert db.find(key, .Scalar(.Blob([1]))).is_err()
+        assert table.projected_lookup(.Columns(["other.id"]), .Remix35).is_err()
+        assert table.projected_lookup(.Columns(["missing"]), .Remix35).is_err()
+        assert table.projected_lookup(.Aliases([("a\0b", "id")]), .Remix35).is_err()
+        let plain = expect(table.lookup())?
+        assert expect(db.find(plain, .Scalar(.Null), .Remix35))?.is_none()
+    }
+}

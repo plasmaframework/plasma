@@ -150,7 +150,8 @@ test "revisions reject invalid inputs and bound text by UTF-8 byte length" {
             assert db.documents(name).is_err()
             assert db.history(name, "id").is_err()
         }
-        for invalid in ["", "not json", "null 5", "{\"item\":", "[1,]", "\"\\uD800\"", "[\"\\udfff\"]"] {
+        for invalid in ["", "not json", "null 5", "{\"item\":", "[1,]", "\"\\uD800\"", "[\"\\udfff\"]",
+                        "[{}x]", "[\"label\"true]", "{\"item\":[]null}"] {
             assert db.save_document("s", "id", 0, invalid).is_err()
             assert db.save_document("s", "id", 0, "null", invalid).is_err()
         }

@@ -7,6 +7,7 @@ namespace plasma.sqlite
 pub struct WriteScope {
     pub filter: Vec<(str, Value)> = [],
     pub predicates: Vec<(str, Predicate)> = [],
+    pub condition: Option<Condition> = .None,
     pub order_by: Vec<(str, SortDirection)> = [],
     pub limit: Option<u64> = .None,
     pub offset: u64 = 0,
@@ -28,6 +29,7 @@ priv fn check_scope(scope: WriteScope) -> Result<(), str> {
         if term.1 is .NotInList(values) && values.is_empty() { continue }
         return .Ok(())
     }
+    if scope.condition is .Some(tree) && restricts_condition(tree, 0) { return .Ok(()) }
     .Err("Expected a restrictive write condition")
 }
 
@@ -59,6 +61,26 @@ priv fn append_page_keys(lookup: Lookup, rows: [Row], mut sql: str, mut params: 
     .Ok(())
 }
 
+priv fn scope_page(mut db: Database, table: TableInfo, lookup: Lookup, scope: WriteScope,
+    mut sql: str, mut params: Vec<Value>) -> Result<u64, str> needs { std.sys.Fs, std.sys.Clock } {
+    let bound = scope.max_rows
+    if scope.limit is .Some(limit) {
+        let page = FindMany {
+            select: .Columns(lookup.columns.clone()), filter: scope.filter.clone(),
+            predicates: scope.predicates.clone(), condition: scope.condition.clone(),
+            order_by: scope.order_by.clone(), limit, offset: scope.offset,
+        }
+        let keys = db.find_many(table, page)?
+        if keys.is_empty() { return .Ok(0u64) }
+        if keys.len() > bound { return .Err("Write exceeds the affected row limit") }
+        bound = keys.len()
+        append_page_keys(lookup, keys, mut sql, mut params)?
+    } else {
+        list_filters(table, lookup.source, scope.filter, scope.predicates, scope.condition, mut sql, mut params, true)?
+    }
+    .Ok(bound)
+}
+
 priv fn change_many(mut db: Database, table: TableInfo, changes: [(str, Value)], remove: bool, scope: WriteScope)
     -> Result<i64, str> needs { std.sys.Fs, std.sys.Clock } {
     check_scope(scope)?
@@ -70,20 +92,8 @@ priv fn change_many(mut db: Database, table: TableInfo, changes: [(str, Value)],
         } else {
             update_sql(table, lookup, changes, mut params)?
         }
-        let bound = scope.max_rows
-        if scope.limit is .Some(limit) {
-            let page = FindMany {
-                select: .Columns(lookup.columns.clone()), filter: scope.filter.clone(),
-                predicates: scope.predicates.clone(), order_by: scope.order_by.clone(), limit, offset: scope.offset,
-            }
-            let keys = tx.find_many(table, page)?
-            if keys.is_empty() { return .Ok(0i64) }
-            if keys.len() > bound { return .Err("Write exceeds the affected row limit") }
-            bound = keys.len()
-            append_page_keys(lookup, keys, mut sql, mut params)?
-        } else {
-            list_filters(table, lookup.source, scope.filter, scope.predicates, mut sql, mut params, true)?
-        }
+        let bound = scope_page(mut tx, table, lookup, scope, mut sql, mut params)?
+        if bound == 0 { return .Ok(0i64) }
         let count = tx.execute(sql, params)?
         if count < 0 || count.to_u64() > bound { return .Err("Write exceeds the affected row limit") }
         .Ok(count)

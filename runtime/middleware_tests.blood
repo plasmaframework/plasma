@@ -144,3 +144,55 @@ test "grouped form routes and custom misses select their own middleware" {
         assert miss.body_text() == "GET 1 missing -" && miss.header("X-Number") == .Some("1")
     }
 }
+
+test "override checks the first field in Unicode and retains the transport method" {
+    for (value, wanted) in [("poſt", "POST"), ("optıons", "OPTIONS"), ("poﬆ", "POST"), ("any", "PUT"), (" GET ", "PUT")] {
+        let req = Request.new("PUT", "/")
+        req.form.add_text("verb", value.clone())
+        req.form.add_text("verb", "DELETE")
+        override_method(mut req, "verb")
+        assert req.method == wanted && req.original_method() == "PUT"
+    }
+}
+
+priv fn scope_path() -> str needs { RequestScope } {
+    let .Ok(req) = RequestScope.current() else { return "-" }
+    req.path.clone()
+}
+
+test "request scope restores parent values on exit" {
+    provide { RequestScope.Empty } {
+        assert scope_path() == "-"
+        let outer = Request.new("GET", "/notes")
+        provide { RequestScope.Bound(outer) } {
+            assert scope_path() == "/notes"
+            let result = RequestScope.edit() { mut req => req.path = "/parent" }
+            assert result.is_ok() && outer.path == "/notes"
+            provide { RequestScope.Bound(Request.new("GET", "/inner")) } { assert scope_path() == "/inner" }
+            assert scope_path() == "/parent"
+        }
+        assert RequestScope.current().is_err()
+    }
+}
+
+priv fn advance_scope() -> str needs { RequestScope } {
+    let outcome = RequestScope.edit() { mut req =>
+        assert RequestScope.current().is_err()
+        req.put(number(), (req.get(number()) ?? 0) + 1)
+    }
+    if outcome.is_err() { return "failed" }
+    scope_path()
+}
+
+test "request scope serialises shared edits within one task family" {
+    provide { std.tasks.PoolTasks, RequestScope.Bound(Request.new("GET", "/local")) } {
+        scope {
+            let left = fork { advance_scope() }
+            let right = fork { advance_scope() }
+            assert std.tasks.Task.join_ok<str>(move left) == "/local"
+            assert std.tasks.Task.join_ok<str>(move right) == "/local"
+        }
+        let current = RequestScope.current().value()?
+        assert current.get(number()) == .Some(2)
+    }
+}

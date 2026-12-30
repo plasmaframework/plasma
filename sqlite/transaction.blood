@@ -24,6 +24,7 @@ priv fn transact<T>(
 ) -> Result<T, str> needs { std.sys.Fs } {
     ready(db)?
     let nested = db.depth > 0
+    if !nested { observe_reset_path(mut db, false) }
     let name = "plasma_${db.depth}"
     let start = if nested { "SAVEPOINT $name" } else { begin.clone() }
     let _ = db.raw.exec(start) catch { e => return .Err(bsqlite.error_text(e)) }
@@ -36,7 +37,10 @@ priv fn transact<T>(
         else {
             let finish = if nested { "RELEASE $name" } else { "COMMIT" }
             match (try db.raw.exec(finish)) {
-                .Ok(_) => return result
+                .Ok(_) => {
+                    if !nested { observe_reset_path(mut db, true) }
+                    return result
+                }
                 .Err(e) => result = .Err(bsqlite.error_text(e))
             }
         }

@@ -1,0 +1,151 @@
+namespace plasma
+
+priv struct HostAttrs {
+    names: Vec<str> = [],
+    values: Map<str, std.json.Value> = Map.new(),
+}
+
+priv fn put_attr(mut fields: HostAttrs, name: str, move value: std.json.Value) {
+    if fields.values.lookup(name).is_none() { fields.names.push(name.clone()) }
+    let _ = fields.values.put(name.clone(), move value)
+}
+
+priv fn attr_value(fields: HostAttrs, name: str) -> std.json.Value {
+    if fields.values.lookup(name) is .Some(value) { return value.clone() }
+    .Null
+}
+
+priv fn svg_alias(key: str) -> str {
+    let lower = key.ascii_lower_str()
+    if lower == "xlinkhref" || lower == "xlink:href" { return "href" }
+    if key == lower { return key.clone() }
+    if view_token("xmlLang xmlBase xmlSpace xmlnsXlink xlinkTitle xlinkActuate xlinkArcrole xlinkRole xlinkShow xlinkType", key) {
+        let start = if key.starts_with("xml") && !key.starts_with("xmlns") { 3u64 } else { 5u64 }
+        return "${key[0..start]}:${lower[start..]}"
+    }
+    let alias = view_token("markerStart markerMid markerEnd clipPath whiteSpace", key) ||
+        key.starts_with("glyphN") || key.starts_with("glyphO")
+    let bytes: [u8] = key
+    for prefix in ["stroke", "fill", "font", "color", "horiz", "vert", "overline", "strikethrough", "underline", "unicode", "v"] {
+        let i = prefix.len()
+        if bytes.len > i && key.starts_with(prefix) && bytes[i] >= 65 && bytes[i] <= 90 { alias = true }
+    }
+    for suffix in ["Baseline", "Color", "Opacity", "Rendering", "Spacing", "Origin", "Shift", "Form", "Rule",
+                   "Background", "Order", "Events", "Intent", "Anchor", "Decoration", "Em", "Effect",
+                   "writingMode", "capHeight", "xHeight"] {
+        if key.ends_with(suffix) { alias = true }
+    }
+    if !alias { return key.clone() }
+    let result = ""
+    let separate = false
+    for ch in key.chars() {
+        if separate && ch >= 'A' && ch <= 'Z' { result.push("-") }
+        result.push_char(ch)
+        separate = ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9'
+    }
+    result.ascii_lower_str()
+}
+
+priv fn attribute_name(key: str, svg: bool) -> str {
+    if key == "className" { return "class" }
+    if svg { return svg_alias(key) }
+    if key.starts_with("data-") || key.starts_with("aria-") { return key.clone() }
+    match key {
+        "htmlFor" => "for",
+        "httpEquiv" => "http-equiv",
+        "acceptCharset" => "accept-charset",
+        _ => key.lower(),
+    }
+}
+
+priv const STRING_BOOLEAN: str = "accent accentunder autoReverse contenteditable displaystyle draggable externalResourcesRequired fence focusable largeop movablelimits preserveAlpha separator spellcheck stretchy symmetric value"
+
+priv fn emit_attribute(mut out: str, tag: str, key: str, value: std.json.Value, svg: bool, trusted_markup: bool) {
+    if key.is_empty() || key.ascii_lower_str().starts_with("on") || value.is_null() ||
+        view_token("__proto__ children mix innerHTML outerHTML key animate", key) { return }
+    for ch in key.chars() {
+        if ch <= 32 || ch == '"' || ch == '\'' || ch == '/' || ch == '>' || ch == '=' { return }
+    }
+    let name = attribute_name(key, svg)
+    if value is .Bool(flag) {
+        if name == "data-rmx-document" || name == "data-rmx-preserve-dom" ||
+            (!view_token(STRING_BOOLEAN, name) && !name.starts_with("aria-") && !name.starts_with("data-")) {
+            if flag { out.push(" $name") }
+            return
+        }
+    }
+    let text = if name == "style" { inline_css(value) } else { js_prop_string(value) }
+    if view_token("href src action formaction xlink:href", name.ascii_lower_str()) || (tag == "object" && name == "data") {
+        let start = 0u64
+        let bytes: [u8] = text
+        while start < bytes.len && bytes[start] <= 32 { start += 1 }
+        let scheme = text[start..].clone().replace("\t", "").replace("\r", "").replace("\n", "").ascii_lower_str()
+        if !trusted_markup && scheme.starts_with("vbscript:") { return }
+        if scheme.starts_with("javascript:") {
+            text = "javascript:throw new Error('Remix has blocked a javascript: URL as a security precaution.')"
+        }
+    }
+    out.push(" $name=\"${node_attribute(text)}\"")
+}
+
+priv fn class_pair(own: std.json.Value, alias: std.json.Value) -> std.json.Value {
+    let lhs = own.as_str() ?? ""
+    let rhs = alias.as_str() ?? ""
+    if !lhs.is_empty() && !rhs.is_empty() { return .Str("$lhs $rhs") }
+    if !lhs.is_empty() { return own.clone() }
+    if !rhs.is_empty() || own.is_null() { return alias.clone() }
+    own.clone()
+}
+
+priv fn host_attributes(fields: HostAttrs, tag: str, svg: bool, trusted_markup: bool) -> str {
+    let attrs = ""
+    let control = !svg && (tag == "select" || tag == "textarea")
+    let emitted = false
+    let own = attr_value(fields, "class")
+    for key in fields.names {
+        if key == "class" || (control && (key == "defaultValue" || key == "value")) ||
+            (!svg && tag == "input" && (key == "defaultValue" || key == "defaultChecked")) { continue }
+        let .Some(value) = fields.values.lookup(key) else { continue }
+        if value.is_null() { continue }
+        if key == "className" {
+            emitted = true
+            emit_attribute(mut attrs, tag, "class", class_pair(own, value), svg, trusted_markup)
+        } else { emit_attribute(mut attrs, tag, key, value, svg, trusted_markup) }
+    }
+    if !emitted { emit_attribute(mut attrs, tag, "class", own, svg, trusted_markup) }
+    attrs
+}
+
+priv fn host_fields(mut state: RenderState, tag: str, svg: bool, attributes: [Param], props: std.json.Value,
+                    styles: [std.json.Value], srcdoc: Option<SafeHtml>) -> Result<HostAttrs, str> {
+    let fields = HostAttrs {}
+    if props is .Object { keys, values } {
+        for i in 0..keys.len() { put_attr(mut fields, keys.get(i), values.get(i).clone()) }
+    } else if !props.is_null() { return .Err("Expected host properties") }
+    for pair in attributes { put_attr(mut fields, pair.name, .Str(pair.value.clone())) }
+    for name in fields.names {
+        if name == "innerHTML" || name == "outerHTML" || name.ascii_lower_str() == "srcdoc" {
+            return .Err("Use trusted markup for document content")
+        }
+    }
+    if srcdoc is .Some(html) { put_attr(mut fields, "srcdoc", .Str(html.markup.clone())) }
+    if tag != "head" && styles.len() > 0 {
+        let classes = attr_value(fields, "className")
+        for style in styles {
+            let generated = add_style(mut state, style)?
+            if !generated.is_empty() { classes = class_pair(classes, .Str(move generated)) }
+        }
+        if !classes.is_null() { put_attr(mut fields, "className", move classes) }
+    }
+    if !svg && tag == "input" {
+        if fields.values.lookup("value").is_none() {
+            let default_value = attr_value(fields, "defaultValue")
+            put_attr(mut fields, "value", move default_value)
+        }
+        if fields.values.lookup("checked").is_none() {
+            let checked = attr_value(fields, "defaultChecked")
+            put_attr(mut fields, "checked", move checked)
+        }
+    }
+    .Ok(move fields)
+}

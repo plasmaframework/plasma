@@ -140,7 +140,7 @@ priv fn s3_page(store: Store, prefix: str, limit: u64, cursor: Option<str>)
     if !prefix.is_empty() { query.push("&prefix=${s3_quote(prefix)}") }
     let reply = s3_send(store, S3Call { method: .Get, query: move query, max_reply: 4_194_304 })?
     if reply.status != 200 { return .Err(.Status(reply.status)) }
-    let page = s3_reply(reply.body.view_of(), "ListBucketResult")?
+    let page = s3_reply(reply.body.view_of(), "ListBucketResult", store.options.mode)?
     if page.objects.len() > limit || page.truncated != .Some(page.cursor.is_some()) ||
         (page.cursor.is_some() && (page.cursor == cursor || page.objects.is_empty())) {
         return .Err(.InvalidReply)

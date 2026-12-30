@@ -1,0 +1,47 @@
+namespace app
+
+@derive(std.Json)
+struct Field { name: str, value: str }
+
+@derive(std.Json)
+struct Input {
+    pattern: str, next: Option<str>, params: Vec<Field>, search: Vec<Field>, base: str,
+}
+
+@derive(std.Json)
+struct Observed {
+    parts: plasma.UrlParts, source: str, captures: Vec<plasma.UrlCapture>,
+    href: Option<str> = .None, issue: Option<plasma.HrefError> = .None, message: str = "",
+}
+
+fn compare(row: Input) -> Result<Observed, plasma.PatternError> {
+    let pattern = plasma.UrlPattern.parse(row.pattern)?
+    if row.next is .Some(source) { pattern = pattern.join(plasma.UrlPattern.parse(source)?) }
+    let params: Vec<plasma.Param> = []
+    let search: Vec<plasma.Param> = []
+    for f in row.params { params.push(plasma.Param { name: f.name.clone(), value: f.value.clone() }) }
+    for f in row.search { search.push(plasma.Param { name: f.name.clone(), value: f.value.clone() }) }
+    let seen = Observed { parts: pattern.parts(), source: pattern.source(), captures: pattern.captures() }
+    match pattern.href(params, search, row.base) {
+        .Ok(link) => { seen.href = .Some(move link) },
+        .Err(issue) => { seen.message = issue.message(pattern, params); seen.issue = .Some(move issue) },
+    }
+    .Ok(move seen)
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() != 1 || !check_links() { return 2 }
+        let rows = std.json.decode<Vec<Input>>(args[0]) catch { _ => return 3 }
+        let result: Vec<str> = []
+        for row in rows {
+            match compare(row) {
+                .Ok(value) => result.push(std.json.encode(value)),
+                .Err(issue) => result.push("[${std.json.encode(issue)},${std.json.encode(issue.message())}]"),
+            }
+        }
+        std.sys.Stdio.write_out("[${std.text.join(result, ",")}]") catch { _ => return 5 }
+        0
+    }
+}

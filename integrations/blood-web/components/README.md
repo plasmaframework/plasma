@@ -47,14 +47,14 @@ alert with no controls or links.
 
 ## Check a prepared workspace
 
-Use Blood 0.0.24 and `wasm-ld`. Run these commands at the workspace root.
+Use Blood 0.0.26 and `wasm-ld`. Run these commands at the workspace root.
 
 ```sh
 blood check components/ site/
 blood lint components/ site/
 blood test --engine native components/status_tests.blood
 mkdir -p target
-blood build plasma_components.root -o target/components.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
+blood build plasma_components -o target/components.wasm --emit cdylib --target wasm32-unknown-unknown --opt z
 ```
 
 From the Plasma checkout, run

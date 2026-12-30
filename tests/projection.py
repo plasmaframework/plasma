@@ -80,10 +80,24 @@ DIFFERENCES = [
     (probe({'': 'id'}, 'name'), probe({'': 'id'}, [3, 4])),
     (probe({'id': TITLE}, [3, 4]), probe({'id': TITLE}, [4, 3])),
     # Unlike db.find(), query.find() treats a scalar null as a value for
-    # one column and rejects it for a composite key. Plasma always misses.
+    # one column and rejects it for a composite key. Guarded lookups miss.
     (probe(['body'], [], 'day', day=None), probe(['body'], [1], 'day', day=None)),
     (probe(['entry'], [], 'pair', day=None, named=False),
      probe(['entry'], 'composite', 'pair', day=None, named=False)),
+]
+
+
+QUERY_CASES = [
+    probe({'2': 'id', '1': TITLE, 'rest': RANK}, None),
+    probe({'v': 'iD', 'id': TITLE}, None),
+    probe(['in"box.id', TITLE], None),
+    probe({'id': 'id', 'ID': RANK}, None),
+    probe({RANK: TITLE}, None),
+    probe(['id', 'id', 'Id'], None),
+    probe({'__proto__': TITLE}, None),
+    probe(['iD'], None),
+    probe(['in"box.missing'], None),
+    probe(['DAY', 'notes.body'], None, 'day', day=None),
 ]
 
 
@@ -127,11 +141,28 @@ def compare(root, binary):
                       day=db.execute('SELECT * FROM notes ORDER BY rowid').fetchall())
     before = path.read_bytes()
     corpus = CASES + [native for native, _ in DIFFERENCES]
-    data = json.dumps([request for request, _ in corpus])
+    data = json.dumps([dict(request, compat=False) for request, _ in corpus])
     for command, env in [(['node', ORACLE], None), ([binary], dict(os.environ, PATH=''))]:
         raw = subprocess.check_output([*command, data], cwd=root, timeout=30, env=env)
         assert path.read_bytes() == before
         check_rows(check, json.loads(raw), tables, env is None)
+    # Send the *same* unmodified requests to both query implementations.
+    queries = [dict(q, compat=True) for q, _ in corpus + QUERY_CASES]
+    data = json.dumps(queries)
+    expected = json.loads(subprocess.check_output(['node', ORACLE, data], cwd=root, timeout=30))
+    actual = json.loads(subprocess.check_output([binary, data], cwd=root, timeout=30, env=dict(os.environ, PATH='')))
+    assert path.read_bytes() == before
+    for q, a, b in zip(queries, actual, expected, strict=True):
+        if b['error'] is None:
+            assert same_json(a, b), (q, a, b)
+        else:
+            assert a['rows'] is None and a['error'] and any(
+                native in a['error'] and ref in b['error'] for native, ref in [
+                    ('Empty projection', 'syntax error'), ('Unknown projection column', 'no such column'),
+                    ('Composite primary keys require named values', 'Composite primary keys require an object value')
+                ]), (q, a, b)
+    assert len(queries) == 41
+    print('All 41 compatibility queries matched the pinned projections and failures.')
     outcomes = [v for _, v in CASES]
     assert len(outcomes) == 25 and outcomes.count([]) == 4
     assert outcomes.count('empty') == 2 and outcomes.count('column') == 4

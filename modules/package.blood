@@ -1,0 +1,7 @@
+Package {
+    name: "modules"
+    entry: "modules.main"
+    deps: [
+        Dep { name: "plasma", caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
+    ]
+}

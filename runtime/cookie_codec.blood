@@ -1,0 +1,124 @@
+/// Cookie values are readable by clients. Signing authenticates the encoded
+/// value only. Use independent keys per application and purpose.
+namespace plasma
+
+pub struct CookieProperties {
+    pub domain: Option<str> = .None,
+    pub expires: Option<std.time.Timestamp> = .None,
+    pub http_only: Option<bool> = .None,
+    pub max_age: Option<i64> = .None,
+    pub partitioned: Option<bool> = .None,
+    pub path: Option<str> = .None,
+    pub same_site: Option<SameSite> = .None,
+    pub secure: Option<bool> = .None,
+}
+
+/// The default codec uses UTF-8 and standard base64. A custom encoder must
+/// return a single cookie value. A failed decoder is treated as a miss.
+@derive(Copy)
+pub struct CookieCoders {
+    pub encode: Option<fn(str) -> Result<str, str>> = .None,
+    pub decode: Option<fn(str) -> Option<str>> = .None,
+}
+
+pub struct CookieCodec {
+    priv label: str,
+    priv defaults: CookieProperties,
+    priv keys: Vec<str>,
+    priv coders: CookieCoders,
+}
+
+fn cookie_field_text(value: str) -> bool {
+    for c in value.chars() {
+        if c < ' ' || c > '~' || c == ';' { return false }
+    }
+    true
+}
+
+priv fn CookieProperties.allowed(props: CookieProperties) -> bool {
+    cookie_field_text(props.path ?? "") && cookie_field_text(props.domain ?? "")
+}
+
+pub fn CookieCodec.new(name: str, defaults: CookieProperties = CookieProperties {},
+    secrets: [str] = [], coders: CookieCoders = CookieCoders {}) -> Result<CookieCodec, str> {
+    if !single_token(name) || !defaults.allowed() { return .Err("Invalid cookie name or attributes") }
+    for key in secrets {
+        if !session_key(key) { return .Err("Expected a signing key of 32 to 4096 bytes") }
+    }
+    let props = defaults.clone()
+    if props.path.is_none() { props.path = .Some("/") }
+    if props.same_site.is_none() { props.same_site = .Some(.Lax) }
+    if props.partitioned == .Some(true) { props.secure = .Some(true) }
+    .Ok(CookieCodec { label: name.clone(), defaults: move props, keys: secrets.to_vec(), coders })
+}
+
+pub fn CookieCodec.name(codec: CookieCodec) -> str { codec.label.clone() }
+pub fn CookieCodec.signed(codec: CookieCodec) -> bool { !codec.keys.is_empty() }
+pub fn CookieCodec.properties(codec: CookieCodec) -> CookieProperties { codec.defaults.clone() }
+
+fn cookie_base64(text: str) -> Option<Vec<u8>> {
+    let encoded = ""
+    for c in text.chars() {
+        if c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\u{c}' { continue }
+        encoded.push_char(c)
+    }
+    let kind = if encoded.ends_with("=") { std.enc.Base64.Standard } else { std.enc.Base64.StandardNoPad }
+    let bytes: Option<Vec<u8>> = try std.enc.base64_decode_vec(encoded, kind)
+    bytes
+}
+
+priv fn CookieCodec.unsigned(codec: CookieCodec, value: str) -> Option<str> {
+    if !codec.signed() { return .Some(value.clone()) }
+    let split = value.rfind(".") ?? { return .None }
+    let .Some(signature) = cookie_base64(value[split + 1..]) else { return .None }
+    if signature.len() != 32 { return .None }
+    let input = value[0..split].clone()
+    for key in codec.keys {
+        let mac = std.crypto.hmac_sha256(key, input)
+        if std.crypto.ct_eq(mac, signature.view_of()) { return .Some(move input) }
+    }
+    .None
+}
+
+/// Read a Cookie request header. Empty values carry the deletion marker.
+pub fn CookieCodec.parse(codec: CookieCodec, header: Option<str>) -> Option<str> {
+    let .Some(text) = header else { return .None }
+    let .Some(raw) = Cookie.parse(text).get(codec.label) else { return .None }
+    if raw.is_empty() { return .Some("") }
+    let .Some(value) = codec.unsigned(raw) else { return .None }
+    if codec.coders.decode is .Some(decode) { return decode(value).clone() }
+    let .Some(bytes) = cookie_base64(value) else { return .None }
+    let decoded: Option<str> = try std.text.from_utf8(bytes)
+    decoded
+}
+
+priv fn CookieCodec.encode(codec: CookieCodec, value: str) -> Result<str, str> {
+    if value.is_empty() { return .Ok("") }
+    let encoded = match codec.coders.encode {
+        .Some(encode) => encode(value).clone()?,
+        .None => std.enc.base64_str(value, .Standard),
+    }
+    if !cookie_field_text(encoded) { return .Err("Invalid encoded cookie value") }
+    if !codec.signed() { return .Ok(move encoded) }
+    let mac = std.crypto.hmac_sha256(codec.keys[0], encoded)
+    .Ok("$encoded.${std.enc.base64_str(mac, .StandardNoPad)}")
+}
+
+/// Produce a single Set-Cookie field. Per-write overrides never mutate defaults.
+pub fn CookieCodec.serialize(codec: CookieCodec, value: str, props: CookieProperties = CookieProperties {})
+    -> Result<str, str> {
+    if !props.allowed() { return .Err("Invalid cookie attributes") }
+    let base = codec.defaults
+    let field = SetCookie {
+        name: .Some(codec.label.clone()), value: .Some(codec.encode(value)?),
+        http_only: props.http_only ?? (base.http_only ?? false),
+        partitioned: props.partitioned ?? (base.partitioned ?? false),
+        secure: props.secure ?? (base.secure ?? false),
+        domain: if props.domain.is_some() { props.domain.clone() } else { base.domain.clone() },
+        path: if props.path.is_some() { props.path.clone() } else { base.path.clone() },
+        expires: if props.expires.is_some() { props.expires } else { base.expires },
+        max_age: if props.max_age.is_some() { props.max_age } else { base.max_age },
+        same_site: if props.same_site.is_some() { props.same_site } else { base.same_site },
+    }
+    .Ok(field.stringify())
+}

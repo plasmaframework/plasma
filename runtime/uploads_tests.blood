@@ -109,3 +109,77 @@ test "a cancelled save aborts the private staging file without replacing existin
         assert upload.save("missing/slot", || -> bool { false }) is .Err(.Storage)
     }
 }
+
+priv fn file_to_text(file: Upload) -> Result<UploadChoice, str> {
+    .Ok(.Text("${file.size()} bytes"))
+}
+
+priv fn accept_upload(_file: Upload) -> Result<UploadChoice, str> { .Ok(.Keep) }
+
+priv fn refuse_upload(_file: Upload) -> Result<UploadChoice, str> { .Err("private detail") }
+
+test "multipart handler edits preserve order and a late failure leaves the original form unchanged" {
+    let earlier = SAMPLE.replace("one", "before")
+    let more = "\r\n--demo\r\nContent-Disposition: form-data; name=\"item\"; filename=\"x\"\r\n\r\nlast"
+    let req = upload_request(earlier.replace("\r\n--demo--", "$more\r\n--demo--"))
+    assert parse_multipart(mut req, UploadLimits {}, false, || { false }).is_none()
+    let counted = 0u64
+    let result = req.form.map_uploads(|file: Upload| -> Result<UploadChoice, str> {
+        counted += 1
+        if file.name == "x" { return .Err("late failure") }
+        .Ok(.Skip)
+    }, || { false })
+    assert result is .Err("late failure") && counted == 2
+    assert req.form.files.len() == 2 && req.form.entries.len() == 1
+    assert req.form.map_uploads(file_to_text, || { true }).is_err()
+    assert req.form.files.len() == 2 && req.form.entries.len() == 1
+    assert req.form.map_uploads(file_to_text, || { false }).is_ok()
+    assert req.form.get_all("item") == ["before", "3 bytes", "4 bytes"] && req.form.files.is_empty()
+}
+
+test "multipart handler runs once, keeps private errors out of replies and cannot suppress limits" {
+    provide { std.sys.Fs.Empty } {
+        let router = Router.new()
+        router.add("POST", "/", "submit")
+        for quiet in [true, false] {
+            let chain = Chain.new()
+            chain.add(.After(mark_after))
+            chain.add(.Multipart { handler: .Some(refuse_upload), suppress_errors: quiet })
+            let reply = router.fetch_child(upload_request(SAMPLE), chain, || { false }) { _req, _stop => text("ok") }
+            assert reply.status == (if quiet { 200u16 } else { 500u16 }) && reply.header("X-Parts") == .Some("0")
+            assert !reply.body_text().contains("private")
+        }
+        let once = Chain.new()
+        once.add(.Multipart { handler: .Some(accept_upload) })
+        once.add(.Multipart { handler: .Some(refuse_upload) })
+        let unchanged = router.fetch_child(upload_request(SAMPLE), once, || { false }) { req, _stop =>
+            text("${req.form.files.len()} file")
+        }
+        assert unchanged.status == 200 && unchanged.body_text() == "1 file"
+        let limited = Chain.new()
+        limited.add(.Multipart { limits: UploadLimits { max_files: 0 }, handler: .Some(refuse_upload), suppress_errors: true })
+        let fail = router.fetch_child(upload_request(SAMPLE), limited, || { false }) { _req, _stop => text("ok") }
+        assert fail.status == 413
+        let chain = Chain.new()
+        chain.add(.Multipart { handler: .Some(file_to_text) })
+        chain.add(.Multipart { handler: .Some(refuse_upload) })
+        let reply = router.fetch_child(upload_request(SAMPLE), chain, || { false }) { req, _stop =>
+            text(std.text.join(req.form.get_all("item"), ","))
+        }
+        assert reply.status == 200 && reply.body_text() == "one,3 bytes"
+    }
+}
+
+test "multipart counts short definite bytes and excludes every possible delimiter suffix" {
+    let start = "--demo\r\nContent-Disposition: form-data; name=\"x\"\r\n\r\n"
+    let marker = "\r\n--demo"
+    for n in 0..marker.len() {
+        let tail = marker[..n].clone()
+        for limit in 0..4u64 {
+            let req = upload_request("${start}abc$tail")
+            let issue = parse_multipart(mut req, UploadLimits { max_file_size: limit }, true, || { false })
+            if limit < 3 { assert issue.get()?.status == 413 } else { assert issue.is_none() }
+            assert req.form.order.is_empty()
+        }
+    }
+}

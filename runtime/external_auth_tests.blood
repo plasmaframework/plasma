@@ -1,0 +1,106 @@
+namespace plasma
+
+test "external auth keeps local destinations and consumes each transaction once" {
+    assert auth_return_to("/albums/../list?q=tea#first") == .Some("/list?q=tea#first")
+    for target in ["", "albums", "//other.test", "/one/..//other.test", "/\\host", "https://other.test", "/\n"] {
+        assert auth_return_to(target).is_none()
+    }
+    provide { std.sys.Random.Fixed } {
+        let session = ValueSession.new("test")
+        let stopped = session.start_external_auth("school", "/", "pending") { _ => .Err("cancelled") }
+        assert stopped.is_err() && !session.has("pending")
+        let reply = session.start_external_auth("school", "/inbox", "pending") { tx =>
+            assert tx.state.len() == 43 && tx.codeVerifier.len() == 64 && tx.challenge().len() == 43
+            .Ok("https://school.invalid/authorise?state=${tx.state}")
+        }
+        let url = reply.value()?.header("Location").get()?
+        let input = Request.new("GET", "/callback?${url[url.find("?")? + 1..]}")
+        let result = session.finish_external_auth("school", input, "pending") { _, tx => .Ok(tx.provider.clone()) }
+        let (school, path) = result.value()?
+        assert school == "school" && path == .Some("/inbox") && !session.has("pending")
+        let second = session.finish_external_auth("school", input, "pending") { _, _ => .Ok(false) }
+        assert second.is_err()
+    }
+}
+
+test "external auth only caches successful discovery for its configured issuer" {
+    let opts = OAuthOptions { client_id: "sample", client_secret: "synthetic", redirect_uri: "https://app.invalid/cb" }
+    assert OAuthProvider.new(.Oidc { issuer: "http://school.invalid" }, opts).is_err()
+    assert OAuthProvider.new(.Auth0 { domain: "http://school.invalid" }, opts).is_err()
+    assert OAuthProvider.new(.Microsoft { tenant: "bad/segment" }, opts).is_err()
+    let provider = OAuthProvider.new(.Oidc { issuer: "https://school.invalid" }, opts).value()?
+    let config = http.ClientStubConfig.empty()
+    provide { std.sys.Random.Fixed, http.Client.Stub(move config) } {
+        let session = ValueSession.new("local")
+        let path = "/.well-known/openid-configuration"
+        for issuer in ["https://other.invalid", "https://school.invalid"] {
+            http.ClientStubCtrl.clear_routes()
+            let data = "{\"issuer\":\"$issuer\",\"authorization_endpoint\":\"https://school.invalid/start\",\"token_endpoint\":\"https://school.invalid/token\"}"
+            http.ClientStubCtrl.on_get(path, 200, data)
+            let res = provider.start(mut session)
+            if issuer == "https://other.invalid" {
+                assert res.is_err() && !session.has("__auth")
+            } else {
+                assert res.value()?.status == 302 && session.has("__auth")
+                assert provider.start(mut session).is_ok()
+            }
+        }
+        assert http.ClientStubCtrl.request_count() == 2 && http.ClientStubCtrl.open_body_count() == 0
+    }
+}
+
+test "external auth persists a consumed transaction on both browser return paths" {
+    provide { std.sys.Random.Live, std.sys.Clock.Fixed, std.sys.Stdio.Capture,
+              LogOutput.Console, ValueStorage.Memory(ValueStorageOptions {}, 8) } {
+        let key = "a synthetic client session key for the test provider"
+        let codec = CookieCodec.new("state", CookieProperties {}, [key]).value()?
+        let sessions = ValueSessions.new(codec, "https://app.invalid").value()?
+        for allowed in [false, true] {
+            let start = Request.new("GET", "/start")
+            start.set_header("Host", "app.invalid")
+            let response = sessions.handle(start) { _, mut values =>
+                values.start_external_auth("school", "/home", "pending") { tx =>
+                    .Ok("https://school.invalid/start?state=${tx.state}")
+                }
+            }
+            let res = response.value()?
+            let url = res.header("Location").get()?
+            let query = if allowed { url[url.find("?")? + 1..].clone() } else { "error=declined" }
+            let cookie = res.header("Set-Cookie").get()?.split_views(";")[0].clone()
+            let next = Request.new("GET", "/callback?$query")
+            next.set_header("Host", "app.invalid")
+            next.set_header("Cookie", cookie)
+            let completed = sessions.handle(next) { req, mut values =>
+                assert values.has("pending")
+                let result = values.finish_external_auth("school", req, "pending") { _, _ => .Ok("account") }
+                assert !values.has("pending")
+                if result is .Ok((user, target)) {
+                    values.complete_auth()?
+                    values.set("member", user)?
+                    return .Ok(redirect(target ?? "/", 303))
+                }
+                .Ok(text("Declined", 403))
+            }
+            let reply = completed.value()?
+            assert reply.status == if allowed { 303u16 } else { 403u16 }
+            let field = reply.header("Set-Cookie") ?? cookie.clone()
+            if allowed { assert field.split_views(";")[0] != cookie && reply.header("Location") == .Some("/home") }
+            let home = Request.new("GET", "/home")
+            home.set_header("Host", "app.invalid")
+            home.set_header("Cookie", field.split_views(";")[0])
+            let checked = sessions.handle(home) { _, mut values =>
+                assert !values.has("pending") && values.has("member") == allowed
+                .Ok(text("complete"))
+            }
+            assert checked.value()?.status == 200
+        }
+    }
+}
+
+test "external auth refuses repeated entropy before scheduling an identifier change" {
+    provide { std.sys.Random.Fixed } {
+        let session = ValueSession.create().value()?
+        assert session.complete_auth().is_err()
+        assert !session.dirty() && session.delete_id().is_none()
+    }
+}

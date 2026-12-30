@@ -15,6 +15,7 @@ pub struct FindMany {
     pub select: Projection = .All,
     pub filter: Vec<(str, Value)> = [],
     pub predicates: Vec<(str, Predicate)> = [],
+    pub condition: Option<Condition> = .None,
     pub order_by: Vec<(str, SortDirection)>,
     pub limit: u64 = 200,
     pub offset: u64 = 0,
@@ -39,10 +40,9 @@ priv fn group_boundary(mut sql: str, terms: u64, position: u64, mark: str) {
 }
 
 priv fn list_filters(table: TableInfo, source: str, filter: [(str, Value)], predicates: [(str, Predicate)],
-    mut sql: str, mut params: Vec<Value>, first: bool) -> Result<(), str> {
+    condition: Option<Condition>, mut sql: str, mut params: Vec<Value>, first: bool) -> Result<(), str> {
     if predicates.len > 128 { return .Err("List exceeds 128 predicates") }
     let terms = filter.len + predicates.len
-    if terms == 0 { return .Ok(()) }
     let remaining = 1000u64
     let seen: Map<str, u64> = Map.new()
     for i in 0..terms {
@@ -66,15 +66,25 @@ priv fn list_filters(table: TableInfo, source: str, filter: [(str, Value)], pred
         }
         group_boundary(mut sql, terms, i + 1, ")")
     }
+    if condition is .Some(tree) {
+        sql.push(if first && terms == 0 { " WHERE (" } else { " AND (" })
+        let budget = ConditionBudget { leaves: 128 - predicates.len, values: remaining }
+        condition_sql(tree, 0, mut budget,
+            |name: str| -> Result<str, str> { condition_column(table, source, name) },
+            mut sql, mut params)?
+        sql.push(")")
+    }
     .Ok(())
 }
 
-priv fn list_order(table: TableInfo, source: str, options: FindMany) -> Result<str, str> {
+priv fn list_order(table: TableInfo, source: str, options: FindMany,
+    mode: TableMode = .Guarded, fields: [(str, str)] = []) -> Result<str, str> {
     let sql = "ORDER BY "
     for i in 0..options.order_by.len() {
         let pair = options.order_by[i]
         if i > 0 { sql.push(", ") }
-        sql.push(table_column(table, source, pair.0, "list")?)
+        if mode == .Remix35 { sql.push(query_order(table, source, fields, pair.0)?) }
+        else { sql.push(table_column(table, source, pair.0, "list")?) }
         sql.push(if pair.1 == .Desc { " DESC" } else { " ASC" })
     }
     .Ok(move sql)
@@ -82,16 +92,18 @@ priv fn list_order(table: TableInfo, source: str, options: FindMany) -> Result<s
 
 /// Apply all filters and predicates before ordering the rows. Include a
 /// unique final sort column for stable pages when other columns tie.
-pub fn Database.find_many(mut db: Database, table: TableInfo, options: FindMany)
+pub fn Database.find_many(mut db: Database, table: TableInfo, options: FindMany, mode: TableMode = .Guarded)
     -> Result<Vec<Row>, str> needs { std.sys.Fs, std.sys.Clock } {
     check_page(options)?
     let source = schema_identifier(table.name)?
-    let selection = projection_sql(table, source, options.select)?
+    let fields: Vec<(str, str)> = if mode == .Remix35 { query_fields(table, options.select)? } else { [] }
+    let selection = if mode == .Remix35 { query_selection(table, source, fields)? }
+        else { projection_sql(table, source, options.select)? }
     let sql = "SELECT $selection FROM main.$source"
     let params: Vec<Value> = []
-    list_filters(table, source, options.filter, options.predicates, mut sql, mut params, true)?
+    list_filters(table, source, options.filter, options.predicates, options.condition, mut sql, mut params, true)?
     sql.push(" ")
-    sql.push(list_order(table, source, options)?)
+    sql.push(list_order(table, source, options, mode, fields)?)
     sql.push(" LIMIT ? OFFSET ?")
     params.push(.Int(options.limit.to_i64()))
     params.push(.Int(options.offset.to_i64()))

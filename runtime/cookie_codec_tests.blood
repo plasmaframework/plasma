@@ -1,0 +1,91 @@
+namespace plasma
+
+test "cookie codec round trips values, verifies previous keys and refuses invalid fields" {
+    let original = "retired key from a disposable cookie fixture"
+    let fresh = "current key from a disposable cookie fixture"
+    let old = CookieCodec.new("state", CookieProperties {}, [original.clone()]).value()?
+    let rotated = CookieCodec.new("state", CookieProperties {}, [fresh.clone(), original]).value()?
+    let current = CookieCodec.new("state", CookieProperties {}, [fresh]).value()?
+    let line = old.serialize("a+b. 🌤").value()?
+    let pair = line.split_views(";")[0].to_owned()
+    assert old.signed() && rotated.name() == "state"
+    assert rotated.parse(.Some(pair.clone())) == .Some("a+b. 🌤")
+    assert current.parse(.Some(pair)).is_none()
+    assert rotated.serialize("next") == current.serialize("next")
+    assert current.parse(.Some("state=")) == .Some("")
+    assert CookieCodec.new("state", CookieProperties {}, ["short"]).is_err()
+    assert CookieCodec.new("a\nb").is_err()
+    assert current.serialize("next", CookieProperties { path: .Some("/; test") }).is_err()
+    assert CookieCodec.new("x", CookieProperties { domain: .Some("x\r\ny") }).is_err()
+}
+
+test "cookie codec middleware expires values at the signed boundary and keeps response fields" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, std.sys.Stdio.Capture,
+        LogOutput.Console, ValueStorage.VerifiedCookie(5000) } {
+        let key = "a local cookie session value fixture key"
+        let codec = CookieCodec.new("state", CookieProperties { max_age: .Some(1) }, [key]).value()?
+        let middleware = ValueSessions.new(codec, "https://example.test").value()?
+        let req = Request.new("GET", "/")
+        req.set_header("Host", "example.test")
+        let write = middleware.handle(req) { _, mut values =>
+            assert values.set("region", "ACT").is_ok()
+            let res = text("first")
+            assert res.append_header("Set-Cookie", "other=1")
+            .Ok(move res)
+        }
+        let fields = write.value()?.headers("Set-Cookie")
+        assert fields.len() == 2 && fields[0] == "other=1"
+        assert fields[1].ends_with("; HttpOnly; Max-Age=1; Path=/; SameSite=Lax; Secure")
+        let pair = fields[1].split_views(";")[0].clone()
+        req.set_header("Cookie", pair)
+        std.sys.Clock.Test.advance(std.time.millis(999))
+        let live = middleware.handle(req) { _, mut values =>
+            assert values.has("region")
+            .Ok(text("live"))
+        }
+        assert live.value()?.header("Set-Cookie").is_none()
+        std.sys.Clock.Test.advance(std.time.millis(1))
+        let later = middleware.handle(req) { _, mut values =>
+            assert !values.has("region")
+            .Ok(text("expired"))
+        }
+        assert later.value()?.body_text() == "expired"
+        req.set_header("Cookie", "$pair; $pair")
+        let duplicate = middleware.handle(req) { _, mut _values => .Ok(text("unexpected")) }
+        assert duplicate.is_err()
+    }
+}
+
+test "cookie codec middleware guards ownership, host and final size, propagates failed handlers" {
+    provide { std.sys.Random.Fixed, std.sys.Clock.Test, std.sys.Stdio.Capture,
+        LogOutput.Console, ValueStorage.VerifiedCookie(5000) } {
+        let unsigned = CookieCodec.new("state").value()?
+        assert ValueSessions.new(unsigned, "https://example.test").is_err()
+        let key = "another local cookie session fixture key"
+        let codec = CookieCodec.new("state", CookieProperties {}, [key]).value()?
+        let middleware = ValueSessions.new(codec, "https://example.test").value()?
+        let req = Request.new("GET", "/")
+        let missing = middleware.handle(req) { _, mut _values => .Ok(text("unexpected")) }
+        assert missing.is_err()
+        req.set_header("Host", "example.test")
+        let result = middleware.handle(req) { _, mut values =>
+            assert values.set("flag", true).is_ok()
+            .Err("stopped")
+        }
+        assert result is .Err(message) && message == "stopped"
+        let big = middleware.handle(req) { _, mut values =>
+            assert values.set("huge", std.text.repeat("a", 3200)).is_ok()
+            .Ok(text("large"))
+        }
+        assert big is .Err(error) && error.contains("4096")
+        let swapped = middleware.handle(req) { _, mut values =>
+            values = ValueSession.new("other")
+            .Ok(text("replaced"))
+        }
+        assert swapped.is_err()
+        let twice = middleware.handle(req) { inner, mut _values =>
+            middleware.handle(inner) { _, mut _duplicate => .Ok(text("twice")) }
+        }
+        assert twice.is_err()
+    }
+}
