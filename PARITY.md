@@ -166,6 +166,7 @@ python -B tests/choices.py
 python -B tests/notices.py
 python -B tests/json_actions.py
 python -B tests/hot.py
+python -B tests/hot_graph.py
 python -B tests/uploads.py
 python -B tests/upload_stream.py
 python -B tests/upload_policy.py

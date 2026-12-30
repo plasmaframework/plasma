@@ -1,11 +1,13 @@
 import * as reference from 'remix/component-hmr'
 import {componentHmr} from 'remix/component-hmr/assets'
 import {strict as assert} from 'node:assert'
-import {compiler,loaders,dir} from './compiler.mjs'
 import {pathToFileURL} from 'node:url'
 import {join} from 'node:path'
 
 const mode=process.argv[2]
+// The Remix control also runs directly from this checkout. Load the
+// Plasma compiler only when comparing it inside a generated consumer.
+const {compiler,loaders,dir}=mode.startsWith('plasma')?await import('./compiler.mjs'):{dir:import.meta.dirname}
 const transform=mode==='plasma'?compiler:reference
 const modules=[]
 const moduleUrl='https://app.invalid/counter.js'

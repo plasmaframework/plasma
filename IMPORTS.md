@@ -92,7 +92,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [blood-header-objects.mjs](framework/parity/blood-header-objects.mjs) | [module_packages.py](tests/module_packages.py) | `remix/headers` | 0 |
 | [blood-headers.mjs](framework/parity/blood-headers.mjs) | [headers.py](tests/headers.py) | `remix/headers/content-range`, `remix/headers/if-range`, `remix/headers/range`, `remix/headers/raw-headers` | 0 |
 | [blood-hot-graph.mjs](framework/parity/blood-hot-graph.mjs) | [hot_graph.py](tests/hot_graph.py) | `remix/assets` | 0 |
-| [blood-hot-suspension.mjs](framework/parity/blood-hot-suspension.mjs) | [hot.py](tests/hot.py), [hot_graph.py](tests/hot_graph.py) | — | 0 |
+| [blood-hot-suspension.mjs](framework/parity/blood-hot-suspension.mjs) | [hot_graph.py](tests/hot_graph.py) | — | 0 |
 | [blood-hot.mjs](framework/parity/blood-hot.mjs) | [hot.py](tests/hot.py) | — | 0 |
 | [blood-installed-cli-starter.mjs](framework/parity/blood-installed-cli-starter.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [blood-installed-cli.mjs](framework/parity/blood-installed-cli.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |

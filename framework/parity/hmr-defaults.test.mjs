@@ -95,10 +95,11 @@ async function trace(api,options,expectedPolling,filters,assets = []) {
     const response = await runner.fetch(new Request('http://127.0.0.1/__remix_hmr'))
     reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
     // The worker reports ready once the polling listeners are registered.
-    // On Windows Bun takes its initial stat asynchronously. Separate the
-    // single save from that first sample so it cannot become the baseline.
+    // Bun can still be collecting the initial stat on Linux and Windows.
+    // Separate the single save from that first sample so it cannot become
+    // the baseline.
     // Keep the registration and exclusion assertions above the barrier.
-    if (bun && process.platform==='win32' && active) {
+    if (bun && active) {
       await delay(Number(process.env.CHOKIDAR_INTERVAL || options.watch?.pollInterval || 100))
     }
     for (const path of ignored) writeFileSync(path,'i {color:orange}')
