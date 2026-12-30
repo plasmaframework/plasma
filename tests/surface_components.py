@@ -5,8 +5,8 @@ from ui_pages import run
 
 NAMES = ('dialog', 'popover')
 SUPPORT = ('ui-control.js', 'ui-events.js', 'anchor.js', 'choices.js', 'choice-controllers.js', 'ui-focus.js')
-SPEC = dict(dialog=('dialog', 'fixture'), popover=('popover', 'exercise'),
-            editor=('popover', 'editingHosts'), slots=('popover', 'slottedFields'))
+SPEC = dict(dialog=('ui-dialog.test.mjs', 'fixture'), popover=('ui-popover.test.mjs', 'exercise'),
+            editor=('ui-popover.test.mjs', 'editingHosts'), slots=('ui-popover.test.mjs', 'slottedFields'))
 
 
 def navigation(page, kind, modal):

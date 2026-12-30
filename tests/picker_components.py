@@ -98,8 +98,13 @@ def examples(page):
 
 def observe(browser, origin, pinned):
     with components(browser, origin, pinned, NAMES, 'blood-picker-components.mjs', (), MODULES) as page:
-        install_scenarios(page, {**{name: (name, 'scenario' if name in ('listbox', 'select') else name)
-                                    for name in NAMES}, 'hydration': ('suggestion-hydration', 'scenario')})
+        install_scenarios(page, {
+            'listbox': ('ui-listbox.test.mjs', 'scenario'),
+            'select': ('ui-select.test.mjs', 'scenario'),
+            'combobox': ('ui-combobox.test.mjs', 'combobox'),
+            'autocomplete': ('ui-autocomplete.test.mjs', 'autocomplete'),
+            'hydration': ('ui-suggestion-hydration.test.mjs', 'scenario'),
+        })
         result = {}
         for name in NAMES:
             result[name + ' markup'] = page.evaluate('name=>probe.markup(name)', name)

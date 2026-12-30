@@ -1,12 +1,14 @@
 # Blood fixture imports
 
-The 323 fixtures import **131 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 331 fixtures import **131 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
 ## Direct references
 
 Each row links a fixture named by a Python test to its static imports and literal dynamic imports. Computed imports are counted separately. The index skips re-exports, transitive dependencies, file reads, browser aliases and code embedded in strings.
+
+The browser checks pass explicit UI scenario filenames to [blood-ui-scenarios.mjs](framework/parity/blood-ui-scenarios.mjs). It extracts the named functions without running the Node test suites.
 
 | Fixture | Test | Public imports | Computed imports |
 | --- | --- | --- | ---: |
@@ -327,8 +329,16 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [test-runner.mjs](framework/parity/test-runner.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [test-runner.test.mjs](framework/parity/test-runner.test.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [transform.test.mjs](framework/parity/transform.test.mjs) | [module_packages.py](tests/module_packages.py) | `remix/component-hmr`, `remix/component-hmr/assets`, `remix/component-hmr/bun-hmr` | 1 |
+| [ui-autocomplete.test.mjs](framework/parity/ui-autocomplete.test.mjs) | [picker_components.py](tests/picker_components.py) | — | 0 |
+| [ui-combobox.test.mjs](framework/parity/ui-combobox.test.mjs) | [picker_components.py](tests/picker_components.py) | — | 0 |
+| [ui-dialog.test.mjs](framework/parity/ui-dialog.test.mjs) | [surface_components.py](tests/surface_components.py) | — | 0 |
 | [ui-fixture.mjs](framework/parity/ui-fixture.mjs) | [guide_workflows.py](tests/guide_workflows.py), [module_packages.py](tests/module_packages.py) | — | 0 |
+| [ui-listbox.test.mjs](framework/parity/ui-listbox.test.mjs) | [picker_components.py](tests/picker_components.py) | — | 0 |
 | [ui-manifest.test.mjs](framework/parity/ui-manifest.test.mjs) | [module_packages.py](tests/module_packages.py) | — | 8 |
+| [ui-popover.test.mjs](framework/parity/ui-popover.test.mjs) | [surface_components.py](tests/surface_components.py) | — | 0 |
+| [ui-select.test.mjs](framework/parity/ui-select.test.mjs) | [picker_components.py](tests/picker_components.py) | — | 0 |
+| [ui-suggestion-hydration.test.mjs](framework/parity/ui-suggestion-hydration.test.mjs) | [picker_components.py](tests/picker_components.py) | — | 0 |
+| [ui-toast.test.mjs](framework/parity/ui-toast.test.mjs) | [notice_components.py](tests/notice_components.py) | — | 0 |
 | [upload_example.mjs](framework/parity/upload_example.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [uploads-installed.test.mjs](framework/parity/uploads-installed.test.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [urls.mjs](framework/parity/urls.mjs) | [module_packages.py](tests/module_packages.py) | `remix/route-pattern`, `remix/route-pattern/href`, `remix/route-pattern/match` | 0 |

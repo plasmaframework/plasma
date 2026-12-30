@@ -5,10 +5,9 @@ import { readFileSync } from 'node:fs'
 import ts from 'typescript'
 
 const result = {}
-for (const [id, [area, name]] of Object.entries(JSON.parse(readFileSync(0, 'utf8')))) {
-  assert.match(area, /^[a-z-]+$/)
+for (const [id, [file, name]] of Object.entries(JSON.parse(readFileSync(0, 'utf8')))) {
+  assert.match(file, /^ui-[a-z-]+\.test\.mjs$/)
   assert.match(id, /^[a-zA-Z0-9]+$/)
-  const file = 'ui-' + area + '.test.mjs'
   const source = readFileSync(new URL(file, import.meta.url), 'utf8')
   const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS)
   assert.equal(tree.parseDiagnostics.length, 0)

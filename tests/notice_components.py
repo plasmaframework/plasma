@@ -48,7 +48,7 @@ def hints(page):
 
 
 def toasts(page):
-    install_scenarios(page, {'commands': ('toast', 'commands')})
+    install_scenarios(page, {'commands': ('ui-toast.test.mjs', 'commands')})
     target = page.evaluate('probe.target()')
     assert target[:3] == [True, True, True]
     assert target[3] == ['RangeError: Toast timeout must be finite and non-negative'] * 5

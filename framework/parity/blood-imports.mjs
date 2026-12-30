@@ -75,7 +75,7 @@ print(json.dumps(refs))
       if (app !== repo && name === 'tools/servers.py') {
         // The private Cirrus tests use the shared weather launcher.
         file = join(weather, 'server.mjs')
-      } else if (/^(?:(?:framework\/)?parity\/[\w.-]+|blood-[\w.-]+|server|packages)\.mjs$/.test(name)) {
+      } else if (/^(?:(?:framework\/)?parity\/[\w.-]+|blood-[\w.-]+|ui-[a-z-]+\.test|server|packages)\.mjs$/.test(name)) {
         file = join(parity, basename(name))
       } else continue
       if (!files.has(file)) files.set(file, new Set())
@@ -107,6 +107,7 @@ function report() {
     'This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.', '',
     '## Direct references', '',
     'Each row links a fixture named by a Python test to its static imports and literal dynamic imports. Computed imports are counted separately. The index skips re-exports, transitive dependencies, file reads, browser aliases and code embedded in strings.', '',
+    'The browser checks pass explicit UI scenario filenames to ' + link(join(parity, 'blood-ui-scenarios.mjs')) + '. It extracts the named functions without running the Node test suites.', '',
     ...(app === repo ? [] : [`The Cirrus tests use the shared [weather launcher](../benchmarks/weather/tools/servers.py) to select the Remix server.`, '']),
     '| Fixture | Test | Public imports | Computed imports |',
     '| --- | --- | --- | ---: |', ...rows, '',
