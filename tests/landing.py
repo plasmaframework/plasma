@@ -540,6 +540,10 @@ def player(page):
     expect(page.locator('#motion')).to_have_attribute('aria-label', 'Resume animation')
     page.locator('#launch').click()
     page.wait_for_function('document.querySelector("#seek").valueAsNumber > .5')
+    # The controls can hide while the first frames render on a busy host.
+    # Exercise the pointer path before clicking the actual pause button.
+    page.locator('#theatre .stage').hover()
+    expect(page.locator('#toggle')).to_have_attribute('aria-label', 'Pause demo')
     page.locator('#toggle').click()
     expect(page.locator('#toggle')).to_have_attribute('aria-label', 'Play demo')
     page.locator('#theatre .sound').click()
