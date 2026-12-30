@@ -396,16 +396,52 @@ def hold_replay(page, origin, suffix=''):
         const original=window.fetch
         const gate=new Promise(resolve=>window.releaseReplay=resolve)
         window.reads=0
+        window.aborted=0
         window.fetch=async function(input,opts) {
             if (String(input).includes('/data/tracks-')) {
                 document.documentElement.dataset.reads=String(++window.reads)
+                opts.signal.addEventListener('abort',()=>{
+                    document.documentElement.dataset.aborted=String(++window.aborted)
+                },{once:true})
                 await gate
+                opts.signal.throwIfAborted()
             }
             return original.call(this,input,opts)
         }
     }""")
     page.goto(origin+'/?canvas'+suffix,wait_until='domcontentloaded')
     expect(page.locator('html')).to_have_attribute('data-reads','3',timeout=20000)
+
+
+def interrupted_navigation(browser, origin):
+    # WebKit can cancel network reads between beforeunload and pagehide.
+    # Hold the first three requests so the gap is reproducible on every engine.
+    with browser.new_page(reduced_motion='reduce') as page:
+        errors=[]
+        page.on('pageerror',lambda error:errors.append(error.stack))
+        hold_replay(page,origin)
+        root=page.locator('html')
+        # A navigation that leaves this document in place must allow playback to recover.
+        page.evaluate("dispatchEvent(new Event('beforeunload',{cancelable:true}))")
+        expect(root).to_have_attribute('data-aborted','3')
+        expect(root).to_have_attribute('data-reads','6')
+        # Mobile browsers can hide the page without first firing beforeunload.
+        for early,reads in [(True,6),(False,9)]:
+            page.evaluate("""async early=>{
+                if (early) dispatchEvent(new Event('beforeunload',{cancelable:true}))
+                dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true}))
+                await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))
+            }""",early)
+            expect(root).to_have_attribute('data-aborted',str(reads))
+            assert page.evaluate('window.reads')==reads
+            page.evaluate("dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}))")
+            expect(root).to_have_attribute('data-reads',str(reads+3))
+        release_replay(page)
+        expect(page.locator('#scope')).to_have_text('Global air traffic')
+        expect(page.locator('#total')).to_have_text('4,745')
+        assert page.evaluate('window.reads')==9+12  # Nine aborted reads and all twelve replay parts.
+        assert not errors,errors
+    print('Cancelled departure and restored page each resumed one replay download queue',flush=True)
 
 
 def waiting_guest(browser, origin):
@@ -564,6 +600,7 @@ def check(browser, origin, folder=None):
         degraded(desktop,origin)
         pending_flights(desktop,origin)
         background_replay(mobile,origin)
+        interrupted_navigation(browser,origin)
         waiting_guest(browser,origin)
         assert not errors, errors
         assert not unexpected, unexpected

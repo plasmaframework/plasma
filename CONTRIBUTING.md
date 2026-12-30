@@ -160,7 +160,7 @@ python -B tests/airspace_browser.py "$flight/sky"
 python -B tests/airspace_tour.py "$flight/sky"
 ```
 
-`--screens` opens every lesson in Chromium and checks the result against a fresh project. The standalone checks start with an empty PATH and no source files. The browser suite uses three engines for desktop and phone controls, repeated callsigns, incomplete downloads, recovery without WebGL and a rejected edit. The real-time tour checks separate observers and a late join over a full minute. Add `--engine firefox` or `--engine webkit` to that last command to repeat it.
+`--screens` opens every lesson in Chromium and checks the result against a fresh project. The standalone checks start with an empty PATH and no source files. The browser suite uses three engines for desktop and phone controls, repeated callsigns, incomplete downloads, recovery without WebGL and a rejected edit. It also holds the first three replay requests and checks cancellation, a hidden page and restoration with and without `beforeunload`. The real-time tour checks separate observers and a late join over a full minute. Add `--engine firefox` or `--engine webkit` to that last command to repeat it.
 
 Use [the event guide](EVENTS.md), [loader guide](LOADERS.md) and [optimistic action guide](ACTIONS.md) for the corresponding framework checks. The action comparison below uses the locked development dependencies. The [preparation script](tools/prepare-airspace.py) is for rebuilding the observation files. A normal build does not download the source archive.
 

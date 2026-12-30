@@ -18,6 +18,7 @@ let globe, exposure, traffic, data, finder, player, source, pair, routes, orbit,
 let lastRows=-Infinity, lastHud=-Infinity, lastFloor=0, selection=initialFlight, started=false
 let pendingReplay=false, pendingTour=false, earthReady=false
 let snapRows=[], liveProblem='', collecting=null, loadingWorld=false
+let interrupted=false, resumeFrame=0
 const replayRows=[], altitudeSample={}
 
 function clock(now=Date.now()) {
@@ -320,11 +321,35 @@ function frame(now) {
   }
 }
 
+function pauseDownloads() {
+  cancelAnimationFrame(resumeFrame)
+  if (!collecting) return
+  interrupted=true
+  collecting.abort()
+  collecting=null
+}
+
+function resumeDownloads() {
+  if (!interrupted) return
+  interrupted=false
+  collect()
+}
+
 async function collect() {
   if (collecting || !state.day) return
   const task=new AbortController()
   collecting=task
   state.loading=true
+  // WebKit can reject pending fetches before pagehide. Stop the queue before
+  // those failures start more downloads in the departing document.
+  const leaving=()=>{
+    if (collecting!==task) return
+    pauseDownloads()
+    // A cancelled navigation keeps painting. A real pagehide cancels this
+    // frame and leaves pageshow to resume the missing parts on return.
+    resumeFrame=requestAnimationFrame(resumeDownloads)
+  }
+  window.addEventListener('beforeunload',leaving,{once:true})
   try {
     const failed=await data.loadReplay(state.day,state.archive,()=>{
       if (!started) {
@@ -350,6 +375,7 @@ async function collect() {
   } catch(e) {
     if (!task.signal.aborted && state.mode==='replay') note(e.message,collect)
   } finally {
+    window.removeEventListener('beforeunload',leaving)
     if (collecting===task) collecting=null
     if (!task.signal.aborted) state.loading=false
     if (!task.signal.aborted && state.mode==='replay') {
@@ -545,18 +571,8 @@ async function run() {
   }
   if (n>=4) {
     pendingTour=location.hash==='#tour'
-    let interrupted=false
-    window.addEventListener('pagehide',()=>{
-      if (!collecting) return
-      interrupted=true
-      collecting.abort()
-      collecting=null
-    })
-    window.addEventListener('pageshow',()=>{
-      if (!interrupted) return
-      interrupted=false
-      collect()
-    })
+    window.addEventListener('pagehide',pauseDownloads)
+    window.addEventListener('pageshow',resumeDownloads)
     globe.ready.then(()=>{
       earthReady=true
       if (pendingTour) openTour()
