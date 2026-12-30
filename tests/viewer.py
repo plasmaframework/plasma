@@ -104,7 +104,12 @@ def public_reader(browser, origin, image):
         expect(tab.locator('dd')).to_have_text(['In progress', 'Maya Chen', '2027-01-08'])
         tab.get_by_role('navigation', name='Breadcrumb').get_by_role('link', name='Projects').click()
         assert tab.url == origin + '/read/projects'
+        # A click can return at navigation commit. Resizing a still-loading
+        # script-free document has stalled Firefox's viewport acknowledgement.
+        tab.wait_for_load_state('load')
+        expect(tab.get_by_role('heading', level=1)).to_have_text('Projects')
         tab.set_viewport_size({'width': 320, 'height': 800})
+        assert tab.evaluate('innerWidth') == 320
         for path in ('/read', '/read/projects', '/read/story'):
             tab.goto(origin + path)
             expect(tab.get_by_role('table')).to_be_visible()

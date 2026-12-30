@@ -19,6 +19,10 @@ TESTS = PARITY.parent / 'tests'
 # Copy Node producers so relative imports resolve in this consumer.
 ORACLES = ('parity/assert.test.mjs', 'parity/hot.test.mjs')
 PAGES = ('parity/hydration-pages.mjs', 'parity/prop-pages.mjs')
+# Node resolves a symlink's imports beside the original module. Keep this
+# compiler in the consumer so it reads Blood's adapters and served hot runtime.
+HOT = ('parity/hot-fixture.mjs', 'parity/compiler.mjs')
+ADAPTERS = ('transform.mjs', 'hmr-loaders.mjs', 'node-components.mjs')
 
 
 @contextmanager
@@ -76,7 +80,9 @@ def main():
     engines = (args.engine,) if args.engine else ENGINES
     suites = args.suite or SUITES
     with consumer() as root:
-        for path in ORACLES + PAGES:
+        for name in ADAPTERS:
+            shutil.copyfile(ROOT / 'modules/adapters' / name, root / 'src' / name)
+        for path in ORACLES + PAGES + HOT:
             shutil.copyfile(PARITY / Path(path).name, root / path)
         for file in PARITY.glob('*.mjs'):
             link = root / 'parity' / file.name

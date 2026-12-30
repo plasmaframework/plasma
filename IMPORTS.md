@@ -1,6 +1,6 @@
 # Blood fixture imports
 
-The 322 fixtures import **131 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
+The 323 fixtures import **131 distinct public paths**. The installed manifests for `remix@3.5.0` and `@remix-run/ui@0.16.0` declare 131 paths, including types and both package manifests.
 
 This is a source index. An import cannot establish that a test ran or that Plasma matches its behaviour. See [the comparison notes](PARITY.md) for the checks and their limits.
 
@@ -179,7 +179,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [cli-interface.mjs](framework/parity/cli-interface.mjs) | [module_packages.py](tests/module_packages.py) | `remix/cli` | 0 |
 | [clocks.mjs](framework/parity/clocks.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [clocks.test.mjs](framework/parity/clocks.test.mjs) | [module_packages.py](tests/module_packages.py) | `remix/test` | 0 |
-| [compiler.mjs](framework/parity/compiler.mjs) | [module_packages.py](tests/module_packages.py) | — | 2 |
+| [compiler.mjs](framework/parity/compiler.mjs) | [browser_replay.py](tests/browser_replay.py), [module_packages.py](tests/module_packages.py) | — | 2 |
 | [component-hmr-edges.test.mjs](framework/parity/component-hmr-edges.test.mjs) | [module_packages.py](tests/module_packages.py) | `remix/component-hmr` | 1 |
 | [component-prefetch.test.mjs](framework/parity/component-prefetch.test.mjs) | [guide_workflows.py](tests/guide_workflows.py) | — | 0 |
 | [coverage-browser.mjs](framework/parity/coverage-browser.mjs) | [module_packages.py](tests/module_packages.py) | — | 1 |
@@ -214,6 +214,7 @@ Each row links a fixture named by a Python test to its static imports and litera
 | [hmr-watcher.test.mjs](framework/parity/hmr-watcher.test.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [host-render.test.mjs](framework/parity/host-render.test.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [host-types.test.mjs](framework/parity/host-types.test.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
+| [hot-fixture.mjs](framework/parity/hot-fixture.mjs) | [browser_replay.py](tests/browser_replay.py) | `remix/component-hmr`, `remix/component-hmr/assets` | 0 |
 | [hot-types.test.mjs](framework/parity/hot-types.test.mjs) | [module_packages.py](tests/module_packages.py) | — | 0 |
 | [hot.test.mjs](framework/parity/hot.test.mjs) | [browser_replay.py](tests/browser_replay.py), [module_packages.py](tests/module_packages.py) | `remix/component-hmr`, `remix/component-hmr/runtime/server` | 1 |
 | [html-responses-api.test.mjs](framework/parity/html-responses-api.test.mjs) | [module_packages.py](tests/module_packages.py) | `remix/html-template`, `remix/response/html`, `remix/response/redirect` | 0 |
